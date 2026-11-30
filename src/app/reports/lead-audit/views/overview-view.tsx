@@ -60,7 +60,8 @@ export default function OverviewView({
 						onClick={() => onInvestigate('decisions')}
 						className="text-primary"
 					>
-						Review Disqualify decisions <ArrowRightIcon aria-hidden="true" />
+						Review Disqualify decisions
+						<ArrowRightIcon className="size-4 shrink-0" aria-hidden="true" />
 					</Button>
 				</div>
 				<ul className="divide-y divide-border">
@@ -133,7 +134,8 @@ export default function OverviewView({
 						onClick={() => onInvestigate('open')}
 						className="-ml-2 text-primary"
 					>
-						Investigate open Leads <ArrowRightIcon aria-hidden="true" />
+						Investigate open Leads
+						<ArrowRightIcon className="size-4 shrink-0" aria-hidden="true" />
 					</Button>
 				</div>
 			</section>
