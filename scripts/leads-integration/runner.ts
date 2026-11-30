@@ -152,6 +152,7 @@ import {
 	type SoftDeleteSeed,
 } from './scenarios/soft-delete.ts';
 import { leadAuditIntakeScenario } from './scenarios/report-intake.ts';
+import { leadAuditInvestigateScenario } from './scenarios/report-investigate.ts';
 import { leadAuditCurrentStateScenario } from './scenarios/report-current-state.ts';
 import { leadAuditConversionScenario } from './scenarios/report-conversion.ts';
 import { leadAuditTimingScenario } from './scenarios/report-timing.ts';
@@ -2447,6 +2448,11 @@ export async function runLeadsIntegration(
 			context
 		);
 		await runScenario('lead-audit-intake', leadAuditIntakeScenario, context);
+		await runScenario(
+			'lead-audit-investigate',
+			leadAuditInvestigateScenario,
+			context
+		);
 		await runScenario(
 			'lead-audit-current-state',
 			leadAuditCurrentStateScenario,

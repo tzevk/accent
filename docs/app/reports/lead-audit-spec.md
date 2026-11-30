@@ -17,13 +17,20 @@ A professional report must expose these limits instead of inventing historical c
 
 Provide an internal **Lead Audit and Performance** report at `/reports/lead-audit`, within the existing Reports navigation.
 
-Organize the report into five views:
+The report opens on **Performance**. Use its headline figures to open the supporting evidence.
 
-- **Overview:** selected-period intake, work, cohort outcomes, and separately labelled current operational risks.
+- **Performance:** Leads recorded, completed outreach, Proposal handoffs, and current risks. Open **Detailed metrics and definitions** for more.
+- **Investigate:** review **Disqualify decisions** by decision date or **Open Leads** by current risk. Open a row without leaving the report.
 - **Intake and sources:** system-entry trends, separate Enquiry Date trends, source breakdowns, and the Lead register.
 - **Work and accountability:** completed activities, outreach outcomes, activity authorship, and separate current-owner workload.
 - **Audit evidence:** available activities, decisions, ownership changes, corrections, legacy reviews, and conversion evidence.
 - **Data coverage:** unknown facts, missing dates, incomplete histories, unresolved links, and metric exclusions.
+
+**Disqualify decisions** lists each recorded decision in the selected period, even when the Lead entered Accent earlier. A Lead can appear twice if it closed twice. The report flags decisions that were followed by reopening. Undated legacy closures stay in **Data coverage**.
+
+**Open Leads** ignores the selected period. Each open Lead appears once, with all applicable signs: overdue work, no next action, no recorded outreach, or no owner. Both queues use the applied Lead filters, including present owner and stage. The work and audit evidence filters do not narrow the queues.
+
+An expanded closure shows the recorded reason and author separately from earlier outreach and stage activity. Earlier activity is context, not evidence of why the Lead closed. Investigation uses current corrected records, not a reconstruction of what was known at the decision. **Open Lead timeline** opens the full operational history. Excel and print keep their existing scope.
 
 Keep Lead operations as the main subject.
 Show permission-controlled Proposal and Project context without treating Lead Conversion as a sale won.

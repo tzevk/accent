@@ -26,7 +26,7 @@ interface FilterToolbarProps {
 }
 
 const controlClass =
-	'h-9 w-full rounded-md border border-gray-400 bg-white px-2 text-sm text-black focus:border-transparent focus:outline-none focus:ring-2 focus:ring-[#64126D] disabled:cursor-not-allowed disabled:bg-gray-100 disabled:text-gray-600';
+	'h-9 w-full rounded-md border border-input bg-background px-2 text-sm focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:bg-muted disabled:text-muted-foreground';
 
 function Field({
 	label,
@@ -43,7 +43,7 @@ function Field({
 		<div className={`min-w-0 ${className}`}>
 			<label
 				htmlFor={htmlFor}
-				className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-gray-700"
+				className="mb-1 block text-xs font-medium text-muted-foreground"
 			>
 				{label}
 			</label>
@@ -83,7 +83,7 @@ export default function FilterToolbar({
 
 	return (
 		<form
-			className="rounded-xl border border-gray-200 bg-white p-3 shadow-sm sm:p-4"
+			className="rounded-xl border border-border bg-card p-3 text-card-foreground sm:p-4"
 			onSubmit={(event) => {
 				event.preventDefault();
 				if (busy) return;
@@ -118,7 +118,7 @@ export default function FilterToolbar({
 				>
 					<div className="relative">
 						<CalendarDaysIcon
-							className="pointer-events-none absolute left-2 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500"
+							className="pointer-events-none absolute left-2 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
 							aria-hidden="true"
 						/>
 						<input
@@ -143,7 +143,7 @@ export default function FilterToolbar({
 				>
 					<div className="relative">
 						<CalendarDaysIcon
-							className="pointer-events-none absolute left-2 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500"
+							className="pointer-events-none absolute left-2 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
 							aria-hidden="true"
 						/>
 						<input
@@ -258,7 +258,7 @@ export default function FilterToolbar({
 				>
 					<div className="relative">
 						<MagnifyingGlassIcon
-							className="pointer-events-none absolute left-2 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500"
+							className="pointer-events-none absolute left-2 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
 							aria-hidden="true"
 						/>
 						<input
@@ -273,22 +273,22 @@ export default function FilterToolbar({
 				</Field>
 			</div>
 
-			<div className="mt-4 min-w-0 border-t border-gray-200 pt-3">
+			<div className="mt-3 min-w-0 border-t border-border pt-2">
 				<div className="flex items-center gap-1.5">
 					<details className="group min-w-0 flex-1">
-						<summary className="flex cursor-pointer list-none items-center gap-1.5 text-sm font-semibold text-gray-800 [&::-webkit-details-marker]:hidden">
+						<summary className="flex min-h-8 w-fit cursor-pointer list-none items-center gap-1.5 text-sm font-medium focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
 							<ChevronRightIcon
-								className="h-4 w-4 text-gray-500 group-open:rotate-90"
+								className="h-4 w-4 text-primary group-open:rotate-90"
 								aria-hidden="true"
 							/>
 							More filters
 							{advancedFilterCount > 0 ? (
-								<span className="rounded-full bg-[#64126D]/10 px-2 py-0.5 text-[11px] font-semibold text-[#64126D]">
+								<span className="rounded-md bg-accent px-2 py-0.5 text-xs font-medium text-accent-foreground">
 									{advancedFilterCount}
 								</span>
 							) : null}
 						</summary>
-						<p className="mt-2 max-w-prose text-xs text-gray-600">
+						<p className="mt-2 max-w-prose text-xs text-muted-foreground">
 							Actor, activity type, and outcome narrow work and audit evidence;
 							the other filters narrow Lead figures.
 						</p>
@@ -368,7 +368,7 @@ export default function FilterToolbar({
 								</select>
 							</Field>
 						</div>
-						<label className="mt-3 flex items-center gap-2 text-sm text-gray-800">
+						<label className="mt-3 flex items-center gap-2 text-sm">
 							<input
 								type="checkbox"
 								checked={draft.undated}
@@ -386,7 +386,7 @@ export default function FilterToolbar({
 				<button
 					type="submit"
 					aria-disabled={busy || invalidMessage !== ''}
-					className="inline-flex h-9 items-center gap-1.5 rounded-md bg-[#64126D] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#52105a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#64126D] focus-visible:ring-offset-2 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+					className="inline-flex h-9 items-center gap-1.5 rounded-md bg-primary px-4 text-sm font-semibold text-primary-foreground hover:bg-primary/90 focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
 				>
 					<MagnifyingGlassIcon className="h-4 w-4" aria-hidden="true" />
 					Apply
@@ -397,14 +397,14 @@ export default function FilterToolbar({
 						if (!busy) onReset();
 					}}
 					aria-disabled={busy}
-					className="inline-flex h-9 items-center gap-1.5 rounded-md border border-gray-300 bg-white px-3 text-sm font-medium text-gray-800 transition-colors hover:bg-gray-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#64126D] focus-visible:ring-offset-2 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+					className="inline-flex h-9 items-center gap-1.5 rounded-md border border-border bg-background px-3 text-sm font-medium hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
 				>
 					<ArrowPathIcon className="h-4 w-4" aria-hidden="true" />
 					Reset
 				</button>
 				{actions}
 				{busy ? (
-					<span className="text-xs text-gray-600" role="status">
+					<span className="text-xs text-muted-foreground" role="status">
 						Updating report…
 					</span>
 				) : null}

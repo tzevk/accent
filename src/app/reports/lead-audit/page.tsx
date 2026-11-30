@@ -1,9 +1,10 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
 	ArrowPathIcon,
+	ChevronRightIcon,
 	ExclamationTriangleIcon,
 	XMarkIcon,
 } from '@heroicons/react/24/outline';
@@ -18,6 +19,7 @@ import PrintSummary from './print-summary';
 import { LeadAuditExportAction } from './export-action';
 import IntakeView from './views/intake-view';
 import OverviewView from './views/overview-view';
+import InvestigateView from './views/investigate-view';
 import WorkView from './views/work-view';
 import WorkSummary from './work/work-summary';
 import CurrentStateView from './views/current-state-view';
@@ -27,6 +29,7 @@ import TimingView from './views/timing-view';
 import AuditView from './views/audit-view';
 import CoverageView from './views/coverage-view';
 import type { LeadAuditWorkMetric } from '@/server/reports/lead-audit/work-types';
+import type { InvestigationMode } from '@/server/reports/lead-audit/investigation-types';
 import type { CurrentStateEvidenceSelection } from '@/server/reports/lead-audit/current-state-types';
 import type {
 	LeadAuditConversionEvidenceFilter,
@@ -66,6 +69,7 @@ interface ConversionEnvelope {
 const PAGE_SIZE = 25;
 
 export default function LeadAuditPage() {
+	const queryClient = useQueryClient();
 	const {
 		loading: authLoading,
 		user,
@@ -84,6 +88,8 @@ export default function LeadAuditPage() {
 	const [applied, setApplied] = useState<LeadAuditFilterDraft>(DEFAULT_DRAFT);
 	const [validationMessage, setValidationMessage] = useState('');
 	const [activeView, setActiveView] = useState('overview');
+	const [investigationMode, setInvestigationMode] =
+		useState<InvestigationMode>('decisions');
 	const [metric, setMetric] = useState<LeadAuditMetric>('recorded');
 	const [page, setPage] = useState(1);
 	const [workMetric, setWorkMetric] =
@@ -103,7 +109,10 @@ export default function LeadAuditPage() {
 		!!user && (isSuperAdmin || (hasReportsRead && hasLeadsRead));
 
 	const queryParams = useMemo(() => draftToQuery(applied), [applied]);
-	const reportParams = { ...queryParams, view: activeView };
+	const reportParams = {
+		...queryParams,
+		view: activeView === 'audit' ? 'audit' : 'overview',
+	};
 
 	const reportQuery = useQuery<ReportEnvelope>({
 		queryKey: ['reports', 'lead-audit', 'report', reportParams],
@@ -232,6 +241,7 @@ export default function LeadAuditPage() {
 		setMetric('recorded');
 		setPage(1);
 		setActiveView('overview');
+		setInvestigationMode('decisions');
 		setCurrentSelection(null);
 		setWorkMetric('completed');
 		setConversionMetric('all');
@@ -304,9 +314,9 @@ export default function LeadAuditPage() {
 	}
 
 	return (
-		<div className="min-h-screen bg-gray-50 text-black">
+		<div className="min-h-screen bg-background text-foreground">
 			<Navbar />
-			<main className="px-2 pb-10 pt-3 sm:px-4">
+			<main className="px-2 pb-10 pt-6 sm:px-4">
 				<div className="mx-auto max-w-[1550px] space-y-4">
 					{report ? (
 						<ReportHeader
@@ -318,6 +328,11 @@ export default function LeadAuditPage() {
 							onRefresh={() => {
 								reportQuery.refetch();
 								if (activeView === 'intake') registerQuery.refetch();
+								if (activeView === 'investigate') {
+									void queryClient.invalidateQueries({
+										queryKey: ['reports', 'lead-audit', 'investigate'],
+									});
+								}
 							}}
 							refreshing={reportQuery.isFetching}
 						/>
@@ -413,6 +428,12 @@ export default function LeadAuditPage() {
 							The report did not return any data. Select Apply to request it
 							again.
 						</div>
+					) : activeView === 'investigate' ? (
+						<InvestigateView
+							appliedQuery={appliedQuery}
+							mode={investigationMode}
+							onModeChange={setInvestigationMode}
+						/>
 					) : activeView === 'intake' ? (
 						<div className="min-w-0 space-y-4">
 							<IntakeView
@@ -482,21 +503,44 @@ export default function LeadAuditPage() {
 						<CoverageView report={report.coverage} />
 					) : (
 						<div className="min-w-0 space-y-4">
-							<OverviewView report={report} onSelectMetric={selectMetric} />
-							<WorkSummary
-								work={report.work}
-								onSelectMetric={selectWorkMetric}
+							<OverviewView
+								report={report}
+								onIntake={() => selectMetric('recorded')}
+								onOutreach={() => selectWorkMetric('outreach')}
+								onHandoffs={() => selectConversion('period')}
+								onInvestigate={(mode) => {
+									setInvestigationMode(mode);
+									setActiveView('investigate');
+								}}
 							/>
-							<ConversionView
-								section={report.conversion}
-								variant="summary"
-								onSelectEvidence={selectConversion}
-							/>
-							<TimingView section={report.timing} appliedQuery={appliedQuery} />
-							<CurrentStateView
-								section={report.current_state}
-								onSelectGroup={selectCurrentGroup}
-							/>
+							<details className="group rounded-xl border border-border bg-card text-card-foreground">
+								<summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 px-4 text-sm font-semibold hover:bg-muted/50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
+									<ChevronRightIcon
+										className="size-4 text-primary group-open:rotate-90"
+										aria-hidden="true"
+									/>
+									Detailed metrics and definitions
+								</summary>
+								<div className="space-y-4 border-t border-border p-4">
+									<WorkSummary
+										work={report.work}
+										onSelectMetric={selectWorkMetric}
+									/>
+									<ConversionView
+										section={report.conversion}
+										variant="summary"
+										onSelectEvidence={selectConversion}
+									/>
+									<TimingView
+										section={report.timing}
+										appliedQuery={appliedQuery}
+									/>
+									<CurrentStateView
+										section={report.current_state}
+										onSelectGroup={selectCurrentGroup}
+									/>
+								</div>
+							</details>
 						</div>
 					)}
 					{report ? <PrintSummary report={report} applied={applied} /> : null}

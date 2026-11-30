@@ -91,29 +91,20 @@ export default function ReportHeader({
 	];
 
 	return (
-		<header className="relative mb-3 overflow-hidden rounded-2xl bg-gradient-to-r from-[#64126D] to-[#86288F] p-4 text-white sm:p-5">
-			<div
-				className="pointer-events-none absolute -right-10 -top-16 h-48 w-48 rounded-full bg-white/10 blur-2xl"
-				aria-hidden="true"
-			/>
-
-			<div className="relative flex items-start justify-between gap-3">
+		<header className="min-w-0 space-y-3">
+			<div className="flex items-start justify-between gap-3">
 				<div className="min-w-0">
 					<div className="flex items-start gap-1.5">
 						<h1 className="break-words text-xl font-bold tracking-tight sm:text-2xl">
 							Lead Audit and Performance
 						</h1>
-						<HelpTip
-							label="About this report"
-							tone="inverse"
-							className="mt-1.5"
-						>
+						<HelpTip label="About this report" className="mt-1.5">
 							Lead intake, completed work, evidenced handoffs, and current
 							operational risks. {report.scope.date_basis}{' '}
 							{report.meta.live_data_warning}
 						</HelpTip>
 					</div>
-					<p className="mt-1 text-xs text-white/85">
+					<p className="mt-1 text-xs text-muted-foreground">
 						Generated {report.meta.generated_at} · {report.meta.time_zone.label}
 					</p>
 				</div>
@@ -125,7 +116,7 @@ export default function ReportHeader({
 					aria-disabled={refreshing}
 					aria-label="Refresh the report"
 					title="Refresh the report"
-					className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-white/10 ring-1 ring-white/25 hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white aria-disabled:opacity-60"
+					className="inline-flex size-9 shrink-0 items-center justify-center rounded-md border border-border bg-card text-primary hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring aria-disabled:opacity-60"
 				>
 					<ArrowPathIcon
 						className={`h-4 w-4 ${refreshing ? 'motion-safe:animate-spin' : ''}`}
@@ -137,7 +128,7 @@ export default function ReportHeader({
 			<nav
 				ref={navRef}
 				aria-label="Lead Audit views"
-				className="relative mt-3 flex gap-1 overflow-x-auto pb-1 [scrollbar-width:none] sm:flex-wrap sm:overflow-visible sm:pb-0"
+				className="relative flex gap-1 overflow-x-auto border-b border-border pb-2 sm:flex-wrap sm:overflow-visible"
 			>
 				{tabs.map((tab) => {
 					const selected = tab.key === activeView;
@@ -147,10 +138,10 @@ export default function ReportHeader({
 							type="button"
 							onClick={() => onSelectView(tab.key)}
 							aria-current={selected ? 'page' : undefined}
-							className={`shrink-0 rounded-lg px-3 py-1.5 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 ${
+							className={`min-h-9 shrink-0 rounded-md px-3 py-1.5 text-sm font-medium focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring ${
 								selected
-									? 'bg-white text-[#64126D] focus-visible:ring-[#64126D] focus-visible:ring-offset-2'
-									: 'bg-white/10 text-white hover:bg-white/20 focus-visible:ring-white'
+									? 'bg-accent text-accent-foreground'
+									: 'text-muted-foreground hover:bg-muted hover:text-foreground'
 							}`}
 						>
 							{tab.label}
@@ -161,13 +152,13 @@ export default function ReportHeader({
 
 			{chips.length > 0 ? (
 				<ul
-					className="relative mt-2 flex flex-wrap gap-1.5 text-[11px]"
+					className="flex flex-wrap gap-1.5 text-xs"
 					aria-label="Applied filters"
 				>
 					{chips.map((chip) => (
 						<li
 							key={chip}
-							className="min-w-0 break-words rounded-full bg-white/15 px-2.5 py-1 ring-1 ring-white/20"
+							className="min-w-0 break-words rounded-md border border-border bg-card px-2.5 py-1 text-muted-foreground"
 						>
 							{chip}
 						</li>

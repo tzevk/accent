@@ -1,126 +1,140 @@
 'use client';
 
-import { HelpTip } from '../help-tip';
-import { formatCount } from '../figures';
-import type { LeadAuditIntakeSection, LeadAuditMetric } from '../types';
+import { ArrowRightIcon } from '@heroicons/react/24/outline';
+import { Button } from '@/components/ui/button';
+import type { InvestigationMode } from '@/server/reports/lead-audit/investigation-types';
+import { formatCount, formatRate } from '../figures';
+import type { LeadAuditReport } from '../types';
 
 interface OverviewViewProps {
-	report: LeadAuditIntakeSection;
-	onSelectMetric: (metric: LeadAuditMetric) => void;
+	report: LeadAuditReport;
+	onIntake: () => void;
+	onOutreach: () => void;
+	onHandoffs: () => void;
+	onInvestigate: (mode: InvestigationMode) => void;
 }
 
 export default function OverviewView({
 	report,
-	onSelectMetric,
+	onIntake,
+	onOutreach,
+	onHandoffs,
+	onInvestigate,
 }: OverviewViewProps) {
-	const summary = report.summary;
-
+	const metrics = [
+		{
+			label: 'Leads recorded',
+			value: formatCount(report.summary.leads_recorded),
+			detail: 'Entered during the period',
+			open: onIntake,
+		},
+		{
+			label: 'Outreach completed',
+			value: formatCount(report.work.summary.outreach_total),
+			detail: 'Calls, emails and meetings',
+			open: onOutreach,
+		},
+		{
+			label: 'Proposal handoffs',
+			value: formatCount(report.conversion.period.handoffs),
+			detail: 'Handoffs recorded in the period',
+			open: onHandoffs,
+		},
+	];
+	const risks = report.current_state.risks.filter(
+		({ key }) => key !== 'due_today'
+	);
 	return (
-		<div className="space-y-4">
-			<section aria-labelledby="lead-audit-overview-heading">
-				<div className="mb-2 flex min-w-0 items-center gap-1.5">
-					<h2
-						id="lead-audit-overview-heading"
-						className="text-lg font-bold text-gray-900"
-					>
-						Selected-period intake
+		<div className="grid gap-4 xl:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
+			<section
+				aria-labelledby="period-performance"
+				className="rounded-xl border border-border bg-card text-card-foreground"
+			>
+				<div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-border px-4 py-3 sm:px-5">
+					<h2 id="period-performance" className="text-base font-semibold">
+						Selected period
 					</h2>
-					<HelpTip label="About selected-period intake">
-						What entered the system. Select a figure to see its Leads.
-					</HelpTip>
+					<Button
+						variant="ghost"
+						size="sm"
+						onClick={() => onInvestigate('decisions')}
+						className="text-primary"
+					>
+						Review Disqualify decisions <ArrowRightIcon aria-hidden="true" />
+					</Button>
 				</div>
-				<div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-					<div className="group relative rounded-xl border border-gray-200 bg-white p-4 text-left shadow-sm transition-colors hover:border-[#64126D]">
-						<button
-							type="button"
-							onClick={() => onSelectMetric('recorded')}
-							aria-label="View Leads recorded evidence"
-							className="absolute inset-0 cursor-pointer rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#64126D] focus-visible:ring-offset-2"
-						/>
-						<div className="pointer-events-none relative">
-							<div className="flex min-w-0 items-center gap-1.5">
-								<span className="text-xs font-semibold uppercase tracking-wide text-gray-600">
-									Leads recorded
+				<ul className="divide-y divide-border">
+					{metrics.map(({ label, value, detail, open }) => (
+						<li key={label}>
+							<button
+								type="button"
+								onClick={open}
+								className="flex min-h-16 w-full items-center justify-between gap-3 px-4 py-2.5 text-left hover:bg-muted/50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring sm:px-5"
+							>
+								<span>
+									<span className="block text-sm font-semibold">{label}</span>
+									<span className="block text-xs text-muted-foreground">
+										{detail}
+									</span>
 								</span>
-								<HelpTip
-									className="pointer-events-auto"
-									label="About Leads recorded"
-								>
-									Creation time, including imports — not verified arrival.
-								</HelpTip>
-							</div>
-							<p className="mt-2 text-3xl font-bold tabular-nums text-gray-900">
-								{formatCount(summary.leads_recorded)}
-							</p>
-						</div>
-					</div>
-
-					<div className="group relative rounded-xl border border-gray-200 bg-white p-4 text-left shadow-sm transition-colors hover:border-[#64126D]">
-						<button
-							type="button"
-							onClick={() => onSelectMetric('enquired')}
-							aria-label="View Enquiry Date evidence"
-							className="absolute inset-0 cursor-pointer rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#64126D] focus-visible:ring-offset-2"
-						/>
-						<div className="pointer-events-none relative">
-							<div className="flex min-w-0 items-center gap-1.5">
-								<span className="text-xs font-semibold uppercase tracking-wide text-gray-600">
-									Enquiries dated in period
+								<span className="flex items-center gap-3">
+									<span className="text-xl font-semibold tabular-nums">
+										{value}
+									</span>
+									<ArrowRightIcon
+										className="size-4 shrink-0 text-primary"
+										aria-hidden="true"
+									/>
 								</span>
-								<HelpTip
-									className="pointer-events-auto"
-									label="About Enquiries dated"
-								>
-									Stated Enquiry Date inside the period.
-								</HelpTip>
-							</div>
-							<p className="mt-2 text-3xl font-bold tabular-nums text-gray-900">
-								{formatCount(summary.enquiries_dated)}
-							</p>
+							</button>
+						</li>
+					))}
+				</ul>
+				<p className="border-t border-border px-4 py-3 text-xs text-muted-foreground sm:px-5">
+					Intake Cohort Conversion Rate:{' '}
+					<strong className="font-semibold text-foreground">
+						{formatRate(report.conversion.cohort.conversion_rate)}
+					</strong>
+					. This is not the sales win rate.
+				</p>
+			</section>
+			<section
+				aria-labelledby="performance-current-risks"
+				className="rounded-xl border border-border bg-card text-card-foreground"
+			>
+				<div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-border px-4 py-3 sm:px-5">
+					<h2
+						id="performance-current-risks"
+						className="text-base font-semibold"
+					>
+						Current risks
+					</h2>
+				</div>
+				<dl className="divide-y divide-border px-4 text-sm sm:px-5">
+					{risks.map(({ key, label, count }) => (
+						<div
+							key={key}
+							className="flex items-center justify-between gap-3 py-2.5"
+						>
+							<dt>{label}</dt>
+							<dd className="font-semibold tabular-nums">
+								{formatCount(count)}
+							</dd>
 						</div>
-					</div>
-
-					<div className="group relative rounded-xl border border-amber-200 bg-amber-50/70 p-4 text-left shadow-sm transition-colors hover:border-amber-500">
-						<button
-							type="button"
-							onClick={() => onSelectMetric('missing_enquiry_date')}
-							aria-label="View missing Enquiry Date evidence"
-							className="absolute inset-0 cursor-pointer rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600 focus-visible:ring-offset-2"
-						/>
-						<div className="pointer-events-none relative">
-							<div className="flex min-w-0 items-center gap-1.5">
-								<span className="text-xs font-semibold uppercase tracking-wide text-amber-900">
-									Missing Enquiry Dates
-								</span>
-								<HelpTip
-									className="pointer-events-auto"
-									label="About Missing Enquiry Dates"
-								>
-									Recorded Leads with no Enquiry Date. They stay in Leads
-									recorded and are excluded from Enquiries dated in period.
-								</HelpTip>
-							</div>
-							<p className="mt-2 text-3xl font-bold tabular-nums text-amber-950">
-								{formatCount(summary.missing_enquiry_date)}
-							</p>
-						</div>
-					</div>
-
-					<div className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
-						<div className="relative">
-							<div className="flex min-w-0 items-center gap-1.5">
-								<span className="text-xs font-semibold uppercase tracking-wide text-gray-600">
-									Source labels in evidence
-								</span>
-								<HelpTip label="About source labels">
-									Distinct stored labels; missing labels stay Unknown source.
-								</HelpTip>
-							</div>
-							<p className="mt-2 text-3xl font-bold tabular-nums text-gray-900">
-								{formatCount(summary.distinct_sources)}
-							</p>
-						</div>
-					</div>
+					))}
+				</dl>
+				<div className="space-y-1 border-t border-border px-4 py-2 sm:px-5">
+					<p className="text-xs text-muted-foreground">
+						Across all matching Leads, as of now. Counts can overlap.
+					</p>
+					<Button
+						variant="ghost"
+						size="sm"
+						onClick={() => onInvestigate('open')}
+						className="-ml-2 text-primary"
+					>
+						Investigate open Leads <ArrowRightIcon aria-hidden="true" />
+					</Button>
 				</div>
 			</section>
 		</div>
