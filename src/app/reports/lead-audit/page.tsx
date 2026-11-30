@@ -299,7 +299,7 @@ export default function LeadAuditPage() {
 		<div className="min-h-screen bg-background text-foreground">
 			<Navbar />
 			<main className="mx-auto w-full max-w-[1600px] px-4 pb-10 pt-6 sm:px-6 lg:px-8">
-				<header className="mb-6">
+				<header className="mb-4 sm:mb-5">
 					<h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">
 						Lead outcomes
 					</h1>
@@ -308,14 +308,14 @@ export default function LeadAuditPage() {
 					</p>
 				</header>
 
-				<div className="mb-5 block rounded-xl border border-border bg-card p-4">
+				<div className="mb-4 rounded-xl border border-border bg-card p-3 sm:p-4">
 					<form
 						aria-label="Lead outcome filters"
 						role="search"
 						onSubmit={applyFilters}
 						className="flex flex-wrap items-end gap-3"
 					>
-						<div className="w-[148px] min-w-0">
+						<div className="min-w-0 flex-1 basis-0 sm:flex-none sm:basis-36">
 							<label htmlFor="lead-outcome-from" className={labelClass}>
 								From
 							</label>
@@ -330,7 +330,7 @@ export default function LeadAuditPage() {
 								className={inputClass}
 							/>
 						</div>
-						<div className="w-[148px] min-w-0">
+						<div className="min-w-0 flex-1 basis-0 sm:flex-none sm:basis-36">
 							<label htmlFor="lead-outcome-to" className={labelClass}>
 								To
 							</label>
@@ -345,7 +345,7 @@ export default function LeadAuditPage() {
 								className={inputClass}
 							/>
 						</div>
-						<div className="min-w-[220px] flex-1 basis-64">
+						<div className="min-w-0 flex-1 basis-full sm:basis-56">
 							<label htmlFor="lead-outcome-search" className={labelClass}>
 								Search
 							</label>
@@ -366,7 +366,7 @@ export default function LeadAuditPage() {
 								/>
 							</div>
 						</div>
-						<div className="w-[180px] min-w-0">
+						<div className="min-w-0 flex-1 basis-0 sm:flex-none sm:basis-44">
 							<label htmlFor="lead-outcome-group" className={labelClass}>
 								Outcome
 							</label>
@@ -401,7 +401,10 @@ export default function LeadAuditPage() {
 					) : null}
 				</div>
 
-				<section aria-labelledby="lead-outcome-results-heading">
+				<section
+					aria-labelledby="lead-outcome-results-heading"
+					className="@container"
+				>
 					<div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
 						<h2 id="lead-outcome-results-heading" className="sr-only">
 							Lead outcomes
@@ -435,7 +438,7 @@ export default function LeadAuditPage() {
 								className="mx-auto mb-2 size-6 text-muted-foreground"
 							/>
 							<p className="font-medium">
-								You do not have access to Lead Audit.
+								You do not have access to Lead outcomes.
 							</p>
 							<p className="mt-1 text-sm text-muted-foreground">
 								Report access requires both Reports read and Leads read
@@ -494,15 +497,10 @@ export default function LeadAuditPage() {
 						</div>
 					) : (
 						<div className="overflow-hidden rounded-xl border border-border bg-card">
-							<div
-								className="overflow-x-auto overscroll-x-contain focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-								role="region"
-								aria-label="Lead outcome results"
-								tabIndex={0}
-							>
+							<div>
 								<table
 									role="table"
-									className="block w-full border-collapse text-left text-sm md:table md:min-w-[760px]"
+									className="block w-full border-collapse text-left text-sm @min-[48rem]:table"
 								>
 									<caption className="sr-only">
 										Latest verified outcomes for Leads recorded from{' '}
@@ -511,7 +509,7 @@ export default function LeadAuditPage() {
 									</caption>
 									<thead
 										role="rowgroup"
-										className="sr-only border-b border-border bg-muted/60 text-xs uppercase tracking-wide text-muted-foreground md:not-sr-only md:table-header-group"
+										className="sr-only border-b border-border bg-muted/60 text-xs uppercase tracking-wide text-muted-foreground @min-[48rem]:not-sr-only @min-[48rem]:table-header-group"
 									>
 										<tr role="row">
 											<th
@@ -533,7 +531,7 @@ export default function LeadAuditPage() {
 												scope="col"
 												className="px-4 py-3 font-semibold"
 											>
-												Recorded status
+												Outcome
 											</th>
 											<th
 												role="columnheader"
@@ -546,18 +544,18 @@ export default function LeadAuditPage() {
 									</thead>
 									<tbody
 										role="rowgroup"
-										className="block divide-y divide-border md:table-row-group"
+										className="block divide-y divide-border @min-[48rem]:table-row-group"
 									>
 										{rows.map((row) => (
 											<tr
 												role="row"
 												key={row.id}
-												className="grid grid-cols-2 gap-x-4 gap-y-4 p-4 align-top hover:bg-muted/40 md:table-row md:gap-0 md:p-0"
+												className="grid grid-cols-[minmax(0,1fr)_minmax(0,0.8fr)] items-baseline gap-x-3 gap-y-2 px-3 py-3 align-top hover:bg-muted/40 sm:px-4 @min-[48rem]:table-row @min-[48rem]:p-0"
 											>
 												<th
 													role="rowheader"
 													scope="row"
-													className="block min-w-0 p-0 font-normal md:table-cell md:max-w-[360px] md:px-4 md:py-3"
+													className="block min-w-0 p-0 font-normal @min-[48rem]:table-cell @min-[48rem]:max-w-[360px] @min-[48rem]:px-4 @min-[48rem]:py-3"
 												>
 													<Link
 														href={`/leads/${row.id}`}
@@ -573,38 +571,20 @@ export default function LeadAuditPage() {
 												</th>
 												<td
 													role="cell"
-													className="block min-w-0 p-0 tabular-nums text-muted-foreground md:table-cell md:whitespace-nowrap md:px-4 md:py-3"
+													className="block min-w-0 p-0 text-end text-xs tabular-nums text-muted-foreground @min-[48rem]:table-cell @min-[48rem]:whitespace-nowrap @min-[48rem]:px-4 @min-[48rem]:py-3 @min-[48rem]:text-start @min-[48rem]:text-sm"
 												>
-													<span
-														aria-hidden="true"
-														className="mb-1.5 block text-xs font-medium uppercase tracking-wide text-muted-foreground md:hidden"
-													>
-														Recorded
-													</span>
 													{formatDate(row.recorded_at)}
 												</td>
 												<td
 													role="cell"
-													className="block min-w-0 break-words p-0 md:table-cell md:px-4 md:py-3"
+													className="block min-w-0 wrap-anywhere p-0 font-medium @min-[48rem]:table-cell @min-[48rem]:px-4 @min-[48rem]:py-3"
 												>
-													<span
-														aria-hidden="true"
-														className="mb-1.5 block text-xs font-medium uppercase tracking-wide text-muted-foreground md:hidden"
-													>
-														Outcome
-													</span>
 													<RecordedStatus row={row} />
 												</td>
 												<td
 													role="cell"
-													className="block min-w-0 break-words p-0 text-muted-foreground md:table-cell md:max-w-[420px] md:px-4 md:py-3"
+													className="block min-w-0 wrap-anywhere p-0 text-muted-foreground @min-[48rem]:table-cell @min-[48rem]:max-w-[420px] @min-[48rem]:px-4 @min-[48rem]:py-3"
 												>
-													<span
-														aria-hidden="true"
-														className="mb-1.5 block text-xs font-medium uppercase tracking-wide text-muted-foreground md:hidden"
-													>
-														Detail
-													</span>
 													<RowDetail row={row} />
 												</td>
 											</tr>
