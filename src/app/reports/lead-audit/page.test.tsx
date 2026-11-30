@@ -1,5 +1,6 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useMemo, useSyncExternalStore } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
@@ -7,6 +8,25 @@ import type {
 	LeadAuditConversionRow,
 } from '@/server/reports/lead-audit/conversion-types';
 
+const navigationListeners = vi.hoisted(() => new Set<() => void>());
+
+vi.mock('next/navigation', () => ({
+	usePathname: () => '/reports/lead-audit',
+	useSearchParams: () => {
+		const search = useSyncExternalStore(
+			(notify) => {
+				navigationListeners.add(notify);
+				return () => {
+					navigationListeners.delete(notify);
+				};
+			},
+			() => window.location.search,
+			() => window.location.search
+		);
+
+		return useMemo(() => new URLSearchParams(search), [search]);
+	},
+}));
 vi.mock('@/components/Navbar', () => ({
 	default: () => <nav aria-label="Primary navigation">Navbar</nav>,
 }));
@@ -117,6 +137,8 @@ const rejectedRow = row({
 	id: 102,
 	company_name: 'Beacon Interiors',
 	outcome_group: 'proposal_rejected',
+	proposal_rejection_reason:
+		'Budget <strong>does not cover</strong> the revised scope',
 	downstream: {
 		proposal_state: 'available',
 		proposal: {
@@ -198,6 +220,64 @@ const disqualifiedEvidence: OutcomeEvidence = {
 	disclosures: [],
 };
 
+function evidenceForParams(params: URLSearchParams): OutcomeEvidence {
+	const parsedPage = Number(params.get('page') ?? '1');
+	const page =
+		Number.isSafeInteger(parsedPage) && parsedPage > 0 ? parsedPage : 1;
+	const fromDate = params.get('from_date');
+	const toDate = params.get('to_date');
+	const resolvedScope = {
+		...scope,
+		...(fromDate && toDate
+			? {
+					preset: 'custom' as const,
+					from_date: fromDate,
+					to_date: toDate,
+				}
+			: {}),
+	};
+
+	if (params.get('outcome_group') === 'disqualified') {
+		return {
+			...disqualifiedEvidence,
+			scope: resolvedScope,
+			pagination: { page, limit: 25, total: 1, total_pages: 1 },
+		};
+	}
+	if (params.get('outcome_group') === 'proposal_rejected') {
+		return {
+			...initialEvidence,
+			scope: resolvedScope,
+			rows: [rejectedRow],
+			pagination: { page, limit: 25, total: 26, total_pages: 2 },
+		};
+	}
+
+	return {
+		...initialEvidence,
+		scope: resolvedScope,
+		pagination: {
+			page,
+			limit: 25,
+			total: cohortRows.length,
+			total_pages: 1,
+		},
+	};
+}
+
+function notifyNavigation() {
+	for (const listener of navigationListeners) listener();
+}
+
+function setReportUrl(params: Record<string, string> = {}) {
+	const query = new URLSearchParams(params).toString();
+	window.history.replaceState(
+		null,
+		'',
+		`/reports/lead-audit${query ? `?${query}` : ''}`
+	);
+}
+
 function expectSupersededDashboardAbsent() {
 	expect(
 		screen.queryByRole('navigation', { name: 'Lead Audit views' })
@@ -254,22 +334,15 @@ function renderPage() {
 beforeEach(() => {
 	fetchMock.mockReset();
 	vi.stubGlobal('fetch', fetchMock);
-	const responses = [
-		{
-			params: { evidence: 'cohort', page: '1', limit: '25' },
-			data: initialEvidence,
-		},
-		{
-			params: {
-				evidence: 'cohort',
-				outcome_group: 'disqualified',
-				page: '1',
-				limit: '25',
-			},
-			data: disqualifiedEvidence,
-		},
-	];
-	let requestIndex = 0;
+	setReportUrl();
+	const nativePushState = window.history.pushState.bind(window.history);
+	vi.spyOn(window.history, 'pushState').mockImplementation(
+		(data, unused, url) => {
+			nativePushState(data, unused, url);
+			notifyNavigation();
+		}
+	);
+	window.addEventListener('popstate', notifyNavigation);
 
 	fetchMock.mockImplementation(async (input: string | URL | Request) => {
 		const url = new URL(
@@ -280,35 +353,32 @@ beforeEach(() => {
 					: input.url,
 			'http://localhost'
 		);
-		const params = Object.fromEntries(url.searchParams.entries());
-		const expected = responses[requestIndex];
-		if (
-			!expected ||
-			url.pathname !== EVIDENCE_PATH ||
-			Object.keys(params).length !== Object.keys(expected.params).length ||
-			Object.entries(expected.params).some(
-				([key, value]) => params[key] !== value
-			)
-		) {
+		if (url.pathname !== EVIDENCE_PATH) {
 			throw new Error(`Unexpected request: ${url.pathname}${url.search}`);
 		}
 
-		requestIndex += 1;
 		return {
 			ok: true,
 			status: 200,
-			json: async () => ({ success: true, data: expected.data }),
+			json: async () => ({
+				success: true,
+				data: evidenceForParams(url.searchParams),
+			}),
 		};
 	});
 });
 
 afterEach(() => {
+	window.removeEventListener('popstate', notifyNavigation);
+	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
+	navigationListeners.clear();
 });
 
 describe('Lead outcomes page', () => {
-	it('renders verified outcomes and applies the snake-case outcome filter without restoring dashboards', async () => {
+	it('renders verified outcomes and applies URL filters without restoring dashboards', async () => {
 		const user = userEvent.setup();
+		const scrollSpy = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
 		renderPage();
 
 		const table = await screen.findByRole('table');
@@ -339,6 +409,19 @@ describe('Lead outcomes page', () => {
 		expect(
 			within(rejected).getByText('Proposal: Rejected')
 		).toBeInTheDocument();
+		const rejectionReason = within(rejected).getByText(
+			'Budget <strong>does not cover</strong> the revised scope'
+		);
+		const proposalLink = within(rejected).getByRole('link', {
+			name: 'Open Proposal',
+		});
+		expect(rejectionReason.tagName).toBe('SPAN');
+		expect(rejectionReason.querySelector('strong')).toBeNull();
+		expect(proposalLink).toHaveAttribute('href', '/proposals/202');
+		expect(
+			rejectionReason.compareDocumentPosition(proposalLink) &
+				Node.DOCUMENT_POSITION_FOLLOWING
+		).toBeTruthy();
 
 		const disqualified = within(table).getByRole('row', {
 			name: /Cedar Systems/,
@@ -375,8 +458,15 @@ describe('Lead outcomes page', () => {
 			'disqualified'
 		);
 		expect(filteredRequest.searchParams.has('outcomeGroup')).toBe(false);
-		expect(filteredRequest.searchParams.has('from_date')).toBe(false);
-		expect(filteredRequest.searchParams.has('to_date')).toBe(false);
+		expect(filteredRequest.searchParams.get('from_date')).toBe(scope.from_date);
+		expect(filteredRequest.searchParams.get('to_date')).toBe(scope.to_date);
+		expect(filteredRequest.searchParams.get('page')).toBe('1');
+		const appliedUrl = new URL(window.location.href);
+		expect(appliedUrl.searchParams.get('from_date')).toBe(scope.from_date);
+		expect(appliedUrl.searchParams.get('to_date')).toBe(scope.to_date);
+		expect(appliedUrl.searchParams.get('outcome_group')).toBe('disqualified');
+		expect(appliedUrl.searchParams.get('page')).toBe('1');
+		expect(scrollSpy).not.toHaveBeenCalled();
 
 		const filteredTable = await screen.findByRole('table');
 		const filteredRow = within(filteredTable).getByRole('row', {
@@ -397,6 +487,35 @@ describe('Lead outcomes page', () => {
 		expect(
 			screen.queryByRole('row', { name: /Mystery Works/ })
 		).not.toBeInTheDocument();
+		expect(
+			screen.queryByText(
+				'Budget <strong>does not cover</strong> the revised scope'
+			)
+		).not.toBeInTheDocument();
 		expectSupersededDashboardAbsent();
+	});
+
+	it('restores a shared date range and outcome after browser Back', async () => {
+		const user = userEvent.setup();
+		setReportUrl({
+			from_date: '2026-05-05',
+			to_date: '2026-05-25',
+			outcome_group: 'proposal_rejected',
+		});
+		renderPage();
+
+		await screen.findByRole('row', { name: /Beacon Interiors/ });
+		expect(screen.getByLabelText('From')).toHaveValue('2026-05-05');
+		expect(screen.getByLabelText('To')).toHaveValue('2026-05-25');
+
+		await user.selectOptions(screen.getByLabelText('Outcome'), 'disqualified');
+		await user.click(screen.getByRole('button', { name: 'Apply filters' }));
+		await screen.findByRole('row', { name: /Cedar Systems/ });
+
+		window.history.back();
+		await screen.findByRole('row', { name: /Beacon Interiors/ });
+		expect(screen.getByLabelText('From')).toHaveValue('2026-05-05');
+		expect(screen.getByLabelText('To')).toHaveValue('2026-05-25');
+		expect(screen.getByLabelText('Outcome')).toHaveValue('proposal_rejected');
 	});
 });

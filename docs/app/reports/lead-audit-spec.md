@@ -24,10 +24,12 @@ The report is one paginated list of Leads.
 - Show the newest system entries first, with deterministic ordering for equal timestamps.
 - Show each Lead's latest verified outcome from current corrected records.
 - Provide search, a date range, and one outcome filter. Omitting the outcome filter includes all outcomes.
+- Keep the applied filters in the URL so reload, browser Back, and shared links preserve the selection.
 - Show the matching total after all filters, with 25 rows per page.
 - Link each Lead to its existing operational detail.
 - Link the applicable downstream source record when the reader has permission.
 - Show a disqualification reason only when the current outcome is Disqualified.
+- Show a recorded Proposal rejection reason on a rejected Proposal outcome. Add or revise it under **Edit Proposal** after selecting **Rejected**.
 
 Do not show the former tabs, overview cards, audit drill-downs, print controls, or export controls.
 
@@ -61,6 +63,7 @@ Omit it to include every outcome.
 
 Each cohort row carries `outcome_group` and may carry `disqualification_reason`.
 Supply `disqualification_reason` only for a currently Disqualified outcome.
+Supply `proposal_rejection_reason` only for a rejected Proposal outcome that the reader may see.
 Keep the existing rows, parameters, response conventions, and other evidence modes unchanged.
 Do not add a report endpoint or data store.
 

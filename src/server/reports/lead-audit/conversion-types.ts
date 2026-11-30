@@ -108,6 +108,8 @@ export interface LeadAuditConversionRow {
 	outcome_group?: LeadOutcomeGroup;
 	/** The current explicit closure reason; absent for every other outcome. */
 	disqualification_reason?: string | null;
+	/** Present only on authorized cohort rows with a rejected Proposal. */
+	proposal_rejection_reason?: string | null;
 }
 
 export interface LeadAuditCohortConversion {

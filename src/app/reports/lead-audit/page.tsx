@@ -1,7 +1,12 @@
 'use client';
 
-import { useMemo, useState, type FormEvent } from 'react';
+import { Suspense, useMemo, useState, type FormEvent } from 'react';
 import Link from 'next/link';
+import {
+	usePathname,
+	useSearchParams,
+	type ReadonlyURLSearchParams,
+} from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import {
 	ArrowPathIcon,
@@ -18,6 +23,7 @@ import type {
 	LeadAuditConversionEvidenceSection,
 	LeadAuditConversionRow,
 } from '@/server/reports/lead-audit/conversion-types';
+import { isValidIsoDate } from '@/server/reports/lead-audit/period';
 import { leadAuditGet } from './api';
 
 const PAGE_SIZE = 25;
@@ -33,24 +39,58 @@ const OUTCOME_GROUPS = [
 
 type OutcomeGroup = (typeof OUTCOME_GROUPS)[number]['value'];
 
-type CohortRow = LeadAuditConversionRow & {
-	outcome_group?: OutcomeGroup;
-	disqualification_reason?: string | null;
-};
+type CohortRow = LeadAuditConversionRow;
 
 interface EvidenceEnvelope {
 	success: boolean;
-	data?: Omit<LeadAuditConversionEvidenceSection, 'rows'> & {
-		rows: CohortRow[];
-	};
+	data?: LeadAuditConversionEvidenceSection;
 	error?: string;
 }
 
 interface AppliedFilters {
-	fromDate: string;
-	toDate: string;
+	fromDate: string | null;
+	toDate: string | null;
 	search: string;
 	outcomeGroup: OutcomeGroup | '';
+	page: number;
+}
+
+function readAppliedFilters(
+	searchParams: ReadonlyURLSearchParams
+): AppliedFilters {
+	const fromDate = searchParams.get('from_date');
+	const toDate = searchParams.get('to_date');
+	const hasValidDates =
+		fromDate !== null &&
+		toDate !== null &&
+		isValidIsoDate(fromDate) &&
+		isValidIsoDate(toDate) &&
+		fromDate <= toDate;
+	const rawOutcome = searchParams.get('outcome_group');
+	const outcomeGroup = OUTCOME_GROUPS.find(
+		(group) => group.value === rawOutcome
+	)?.value;
+	const rawPage = searchParams.get('page');
+	const parsedPage =
+		rawPage && /^[1-9]\d*$/.test(rawPage) ? Number(rawPage) : 1;
+
+	return {
+		fromDate: hasValidDates ? fromDate : null,
+		toDate: hasValidDates ? toDate : null,
+		search: searchParams.get('search')?.trim() ?? '',
+		outcomeGroup: outcomeGroup ?? '',
+		page: Number.isSafeInteger(parsedPage)
+			? Math.min(parsedPage, 1_000_000)
+			: 1,
+	};
+}
+
+function pushReportUrl(pathname: string, params: URLSearchParams): void {
+	const query = params.toString();
+	const url = query ? `${pathname}?${query}` : pathname;
+	if (url !== `${window.location.pathname}${window.location.search}`) {
+		window.history.pushState(null, '', url);
+	}
 }
 
 const inputClass =
@@ -118,6 +158,17 @@ function RowDetail({ row }: { row: CohortRow }) {
 	) {
 		return (
 			<div className="space-y-1">
+				{outcome === 'proposal_rejected' ? (
+					row.proposal_rejection_reason?.trim() ? (
+						<span className="block whitespace-pre-wrap">
+							{row.proposal_rejection_reason}
+						</span>
+					) : (
+						<span className="block text-muted-foreground">
+							No rejection reason recorded.
+						</span>
+					)
+				) : null}
 				<Link href={`/proposals/${proposal.id}`} className={linkClass}>
 					Open Proposal
 				</Link>
@@ -199,7 +250,31 @@ function RowDetail({ row }: { row: CohortRow }) {
 	);
 }
 
-export default function LeadAuditPage() {
+function LeadAuditReport() {
+	const searchParams = useSearchParams();
+	const pathname = usePathname();
+
+	return (
+		<LeadAuditWorkspace
+			key={searchParams.toString()}
+			searchParams={searchParams}
+			pathname={pathname}
+		/>
+	);
+}
+
+function LeadAuditWorkspace({
+	searchParams,
+	pathname,
+}: {
+	searchParams: ReadonlyURLSearchParams;
+	pathname: string;
+}) {
+	const appliedFilters = useMemo(
+		() => readAppliedFilters(searchParams),
+		[searchParams]
+	);
+	const page = appliedFilters.page;
 	const {
 		loading: authLoading,
 		user,
@@ -207,17 +282,14 @@ export default function LeadAuditPage() {
 		RESOURCES,
 		PERMISSIONS,
 	} = useSessionRBAC();
-	const [fromDate, setFromDate] = useState<string | null>(null);
-	const [toDate, setToDate] = useState<string | null>(null);
-	const [search, setSearch] = useState('');
-	const [outcomeGroup, setOutcomeGroup] = useState<OutcomeGroup | ''>('');
-	const [appliedFilters, setAppliedFilters] = useState<AppliedFilters>({
-		fromDate: '',
-		toDate: '',
-		search: '',
-		outcomeGroup: '',
-	});
-	const [page, setPage] = useState(1);
+	const [fromDate, setFromDate] = useState<string | null>(
+		appliedFilters.fromDate
+	);
+	const [toDate, setToDate] = useState<string | null>(appliedFilters.toDate);
+	const [search, setSearch] = useState(appliedFilters.search);
+	const [outcomeGroup, setOutcomeGroup] = useState<OutcomeGroup | ''>(
+		appliedFilters.outcomeGroup
+	);
 	const [validationMessage, setValidationMessage] = useState('');
 
 	const isSuperAdmin =
@@ -274,30 +346,42 @@ export default function LeadAuditPage() {
 
 	const applyFilters = (event: FormEvent<HTMLFormElement>): void => {
 		event.preventDefault();
-		const hasCustomDates = fromDate !== null || toDate !== null;
-		if (hasCustomDates) {
-			if (!selectedFromDate || !selectedToDate) {
-				setValidationMessage('Choose both a from date and a to date.');
-				return;
-			}
-			if (selectedFromDate > selectedToDate) {
-				setValidationMessage('The from date must be on or before the to date.');
-				return;
-			}
+		if (!selectedFromDate || !selectedToDate) {
+			setValidationMessage('Choose both a from date and a to date.');
+			return;
 		}
+		if (!isValidIsoDate(selectedFromDate) || !isValidIsoDate(selectedToDate)) {
+			setValidationMessage('Enter valid from and to dates.');
+			return;
+		}
+		if (selectedFromDate > selectedToDate) {
+			setValidationMessage('The from date must be on or before the to date.');
+			return;
+		}
+
+		const appliedSearch = search.trim();
+		const params = new URLSearchParams(searchParams.toString());
+		params.set('from_date', selectedFromDate);
+		params.set('to_date', selectedToDate);
+		if (appliedSearch) params.set('search', appliedSearch);
+		else params.delete('search');
+		if (outcomeGroup) params.set('outcome_group', outcomeGroup);
+		else params.delete('outcome_group');
+		params.set('page', '1');
+
 		setValidationMessage('');
-		setAppliedFilters({
-			fromDate: hasCustomDates ? selectedFromDate : '',
-			toDate: hasCustomDates ? selectedToDate : '',
-			search: search.trim(),
-			outcomeGroup,
-		});
-		setPage(1);
+		setSearch(appliedSearch);
+		pushReportUrl(pathname, params);
+	};
+
+	const goToPage = (nextPage: number): void => {
+		const params = new URLSearchParams(searchParams.toString());
+		params.set('page', String(nextPage));
+		pushReportUrl(pathname, params);
 	};
 
 	return (
 		<div className="min-h-screen bg-background text-foreground">
-			<Navbar />
 			<main className="mx-auto w-full max-w-[1600px] px-4 pb-10 pt-6 sm:px-6 lg:px-8">
 				<header className="mb-4 sm:mb-5">
 					<h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">
@@ -481,7 +565,7 @@ export default function LeadAuditPage() {
 							</p>
 							<button
 								type="button"
-								onClick={() => setPage(Math.max(1, totalPages))}
+								onClick={() => goToPage(Math.max(1, totalPages))}
 								className="mt-3 inline-flex h-9 items-center justify-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
 							>
 								Go to last available page
@@ -607,7 +691,7 @@ export default function LeadAuditPage() {
 							<div className="flex items-center gap-2">
 								<button
 									type="button"
-									onClick={() => setPage((current) => Math.max(1, current - 1))}
+									onClick={() => goToPage(Math.max(1, page - 1))}
 									disabled={page <= 1}
 									className="inline-flex h-9 items-center gap-1 rounded-md border border-input bg-background px-3 text-sm font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
 								>
@@ -616,9 +700,7 @@ export default function LeadAuditPage() {
 								</button>
 								<button
 									type="button"
-									onClick={() =>
-										setPage((current) => Math.min(totalPages, current + 1))
-									}
+									onClick={() => goToPage(Math.min(totalPages, page + 1))}
 									disabled={page >= totalPages}
 									className="inline-flex h-9 items-center gap-1 rounded-md border border-input bg-background px-3 text-sm font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
 								>
@@ -631,5 +713,24 @@ export default function LeadAuditPage() {
 				</section>
 			</main>
 		</div>
+	);
+}
+
+export default function LeadAuditPage() {
+	return (
+		<>
+			<Navbar />
+			<Suspense
+				fallback={
+					<main className="mx-auto w-full max-w-[1600px] px-4 pb-10 pt-6 sm:px-6 lg:px-8">
+						<p role="status" className="text-sm text-muted-foreground">
+							Loading Lead outcomes…
+						</p>
+					</main>
+				}
+			>
+				<LeadAuditReport />
+			</Suspense>
+		</>
 	);
 }

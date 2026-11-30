@@ -113,7 +113,7 @@ export default function EditProposalPage() {
 		status: 'DRAFT',
 		priority: 'MEDIUM',
 		progress: 0,
-		notes: '',
+		rejection_reason: '',
 		discussion: '',
 
 		// Linkage
@@ -289,7 +289,7 @@ Dispute Resolution
 						status: p.status ?? 'DRAFT',
 						priority: p.priority ?? 'MEDIUM',
 						progress: p.progress ?? 0,
-						notes: p.notes ?? '',
+						rejection_reason: p.rejection_reason ?? '',
 						discussion: p.discussion ?? '',
 						software: p.software ?? '',
 						software_items: Array.isArray(p.software_items)
@@ -1197,6 +1197,18 @@ function BasicInfoForm({ proposalData, setProposalData }) {
 								]}
 							/>
 						</div>
+						{proposalData.status === 'REJECTED' && (
+							<Textarea
+								id="proposal-rejection-reason"
+								name="rejection_reason"
+								label="Rejection reason"
+								rows={3}
+								maxLength={2000}
+								value={proposalData.rejection_reason}
+								onChange={(v) => set('rejection_reason', v)}
+								placeholder="Explain why this proposal was rejected"
+							/>
+						)}
 						<div className="grid grid-cols-2 gap-3">
 							<Number
 								label="Progress (%)"
@@ -3871,19 +3883,28 @@ function Number({
 
 function Textarea({
 	label,
+	id,
+	name,
 	value,
 	onChange = () => {},
 	rows = 3,
+	maxLength,
 	placeholder = '',
 }) {
 	return (
 		<div>
-			<label className="block text-sm font-medium text-gray-700 mb-2">
+			<label
+				htmlFor={id}
+				className="block text-sm font-medium text-gray-700 mb-2"
+			>
 				{label}
 			</label>
 			<textarea
+				id={id}
+				name={name}
 				rows={rows}
 				value={value ?? ''}
+				maxLength={maxLength}
 				onChange={(e) => onChange(e.target.value)}
 				placeholder={placeholder}
 				className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-600 focus:border-transparent"

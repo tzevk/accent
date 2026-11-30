@@ -6,10 +6,11 @@ import { hashFixturePassword } from '../support.ts';
 import type { ScenarioContext } from '../client.ts';
 
 // The Lead Audit cohort and conversion slice (#402). The report is proved
-// through its authenticated HTTP reads only: fixture Leads, Proposals,
-// Projects, and conversion evidence go straight into the disposable database
-// with explicit times, and every expected figure is derived from those known
-// values, never from the report's own aggregates.
+// through authenticated HTTP reads. Fixture Leads, Proposals, Projects, and
+// conversion evidence go straight into the disposable database with explicit
+// times, except the rejected Proposal reason, which round-trips through the
+// existing Proposal PUT/GET API. Every expected figure is derived from those
+// known values, never from the report's own aggregates.
 
 const DownstreamSchema = z
 	.object({
@@ -174,6 +175,7 @@ const EvidenceRowSchema = z
 			])
 			.optional(),
 		disqualification_reason: z.string().nullable().optional(),
+		proposal_rejection_reason: z.string().nullable().optional(),
 	})
 	.passthrough();
 
@@ -213,6 +215,18 @@ const EvidenceEnvelopeSchema = z
 				disclosures: z.array(
 					z.object({ code: z.string(), text: z.string() }).passthrough()
 				),
+			})
+			.passthrough(),
+	})
+	.passthrough();
+
+const ProposalEnvelopeSchema = z
+	.object({
+		success: z.literal(true),
+		data: z
+			.object({
+				id: z.number(),
+				rejection_reason: z.string().nullable(),
 			})
 			.passthrough(),
 	})
@@ -1595,7 +1609,8 @@ export async function leadAuditConversionScenario(
 		handoffs.body.rows.every(
 			(row) =>
 				!Object.hasOwn(row, 'outcome_group') &&
-				!Object.hasOwn(row, 'disqualification_reason')
+				!Object.hasOwn(row, 'disqualification_reason') &&
+				!Object.hasOwn(row, 'proposal_rejection_reason')
 		),
 		'outcome fields stay scoped to cohort evidence'
 	);
@@ -1696,6 +1711,69 @@ export async function leadAuditConversionScenario(
 		leadId: rejected.id,
 		proposalId: rejectedProposal,
 	});
+
+	const rejectionReasonInput = '  Budget does not cover the revised scope  ';
+	const rejectionReason = rejectionReasonInput.trim();
+	const reasonlessRejected = await readEvidence(
+		context,
+		{
+			from_date: PERIOD_FROM,
+			to_date: PERIOD_TO,
+			search: outcomeSearch,
+			evidence: 'cohort',
+			limit: 25,
+		},
+		proposalsOnly.sessionToken
+	);
+	assert.equal(
+		reasonlessRejected.body.rows.find((row) => row.id === rejected.id)
+			?.proposal_rejection_reason,
+		null,
+		'a rejected Proposal without a stored reason stays readable'
+	);
+
+	const updatedRejectedProposal = await context.http.put(
+		`/api/proposals/${rejectedProposal}`,
+		{
+			proposal_title: `${outcomeProposalPrefix} Rejected`,
+			status: 'REJECTED',
+			progress: 100,
+			rejection_reason: rejectionReasonInput,
+		},
+		context.proposer.sessionToken
+	);
+	assert.equal(
+		updatedRejectedProposal.status,
+		200,
+		`rejected Proposal update body: ${updatedRejectedProposal.text}`
+	);
+	const proposalGet = await context.http.get(
+		`/api/proposals/${rejectedProposal}`,
+		proposalsOnly.sessionToken
+	);
+	assert.equal(
+		proposalGet.status,
+		200,
+		`rejected Proposal read body: ${proposalGet.text}`
+	);
+	const proposalAfterUpdate = ProposalEnvelopeSchema.parse(
+		proposalGet.json()
+	).data;
+	assert.equal(proposalAfterUpdate.id, rejectedProposal);
+	assert.equal(
+		proposalAfterUpdate.rejection_reason,
+		rejectionReason,
+		'the Proposal API stores and returns the trimmed rejection reason'
+	);
+	const persistedRejectionReason = await context.reader.fixtureRows(
+		'SELECT rejection_reason FROM proposals WHERE id = ?',
+		[rejectedProposal]
+	);
+	assert.equal(
+		persistedRejectionReason[0]?.rejection_reason,
+		rejectionReason,
+		'the independent reader sees the persisted rejection reason'
+	);
 
 	const disqualified = await seedOutcomeLead(
 		'Current Disqualified',
@@ -1844,6 +1922,17 @@ export async function leadAuditConversionScenario(
 		Object.hasOwn(rejectedOutcome, 'disqualification_reason'),
 		false
 	);
+	assert.equal(
+		rejectedOutcome.proposal_rejection_reason,
+		rejectionReason,
+		'the rejected cohort outcome carries the Proposal rejection reason'
+	);
+	assert.ok(
+		scopedOutcomes.body.rows
+			.filter((row) => row.id !== rejected.id)
+			.every((row) => !Object.hasOwn(row, 'proposal_rejection_reason')),
+		'other cohort outcomes carry no Proposal rejection reason'
+	);
 
 	const disqualifiedOutcome = scopedOutcomes.body.rows.find(
 		(row) => row.id === disqualified.id
@@ -1925,10 +2014,47 @@ export async function leadAuditConversionScenario(
 				'the reasonless Disqualified Lead is excluded by the outcome filter'
 			);
 		}
+		if (outcomeGroup === 'proposal_rejected') {
+			assert.equal(
+				grouped.body.rows[0]?.proposal_rejection_reason,
+				rejectionReason,
+				'the filtered rejected outcome retains its reason'
+			);
+		}
 	}
+
+	const proposalRejectedReader = await readEvidence(
+		context,
+		{ ...scopedValues, outcome_group: 'proposal_rejected' },
+		proposalsOnly.sessionToken
+	);
+	assert.equal(
+		proposalRejectedReader.body.rows[0]?.proposal_rejection_reason,
+		rejectionReason,
+		'proposals:read exposes the rejection reason without projects:read'
+	);
+
+	const rejectedHandoff = await readEvidence(
+		context,
+		{ ...scopedValues, evidence: 'handoff' },
+		proposalsOnly.sessionToken
+	);
+	const rejectedHandoffRow = rejectedHandoff.body.rows.find(
+		(row) => row.id === rejected.id
+	);
+	assert.ok(
+		rejectedHandoffRow,
+		'the rejected Proposal remains handoff evidence'
+	);
+	assert.equal(
+		Object.hasOwn(rejectedHandoffRow, 'proposal_rejection_reason'),
+		false,
+		'non-cohort evidence does not carry the Proposal rejection reason'
+	);
 
 	// A restricted downstream read cannot prove a Project or Proposal outcome.
 	const restrictedCohort = await readEvidence(context, cohortValues, token);
+
 	assert.equal(restrictedCohort.body.pagination.total, 9);
 	const restrictedProject = restrictedCohort.body.rows.find(
 		(row) => row.id === b.id
@@ -1968,6 +2094,11 @@ export async function leadAuditConversionScenario(
 	);
 	assert.equal(restrictedRejected?.outcome_group, 'unknown');
 	assert.equal(restrictedRejected?.downstream.proposal_state, 'restricted');
+	assert.equal(
+		Object.hasOwn(restrictedRejected ?? {}, 'proposal_rejection_reason'),
+		false,
+		'a reader without proposals:read receives no rejection reason field'
+	);
 	const restrictedDisqualified = restrictedScoped.body.rows.find(
 		(row) => row.id === disqualified.id
 	);
@@ -1978,6 +2109,11 @@ export async function leadAuditConversionScenario(
 		'downstream restrictions do not hide the current Lead decision'
 	);
 	assert.equal(restrictedScoped.text.includes(outcomeProposalPrefix), false);
+	assert.equal(
+		restrictedScoped.text.includes(rejectionReason),
+		false,
+		'a restricted outcome response does not contain the rejection reason'
+	);
 
 	const invalidOutcome = await context.http.get(
 		`/api/reports/lead-audit/conversion/evidence${query({

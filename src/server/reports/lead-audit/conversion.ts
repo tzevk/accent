@@ -3,6 +3,7 @@ import { drizzle } from 'drizzle-orm/mysql2';
 import type { PoolConnection } from 'mysql2/promise';
 import { LEAD_STAGES } from '@/lib/lead-stages';
 import { hasPermission, PERMISSIONS, RESOURCES } from '@/utils/rbac';
+import { hasColumn } from '@/utils/schema-cache';
 import {
 	toNullableId,
 	toPercent,
@@ -183,6 +184,7 @@ interface ConversionBaseRow {
 	project_status: string | null;
 	project_progress: unknown;
 	outcome_group?: LeadOutcomeGroup;
+	proposal_rejection_reason?: string | null;
 	disqualification_reason?: string | null;
 }
 
@@ -532,6 +534,13 @@ function toConversionRow(
 		...(row.outcome_group === 'disqualified'
 			? { disqualification_reason: trimOrNull(row.disqualification_reason) }
 			: {}),
+		...(row.outcome_group === 'proposal_rejected' &&
+		options.includeProposals &&
+		row.proposal_rejection_reason !== undefined
+			? {
+					proposal_rejection_reason: trimOrNull(row.proposal_rejection_reason),
+				}
+			: {}),
 	};
 }
 
@@ -574,13 +583,21 @@ async function queryCohortRows(
 	options: LeadAuditConversionReadOptions
 ): Promise<LeadAuditConversionRow[]> {
 	const scope = cohortScope(filters, options, outcomeGroup);
+	const includeRejectionReason =
+		options.includeProposals &&
+		(await hasColumn(db, 'proposals', 'rejection_reason'));
+	const rejectionReasonSelect = includeRejectionReason
+		? sql`, CASE WHEN (${scope.outcome}) = 'proposal_rejected'
+			THEN p.rejection_reason
+		END AS proposal_rejection_reason`
+		: sql``;
 	const rows = await selectCohortRows<ConversionBaseRow>(
 		db,
 		sql`SELECT ${sql.raw(rowSelect(options))},
 		${scope.outcome} AS outcome_group,
 		CASE WHEN (${scope.outcome}) = 'disqualified'
 			THEN ${DISQUALIFICATION_REASON}
-		END AS disqualification_reason
+		END AS disqualification_reason${rejectionReasonSelect}
 		FROM ${scope.from}
 		LEFT JOIN users u ON u.id = base.owner_user_id
 		WHERE ${scope.where}
