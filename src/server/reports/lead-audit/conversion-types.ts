@@ -31,6 +31,7 @@ export type LeadAuditConversionEvidenceState =
 /** The selectable evidence populations of the conversion drill-down. */
 export const LEAD_AUDIT_CONVERSION_EVIDENCE = [
 	'all',
+	'cohort',
 	'handoff',
 	'period',
 	'undated',
@@ -39,6 +40,17 @@ export const LEAD_AUDIT_CONVERSION_EVIDENCE = [
 ] as const;
 export type LeadAuditConversionEvidenceFilter =
 	(typeof LEAD_AUDIT_CONVERSION_EVIDENCE)[number];
+
+/** The latest verified current outcome of one cohort Lead. */
+export const LEAD_OUTCOME_GROUPS = [
+	'project',
+	'proposal_only',
+	'proposal_rejected',
+	'disqualified',
+	'still_lead',
+	'unknown',
+] as const;
+export type LeadOutcomeGroup = (typeof LEAD_OUTCOME_GROUPS)[number];
 
 /** The caller's downstream read grants, resolved once by the route. */
 export interface LeadAuditConversionReadOptions {
@@ -92,6 +104,10 @@ export interface LeadAuditConversionRow {
 	conversion_at: string | null;
 	in_period_handoff: boolean;
 	downstream: LeadAuditConversionDownstream;
+	/** Present only on cohort rows. Downstream evidence takes precedence. */
+	outcome_group?: LeadOutcomeGroup;
+	/** The current explicit closure reason; absent for every other outcome. */
+	disqualification_reason?: string | null;
 }
 
 export interface LeadAuditCohortConversion {
@@ -194,5 +210,3 @@ export interface LeadAuditConversionEvidenceSection {
 	evidence_filters: LeadAuditSectionFilterScope;
 	disclosures: LeadAuditDisclosure[];
 }
-
-

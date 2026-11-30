@@ -204,7 +204,7 @@ const reportsMenuConfig = [
 		reportField: 'project_activities', // reuse so existing grants cover the new report
 	},
 	{
-		name: 'Lead Audit and Performance',
+		name: 'Lead outcomes',
 		href: '/reports/lead-audit',
 		icon: ChartBarIcon,
 		resource: 'reports',

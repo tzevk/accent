@@ -1,3 +1,6 @@
+import { sql, type SQL } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/mysql2';
+import type { PoolConnection } from 'mysql2/promise';
 import { LEAD_STAGES } from '@/lib/lead-stages';
 import { hasPermission, PERMISSIONS, RESOURCES } from '@/utils/rbac';
 import {
@@ -18,12 +21,13 @@ import {
 	recordedInPeriod,
 	type SqlCondition,
 } from './sql';
-import type {
-	LeadAuditClock,
-	LeadAuditDisclosure,
-	LeadAuditEffectiveFilters,
-	LeadAuditFilters,
-	LeadAuditPagination,
+import {
+	LeadAuditValidationError,
+	type LeadAuditClock,
+	type LeadAuditDisclosure,
+	type LeadAuditEffectiveFilters,
+	type LeadAuditFilters,
+	type LeadAuditPagination,
 } from './types';
 import type {
 	LeadAuditCohortConversion,
@@ -42,6 +46,7 @@ import type {
 	LeadAuditSectionFilterScope,
 	LeadAuditSourceConversion,
 	LeadAuditStageDistributionRow,
+	LeadOutcomeGroup,
 } from './conversion-types';
 
 /**
@@ -113,6 +118,12 @@ const EVIDENCE_DESCRIPTORS: Record<
 		definition:
 			'Every Lead in the intake cohort plus every older Lead with an authoritative recorded conversion time inside the selected period.',
 	},
+	cohort: {
+		key: 'cohort',
+		label: 'Lead outcomes',
+		definition:
+			'Every Lead in the intake cohort, classified from the latest corrected current state. A verified Project takes precedence over a Proposal, then the Lead stage; restricted or unresolved evidence stays Unknown.',
+	},
 	handoff: {
 		key: 'handoff',
 		label: 'Evidenced cohort handoffs',
@@ -171,6 +182,8 @@ interface ConversionBaseRow {
 	project_title: string | null;
 	project_status: string | null;
 	project_progress: unknown;
+	outcome_group?: LeadOutcomeGroup;
+	disqualification_reason?: string | null;
 }
 
 interface CohortAggregateRow {
@@ -294,12 +307,91 @@ const PROJECT_JOIN = `LEFT JOIN projects pr
   ON pr.project_id = p.project_id
  AND (pr.isDelete = 0 OR pr.isDelete IS NULL)`;
 
+/** Adapt the existing trusted report predicates to a Drizzle statement. */
+function bindCondition(text: string, values: unknown[]): SQL {
+	const [head, ...tail] = text.split('?');
+	return sql.join([
+		sql.raw(head),
+		...tail.flatMap((part, index) => [sql`${values[index]}`, sql.raw(part)]),
+	]);
+}
+
+async function selectCohortRows<T>(
+	db: DbConnection,
+	statement: SQL
+): Promise<T[]> {
+	const [rows] = await drizzle({ client: db as PoolConnection }).execute(
+		statement
+	);
+	return rows as T[];
+}
+
+const STILL_LEAD_STAGES = sql.join(
+	LEAD_STAGES.filter(
+		(stage) => stage !== 'Disqualified' && stage !== 'Converted'
+	).map((stage) => sql`${stage}`),
+	sql`, `
+);
+
+/** One expression drives both the returned outcome and its server filter. */
+function outcomeExpression(options: LeadAuditConversionReadOptions): SQL {
+	const includeProposals = options.includeProposals ? 1 : 0;
+	const includeProjects = options.includeProjects ? 1 : 0;
+	return sql`CASE
+		WHEN p.id IS NOT NULL AND ${includeProposals} = 0 THEN 'unknown'
+		WHEN p.id IS NOT NULL AND p.project_id IS NOT NULL AND ${includeProjects} = 0 THEN 'unknown'
+		WHEN p.id IS NOT NULL AND p.project_id IS NOT NULL AND pr.project_id IS NULL THEN 'unknown'
+		WHEN p.id IS NOT NULL AND p.project_id IS NOT NULL AND pr.project_id IS NOT NULL THEN 'project'
+		WHEN p.id IS NOT NULL AND LOWER(TRIM(p.status)) = 'rejected' THEN 'proposal_rejected'
+		WHEN p.id IS NOT NULL THEN 'proposal_only'
+		WHEN base.live_count > 0 OR base.resolved_canonical_id IS NOT NULL THEN 'unknown'
+		WHEN base.event_at IS NOT NULL THEN 'unknown'
+		WHEN base.enquiry_status = 'Disqualified' AND (${DISQUALIFICATION_REASON}) IS NOT NULL THEN 'disqualified'
+		WHEN base.enquiry_status = 'Converted' THEN 'unknown'
+		WHEN base.enquiry_status IN (${STILL_LEAD_STAGES}) THEN 'still_lead'
+		ELSE 'unknown'
+	END`;
+}
+
+/** Only the latest history row can explain the current closure. */
+const DISQUALIFICATION_REASON = sql`(
+	SELECT CASE
+		WHEN h.change_source = 'explicit' AND h.to_stage = 'Disqualified'
+			THEN NULLIF(TRIM(h.reason), '')
+	END
+	FROM lead_stage_history h
+	WHERE h.lead_id = base.id
+	ORDER BY h.recorded_at DESC, h.id DESC
+	LIMIT 1
+)`;
+
+function cohortScope(
+	filters: LeadAuditFilters,
+	options: LeadAuditConversionReadOptions,
+	outcomeGroup: LeadOutcomeGroup | null
+): { from: SQL; where: SQL; outcome: SQL } {
+	const base = buildConversionBase(filters);
+	const outcome = outcomeExpression(options);
+	return {
+		from: sql`(${bindCondition(base.sql, base.params)}) base
+			${sql.raw(CANONICAL_PROPOSAL_JOIN)}
+			${sql.raw(PROJECT_JOIN)}`,
+		where:
+			outcomeGroup === null
+				? sql`base.in_cohort = 1`
+				: sql`base.in_cohort = 1 AND (${outcome}) = ${outcomeGroup}`,
+		outcome,
+	};
+}
+
 function evidenceCondition(
 	evidence: LeadAuditConversionEvidenceFilter
 ): string {
 	switch (evidence) {
 		case 'all':
 			return '(base.in_cohort = 1 OR base.in_period_handoff = 1)';
+		case 'cohort':
+			return 'base.in_cohort = 1';
 		case 'handoff':
 			return '(base.in_cohort = 1 AND (base.event_at IS NOT NULL OR p.id IS NOT NULL))';
 		case 'period':
@@ -335,8 +427,13 @@ function downstreamOf(
 	const canonicalId = toNullableId(row.canonical_id);
 	const liveCount = toCount(row.live_count);
 	if (canonicalId === null) {
+		const unresolvedCanonicalProposal =
+			row.outcome_group !== undefined &&
+			row.outcome_group !== null &&
+			toNullableId(row.resolved_canonical_id) !== null;
 		return {
-			proposal_state: liveCount > 0 ? 'unresolved' : 'none',
+			proposal_state:
+				liveCount > 0 || unresolvedCanonicalProposal ? 'unresolved' : 'none',
 			proposal: null,
 		};
 	}
@@ -429,6 +526,12 @@ function toConversionRow(
 		conversion_at: evidence.conversionAt,
 		in_period_handoff: toCount(row.in_period_handoff) === 1,
 		downstream: downstreamOf(row, options),
+		...(row.outcome_group === undefined
+			? {}
+			: { outcome_group: row.outcome_group }),
+		...(row.outcome_group === 'disqualified'
+			? { disqualification_reason: trimOrNull(row.disqualification_reason) }
+			: {}),
 	};
 }
 
@@ -463,6 +566,88 @@ async function queryEvidenceRows(
 	return rows.map((row) => toConversionRow(row, options));
 }
 
+async function queryCohortRows(
+	db: DbConnection,
+	filters: LeadAuditFilters,
+	outcomeGroup: LeadOutcomeGroup | null,
+	pagination: LeadAuditPagination,
+	options: LeadAuditConversionReadOptions
+): Promise<LeadAuditConversionRow[]> {
+	const scope = cohortScope(filters, options, outcomeGroup);
+	const rows = await selectCohortRows<ConversionBaseRow>(
+		db,
+		sql`SELECT ${sql.raw(rowSelect(options))},
+		${scope.outcome} AS outcome_group,
+		CASE WHEN (${scope.outcome}) = 'disqualified'
+			THEN ${DISQUALIFICATION_REASON}
+		END AS disqualification_reason
+		FROM ${scope.from}
+		LEFT JOIN users u ON u.id = base.owner_user_id
+		WHERE ${scope.where}
+		ORDER BY base.created_at DESC, base.id DESC
+		LIMIT ${pagination.limit} OFFSET ${(pagination.page - 1) * pagination.limit}`
+	);
+	return rows.map((row) => toConversionRow(row, options));
+}
+
+async function readCohortEvidence(
+	db: DbConnection,
+	filters: LeadAuditFilters,
+	outcomeGroup: LeadOutcomeGroup | null,
+	pagination: LeadAuditPagination,
+	options: LeadAuditConversionReadOptions
+): Promise<{ rows: LeadAuditConversionRow[]; total: number }> {
+	const scope = cohortScope(filters, options, outcomeGroup);
+	const [rows, countRows] = await Promise.all([
+		queryCohortRows(db, filters, outcomeGroup, pagination, options),
+		selectCohortRows<{ total: number | string | null }>(
+			db,
+			sql`SELECT COUNT(*) AS total
+			FROM ${scope.from}
+			WHERE ${scope.where}`
+		),
+	]);
+	return { rows, total: toCount(countRows[0]?.total) };
+}
+
+async function readExistingEvidence(
+	db: DbConnection,
+	filters: LeadAuditFilters,
+	evidence: LeadAuditConversionEvidenceFilter,
+	pagination: LeadAuditPagination,
+	options: LeadAuditConversionReadOptions
+): Promise<{ rows: LeadAuditConversionRow[]; total: number }> {
+	const base = buildConversionBase(filters);
+	const [countResult, rows] = await Promise.all([
+		db.execute(
+			`SELECT COUNT(*) AS total
+       FROM (${base.sql}) base
+       ${CANONICAL_PROPOSAL_JOIN}
+       WHERE ${evidenceCondition(evidence)}`,
+			[...base.params]
+		),
+		queryEvidenceRows(db, filters, evidence, pagination, options),
+	]);
+	const [countRows] = countResult as unknown as [
+		Array<{ total: number | string | null }>,
+		unknown,
+	];
+	return { rows, total: toCount(countRows[0]?.total) };
+}
+
+async function readEvidencePage(
+	db: DbConnection,
+	filters: LeadAuditFilters,
+	evidence: LeadAuditConversionEvidenceFilter,
+	pagination: LeadAuditPagination,
+	options: LeadAuditConversionReadOptions,
+	outcomeGroup: LeadOutcomeGroup | null
+): Promise<{ rows: LeadAuditConversionRow[]; total: number }> {
+	return evidence === 'cohort'
+		? readCohortEvidence(db, filters, outcomeGroup, pagination, options)
+		: readExistingEvidence(db, filters, evidence, pagination, options);
+}
+
 /** The complete conversion evidence of the applied scope, for one export. */
 export async function readLeadAuditConversionRows(
 	db: DbConnection,
@@ -472,9 +657,19 @@ export async function readLeadAuditConversionRows(
 	return queryEvidenceRows(db, filters, 'all', null, options);
 }
 
+const OUTCOME_LABELS: Record<LeadOutcomeGroup, string> = {
+	project: 'Project',
+	proposal_only: 'Proposal only',
+	proposal_rejected: 'Proposal rejected',
+	disqualified: 'Disqualified',
+	still_lead: 'Still a Lead',
+	unknown: 'Unknown',
+};
+
 function effectiveFilterScope(
 	filters: LeadAuditFilters,
-	effective: LeadAuditEffectiveFilters
+	effective: LeadAuditEffectiveFilters,
+	outcomeGroup: LeadOutcomeGroup | null = null
 ): LeadAuditSectionFilterScope {
 	const applied: LeadAuditSectionFilterScope['effective'] = [
 		{
@@ -482,6 +677,9 @@ function effectiveFilterScope(
 			label: `${filters.fromDate} to ${filters.toDate}`,
 		},
 	];
+	if (outcomeGroup !== null) {
+		applied.push({ key: 'outcome_group', label: OUTCOME_LABELS[outcomeGroup] });
+	}
 	if (filters.ownerUnassigned || filters.ownerUserId !== null) {
 		applied.push({ key: 'owner', label: effective.owner.label });
 	}
@@ -761,7 +959,7 @@ function buildEvidenceDisclosures(
 	evidence: LeadAuditConversionEvidenceFilter
 ): LeadAuditDisclosure[] {
 	const descriptor = EVIDENCE_DESCRIPTORS[evidence];
-	return [
+	const disclosures: LeadAuditDisclosure[] = [
 		{
 			code: 'evidence_population',
 			text: descriptor.definition,
@@ -795,6 +993,23 @@ function buildEvidenceDisclosures(
 			text: 'Soft-deleted Leads are excluded from operational conversion evidence. Their retained evidence belongs to the separate deleted-record audit population.',
 		},
 	];
+	if (evidence === 'cohort') {
+		disclosures.push(
+			{
+				code: 'outcome_classification',
+				text: 'Current outcome uses a verified Project first, then a Proposal, then the Lead stage. Rejection needs an explicit Rejected Proposal status; a missing Project never means failure.',
+			},
+			{
+				code: 'outcome_permissions',
+				text: 'Restricted or unresolved downstream evidence, retained-only handoffs, Converted without evidence, and unknown Lead stages are Unknown. Outcome filters and totals use this same permission-aware classification.',
+			},
+			{
+				code: 'disqualification_reason',
+				text: 'A Disqualified row carries the latest explicit closure reason only while that transition still explains the current stage. Reopening or a later unreasoned closure removes the stale reason.',
+			}
+		);
+	}
+	return disclosures;
 }
 
 export async function readLeadAuditConversionEvidenceSection(
@@ -803,32 +1018,26 @@ export async function readLeadAuditConversionEvidenceSection(
 	clock: LeadAuditClock,
 	evidence: LeadAuditConversionEvidenceFilter,
 	pagination: LeadAuditPagination,
-	options: LeadAuditConversionReadOptions
+	options: LeadAuditConversionReadOptions,
+	outcomeGroup: LeadOutcomeGroup | null = null
 ): Promise<LeadAuditConversionEvidenceSection> {
-	const base = buildConversionBase(filters);
-	const countParams = [...base.params];
-	const [countResult, rowResult, effective] = await Promise.all([
-		db.execute(
-			`SELECT COUNT(*) AS total
-       FROM (${base.sql}) base
-       ${CANONICAL_PROPOSAL_JOIN}
-       WHERE ${evidenceCondition(evidence)}`,
-			countParams
-		),
-		queryEvidenceRows(db, filters, evidence, pagination, options),
+	if (outcomeGroup !== null && evidence !== 'cohort') {
+		throw new LeadAuditValidationError(
+			'invalid_outcome_group',
+			'The outcome_group filter requires evidence=cohort'
+		);
+	}
+	const [page, effective] = await Promise.all([
+		readEvidencePage(db, filters, evidence, pagination, options, outcomeGroup),
 		resolveLeadAuditEffectiveFilters(db, filters),
 	]);
-	const [countRows] = countResult as unknown as [
-		Array<{ total: number | string | null }>,
-		unknown,
-	];
-	const total = toCount(countRows[0]?.total);
+	const { rows, total } = page;
 
 	return {
 		scope: buildLeadAuditScope(filters, effective),
 		meta: buildLeadAuditMeta(clock),
 		evidence: EVIDENCE_DESCRIPTORS[evidence],
-		rows: rowResult,
+		rows,
 		pagination: {
 			page: pagination.page,
 			limit: pagination.limit,
@@ -839,7 +1048,7 @@ export async function readLeadAuditConversionEvidenceSection(
 			include_proposals: options.includeProposals,
 			include_projects: options.includeProjects,
 		},
-		evidence_filters: effectiveFilterScope(filters, effective),
+		evidence_filters: effectiveFilterScope(filters, effective, outcomeGroup),
 		disclosures: buildEvidenceDisclosures(evidence),
 	};
 }

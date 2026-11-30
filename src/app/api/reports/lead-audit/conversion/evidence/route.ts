@@ -3,7 +3,10 @@ import { getCurrentUser } from '@/utils/api-permissions';
 import { canReadLeadAudit } from '@/server/reports/lead-audit/access';
 import { readLeadAuditClock } from '@/server/reports/lead-audit/clock';
 import { withLeadAuditConnection } from '@/server/reports/lead-audit/connection';
-import { parseLeadAuditConversionEvidence } from '@/server/reports/lead-audit/conversion-filters';
+import {
+	parseLeadAuditConversionEvidence,
+	parseLeadAuditConversionOutcome,
+} from '@/server/reports/lead-audit/conversion-filters';
 import {
 	parseLeadAuditFilters,
 	parseLeadAuditPagination,
@@ -15,13 +18,13 @@ import {
 import { LeadAuditValidationError } from '@/server/reports/lead-audit/types';
 
 /**
- * GET /api/reports/lead-audit/conversion
+ * GET /api/reports/lead-audit/conversion/evidence
  *
  * The paginated conversion evidence of the applied report scope. `evidence`
- * names the population: all cohort and period evidence, evidenced cohort
- * handoffs, dated period handoffs, undated canonical links, unresolved links,
- * or Converted stage labels without evidence. Every shared report filter is
- * retained; the activity and audit filters are disclosed as not applicable.
+ * names the population, including `cohort` for the intake Leads and their
+ * latest verified outcomes. `outcome_group` optionally narrows that cohort
+ * before its matching total and page are calculated. Every shared report
+ * filter is retained; activity and audit filters remain not applicable.
  *
  * Proposal facts require `proposals:read` and Project facts require
  * `projects:read`. Denied fields are absent from this payload, not merely
@@ -59,6 +62,7 @@ export async function GET(request: Request): Promise<Response> {
 			const clock = await readLeadAuditClock(db);
 			const filters = parseLeadAuditFilters(source, clock.today);
 			const evidence = parseLeadAuditConversionEvidence(source);
+			const outcomeGroup = parseLeadAuditConversionOutcome(source);
 			const pagination = parseLeadAuditPagination(source);
 			return readLeadAuditConversionEvidenceSection(
 				db,
@@ -66,7 +70,8 @@ export async function GET(request: Request): Promise<Response> {
 				clock,
 				evidence,
 				pagination,
-				options
+				options,
+				outcomeGroup
 			);
 		});
 		return NextResponse.json({ success: true, data });

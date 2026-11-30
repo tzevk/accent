@@ -1,550 +1,654 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMemo, useState, type FormEvent } from 'react';
+import Link from 'next/link';
+import { useQuery } from '@tanstack/react-query';
 import {
 	ArrowPathIcon,
+	ChevronLeftIcon,
 	ChevronRightIcon,
 	ExclamationTriangleIcon,
-	XMarkIcon,
+	MagnifyingGlassIcon,
 } from '@heroicons/react/24/outline';
 import Navbar from '@/components/Navbar';
 import { useSessionRBAC } from '@/utils/client-rbac';
-import { leadAuditGet } from './api';
-import { LEAD_AUDIT_VIEWS } from '@/server/reports/lead-audit/types';
-import FilterToolbar from './filter-toolbar';
-import ReportHeader from './report-header';
-import PrintAction from './print-action';
-import PrintSummary from './print-summary';
-import { LeadAuditExportAction } from './export-action';
-import IntakeView from './views/intake-view';
-import OverviewView from './views/overview-view';
-import InvestigateView from './views/investigate-view';
-import WorkView from './views/work-view';
-import WorkSummary from './work/work-summary';
-import CurrentStateView from './views/current-state-view';
-import CurrentStateEvidence from './current-state-evidence';
-import ConversionView from './views/conversion-view';
-import TimingView from './views/timing-view';
-import AuditView from './views/audit-view';
-import CoverageView from './views/coverage-view';
-import type { LeadAuditWorkMetric } from '@/server/reports/lead-audit/work-types';
-import type { InvestigationMode } from '@/server/reports/lead-audit/investigation-types';
-import type { CurrentStateEvidenceSelection } from '@/server/reports/lead-audit/current-state-types';
+import { formatDate } from '@/lib/format';
+import { cn } from '@/lib/cn';
 import type {
-	LeadAuditConversionEvidenceFilter,
 	LeadAuditConversionEvidenceSection,
+	LeadAuditConversionRow,
 } from '@/server/reports/lead-audit/conversion-types';
-import { DEFAULT_DRAFT, draftToQuery, validateDraft } from './filters';
-import type {
-	LeadAuditFilterDraft,
-	LeadAuditReport,
-	LeadAuditMetric,
-	LeadAuditRegisterSection,
-} from './types';
-
-interface SessionUser {
-	is_super_admin?: boolean | number | null;
-	field_permissions?: unknown;
-}
-
-interface ReportEnvelope {
-	success: boolean;
-	data?: LeadAuditReport;
-	error?: string;
-}
-
-interface RegisterEnvelope {
-	success: boolean;
-	data?: LeadAuditRegisterSection;
-	error?: string;
-}
-
-interface ConversionEnvelope {
-	success: boolean;
-	data?: LeadAuditConversionEvidenceSection;
-	error?: string;
-}
+import { leadAuditGet } from './api';
 
 const PAGE_SIZE = 25;
 
+const OUTCOME_GROUPS = [
+	{ value: 'project', label: 'Project' },
+	{ value: 'proposal_only', label: 'Proposal only' },
+	{ value: 'proposal_rejected', label: 'Proposal rejected' },
+	{ value: 'disqualified', label: 'Disqualified' },
+	{ value: 'still_lead', label: 'Still a Lead' },
+	{ value: 'unknown', label: 'Unknown' },
+] as const;
+
+type OutcomeGroup = (typeof OUTCOME_GROUPS)[number]['value'];
+
+type CohortRow = LeadAuditConversionRow & {
+	outcome_group?: OutcomeGroup;
+	disqualification_reason?: string | null;
+};
+
+interface EvidenceEnvelope {
+	success: boolean;
+	data?: Omit<LeadAuditConversionEvidenceSection, 'rows'> & {
+		rows: CohortRow[];
+	};
+	error?: string;
+}
+
+interface AppliedFilters {
+	fromDate: string;
+	toDate: string;
+	search: string;
+	outcomeGroup: OutcomeGroup | '';
+}
+
+const inputClass =
+	'h-10 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground shadow-none outline-none transition-colors placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40';
+const labelClass = 'mb-1.5 block text-xs font-medium text-muted-foreground';
+const linkClass =
+	'font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2';
+
+function statusLabel(value: string | null | undefined): string {
+	const status = value?.trim();
+	if (!status) return 'Unknown status';
+	return status
+		.toLowerCase()
+		.replace(/[_-]+/g, ' ')
+		.replace(/\b\w/g, (character) => character.toUpperCase());
+}
+
+function RecordedStatus({ row }: { row: CohortRow }) {
+	const outcome = row.outcome_group ?? 'unknown';
+	const { downstream, stage } = row;
+	const proposal = downstream.proposal;
+	const project = proposal?.project;
+
+	if (outcome === 'project') {
+		return project ? <>Project: {statusLabel(project.status)}</> : <>Unknown</>;
+	}
+	if (outcome === 'disqualified') return <>Lead: Disqualified</>;
+	if (outcome === 'still_lead') {
+		return <>Lead: {stage.label?.trim() || 'Unknown stage'}</>;
+	}
+	if (downstream.proposal_state === 'restricted') return <>Restricted</>;
+	if (downstream.proposal_state === 'unresolved') return <>Unknown</>;
+	if (
+		proposal &&
+		(outcome === 'proposal_only' ||
+			outcome === 'proposal_rejected' ||
+			(outcome === 'unknown' && proposal.project_state === 'restricted'))
+	) {
+		return <>Proposal: {statusLabel(proposal.status)}</>;
+	}
+	return <>Unknown</>;
+}
+
+function RowDetail({ row }: { row: CohortRow }) {
+	const outcome = row.outcome_group ?? 'unknown';
+	const { downstream, stage } = row;
+	const proposal = downstream.proposal;
+	const project = proposal?.project;
+
+	if (outcome === 'project') {
+		return project ? (
+			<Link href={`/projects/${project.id}`} className={linkClass}>
+				Open Project
+			</Link>
+		) : (
+			<span className="text-muted-foreground">Project record unavailable</span>
+		);
+	}
+
+	if (
+		proposal &&
+		(outcome === 'proposal_only' ||
+			outcome === 'proposal_rejected' ||
+			(outcome === 'unknown' && proposal.project_state === 'restricted'))
+	) {
+		return (
+			<div className="space-y-1">
+				<Link href={`/proposals/${proposal.id}`} className={linkClass}>
+					Open Proposal
+				</Link>
+				{proposal.project_state === 'restricted' ? (
+					<span className="block text-muted-foreground">
+						Project details are restricted.
+					</span>
+				) : null}
+			</div>
+		);
+	}
+
+	if (outcome === 'disqualified') {
+		return row.disqualification_reason?.trim() ? (
+			<span className="whitespace-pre-wrap">{row.disqualification_reason}</span>
+		) : (
+			<span className="text-muted-foreground">No reason recorded.</span>
+		);
+	}
+	if (outcome === 'still_lead') {
+		return <span className="text-muted-foreground">—</span>;
+	}
+	if (
+		outcome === 'unknown' &&
+		proposal &&
+		downstream.proposal_state === 'available' &&
+		proposal.project_state !== 'restricted'
+	) {
+		return (
+			<Link href={`/proposals/${proposal.id}`} className={linkClass}>
+				Open Proposal
+			</Link>
+		);
+	}
+	if (downstream.proposal_state === 'restricted') {
+		return (
+			<span className="text-muted-foreground">
+				Proposal details are restricted.
+			</span>
+		);
+	}
+	if (downstream.proposal_state === 'unresolved') {
+		return (
+			<span className="text-muted-foreground">
+				The canonical Proposal link is unresolved.
+			</span>
+		);
+	}
+	if (row.evidence === 'conversion_event' && !proposal) {
+		return (
+			<span className="text-muted-foreground">
+				Handoff evidence is retained; no current downstream record is linked.
+			</span>
+		);
+	}
+	if (outcome === 'unknown' && !proposal && stage.value === 'Disqualified') {
+		return (
+			<span className="text-muted-foreground">
+				No recorded disqualification reason.
+			</span>
+		);
+	}
+	if (stage.value === 'Converted') {
+		return (
+			<span className="text-muted-foreground">
+				The Converted stage has no verified handoff evidence.
+			</span>
+		);
+	}
+	if (!stage.value || !stage.label?.trim()) {
+		return (
+			<span className="text-muted-foreground">The Lead stage is unknown.</span>
+		);
+	}
+	return (
+		<span className="text-muted-foreground">
+			The latest verified outcome is unknown.
+		</span>
+	);
+}
+
 export default function LeadAuditPage() {
-	const queryClient = useQueryClient();
 	const {
 		loading: authLoading,
 		user,
 		can,
 		RESOURCES,
 		PERMISSIONS,
-	} = useSessionRBAC() as {
-		loading: boolean;
-		user: SessionUser | null;
-		can: (resource: string, permission: string) => boolean;
-		RESOURCES: { REPORTS: string; LEADS: string };
-		PERMISSIONS: { READ: string; EXPORT: string };
-	};
-
-	const [draft, setDraft] = useState<LeadAuditFilterDraft>(DEFAULT_DRAFT);
-	const [applied, setApplied] = useState<LeadAuditFilterDraft>(DEFAULT_DRAFT);
-	const [validationMessage, setValidationMessage] = useState('');
-	const [activeView, setActiveView] = useState('overview');
-	const [investigationMode, setInvestigationMode] =
-		useState<InvestigationMode>('decisions');
-	const [metric, setMetric] = useState<LeadAuditMetric>('recorded');
+	} = useSessionRBAC();
+	const [fromDate, setFromDate] = useState<string | null>(null);
+	const [toDate, setToDate] = useState<string | null>(null);
+	const [search, setSearch] = useState('');
+	const [outcomeGroup, setOutcomeGroup] = useState<OutcomeGroup | ''>('');
+	const [appliedFilters, setAppliedFilters] = useState<AppliedFilters>({
+		fromDate: '',
+		toDate: '',
+		search: '',
+		outcomeGroup: '',
+	});
 	const [page, setPage] = useState(1);
-	const [workMetric, setWorkMetric] =
-		useState<LeadAuditWorkMetric>('completed');
-	const [currentSelection, setCurrentSelection] =
-		useState<CurrentStateEvidenceSelection | null>(null);
-	const [conversionMetric, setConversionMetric] =
-		useState<LeadAuditConversionEvidenceFilter>('all');
-	const [conversionPage, setConversionPage] = useState(1);
+	const [validationMessage, setValidationMessage] = useState('');
 
 	const isSuperAdmin =
 		user?.is_super_admin === true || user?.is_super_admin === 1;
-	const hasReportsRead = can(RESOURCES.REPORTS, PERMISSIONS.READ);
-	const hasLeadsRead = can(RESOURCES.LEADS, PERMISSIONS.READ);
-	const canExport = isSuperAdmin || can(RESOURCES.REPORTS, PERMISSIONS.EXPORT);
 	const hasAccess =
-		!!user && (isSuperAdmin || (hasReportsRead && hasLeadsRead));
+		Boolean(user) &&
+		(isSuperAdmin ||
+			(can(RESOURCES.REPORTS, PERMISSIONS.READ) &&
+				can(RESOURCES.LEADS, PERMISSIONS.READ)));
 
-	const queryParams = useMemo(() => draftToQuery(applied), [applied]);
-	const reportParams = {
-		...queryParams,
-		view: activeView === 'audit' ? 'audit' : 'overview',
-	};
-
-	const reportQuery = useQuery<ReportEnvelope>({
-		queryKey: ['reports', 'lead-audit', 'report', reportParams],
-		queryFn: () => leadAuditGet('/api/reports/lead-audit', reportParams),
-		enabled: !authLoading && hasAccess,
-		refetchOnWindowFocus: false,
-		staleTime: 30_000,
-		retry: false,
-	});
-
-	const report = reportQuery.data?.data ?? null;
-	const appliedQuery = useMemo(
-		() =>
-			report
-				? {
-						...queryParams,
-						from_date: report.scope.from_date,
-						to_date: report.scope.to_date,
-					}
-				: queryParams,
-		[queryParams, report]
-	);
-	const registerParams = useMemo(
+	const queryParams = useMemo(
 		() => ({
-			...appliedQuery,
-			metric,
+			evidence: 'cohort',
+			...(appliedFilters.fromDate
+				? {
+						from_date: appliedFilters.fromDate,
+						to_date: appliedFilters.toDate,
+					}
+				: {}),
+			...(appliedFilters.search ? { search: appliedFilters.search } : {}),
+			...(appliedFilters.outcomeGroup
+				? { outcome_group: appliedFilters.outcomeGroup }
+				: {}),
 			page,
 			limit: PAGE_SIZE,
 		}),
-		[appliedQuery, metric, page]
+		[appliedFilters, page]
 	);
 
-	const registerQuery = useQuery<RegisterEnvelope>({
-		queryKey: ['reports', 'lead-audit', 'register', registerParams],
+	const evidenceQuery = useQuery<EvidenceEnvelope>({
+		queryKey: ['reports', 'lead-audit', 'cohort-outcomes', queryParams],
 		queryFn: () =>
-			leadAuditGet('/api/reports/lead-audit/register', registerParams),
-		enabled:
-			!authLoading && hasAccess && activeView === 'intake' && report !== null,
-		refetchOnWindowFocus: false,
-		staleTime: 30_000,
-		retry: false,
-	});
-
-	const conversionParams = {
-		...appliedQuery,
-		evidence: conversionMetric,
-		page: conversionPage,
-		limit: PAGE_SIZE,
-	};
-	const conversionQuery = useQuery<ConversionEnvelope>({
-		queryKey: [
-			'reports',
-			'lead-audit',
-			'conversion-evidence',
-			conversionParams,
-		],
-		queryFn: () =>
-			leadAuditGet(
+			leadAuditGet<EvidenceEnvelope>(
 				'/api/reports/lead-audit/conversion/evidence',
-				conversionParams
+				queryParams
 			),
-		enabled:
-			!authLoading && hasAccess && activeView === 'intake' && report !== null,
+		enabled: !authLoading && hasAccess,
+		staleTime: 30_000,
+		retry: 1,
+		refetchOnWindowFocus: false,
 	});
 
-	// Presets come from the database calendar. Once the server resolves the
-	// applied preset, the disabled date fields show the effective dates.
-	useEffect(() => {
-		if (!report || applied.preset === 'custom') return;
-		setDraft((current) =>
-			current.preset === applied.preset &&
-			(current.from !== report.scope.from_date ||
-				current.to !== report.scope.to_date)
-				? {
-						...current,
-						from: report.scope.from_date,
-						to: report.scope.to_date,
-					}
-				: current
-		);
-	}, [report, applied.preset]);
+	const evidence = evidenceQuery.data?.data;
+	const selectedFromDate = fromDate ?? evidence?.scope.from_date ?? '';
+	const selectedToDate = toDate ?? evidence?.scope.to_date ?? '';
+	const rows = evidence?.rows ?? [];
+	const total = evidence?.pagination.total ?? 0;
+	const totalPages = evidence?.pagination.total_pages ?? 1;
+	const responseError =
+		evidenceQuery.data?.success === false
+			? evidenceQuery.data.error || 'Failed to load Lead outcomes.'
+			: '';
+	const loadError = evidenceQuery.error?.message || responseError;
 
-	const tabs = useMemo(
-		() => report?.available_views ?? LEAD_AUDIT_VIEWS,
-		[report]
-	);
-	useEffect(() => {
-		if (tabs.length === 0) return;
-		if (!tabs.some((tab) => tab.key === activeView)) {
-			setActiveView(tabs[0].key);
+	const applyFilters = (event: FormEvent<HTMLFormElement>): void => {
+		event.preventDefault();
+		const hasCustomDates = fromDate !== null || toDate !== null;
+		if (hasCustomDates) {
+			if (!selectedFromDate || !selectedToDate) {
+				setValidationMessage('Choose both a from date and a to date.');
+				return;
+			}
+			if (selectedFromDate > selectedToDate) {
+				setValidationMessage('The from date must be on or before the to date.');
+				return;
+			}
 		}
-	}, [tabs, activeView]);
-
-	const updateDraft = (patch: Partial<LeadAuditFilterDraft>) => {
-		setDraft((current) => {
-			const next = { ...current, ...patch };
-			if (patch.preset === 'custom') {
-				next.from = current.from || report?.scope.from_date || '';
-				next.to = current.to || report?.scope.to_date || '';
-			}
-			if (patch.sourceMissing) {
-				next.source = '';
-			}
-			return next;
+		setValidationMessage('');
+		setAppliedFilters({
+			fromDate: hasCustomDates ? selectedFromDate : '',
+			toDate: hasCustomDates ? selectedToDate : '',
+			search: search.trim(),
+			outcomeGroup,
 		});
-		if (validationMessage !== '') setValidationMessage('');
-	};
-
-	const applyFilters = () => {
-		const validation = validateDraft(draft);
-		if (!validation.valid) {
-			setValidationMessage(validation.message);
-			return;
-		}
-		setValidationMessage('');
-		setApplied({ ...draft, search: draft.search.trim() });
-		setPage(1);
-		setCurrentSelection(null);
-		setConversionPage(1);
-	};
-
-	const resetFilters = () => {
-		setDraft(DEFAULT_DRAFT);
-		setApplied(DEFAULT_DRAFT);
-		setValidationMessage('');
-		setMetric('recorded');
-		setPage(1);
-		setActiveView('overview');
-		setInvestigationMode('decisions');
-		setCurrentSelection(null);
-		setWorkMetric('completed');
-		setConversionMetric('all');
-		setConversionPage(1);
-	};
-
-	const selectMetric = (next: LeadAuditMetric) => {
-		setMetric(next);
-		setActiveView('intake');
 		setPage(1);
 	};
-
-	const selectWorkMetric = (next: LeadAuditWorkMetric) => {
-		setWorkMetric(next);
-		setActiveView('work');
-	};
-	const selectCurrentGroup = (selection: CurrentStateEvidenceSelection) => {
-		setCurrentSelection(selection);
-		setActiveView('work');
-	};
-	const selectConversion = (next: LeadAuditConversionEvidenceFilter) => {
-		setConversionMetric(next);
-		setConversionPage(1);
-		setActiveView('intake');
-	};
-	const drillIntoAudit = (patch: Partial<LeadAuditFilterDraft>) => {
-		setDraft((current) => ({ ...current, ...patch }));
-		setApplied((current) => ({ ...current, ...patch }));
-		setActiveView('audit');
-		setPage(1);
-	};
-
-	const reportError =
-		reportQuery.error?.message || reportQuery.data?.error || '';
-	const registerError =
-		registerQuery.error?.message || registerQuery.data?.error || '';
-	const reportLoading =
-		reportQuery.isLoading || (reportQuery.isFetching && report === null);
-
-	if (authLoading) {
-		return (
-			<div className="min-h-screen bg-gray-50">
-				<Navbar />
-				<div className="flex min-h-[50vh] items-center justify-center text-sm text-gray-600">
-					Loading…
-				</div>
-			</div>
-		);
-	}
-
-	if (!hasAccess) {
-		return (
-			<div className="min-h-screen bg-gray-50">
-				<Navbar />
-				<div className="flex min-h-[50vh] items-center justify-center px-4">
-					<div className="max-w-md text-center">
-						<XMarkIcon
-							className="mx-auto mb-2 h-8 w-8 text-red-600"
-							aria-hidden="true"
-						/>
-						<h1 className="text-lg font-bold text-gray-900">Access Denied</h1>
-						<p className="mt-1 text-sm text-gray-600">
-							You need both the Reports read grant and the Leads read grant to
-							view this report. Ask an administrator to grant them.
-						</p>
-					</div>
-				</div>
-			</div>
-		);
-	}
 
 	return (
 		<div className="min-h-screen bg-background text-foreground">
 			<Navbar />
-			<main className="px-2 pb-10 pt-6 sm:px-4">
-				<div className="mx-auto max-w-[1550px] space-y-4">
-					{report ? (
-						<ReportHeader
-							report={report}
-							evidenceFilters={applied}
-							tabs={tabs}
-							activeView={activeView}
-							onSelectView={setActiveView}
-							onRefresh={() => {
-								reportQuery.refetch();
-								if (activeView === 'intake') registerQuery.refetch();
-								if (activeView === 'investigate') {
-									void queryClient.invalidateQueries({
-										queryKey: ['reports', 'lead-audit', 'investigate'],
-									});
-								}
-							}}
-							refreshing={reportQuery.isFetching}
-						/>
-					) : (
-						<div className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
-							<h1 className="text-xl font-bold text-gray-900">
-								Lead Audit and Performance
-							</h1>
-							<p className="mt-1 text-sm text-gray-600">
-								Lead evidence and management figures for the applied scope.
-							</p>
-							<nav
-								aria-label="Lead Audit views"
-								className="mt-3 flex flex-wrap gap-2"
-							>
-								{tabs.map((tab) => (
-									<button
-										type="button"
-										key={tab.key}
-										onClick={() => setActiveView(tab.key)}
-										aria-current={tab.key === activeView ? 'page' : undefined}
-										className="rounded-md border border-gray-300 px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-[#64126D]"
-									>
-										{tab.label}
-									</button>
-								))}
-							</nav>
-						</div>
-					)}
+			<main className="mx-auto w-full max-w-[1600px] px-4 pb-10 pt-6 sm:px-6 lg:px-8">
+				<header className="mb-6">
+					<h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">
+						Lead outcomes
+					</h1>
+					<p className="mt-1 text-sm text-muted-foreground">
+						Leads recorded in the selected dates, with their latest outcome.
+					</p>
+				</header>
 
-					<FilterToolbar
-						draft={draft}
-						options={report?.filter_options}
-						onChange={updateDraft}
-						onApply={applyFilters}
-						onReset={resetFilters}
-						busy={reportQuery.isFetching}
-						invalidMessage={validationMessage}
-						actions={
-							<>
-								<LeadAuditExportAction
-									query={appliedQuery}
-									canExport={canExport}
-								/>
-								<PrintAction
-									disabled={
-										reportLoading || reportError !== '' || report === null
-									}
-								/>
-							</>
-						}
-					/>
-
-					{reportLoading ? (
-						<div
-							className="flex items-center justify-center gap-2 rounded-xl border border-gray-200 bg-white p-14 text-sm text-gray-600"
-							role="status"
-						>
-							<ArrowPathIcon
-								className="h-5 w-5 motion-safe:animate-spin text-[#64126D]"
-								aria-hidden="true"
+				<div className="mb-5 block rounded-xl border border-border bg-card p-4">
+					<form
+						aria-label="Lead outcome filters"
+						role="search"
+						onSubmit={applyFilters}
+						className="flex flex-wrap items-end gap-3"
+					>
+						<div className="w-[148px] min-w-0">
+							<label htmlFor="lead-outcome-from" className={labelClass}>
+								From
+							</label>
+							<input
+								id="lead-outcome-from"
+								name="from_date"
+								type="date"
+								required
+								value={selectedFromDate}
+								max={selectedToDate || undefined}
+								onChange={(event) => setFromDate(event.target.value)}
+								className={inputClass}
 							/>
-							Loading the Lead Audit report…
 						</div>
-					) : reportError !== '' ? (
-						<div
-							className="rounded-xl border border-red-200 bg-red-50 p-4"
-							role="alert"
-						>
-							<div className="flex items-start gap-2">
-								<ExclamationTriangleIcon
-									className="mt-0.5 h-5 w-5 shrink-0 text-red-700"
+						<div className="w-[148px] min-w-0">
+							<label htmlFor="lead-outcome-to" className={labelClass}>
+								To
+							</label>
+							<input
+								id="lead-outcome-to"
+								name="to_date"
+								type="date"
+								required
+								value={selectedToDate}
+								min={selectedFromDate || undefined}
+								onChange={(event) => setToDate(event.target.value)}
+								className={inputClass}
+							/>
+						</div>
+						<div className="min-w-[220px] flex-1 basis-64">
+							<label htmlFor="lead-outcome-search" className={labelClass}>
+								Search
+							</label>
+							<div className="relative">
+								<MagnifyingGlassIcon
 									aria-hidden="true"
+									className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
 								/>
-								<div>
-									<h2 className="text-sm font-semibold text-red-900">
-										The report could not be loaded.
-									</h2>
-									<p className="mt-0.5 text-sm text-red-800">{reportError}</p>
-									<button
-										type="button"
-										onClick={() => reportQuery.refetch()}
-										className="mt-2 inline-flex h-8 items-center gap-1.5 rounded-md border border-red-300 bg-white px-3 text-xs font-semibold text-red-800 hover:bg-red-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600"
-									>
-										<ArrowPathIcon className="h-3.5 w-3.5" aria-hidden="true" />
-										Retry
-									</button>
-								</div>
+								<input
+									id="lead-outcome-search"
+									name="search"
+									type="search"
+									value={search}
+									placeholder="Search company or reference"
+									autoComplete="off"
+									onChange={(event) => setSearch(event.target.value)}
+									className={cn(inputClass, 'pl-9')}
+								/>
 							</div>
 						</div>
-					) : report === null ? (
-						<div className="rounded-xl border border-gray-200 bg-white p-10 text-center text-sm text-gray-600">
-							The report did not return any data. Select Apply to request it
-							again.
-						</div>
-					) : activeView === 'investigate' ? (
-						<InvestigateView
-							appliedQuery={appliedQuery}
-							mode={investigationMode}
-							onModeChange={setInvestigationMode}
-						/>
-					) : activeView === 'intake' ? (
-						<div className="min-w-0 space-y-4">
-							<IntakeView
-								report={report}
-								metric={metric}
-								register={registerQuery.data?.data ?? null}
-								registerLoading={
-									registerQuery.isLoading ||
-									(registerQuery.isFetching && !registerQuery.data)
+						<div className="w-[180px] min-w-0">
+							<label htmlFor="lead-outcome-group" className={labelClass}>
+								Outcome
+							</label>
+							<select
+								id="lead-outcome-group"
+								name="outcome_group"
+								value={outcomeGroup}
+								onChange={(event) =>
+									setOutcomeGroup(event.target.value as OutcomeGroup | '')
 								}
-								registerError={registerError}
-								page={page}
-								onMetricChange={(next) => {
-									setMetric(next);
-									setPage(1);
-								}}
-								onPageChange={setPage}
-								onRetry={() => registerQuery.refetch()}
-							/>
-							<ConversionView
-								section={report.conversion}
-								variant="detail"
-								onSelectEvidence={selectConversion}
-								selectedEvidence={conversionMetric}
-								evidence={conversionQuery.data?.data ?? null}
-								evidenceLoading={
-									conversionQuery.isLoading || conversionQuery.isFetching
-								}
-								evidenceError={
-									conversionQuery.error?.message ||
-									conversionQuery.data?.error ||
-									''
-								}
-								onEvidencePageChange={setConversionPage}
-								onRetry={() => conversionQuery.refetch()}
-							/>
+								className={inputClass}
+							>
+								<option value="">All outcomes</option>
+								{OUTCOME_GROUPS.map((group) => (
+									<option key={group.value} value={group.value}>
+										{group.label}
+									</option>
+								))}
+							</select>
 						</div>
-					) : activeView === 'work' ? (
-						<div className="min-w-0 space-y-4">
-							{currentSelection ? (
-								<CurrentStateEvidence
-									key={JSON.stringify([currentSelection, appliedQuery])}
-									selection={currentSelection}
-									appliedQuery={appliedQuery}
-									onClose={() => setCurrentSelection(null)}
-								/>
-							) : null}
-							<WorkView
-								work={report.work}
-								appliedQuery={appliedQuery}
-								metric={workMetric}
-								onMetricChange={setWorkMetric}
-							/>
-							<CurrentStateView
-								section={report.current_state}
-								variant="work"
-								onSelectGroup={selectCurrentGroup}
-							/>
+						<button
+							type="submit"
+							className="inline-flex h-10 shrink-0 items-center justify-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+						>
+							Apply filters
+						</button>
+					</form>
+					{validationMessage ? (
+						<p role="alert" className="mt-3 text-sm text-destructive">
+							{validationMessage}
+						</p>
+					) : null}
+				</div>
+
+				<section aria-labelledby="lead-outcome-results-heading">
+					<div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+						<h2 id="lead-outcome-results-heading" className="sr-only">
+							Lead outcomes
+						</h2>
+						{!authLoading && hasAccess && evidence ? (
+							<p
+								aria-live="polite"
+								className="text-sm tabular-nums text-muted-foreground"
+							>
+								{total.toLocaleString('en-IN')} matching{' '}
+								{total === 1 ? 'Lead' : 'Leads'}
+								{evidenceQuery.isFetching ? ' · Updating…' : ''}
+							</p>
+						) : null}
+					</div>
+
+					{authLoading ? (
+						<div
+							role="status"
+							className="rounded-xl border border-border bg-card px-4 py-10 text-center text-sm text-muted-foreground"
+						>
+							Checking access…
 						</div>
-					) : activeView === 'audit' && report.audit !== null ? (
-						<AuditView
-							report={report.audit}
-							appliedQuery={appliedQuery}
-							onDrillDown={drillIntoAudit}
-						/>
-					) : activeView === 'coverage' ? (
-						<CoverageView report={report.coverage} />
+					) : !hasAccess ? (
+						<div
+							role="alert"
+							className="rounded-xl border border-border bg-card px-4 py-10 text-center"
+						>
+							<ExclamationTriangleIcon
+								aria-hidden="true"
+								className="mx-auto mb-2 size-6 text-muted-foreground"
+							/>
+							<p className="font-medium">
+								You do not have access to Lead Audit.
+							</p>
+							<p className="mt-1 text-sm text-muted-foreground">
+								Report access requires both Reports read and Leads read
+								permission.
+							</p>
+						</div>
+					) : evidenceQuery.isPending ? (
+						<div
+							role="status"
+							className="rounded-xl border border-border bg-card px-4 py-10 text-center text-sm text-muted-foreground"
+						>
+							Loading Lead outcomes…
+						</div>
+					) : loadError ? (
+						<div
+							role="alert"
+							className="rounded-xl border border-border bg-card px-4 py-10 text-center"
+						>
+							<ExclamationTriangleIcon
+								aria-hidden="true"
+								className="mx-auto mb-2 size-6 text-destructive"
+							/>
+							<p className="font-medium">Could not load Lead outcomes.</p>
+							<p className="mt-1 break-words text-sm text-muted-foreground">
+								{loadError}
+							</p>
+							<button
+								type="button"
+								onClick={() => void evidenceQuery.refetch()}
+								className="mt-4 inline-flex h-9 items-center gap-2 rounded-md border border-input bg-background px-3 text-sm font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+							>
+								<ArrowPathIcon aria-hidden="true" className="size-4" />
+								Retry
+							</button>
+						</div>
+					) : rows.length === 0 && total > 0 ? (
+						<div className="rounded-xl border border-border bg-card px-4 py-5 text-center">
+							<p className="font-medium">
+								This page no longer has matching Leads.
+							</p>
+							<button
+								type="button"
+								onClick={() => setPage(Math.max(1, totalPages))}
+								className="mt-3 inline-flex h-9 items-center justify-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+							>
+								Go to last available page
+							</button>
+						</div>
+					) : rows.length === 0 ? (
+						<div className="rounded-xl border border-border bg-card px-4 py-10 text-center">
+							<p className="font-medium">No Leads match these filters.</p>
+							<p className="mt-1 text-sm text-muted-foreground">
+								Try a wider date range, a different outcome, or a different
+								search.
+							</p>
+						</div>
 					) : (
-						<div className="min-w-0 space-y-4">
-							<OverviewView
-								report={report}
-								onIntake={() => selectMetric('recorded')}
-								onOutreach={() => selectWorkMetric('outreach')}
-								onHandoffs={() => selectConversion('period')}
-								onInvestigate={(mode) => {
-									setInvestigationMode(mode);
-									setActiveView('investigate');
-								}}
-							/>
-							<details className="group rounded-xl border border-border bg-card text-card-foreground">
-								<summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 px-4 text-sm font-semibold hover:bg-muted/50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
-									<ChevronRightIcon
-										className="size-4 text-primary group-open:rotate-90"
-										aria-hidden="true"
-									/>
-									Detailed metrics and definitions
-								</summary>
-								<div className="space-y-4 border-t border-border p-4">
-									<WorkSummary
-										work={report.work}
-										onSelectMetric={selectWorkMetric}
-									/>
-									<ConversionView
-										section={report.conversion}
-										variant="summary"
-										onSelectEvidence={selectConversion}
-									/>
-									<TimingView
-										section={report.timing}
-										appliedQuery={appliedQuery}
-									/>
-									<CurrentStateView
-										section={report.current_state}
-										onSelectGroup={selectCurrentGroup}
-									/>
-								</div>
-							</details>
+						<div className="overflow-hidden rounded-xl border border-border bg-card">
+							<div
+								className="overflow-x-auto overscroll-x-contain focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+								role="region"
+								aria-label="Lead outcome results"
+								tabIndex={0}
+							>
+								<table
+									role="table"
+									className="block w-full border-collapse text-left text-sm md:table md:min-w-[760px]"
+								>
+									<caption className="sr-only">
+										Latest verified outcomes for Leads recorded from{' '}
+										{appliedFilters.fromDate || evidence?.scope.from_date} to{' '}
+										{appliedFilters.toDate || evidence?.scope.to_date}
+									</caption>
+									<thead
+										role="rowgroup"
+										className="sr-only border-b border-border bg-muted/60 text-xs uppercase tracking-wide text-muted-foreground md:not-sr-only md:table-header-group"
+									>
+										<tr role="row">
+											<th
+												role="columnheader"
+												scope="col"
+												className="px-4 py-3 font-semibold"
+											>
+												Lead
+											</th>
+											<th
+												role="columnheader"
+												scope="col"
+												className="px-4 py-3 font-semibold"
+											>
+												Recorded
+											</th>
+											<th
+												role="columnheader"
+												scope="col"
+												className="px-4 py-3 font-semibold"
+											>
+												Recorded status
+											</th>
+											<th
+												role="columnheader"
+												scope="col"
+												className="px-4 py-3 font-semibold"
+											>
+												Detail
+											</th>
+										</tr>
+									</thead>
+									<tbody
+										role="rowgroup"
+										className="block divide-y divide-border md:table-row-group"
+									>
+										{rows.map((row) => (
+											<tr
+												role="row"
+												key={row.id}
+												className="grid grid-cols-2 gap-x-4 gap-y-4 p-4 align-top hover:bg-muted/40 md:table-row md:gap-0 md:p-0"
+											>
+												<th
+													role="rowheader"
+													scope="row"
+													className="block min-w-0 p-0 font-normal md:table-cell md:max-w-[360px] md:px-4 md:py-3"
+												>
+													<Link
+														href={`/leads/${row.id}`}
+														className={cn(linkClass, 'block')}
+													>
+														<span className="block break-words">
+															{row.company_name}
+														</span>
+														<span className="mt-0.5 block break-all text-xs font-normal text-muted-foreground">
+															{row.lead_id?.trim() || `Lead #${row.id}`}
+														</span>
+													</Link>
+												</th>
+												<td
+													role="cell"
+													className="block min-w-0 p-0 tabular-nums text-muted-foreground md:table-cell md:whitespace-nowrap md:px-4 md:py-3"
+												>
+													<span
+														aria-hidden="true"
+														className="mb-1.5 block text-xs font-medium uppercase tracking-wide text-muted-foreground md:hidden"
+													>
+														Recorded
+													</span>
+													{formatDate(row.recorded_at)}
+												</td>
+												<td
+													role="cell"
+													className="block min-w-0 break-words p-0 md:table-cell md:px-4 md:py-3"
+												>
+													<span
+														aria-hidden="true"
+														className="mb-1.5 block text-xs font-medium uppercase tracking-wide text-muted-foreground md:hidden"
+													>
+														Outcome
+													</span>
+													<RecordedStatus row={row} />
+												</td>
+												<td
+													role="cell"
+													className="block min-w-0 break-words p-0 text-muted-foreground md:table-cell md:max-w-[420px] md:px-4 md:py-3"
+												>
+													<span
+														aria-hidden="true"
+														className="mb-1.5 block text-xs font-medium uppercase tracking-wide text-muted-foreground md:hidden"
+													>
+														Detail
+													</span>
+													<RowDetail row={row} />
+												</td>
+											</tr>
+										))}
+									</tbody>
+								</table>
+							</div>
 						</div>
 					)}
-					{report ? <PrintSummary report={report} applied={applied} /> : null}
-				</div>
+
+					{!authLoading && hasAccess && evidence && totalPages > 1 ? (
+						<nav
+							aria-label="Lead outcome pagination"
+							className="mt-4 flex items-center justify-between gap-3"
+						>
+							<p className="text-sm tabular-nums text-muted-foreground">
+								Page {page.toLocaleString('en-IN')} of{' '}
+								{totalPages.toLocaleString('en-IN')}
+							</p>
+							<div className="flex items-center gap-2">
+								<button
+									type="button"
+									onClick={() => setPage((current) => Math.max(1, current - 1))}
+									disabled={page <= 1}
+									className="inline-flex h-9 items-center gap-1 rounded-md border border-input bg-background px-3 text-sm font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+								>
+									<ChevronLeftIcon aria-hidden="true" className="size-4" />
+									Previous
+								</button>
+								<button
+									type="button"
+									onClick={() =>
+										setPage((current) => Math.min(totalPages, current + 1))
+									}
+									disabled={page >= totalPages}
+									className="inline-flex h-9 items-center gap-1 rounded-md border border-input bg-background px-3 text-sm font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+								>
+									Next
+									<ChevronRightIcon aria-hidden="true" className="size-4" />
+								</button>
+							</div>
+						</nav>
+					) : null}
+				</section>
 			</main>
 		</div>
 	);
