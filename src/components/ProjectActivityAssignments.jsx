@@ -995,6 +995,27 @@ function ProjectActivityAssignmentsForUser({
 		setToDate(shiftIstDate(currentWeek, 6));
 	};
 
+	const changeRangeDate = (endpoint, date) => {
+		const setDate = endpoint === 'from' ? setFromDate : setToDate;
+		if (!date) {
+			setDate('');
+			return;
+		}
+		if (parseIstLocal(`${date}T00:00`) === null) return;
+
+		const selectedWeek = weekStartFor(date);
+		if (selectedWeek !== activeWeek) {
+			setWeek(selectedWeek);
+			setFromDate(endpoint === 'from' ? date : selectedWeek);
+			setToDate(endpoint === 'to' ? date : shiftIstDate(selectedWeek, 6));
+			return;
+		}
+
+		setDate(date);
+		if (endpoint === 'from' && date > rangeEnd) setToDate(date);
+		if (endpoint === 'to' && date < rangeStart) setFromDate(date);
+	};
+
 	const openAddRow = () => {
 		if (!canLog || projects.length === 0 || mutation.isPending) return;
 		setEditing(null);
@@ -1669,7 +1690,10 @@ function ProjectActivityAssignmentsForUser({
 							>
 								<ChevronLeftIcon className="w-3.5 h-3.5" aria-hidden="true" />
 							</button>
-							<span className="px-1 text-xs font-semibold text-[#4A1254] whitespace-nowrap">
+							<span
+								role="status"
+								className="px-1 text-xs font-semibold text-[#4A1254] whitespace-nowrap"
+							>
 								{formatWeekRange(activeWeek)}
 							</span>
 							<button
@@ -1702,9 +1726,9 @@ function ProjectActivityAssignmentsForUser({
 								id="activity-start-date"
 								type="date"
 								value={fromDate}
-								min={activeWeek}
-								max={toDate || weekEnd}
-								onChange={(event) => setFromDate(event.target.value)}
+								onChange={(event) =>
+									changeRangeDate('from', event.target.value)
+								}
 								className="block h-8 px-2 text-xs border border-gray-300 rounded focus:border-purple-500 focus:ring-1 focus:ring-purple-200 focus:outline-none"
 							/>
 						</div>
@@ -1719,9 +1743,7 @@ function ProjectActivityAssignmentsForUser({
 								id="activity-end-date"
 								type="date"
 								value={toDate}
-								min={fromDate || activeWeek}
-								max={weekEnd}
-								onChange={(event) => setToDate(event.target.value)}
+								onChange={(event) => changeRangeDate('to', event.target.value)}
 								className="block h-8 px-2 text-xs border border-gray-300 rounded focus:border-purple-500 focus:ring-1 focus:ring-purple-200 focus:outline-none"
 							/>
 						</div>

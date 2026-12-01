@@ -753,6 +753,63 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		await expectTotals('8', '0');
 	});
 
+	it.each([
+		['From', '2026-11-26', '2026-11-29'],
+		['To', '2026-11-23', '2026-11-26'],
+	])('opens the recorded week via %s', async (label, from, to) => {
+		const olderDate = '2026-11-26';
+		apiGet.mockImplementation(async (url, params) => {
+			if (url !== '/api/work-periods') {
+				throw new Error(`Unexpected request: ${url}`);
+			}
+			return periodPayload(
+				params.week,
+				params.week === PREVIOUS_WEEK
+					? [
+							{
+								...OVERNIGHT_PERIOD,
+								start: `${olderDate}T09:00`,
+								end: `${olderDate}T11:00`,
+								dateCompleted: olderDate,
+								remarks: 'Older Work Period',
+								durationSeconds: 7200,
+								weekSeconds: 7200,
+							},
+						]
+					: []
+			);
+		});
+		const assignment = PRELOADED_DATA.assignments[0];
+		renderAssignments({
+			preloadedData: {
+				...PRELOADED_DATA,
+				assignments: [
+					{
+						...assignment,
+						daily_entries: [
+							{ date: olderDate, hours: 8, remarks: 'Older daily entry' },
+						],
+					},
+				],
+			},
+		});
+
+		expect(
+			await screen.findByText('No work recorded this week.')
+		).toBeVisible();
+		const input = screen.getByLabelText(label);
+		const candidate = input.cloneNode();
+		candidate.value = olderDate;
+		expect(candidate).toBeValid();
+		fireEvent.change(input, { target: { value: olderDate } });
+
+		expect(input).toHaveValue(olderDate);
+		expect(screen.getByLabelText('From')).toHaveValue(from);
+		expect(screen.getByLabelText('To')).toHaveValue(to);
+		expect(await screen.findByText('Older Work Period')).toBeVisible();
+		expect(screen.getByText('Older daily entry')).toBeVisible();
+	});
+
 	it('defaults From and To to the selected IST week and filters adjacent dates', async () => {
 		apiGet.mockImplementation(async (url) => {
 			if (url === '/api/work-periods') return periodPayload(CURRENT_WEEK, []);
