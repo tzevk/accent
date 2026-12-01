@@ -635,6 +635,7 @@ describe('work periods route mutations', () => {
 				end: '2026-11-26T11:00',
 				dateCompleted: '',
 				remarks: '  Reviewed the drawing.  ',
+				status: 'Completed',
 			})
 		);
 
@@ -651,6 +652,7 @@ describe('work periods route mutations', () => {
 				disciplineId: 'discipline-1',
 				activityId: 'activity-1',
 				subActivityId: null,
+				activityStatus: 'Completed',
 				input: expect.objectContaining({
 					quantity: '0',
 					dateCompleted: '2026-11-26',
@@ -659,6 +661,50 @@ describe('work periods route mutations', () => {
 			})
 		);
 	});
+
+	it('accepts the employee’s reported status on a correction', async () => {
+		const response = await PUT(
+			request('PUT', {
+				id: 'period-1',
+				projectId: 7,
+				start: '2026-11-26T10:00',
+				end: '2026-11-26T11:00',
+				remarks: 'Finished the drawing.',
+				status: 'Completed',
+			})
+		);
+
+		expect(response.status).toBe(200);
+		expect(mocks.updateWorkPeriodCommand).toHaveBeenCalledWith(
+			expect.objectContaining({ manager: false, activityStatus: 'Completed' })
+		);
+	});
+
+	it.each(['POST', 'PUT'] as const)(
+		'rejects an unknown reported status on %s before saving',
+		async (method) => {
+			const response = await (method === 'POST' ? POST : PUT)(
+				request(method, {
+					id: 'period-1',
+					projectId: 7,
+					disciplineId: 'discipline-1',
+					activityId: 'activity-1',
+					subActivityId: null,
+					start: '2026-11-26T10:00',
+					end: '2026-11-26T11:00',
+					remarks: 'Reviewed the drawing.',
+					status: 'Approved',
+				})
+			);
+
+			expect(response.status).toBe(400);
+			expect(await response.json()).toMatchObject({
+				error: 'Choose a valid activity status.',
+			});
+			expect(mocks.createWorkPeriod).not.toHaveBeenCalled();
+			expect(mocks.updateWorkPeriodCommand).not.toHaveBeenCalled();
+		}
+	);
 
 	it.each([
 		['POST', undefined],

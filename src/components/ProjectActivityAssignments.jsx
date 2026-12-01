@@ -9,6 +9,7 @@ import {
 	parseIstLocal,
 	shiftIstDate,
 	weekStartFor,
+	WORK_PERIOD_ACTIVITY_STATUSES,
 } from '@/lib/work-periods';
 import { formatDate, formatNumber } from '@/lib/format';
 import {
@@ -343,7 +344,7 @@ const WORK_PERIOD_COLUMNS = [
 	},
 	{
 		label: 'End Period',
-		help: 'When you finished work, in IST. Save only after the work ends.',
+		help: 'When you finished work, in IST. Choose Overnight for work from yesterday to today.',
 	},
 	{
 		label: 'Date Completed',
@@ -353,7 +354,7 @@ const WORK_PERIOD_COLUMNS = [
 	{
 		label: 'Status',
 		sortKey: 'status',
-		help: 'The current status of the project activity.',
+		help: 'The status reported for this project activity.',
 	},
 	{
 		label: 'Actions',
@@ -419,6 +420,7 @@ const EMPTY_ADD_FORM = {
 	quantity: '',
 	dateCompleted: '',
 	remarks: '',
+	activityStatus: '',
 };
 
 const textCollator = new Intl.Collator(undefined, {
@@ -508,42 +510,6 @@ function PeriodTime({ endpoint, dateCompleted, showDate = true }) {
 				</span>
 			)}
 		</>
-	);
-}
-
-function EndpointDateControl({
-	id,
-	label,
-	value,
-	min,
-	max,
-	disabled,
-	onChange,
-}) {
-	return (
-		<details className="mt-1 text-xs leading-none text-muted-foreground">
-			<summary
-				aria-label={`${label} date`}
-				className="inline-flex min-h-6 w-fit cursor-pointer list-none items-center rounded px-1 py-1 hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring [&::-webkit-details-marker]:hidden"
-			>
-				Date
-			</summary>
-			<div className="mt-1">
-				<label htmlFor={id} className="sr-only">
-					{label} Date
-				</label>
-				<input
-					id={id}
-					type="date"
-					min={min}
-					max={max}
-					disabled={disabled}
-					value={value}
-					onChange={(event) => onChange(event.target.value)}
-					className="h-7 w-full min-w-0 rounded border border-input bg-background px-1 text-xs tabular-nums text-foreground focus:border-ring focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-50"
-				/>
-			</div>
-		</details>
 	);
 }
 
@@ -1039,7 +1005,10 @@ function ProjectActivityAssignmentsForUser({
 			return;
 		}
 		setIsAdding(false);
+		const activityStatus =
+			period.status || assignmentsById.get(period.assignmentId)?.status || '';
 		setEditing({
+			originalStatus: activityStatus,
 			row: period,
 			fields: {
 				startDate: period.start.slice(0, 10),
@@ -1049,6 +1018,7 @@ function ProjectActivityAssignmentsForUser({
 				quantity: period.quantity ?? 0,
 				dateCompleted: period.dateCompleted || '',
 				remarks: period.remarks || '',
+				activityStatus,
 			},
 		});
 		setActionError('');
@@ -1066,15 +1036,15 @@ function ProjectActivityAssignmentsForUser({
 		setActionError('');
 	};
 
-	const updatePeriodField = (mode, field, value) => {
+	const updatePeriodFields = (mode, patch) => {
 		setActionError('');
 		const apply = (current) => {
-			const next = { ...current, [field]: value };
+			const next = { ...current, ...patch };
 			if (
-				field === 'endDate' &&
+				patch.endDate &&
 				(!current.dateCompleted || current.dateCompleted === current.endDate)
 			) {
-				next.dateCompleted = value;
+				next.dateCompleted = patch.endDate;
 			}
 			return next;
 		};
@@ -1086,6 +1056,9 @@ function ProjectActivityAssignmentsForUser({
 			previous ? { ...previous, fields: apply(previous.fields) } : previous
 		);
 	};
+
+	const updatePeriodField = (mode, field, value) =>
+		updatePeriodFields(mode, { [field]: value });
 
 	const dateWindowError =
 		'You can log or edit Work Periods only when both endpoints fall on today or yesterday in IST. Contact an authorized manager for older work.';
@@ -1150,6 +1123,7 @@ function ProjectActivityAssignmentsForUser({
 				quantity: numberValue(addForm.quantity),
 				dateCompleted: effectiveDateCompleted(addForm),
 				remarks: addForm.remarks,
+				...(addForm.activityStatus && { status: addForm.activityStatus }),
 			},
 		});
 	};
@@ -1176,6 +1150,10 @@ function ProjectActivityAssignmentsForUser({
 				quantity: numberValue(editing.fields.quantity),
 				dateCompleted: effectiveDateCompleted(editing.fields),
 				remarks: editing.fields.remarks,
+				...(editing.fields.activityStatus &&
+					editing.fields.activityStatus !== editing.originalStatus && {
+						status: editing.fields.activityStatus,
+					}),
 			},
 		});
 	};
@@ -1239,25 +1217,80 @@ function ProjectActivityAssignmentsForUser({
 	const compactControlClass =
 		'w-full min-w-0 px-1 py-0.5 text-xs border border-gray-300 rounded focus:border-purple-500 focus:ring-1 focus:ring-purple-200 focus:outline-none disabled:bg-gray-100';
 
-	const renderEndpointDate = (mode, endpoint, date) => {
-		const label = endpoint === 'start' ? 'Start Period' : 'End Period';
-		const id = `${formId}-${mode}-${endpoint}-date`;
+	const renderWorkTiming = (mode, fields) => {
+		const timing =
+			fields.startDate !== fields.endDate
+				? 'overnight'
+				: fields.endDate === yesterday
+					? 'yesterday'
+					: 'today';
+		const id = `${formId}-${mode}-work-timing`;
 		return (
-			<EndpointDateControl
-				id={id}
-				label={label}
-				value={date}
-				min={yesterday}
-				max={today}
-				disabled={mutation.isPending}
-				onChange={(value) => updatePeriodField(mode, `${endpoint}Date`, value)}
-			/>
+			<>
+				<label htmlFor={id} className="sr-only">
+					Work timing
+				</label>
+				<select
+					id={id}
+					name="workTiming"
+					value={timing}
+					disabled={mutation.isPending}
+					onChange={(event) => {
+						const selected = event.target.value;
+						updatePeriodFields(mode, {
+							startDate: selected === 'today' ? today : yesterday,
+							endDate: selected === 'yesterday' ? yesterday : today,
+						});
+					}}
+					className={`${compactControlClass} mt-1`}
+				>
+					<option value="today">Today</option>
+					<option value="yesterday">Yesterday</option>
+					<option value="overnight">Overnight</option>
+				</select>
+			</>
 		);
 	};
 
-	const renderTimePicker = (mode, endpoint, time, date, hint = '') => {
+	const renderStatusSelect = (mode, status) => {
+		const id = `${formId}-${mode}-status`;
+		return (
+			<>
+				<label htmlFor={id} className="sr-only">
+					Status
+				</label>
+				<select
+					id={id}
+					name="activityStatus"
+					value={WORK_PERIOD_ACTIVITY_STATUSES.includes(status) ? status : ''}
+					disabled={mutation.isPending}
+					onChange={(event) =>
+						updatePeriodField(mode, 'activityStatus', event.target.value)
+					}
+					className={compactControlClass}
+				>
+					<option value="">Keep status</option>
+					{WORK_PERIOD_ACTIVITY_STATUSES.map((option) => (
+						<option key={option} value={option}>
+							{option}
+						</option>
+					))}
+				</select>
+			</>
+		);
+	};
+
+	const renderTimePicker = (mode, endpoint, fields) => {
 		const label = endpoint === 'start' ? 'Start Period' : 'End Period';
 		const id = `${formId}-${mode}-${endpoint}`;
+		const time = fields[endpoint];
+		const hint =
+			fields.startDate === fields.endDate
+				? ''
+				: periodDateHint(
+						`${fields[`${endpoint}Date`]}T${time}`,
+						effectiveDateCompleted(fields)
+					);
 		return (
 			<>
 				<WorkPeriodTimePicker
@@ -1268,7 +1301,6 @@ function ProjectActivityAssignmentsForUser({
 					disabled={mutation.isPending}
 					onChange={(value) => updatePeriodField(mode, endpoint, value)}
 				/>
-				{renderEndpointDate(mode, endpoint, date)}
 				{hint && (
 					<span
 						id={`${id}-hint`}
@@ -1430,32 +1462,11 @@ function ProjectActivityAssignmentsForUser({
 				/>
 			</td>
 			<td className="py-1 px-1 text-center align-middle">
-				{renderTimePicker(
-					'add',
-					'start',
-					addForm.start,
-					addForm.startDate,
-					addForm.startDate !== addForm.endDate
-						? periodDateHint(
-								`${addForm.startDate}T${addForm.start}`,
-								effectiveDateCompleted(addForm)
-							)
-						: ''
-				)}
+				{renderTimePicker('add', 'start', addForm)}
 			</td>
 			<td className="py-1 px-1 text-center align-middle">
-				{renderTimePicker(
-					'add',
-					'end',
-					addForm.end,
-					addForm.endDate,
-					addForm.startDate !== addForm.endDate
-						? periodDateHint(
-								`${addForm.endDate}T${addForm.end}`,
-								effectiveDateCompleted(addForm)
-							)
-						: ''
-				)}
+				{renderTimePicker('add', 'end', addForm)}
+				{renderWorkTiming('add', addForm)}
 			</td>
 			<td className="py-1 px-1 text-center align-middle">
 				<input
@@ -1469,8 +1480,8 @@ function ProjectActivityAssignmentsForUser({
 					className={compactControlClass}
 				/>
 			</td>
-			<td className="py-1 px-2 text-center align-middle text-xs text-gray-500">
-				–
+			<td className="py-1 px-1 text-center align-middle">
+				{renderStatusSelect('add', addForm.activityStatus)}
 			</td>
 			<td className="py-1 px-1 text-center align-middle">
 				{renderEditorActions(mutation.isPending)}
@@ -1484,7 +1495,6 @@ function ProjectActivityAssignmentsForUser({
 		const defaultManhours = numberValue(
 			period.defaultManhours ?? assignment?.default_manhours
 		);
-		const status = period.status || assignment?.status || 'Not Started';
 		const documentsName = projectDocumentsName(period);
 		return (
 			<tr key={period.id} className="bg-purple-50/50 divide-x divide-gray-300">
@@ -1534,32 +1544,11 @@ function ProjectActivityAssignmentsForUser({
 					/>
 				</td>
 				<td className="py-1 px-1 text-center align-middle">
-					{renderTimePicker(
-						'edit',
-						'start',
-						editing.fields.start,
-						editing.fields.startDate,
-						editing.fields.startDate !== editing.fields.endDate
-							? periodDateHint(
-									`${editing.fields.startDate}T${editing.fields.start}`,
-									effectiveDateCompleted(editing.fields)
-								)
-							: ''
-					)}
+					{renderTimePicker('edit', 'start', editing.fields)}
 				</td>
 				<td className="py-1 px-1 text-center align-middle">
-					{renderTimePicker(
-						'edit',
-						'end',
-						editing.fields.end,
-						editing.fields.endDate,
-						editing.fields.startDate !== editing.fields.endDate
-							? periodDateHint(
-									`${editing.fields.endDate}T${editing.fields.end}`,
-									effectiveDateCompleted(editing.fields)
-								)
-							: ''
-					)}
+					{renderTimePicker('edit', 'end', editing.fields)}
+					{renderWorkTiming('edit', editing.fields)}
 				</td>
 				<td className="py-1 px-1 text-center align-middle">
 					<input
@@ -1574,7 +1563,7 @@ function ProjectActivityAssignmentsForUser({
 					/>
 				</td>
 				<td className="py-1 px-1 text-center align-middle">
-					<StatusBadge status={status} />
+					{renderStatusSelect('edit', editing.fields.activityStatus)}
 				</td>
 				<td className="py-1 px-1 text-center align-middle">
 					{renderEditorActions(mutation.isPending)}
@@ -2142,8 +2131,8 @@ function ProjectActivityAssignmentsForUser({
 						</div>
 					</form>
 					<p className="px-3 py-2 text-[11px] leading-snug text-gray-500">
-						Times use IST. Start and End dates are independent. Older entries
-						may have no recorded times.
+						Times use IST. Overnight starts yesterday and ends today. Older
+						entries may have no recorded times.
 					</p>
 				</>
 			)}

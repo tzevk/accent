@@ -369,6 +369,7 @@ export async function POST(request: Request): Promise<Response> {
 			disciplineId: data.disciplineId,
 			activityId: data.activityId,
 			subActivityId: data.subActivityId,
+			activityStatus: data.status,
 		});
 		return mutationSuccess(saved.id);
 	} catch (error) {
@@ -433,6 +434,7 @@ export async function PUT(request: Request): Promise<Response> {
 			nowMs,
 			manager,
 			employeeId,
+			activityStatus: manager ? undefined : data.status,
 		});
 		return mutationSuccess(saved.id);
 	} catch (error) {

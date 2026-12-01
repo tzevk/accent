@@ -234,13 +234,9 @@ test('work period reaches My Timesheet across IST midnight', async ({
 	await expect(subActivity).toHaveValue('');
 	const startTime = seeded.self.start.slice(11);
 	const endTime = seeded.self.end.slice(11);
-	for (const [label, date] of [
-		['Start Period', seeded.self.date],
-		['End Period', seeded.self.date],
-	]) {
-		await editor.getByLabel(`${label} date`, { exact: true }).click();
-		await editor.getByLabel(`${label} Date`, { exact: true }).fill(date);
-	}
+	await editor
+		.getByLabel('Work timing', { exact: true })
+		.selectOption('yesterday');
 	await expect(page.getByLabel('Date Completed', { exact: true })).toHaveValue(
 		seeded.self.date
 	);
@@ -264,6 +260,7 @@ test('work period reaches My Timesheet across IST midnight', async ({
 		await picker.getByRole('button', { name: 'OK', exact: true }).click();
 	}
 	await page.getByLabel('Quantity', { exact: true }).fill('2.5');
+	await editor.getByLabel('Status', { exact: true }).selectOption('Completed');
 	await page
 		.getByRole('textbox', { name: 'Activity Description', exact: true })
 		.fill(seeded.self.remarks);
@@ -311,6 +308,9 @@ test('work period reaches My Timesheet across IST midnight', async ({
 	await expect(reopened).toHaveCount(1);
 	await expect(reopened).toContainText(seeded.primary.project.code);
 	await expect(reopened).toContainText(seeded.primary.name);
+	await expect(
+		reopened.getByRole('cell', { name: 'Completed', exact: true })
+	).toBeVisible();
 
 	for (const [weekStart, weekSeconds, weekQuantity] of [
 		['2024-06-24', 1_800, 0],

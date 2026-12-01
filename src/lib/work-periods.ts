@@ -3,6 +3,17 @@ const IST_OFFSET_MS = 5 * 60 * 60 * 1000 + 30 * 60 * 1000;
 const IST_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const IST_LOCAL_PATTERN = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/;
 
+export const WORK_PERIOD_ACTIVITY_STATUSES = [
+	'Not Started',
+	'In Progress',
+	'On Hold',
+	'Completed',
+	'Cancelled',
+] as const;
+
+export type WorkPeriodActivityStatus =
+	(typeof WORK_PERIOD_ACTIVITY_STATUSES)[number];
+
 /** Parse an exact `YYYY-MM-DDTHH:mm` Asia/Kolkata wall-clock value. */
 export function parseIstLocal(value: unknown): number | null {
 	if (typeof value !== 'string') return null;

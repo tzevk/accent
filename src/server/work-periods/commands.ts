@@ -15,6 +15,7 @@ import {
 	isSelfServicePeriod,
 	istDate,
 	parseIstLocal,
+	type WorkPeriodActivityStatus,
 } from '@/lib/work-periods';
 import { isUserInProjectTeam } from '@/utils/project-access';
 import {
@@ -89,6 +90,7 @@ type CreateOptions = {
 	disciplineId?: string;
 	activityId?: string;
 	subActivityId?: string | null;
+	activityStatus?: WorkPeriodActivityStatus;
 };
 
 type ExistingMutationOptions = {
@@ -101,6 +103,7 @@ type ExistingMutationOptions = {
 	employeeId?: number;
 	nowMs: number;
 	input?: WorkPeriodInput;
+	activityStatus?: WorkPeriodActivityStatus;
 };
 
 function commandError(
@@ -890,7 +893,8 @@ async function syncAssignmentAfterMutation(
 	ddb: WorkPeriodDrizzleDb,
 	projectId: number,
 	projectBlob: string,
-	assignmentId: string
+	assignmentId: string,
+	activityStatus?: WorkPeriodActivityStatus
 ): Promise<AssignmentRow> {
 	const assignment = await loadAssignmentForProjection(ddb, assignmentId);
 	if (!assignment) {
@@ -899,6 +903,14 @@ async function syncAssignmentAfterMutation(
 			'ASSIGNMENT_NOT_AVAILABLE',
 			'The Project Activity assignment is no longer available.'
 		);
+	}
+	if (activityStatus !== undefined && assignment.status !== activityStatus) {
+		await ddb.execute(sql`
+			UPDATE user_activity_assignments
+			SET status = ${activityStatus}
+			WHERE id = ${assignmentId}
+		`);
+		assignment.status = activityStatus;
 	}
 	await syncProjectAssignmentBlob(ddb, projectId, projectBlob, assignment);
 	return assignment;
@@ -1073,7 +1085,8 @@ export async function createWorkPeriod(
 			ddb,
 			projectId,
 			projectBlob,
-			assignment.id
+			assignment.id,
+			manager ? undefined : options.activityStatus
 		);
 		if (!manager) {
 			await insertSelfSaveEvidence(
@@ -1280,7 +1293,8 @@ export async function updateWorkPeriodCommand(
 			ddb,
 			projectId,
 			JSON.stringify(parseJsonArray(lockedProject.project_activities_list)),
-			current.assignment.id
+			current.assignment.id,
+			manager ? undefined : options.activityStatus
 		);
 		if (!manager) {
 			await insertSelfSaveEvidence(
