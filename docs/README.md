@@ -104,7 +104,7 @@ Use the [issue tracker workflow](agents/issue-tracker.md) to check current task 
 
 - **P0 — Highest priority:** [Route authorization lint and browser regression coverage](todo/p0/CI_ROUTE_AUTH_AND_E2E.md).
 - **P1 — High priority:** [App health roadmap](todo/p1/APP_HEALTH_ROADMAP.md), [Engineering challenges](todo/p1/ENGINEERING_CHALLENGES.md), [Project Margin & Scope Radar](todo/p1/PROJECT_MARGIN_AND_SCOPE_RADAR.md), and [Bid-to-Actual Profit Memory](todo/p1/BID_TO_ACTUAL_PROFIT_MEMORY.md).
-- **P2 — Planned follow-ups:** [13-Week Cash Forecast](todo/p2/13_WEEK_CASH_FORECAST.md), [Sales Escalation Queue](todo/p2/SALES_ESCALATION_QUEUE.md), [Attendance next steps](todo/p2/ATTENDANCE_NEXT_STEPS.md), and [Next.js 16 upgrade follow-ups](todo/p2/NEXT16_UPGRADE_FOLLOWUPS.md).
+- **P2 — Planned follow-ups:** [13-Week Cash Forecast](todo/p2/13_WEEK_CASH_FORECAST.md), [Sales Escalation Queue](todo/p2/SALES_ESCALATION_QUEUE.md), [Attendance next steps](todo/p2/ATTENDANCE_NEXT_STEPS.md), [Next.js 16 upgrade follow-ups](todo/p2/NEXT16_UPGRADE_FOLLOWUPS.md), and [Oxlint and Vite+ evaluation](todo/p2/OXLINT_AND_VITE_PLUS.md).
 - [Monthly company and project expenditure design](app/reports/project-expenditure-design.md)
 - [Monthly company and project expenditure specification](app/reports/project-expenditure-spec.md) — [implementation issue #304](https://github.com/tzevk/accent/issues/304)
 - [Salary Profiles workspace design](app/payroll/salary-profiles-design.md) — implemented in #434; PR #454 open for review.
