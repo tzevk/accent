@@ -205,7 +205,8 @@ async function openAddForm() {
 	for (const name of ['Start Period Pick time', 'End Period Pick time']) {
 		expect(within(addRow).getByRole('button', { name })).toBeVisible();
 	}
-	expect(within(addRow).getByLabelText('Work timing')).toHaveValue('today');
+	const startCell = periodButton('Start Period', within(addRow)).closest('td');
+	expect(within(startCell).getByLabelText('Work timing')).toHaveValue('today');
 	expect(within(addRow).queryByLabelText('Start Period Date')).toBeNull();
 	expect(within(addRow).queryByLabelText('End Period Date')).toBeNull();
 	await waitFor(() =>
@@ -1178,7 +1179,10 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		expect(periodButton('End Period', within(editRow))).toHaveTextContent(
 			'02:00 AM'
 		);
-		expect(within(editRow).getByLabelText('Work timing')).toHaveValue(
+		const startCell = periodButton('Start Period', within(editRow)).closest(
+			'td'
+		);
+		expect(within(startCell).getByLabelText('Work timing')).toHaveValue(
 			'overnight'
 		);
 		expect(within(editRow).getByLabelText('Status')).toHaveValue('In Progress');

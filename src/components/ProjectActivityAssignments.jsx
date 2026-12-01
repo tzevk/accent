@@ -340,11 +340,11 @@ const WORK_PERIOD_COLUMNS = [
 	},
 	{
 		label: 'Start Period',
-		help: 'When you started work, in Indian Standard Time (IST).',
+		help: 'When you started work, in Indian Standard Time (IST). Choose Overnight for work from yesterday to today.',
 	},
 	{
 		label: 'End Period',
-		help: 'When you finished work, in IST. Choose Overnight for work from yesterday to today.',
+		help: 'When you finished work, in IST. Save only after the work ends.',
 	},
 	{
 		label: 'Date Completed',
@@ -1463,10 +1463,10 @@ function ProjectActivityAssignmentsForUser({
 			</td>
 			<td className="py-1 px-1 text-center align-middle">
 				{renderTimePicker('add', 'start', addForm)}
+				{renderWorkTiming('add', addForm)}
 			</td>
 			<td className="py-1 px-1 text-center align-middle">
 				{renderTimePicker('add', 'end', addForm)}
-				{renderWorkTiming('add', addForm)}
 			</td>
 			<td className="py-1 px-1 text-center align-middle">
 				<input
@@ -1545,10 +1545,10 @@ function ProjectActivityAssignmentsForUser({
 				</td>
 				<td className="py-1 px-1 text-center align-middle">
 					{renderTimePicker('edit', 'start', editing.fields)}
+					{renderWorkTiming('edit', editing.fields)}
 				</td>
 				<td className="py-1 px-1 text-center align-middle">
 					{renderTimePicker('edit', 'end', editing.fields)}
-					{renderWorkTiming('edit', editing.fields)}
 				</td>
 				<td className="py-1 px-1 text-center align-middle">
 					<input
