@@ -409,7 +409,8 @@ export async function seedTimesheetReportFixture(
  */
 export async function seedEmployeeWorkPeriodFixture(
 	db: Connection,
-	namespace: string
+	namespace: string,
+	legacyWeek: 'fixed' | 'previous' = 'fixed'
 ): Promise<EmployeeWorkPeriodFixture> {
 	const owned: OwnedRows = {
 		userIds: [],
@@ -512,9 +513,13 @@ export async function seedEmployeeWorkPeriodFixture(
 			disciplineName,
 			entries: [],
 		});
+		const legacyDate =
+			legacyWeek === 'previous'
+				? shiftIstDate(selfWeekStart, -7)
+				: '2024-07-01';
 		const legacy: ExpectedTimeEntry = {
-			day: 1,
-			date: '2024-07-01',
+			day: Number(legacyDate.slice(8, 10)),
+			date: legacyDate,
 			hours: 1.25,
 			clock: '01:15',
 		};
