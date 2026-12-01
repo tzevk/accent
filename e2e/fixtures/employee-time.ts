@@ -11,6 +11,7 @@
  * persisted readback below proves the seeded `daily_entries` still exist.
  */
 import { createHash, randomUUID } from 'node:crypto';
+import { expect } from '@playwright/test';
 import type {
 	Connection,
 	ResultSetHeader,
@@ -408,7 +409,8 @@ export async function seedTimesheetReportFixture(
  */
 export async function seedEmployeeWorkPeriodFixture(
 	db: Connection,
-	namespace: string
+	namespace: string,
+	legacyWeek: 'fixed' | 'previous' = 'fixed'
 ): Promise<EmployeeWorkPeriodFixture> {
 	const owned: OwnedRows = {
 		userIds: [],
@@ -419,18 +421,18 @@ export async function seedEmployeeWorkPeriodFixture(
 		activityIds: [],
 		identities: [],
 	};
+	// A finished minute cannot exist before 00:01 IST.
+	await expect
+		.poll(() => (Date.now() + IST_OFFSET_MS) % 86_400_000, {
+			timeout: 65_000,
+			message: 'Wait for the first finished minute of the IST day',
+		})
+		.toBeGreaterThanOrEqual(60_000);
 	const nowMs = Date.now();
-	// Before 00:16 IST, yesterday is the only safe finished interval. After
-	// that, use today so a midnight rollover during the browser journey merely
-	// turns today into yesterday instead of expiring the record.
-	const istNow = new Date(nowMs + IST_OFFSET_MS);
-	const minuteOfDay = istNow.getUTCHours() * 60 + istNow.getUTCMinutes();
-	const today = istDate(nowMs);
-	const useToday = minuteOfDay >= 16;
-	const selfDate = useToday ? today : shiftIstDate(today, -1);
-	const selfStart = minuteOfDay >= 631 || !useToday ? '09:00' : '00:00';
-	const selfEnd = minuteOfDay >= 631 || !useToday ? '10:30' : '00:15';
-	const selfDurationSeconds = selfEnd === '10:30' ? 5_400 : 900;
+	const selfDate = istDate(nowMs);
+	const normalHours = (nowMs + IST_OFFSET_MS) % 86_400_000 >= 10.5 * 3_600_000;
+	const selfStart = normalHours ? '09:00' : '00:00';
+	const selfEnd = normalHours ? '10:30' : '00:01';
 	const selfWeekStart = weekStartFor(selfDate);
 	const selfRemarks = `${namespace} finished self-service Work Period`;
 
@@ -511,9 +513,13 @@ export async function seedEmployeeWorkPeriodFixture(
 			disciplineName,
 			entries: [],
 		});
+		const legacyDate =
+			legacyWeek === 'previous'
+				? shiftIstDate(selfWeekStart, -7)
+				: '2024-07-01';
 		const legacy: ExpectedTimeEntry = {
-			day: 1,
-			date: '2024-07-01',
+			day: Number(legacyDate.slice(8, 10)),
+			date: legacyDate,
 			hours: 1.25,
 			clock: '01:15',
 		};
@@ -550,8 +556,8 @@ export async function seedEmployeeWorkPeriodFixture(
 				weekStart: selfWeekStart,
 				start: `${selfDate}T${selfStart}`,
 				end: `${selfDate}T${selfEnd}`,
-				clock: selfDurationSeconds === 5_400 ? '01:30' : '00:15',
-				totalClock: selfDurationSeconds === 5_400 ? '1:30:00' : '0:15:00',
+				clock: normalHours ? '01:30' : '00:01',
+				totalClock: normalHours ? '1:30:00' : '0:01:00',
 				dateCompleted: selfDate,
 				remarks: selfRemarks,
 			},

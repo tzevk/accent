@@ -246,16 +246,16 @@ test('concurrent cross-project overlap leaves exactly one persisted Work Period'
 		const firstPayload = selfPayload(
 			fixture,
 			fixture.primary,
-			`${fixture.self.date}T00:00`,
-			`${fixture.self.date}T00:10`,
+			fixture.self.start,
+			fixture.self.end,
 			2,
 			`${fixture.namespace} first overlapping save`
 		);
 		const secondPayload = selfPayload(
 			fixture,
 			fixture.secondary,
-			`${fixture.self.date}T00:05`,
-			`${fixture.self.date}T00:15`,
+			fixture.self.start,
+			fixture.self.end,
 			3,
 			`${fixture.namespace} second overlapping save`
 		);
@@ -360,8 +360,8 @@ test('manager correction is scoped and a stale unrelated Project save preserves 
 				data: selfPayload(
 					fixture,
 					fixture.primary,
-					`${fixture.self.date}T00:00`,
-					`${fixture.self.date}T00:05`,
+					fixture.self.start,
+					fixture.self.end,
 					2.5,
 					`${fixture.namespace} survives stale Project save`
 				),
@@ -515,8 +515,8 @@ test('self service creates a separate Project Activity identity for a catalog se
 				data: selfPayload(
 					fixture,
 					{ ...fixture.primary, id: catalogActivityId },
-					`${fixture.self.date}T00:00`,
-					`${fixture.self.date}T00:05`,
+					fixture.self.start,
+					fixture.self.end,
 					1,
 					remarks
 				),
@@ -589,8 +589,8 @@ test('a rejected self-save marker rolls back the period and projection', async (
 			data: selfPayload(
 				fixture,
 				fixture.primary,
-				`${fixture.self.date}T00:00`,
-				`${fixture.self.date}T00:05`,
+				fixture.self.start,
+				fixture.self.end,
 				2.5,
 				`${fixture.namespace} marker failure must roll back`
 			),

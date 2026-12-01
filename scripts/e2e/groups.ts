@@ -116,7 +116,7 @@ export const FULL_SUITE_GROUPS: readonly E2EGroupDefinition[] = [
 	},
 	{
 		name: 'employee-work-periods',
-		specs: [{ file: 'e2e/specs/employee-time.spec.ts', plannedLogins: 2 }],
+		specs: [{ file: 'e2e/specs/employee-time.spec.ts', plannedLogins: 3 }],
 	},
 	{
 		name: 'work-period-contention',
