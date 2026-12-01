@@ -119,6 +119,77 @@ beforeEach(() => {
 	mocks.deleteWorkPeriod.mockResolvedValue(true);
 });
 
+describe('Work Period self-service date policy', () => {
+	const selfOptions = {
+		db,
+		actor: { id: 42, email: 'asha@example.com' },
+		project,
+		projectId: 7,
+		manager: false,
+		employeeId: 9,
+		nowMs: Date.parse('2026-10-02T12:00:00+05:30'),
+	};
+	const lockedProject = {
+		project_team: JSON.stringify([{ user_id: 42 }]),
+		project_activities_list: '[]',
+	};
+	const todayInput = {
+		...input,
+		startMs: Date.parse('2026-10-02T09:00:00+05:30'),
+		endMs: Date.parse('2026-10-02T11:00:00+05:30'),
+		dateCompleted: '2026-10-02',
+	};
+
+	it.each([
+		['yesterday', input],
+		['overnight', { ...todayInput, startMs: input.startMs }],
+		[
+			'today with an earlier Date Completed',
+			{ ...todayInput, dateCompleted: input.dateCompleted },
+		],
+	] as const)(
+		'rejects logging %s without writing a period',
+		async (_, rejected) => {
+			mocks.execute
+				.mockResolvedValueOnce([[{ id: 42 }]])
+				.mockResolvedValueOnce([[lockedProject]]);
+
+			await expect(
+				createWorkPeriod({
+					...selfOptions,
+					input: rejected,
+					disciplineId: 'discipline-1',
+					activityId: 'activity-1',
+					subActivityId: null,
+				})
+			).rejects.toMatchObject({ code: 'OUTSIDE_SELF_SERVICE_WINDOW' });
+			expect(mocks.insertWorkPeriod).not.toHaveBeenCalled();
+		}
+	);
+
+	it.each(['edit', 'delete'] as const)(
+		'does not let employees %s yesterday’s period',
+		async (action) => {
+			mocks.execute
+				.mockResolvedValueOnce([[assignment()]])
+				.mockResolvedValueOnce([[{ id: 42 }]])
+				.mockResolvedValueOnce([[lockedProject]])
+				.mockResolvedValueOnce([[assignment()]]);
+			const options = { ...selfOptions, id: 'period-1' };
+			const result =
+				action === 'edit'
+					? updateWorkPeriodCommand({ ...options, input: todayInput })
+					: deleteWorkPeriodCommand(options);
+
+			await expect(result).rejects.toMatchObject({
+				code: 'OUTSIDE_SELF_SERVICE_WINDOW',
+			});
+			expect(mocks.updateWorkPeriod).not.toHaveBeenCalled();
+			expect(mocks.deleteWorkPeriod).not.toHaveBeenCalled();
+		}
+	);
+});
+
 describe('Work Period manager attribution', () => {
 	it('creates against the Employee immutable on the selected assignment', async () => {
 		queueCreateReads();

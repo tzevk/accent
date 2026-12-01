@@ -234,16 +234,12 @@ test('work period reaches My Timesheet across IST midnight', async ({
 	await expect(subActivity).toHaveValue('');
 	const startTime = seeded.self.start.slice(11);
 	const endTime = seeded.self.end.slice(11);
-	for (const [label, date] of [
-		['Start Period', seeded.self.date],
-		['End Period', seeded.self.date],
-	]) {
-		await editor.getByLabel(`${label} date`, { exact: true }).click();
-		await editor.getByLabel(`${label} Date`, { exact: true }).fill(date);
-	}
-	await expect(page.getByLabel('Date Completed', { exact: true })).toHaveValue(
-		seeded.self.date
+	await expect(editor.getByLabel('Work timing', { exact: true })).toHaveCount(
+		0
 	);
+	await expect(
+		editor.locator(`time[datetime="${seeded.self.date}"]`)
+	).toBeVisible();
 	for (const [label, time] of [
 		['Start Period', startTime],
 		['End Period', endTime],
@@ -264,6 +260,7 @@ test('work period reaches My Timesheet across IST midnight', async ({
 		await picker.getByRole('button', { name: 'OK', exact: true }).click();
 	}
 	await page.getByLabel('Quantity', { exact: true }).fill('2.5');
+	await editor.getByLabel('Status', { exact: true }).selectOption('Completed');
 	await page
 		.getByRole('textbox', { name: 'Activity Description', exact: true })
 		.fill(seeded.self.remarks);
@@ -288,8 +285,7 @@ test('work period reaches My Timesheet across IST midnight', async ({
 		catalogSubActivityId: null,
 	});
 
-	// Reopen the Employee's weekly view. Yesterday can belong to the previous
-	// week on Monday; the fixture names that week explicitly in IST.
+	// Reopen the saved week even if midnight passed after the save.
 	await page.reload();
 	await expect(
 		page.getByRole('heading', { name: 'My Project Activities', exact: true })
@@ -311,6 +307,9 @@ test('work period reaches My Timesheet across IST midnight', async ({
 	await expect(reopened).toHaveCount(1);
 	await expect(reopened).toContainText(seeded.primary.project.code);
 	await expect(reopened).toContainText(seeded.primary.name);
+	await expect(
+		reopened.getByRole('cell', { name: 'Completed', exact: true })
+	).toBeVisible();
 
 	for (const [weekStart, weekSeconds, weekQuantity] of [
 		['2024-06-24', 1_800, 0],
@@ -417,4 +416,79 @@ test('work period reaches My Timesheet across IST midnight', async ({
 		{ date: '2024-07-01', hours: 1.25 },
 	]);
 	expect(legacyState.assignment?.totalHours).toBe(1.25);
+});
+
+test('previous week shows historical Daily Activity Entries and Work Periods', async ({
+	page,
+	request,
+	db,
+	namespace,
+}) => {
+	const seeded = await seedEmployeeWorkPeriodFixture(db, namespace, 'previous');
+	fixture = seeded;
+	const date = seeded.legacy.date;
+	const remarks = `${namespace} historical Work Period`;
+	await signInThroughRequest(request, seeded.manager);
+	await expectMutation(
+		await request.post('/api/work-periods', {
+			data: {
+				manager: true,
+				projectId: seeded.primary.project.id,
+				assignmentId: seeded.primary.assignmentId,
+				start: `${date}T09:00`,
+				end: `${date}T11:00`,
+				dateCompleted: date,
+				quantity: 0,
+				remarks,
+			},
+		})
+	);
+
+	await signInThroughUi(page, seeded.login);
+	const table = page.getByRole('table', { name: 'Project activity table' });
+	await expect(table.getByText('No work recorded this week.')).toBeVisible();
+	const reminder = page.getByRole('dialog', {
+		name: 'Activity Update Required',
+	});
+	await reminder
+		.getByRole('button', { name: 'Update Now', exact: true })
+		.click();
+
+	const from = page.getByLabel('From', { exact: true });
+	const previous = page.getByRole('button', { name: 'Previous week' });
+	const initialWeek = await from.inputValue();
+	await previous.click();
+	await expect(from).not.toHaveValue(initialWeek);
+	// If the IST week rolled over during sign-in, the target is two weeks back.
+	if ((await from.inputValue()) !== date) await previous.click();
+	await expect(from).toHaveValue(date);
+
+	const recorded = table.getByRole('row').filter({ hasText: remarks });
+	const legacy = table.getByRole('row').filter({
+		has: page
+			.getByRole('cell')
+			.filter({ hasText: seeded.secondary.project.code }),
+	});
+	const dateLabel = new Intl.DateTimeFormat('en-IN', {
+		day: '2-digit',
+		month: 'short',
+		year: 'numeric',
+		timeZone: 'UTC',
+	}).format(new Date(`${date}T00:00:00Z`));
+	for (const [row, hours] of [
+		[recorded, '2'],
+		[legacy, '1.25'],
+	] as const) {
+		await expect(row.getByRole('cell').nth(6)).toHaveText(hours);
+		await expect(
+			row.getByRole('cell', { name: dateLabel, exact: true })
+		).toBeVisible();
+	}
+	await expect(
+		table
+			.getByRole('row')
+			.filter({ hasText: 'Total Manhours' })
+			.getByRole('cell')
+			.nth(1)
+	).toHaveText('3.25');
 });

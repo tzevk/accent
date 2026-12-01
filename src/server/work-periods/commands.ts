@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { PoolConnection } from 'mysql2/promise';
 import { sql } from 'drizzle-orm';
 import { drizzle, type MySql2Database } from 'drizzle-orm/mysql2';
+import { v7 as createWorkPeriodId } from 'uuid';
 import {
 	assertNoWorkPeriodOverlap,
 	deleteWorkPeriod,
@@ -15,6 +16,7 @@ import {
 	isSelfServicePeriod,
 	istDate,
 	parseIstLocal,
+	type WorkPeriodActivityStatus,
 } from '@/lib/work-periods';
 import { isUserInProjectTeam } from '@/utils/project-access';
 import {
@@ -89,6 +91,7 @@ type CreateOptions = {
 	disciplineId?: string;
 	activityId?: string;
 	subActivityId?: string | null;
+	activityStatus?: WorkPeriodActivityStatus;
 };
 
 type ExistingMutationOptions = {
@@ -101,6 +104,7 @@ type ExistingMutationOptions = {
 	employeeId?: number;
 	nowMs: number;
 	input?: WorkPeriodInput;
+	activityStatus?: WorkPeriodActivityStatus;
 };
 
 function commandError(
@@ -890,7 +894,8 @@ async function syncAssignmentAfterMutation(
 	ddb: WorkPeriodDrizzleDb,
 	projectId: number,
 	projectBlob: string,
-	assignmentId: string
+	assignmentId: string,
+	activityStatus?: WorkPeriodActivityStatus
 ): Promise<AssignmentRow> {
 	const assignment = await loadAssignmentForProjection(ddb, assignmentId);
 	if (!assignment) {
@@ -899,6 +904,14 @@ async function syncAssignmentAfterMutation(
 			'ASSIGNMENT_NOT_AVAILABLE',
 			'The Project Activity assignment is no longer available.'
 		);
+	}
+	if (activityStatus !== undefined && assignment.status !== activityStatus) {
+		await ddb.execute(sql`
+			UPDATE user_activity_assignments
+			SET status = ${activityStatus}
+			WHERE id = ${assignmentId}
+		`);
+		assignment.status = activityStatus;
 	}
 	await syncProjectAssignmentBlob(ddb, projectId, projectBlob, assignment);
 	return assignment;
@@ -1017,7 +1030,7 @@ export async function createWorkPeriod(
 			);
 		} else {
 			requireTeam(lockedProject, actor);
-			requireSelfEndpoints(input.startMs, input.endMs, nowMs);
+			requireSelfDay(input, nowMs);
 			const disciplineId = requireIdentifier(
 				options.disciplineId,
 				'Discipline'
@@ -1058,7 +1071,7 @@ export async function createWorkPeriod(
 			);
 		}
 
-		const id = randomUUID();
+		const id = createWorkPeriodId();
 		const saved = await insertWorkPeriod(ddb, {
 			id,
 			assignmentId: assignment.id,
@@ -1073,7 +1086,8 @@ export async function createWorkPeriod(
 			ddb,
 			projectId,
 			projectBlob,
-			assignment.id
+			assignment.id,
+			manager ? undefined : options.activityStatus
 		);
 		if (!manager) {
 			await insertSelfSaveEvidence(
@@ -1189,16 +1203,18 @@ function workPeriodNotFound(): WorkPeriodCommandError {
 	return commandError(404, 'WORK_PERIOD_NOT_FOUND', 'Work Period not found');
 }
 
-function requireSelfEndpoints(
-	startMs: number,
-	endMs: number,
+function requireSelfDay(
+	period: Pick<WorkPeriodInput, 'startMs' | 'endMs' | 'dateCompleted'>,
 	nowMs: number
 ): void {
-	if (!isSelfServicePeriod(startMs, endMs, nowMs)) {
+	if (
+		!isSelfServicePeriod(period.startMs, period.endMs, nowMs) ||
+		period.dateCompleted !== istDate(nowMs)
+	) {
 		throw commandError(
 			403,
 			'OUTSIDE_SELF_SERVICE_WINDOW',
-			'Both Start and End must fall today or yesterday in IST. Contact an authorized manager for older work.'
+			'You can only log or change work for today (IST). Contact an authorized manager for older work.'
 		);
 	}
 }
@@ -1208,8 +1224,8 @@ function requireSelfWindow(
 	input: WorkPeriodInput | undefined,
 	nowMs: number
 ): void {
-	requireSelfEndpoints(period.startMs, period.endMs, nowMs);
-	if (input) requireSelfEndpoints(input.startMs, input.endMs, nowMs);
+	requireSelfDay(period, nowMs);
+	if (input) requireSelfDay(input, nowMs);
 }
 
 export async function updateWorkPeriodCommand(
@@ -1280,7 +1296,8 @@ export async function updateWorkPeriodCommand(
 			ddb,
 			projectId,
 			JSON.stringify(parseJsonArray(lockedProject.project_activities_list)),
-			current.assignment.id
+			current.assignment.id,
+			manager ? undefined : options.activityStatus
 		);
 		if (!manager) {
 			await insertSelfSaveEvidence(

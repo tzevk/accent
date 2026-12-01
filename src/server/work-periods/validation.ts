@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { WORK_PERIOD_ACTIVITY_STATUSES } from '@/lib/work-periods';
 
 export type WorkPeriodCommandErrorCode =
 	| 'INVALID_WORK_PERIOD'
@@ -145,9 +146,16 @@ const requiredDescription = {
 	path: ['remarks'],
 };
 
+const activityStatusSchema = z
+	.enum(WORK_PERIOD_ACTIVITY_STATUSES, {
+		error: 'Choose a valid activity status.',
+	})
+	.optional();
+
 export const createSelfWorkPeriodSchema = workPeriodFieldsSchema
 	.extend({
 		manager: z.literal(false).default(false),
+		status: activityStatusSchema,
 		projectId: projectIdSchema,
 		disciplineId: requiredIdentifier('disciplineId'),
 		activityId: requiredIdentifier('activityId'),
@@ -177,6 +185,7 @@ export const updateWorkPeriodSchema = workPeriodFieldsSchema
 		manager: managerSchema,
 		projectId: projectIdSchema,
 		id: requiredIdentifier('id'),
+		status: activityStatusSchema,
 	})
 	.passthrough()
 	.refine((data) => data.manager || Boolean(data.remarks), requiredDescription);

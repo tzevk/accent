@@ -340,6 +340,39 @@ describe('work periods route weekly contract', () => {
 		});
 	});
 
+	it('shows yesterday and overnight work but marks both read-only', async () => {
+		mocks.readWorkPeriods.mockResolvedValue([
+			period({
+				id: 'yesterday',
+				startMs: Date.parse('2026-11-25T10:00:00+05:30'),
+				endMs: Date.parse('2026-11-25T11:00:00+05:30'),
+				dateCompleted: '2026-11-25',
+			}),
+			period({
+				id: 'overnight',
+				startMs: Date.parse('2026-11-25T22:00:00+05:30'),
+				endMs: Date.parse('2026-11-26T02:00:00+05:30'),
+			}),
+			period({
+				id: 'older-quantity',
+				dateCompleted: '2026-11-25',
+			}),
+		]);
+
+		const response = await GET(request('GET'));
+
+		expect(response.status).toBe(200);
+		expect(await response.json()).toMatchObject({
+			data: {
+				periods: [
+					{ id: 'yesterday', editable: false },
+					{ id: 'overnight', editable: false },
+					{ id: 'older-quantity', editable: false },
+				],
+			},
+		});
+	});
+
 	it('shows a quantity-only week row without crediting extra time', async () => {
 		mocks.readWorkPeriods.mockResolvedValue([
 			period({
@@ -574,7 +607,7 @@ describe('work periods route mutations', () => {
 			new WorkPeriodCommandError(
 				403,
 				'OUTSIDE_SELF_SERVICE_WINDOW',
-				'Both Start and End must fall today or yesterday in IST. Contact an authorized manager for older work.'
+				'You can only log or change work for today (IST). Contact an authorized manager for older work.'
 			)
 		);
 
@@ -635,6 +668,7 @@ describe('work periods route mutations', () => {
 				end: '2026-11-26T11:00',
 				dateCompleted: '',
 				remarks: '  Reviewed the drawing.  ',
+				status: 'Completed',
 			})
 		);
 
@@ -651,6 +685,7 @@ describe('work periods route mutations', () => {
 				disciplineId: 'discipline-1',
 				activityId: 'activity-1',
 				subActivityId: null,
+				activityStatus: 'Completed',
 				input: expect.objectContaining({
 					quantity: '0',
 					dateCompleted: '2026-11-26',
@@ -659,6 +694,50 @@ describe('work periods route mutations', () => {
 			})
 		);
 	});
+
+	it('accepts the employee’s reported status on a correction', async () => {
+		const response = await PUT(
+			request('PUT', {
+				id: 'period-1',
+				projectId: 7,
+				start: '2026-11-26T10:00',
+				end: '2026-11-26T11:00',
+				remarks: 'Finished the drawing.',
+				status: 'Completed',
+			})
+		);
+
+		expect(response.status).toBe(200);
+		expect(mocks.updateWorkPeriodCommand).toHaveBeenCalledWith(
+			expect.objectContaining({ manager: false, activityStatus: 'Completed' })
+		);
+	});
+
+	it.each(['POST', 'PUT'] as const)(
+		'rejects an unknown reported status on %s before saving',
+		async (method) => {
+			const response = await (method === 'POST' ? POST : PUT)(
+				request(method, {
+					id: 'period-1',
+					projectId: 7,
+					disciplineId: 'discipline-1',
+					activityId: 'activity-1',
+					subActivityId: null,
+					start: '2026-11-26T10:00',
+					end: '2026-11-26T11:00',
+					remarks: 'Reviewed the drawing.',
+					status: 'Approved',
+				})
+			);
+
+			expect(response.status).toBe(400);
+			expect(await response.json()).toMatchObject({
+				error: 'Choose a valid activity status.',
+			});
+			expect(mocks.createWorkPeriod).not.toHaveBeenCalled();
+			expect(mocks.updateWorkPeriodCommand).not.toHaveBeenCalled();
+		}
+	);
 
 	it.each([
 		['POST', undefined],

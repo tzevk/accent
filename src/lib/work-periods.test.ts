@@ -96,20 +96,20 @@ describe('IST calendar helpers', () => {
 });
 
 describe('isSelfServicePeriod', () => {
-	it('allows an overnight period on Tuesday but not on Wednesday', () => {
+	it('rejects an overnight period even on the day it ends', () => {
 		const startMs = Date.UTC(2026, 5, 1, 16, 30);
 		const endMs = Date.UTC(2026, 5, 1, 20, 30);
 
 		expect(
 			isSelfServicePeriod(startMs, endMs, Date.UTC(2026, 5, 2, 6, 30))
-		).toBe(true);
+		).toBe(false);
 		expect(
 			isSelfServicePeriod(startMs, endMs, Date.UTC(2026, 5, 3, 6, 30))
 		).toBe(false);
 	});
 
-	it('uses IST dates for Sunday-to-Monday and month-boundary work', () => {
-		const startMs = Date.UTC(2026, 4, 31, 18, 0);
+	it('accepts a finished period starting at IST midnight on the first of the month', () => {
+		const startMs = Date.UTC(2026, 4, 31, 18, 30);
 		const endMs = Date.UTC(2026, 4, 31, 19, 0);
 
 		expect(isSelfServicePeriod(startMs, endMs, endMs)).toBe(true);
@@ -118,12 +118,14 @@ describe('isSelfServicePeriod', () => {
 		).toBe(false);
 	});
 
-	it('allows two endpoints from yesterday and rejects older or future work', () => {
+	it('rejects yesterday, older dates, and future work', () => {
 		const yesterdayStart = Date.UTC(2026, 5, 1, 3, 30);
 		const yesterdayEnd = Date.UTC(2026, 5, 1, 4, 30);
 		const nowMs = Date.UTC(2026, 5, 2, 6, 30);
 
-		expect(isSelfServicePeriod(yesterdayStart, yesterdayEnd, nowMs)).toBe(true);
+		expect(isSelfServicePeriod(yesterdayStart, yesterdayEnd, nowMs)).toBe(
+			false
+		);
 		expect(
 			isSelfServicePeriod(Date.UTC(2026, 4, 31, 16, 30), yesterdayEnd, nowMs)
 		).toBe(false);

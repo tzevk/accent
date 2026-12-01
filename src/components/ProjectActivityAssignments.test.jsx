@@ -132,13 +132,13 @@ const BOUNDARY_PERIOD = {
 const EDITABLE_PERIOD = {
 	...OVERNIGHT_PERIOD,
 	id: 'wp-editable',
-	start: '2026-12-01T22:00',
-	end: `${TODAY}T02:00`,
+	start: `${TODAY}T09:00`,
+	end: `${TODAY}T11:00`,
 	quantity: 1.5,
 	dateCompleted: TODAY,
 	remarks: 'Today’s work',
-	durationSeconds: 14400,
-	weekSeconds: 14400,
+	durationSeconds: 7200,
+	weekSeconds: 7200,
 	weekQuantity: 1.5,
 	editable: true,
 };
@@ -195,7 +195,7 @@ async function openAddForm() {
 		'Sub Activity',
 		'Activity Description',
 		'Quantity',
-		'Date Completed',
+		'Status',
 		'Save Work Period',
 	]) {
 		expect(within(addRow).getByLabelText(label)).toBeVisible();
@@ -203,8 +203,14 @@ async function openAddForm() {
 	for (const name of ['Start Period Pick time', 'End Period Pick time']) {
 		expect(within(addRow).getByRole('button', { name })).toBeVisible();
 	}
-	expect(within(addRow).getByLabelText('Start Period Date')).toHaveValue(TODAY);
-	expect(within(addRow).getByLabelText('End Period Date')).toHaveValue(TODAY);
+	expect(
+		within(addRow).queryByLabelText('Work timing')
+	).not.toBeInTheDocument();
+	expect(
+		within(addRow).queryByLabelText('Date Completed')
+	).not.toBeInTheDocument();
+	expect(within(addRow).queryByLabelText('Start Period Date')).toBeNull();
+	expect(within(addRow).queryByLabelText('End Period Date')).toBeNull();
 	await waitFor(() =>
 		expect(screen.getByLabelText('Discipline')).not.toBeDisabled()
 	);
@@ -260,13 +266,6 @@ async function setEndpoint(user, label, hour, minute, meridiem) {
 		);
 	}
 	await user.click(picker.getByRole('button', { name: 'OK' }));
-}
-
-async function setEndpointDate(user, label, date) {
-	await user.click(screen.getByLabelText(`${label} date`));
-	fireEvent.change(screen.getByLabelText(`${label} Date`), {
-		target: { value: date },
-	});
 }
 
 describe('ProjectActivityAssignments Work Periods', () => {
@@ -396,6 +395,55 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		expect(legacyCells[7]).toHaveTextContent('4');
 		expect(screen.queryByPlaceholderText('Hrs')).not.toBeInTheDocument();
 		expect(screen.queryByLabelText('Manhours')).not.toBeInTheDocument();
+	});
+
+	it('shows the last-added Work Period first regardless of its work time', async () => {
+		apiGet.mockImplementation(async () =>
+			periodPayload(CURRENT_WEEK, [
+				{
+					...EDITABLE_PERIOD,
+					id: '019aa000-0000-7000-8000-000000000001',
+					start: `${TODAY}T08:00`,
+					end: `${TODAY}T09:00`,
+					remarks: 'Added earlier',
+				},
+				{
+					...EDITABLE_PERIOD,
+					id: '019aa000-0001-7000-8000-000000000001',
+					start: `${TODAY}T07:00`,
+					end: `${TODAY}T08:00`,
+					remarks: 'Added later',
+				},
+				{
+					...EDITABLE_PERIOD,
+					id: '019aa000-0002-4000-8000-000000000001',
+					remarks: 'Later work without a creation time',
+				},
+				{
+					...EDITABLE_PERIOD,
+					id: '019aa000-0003-4000-8000-000000000001',
+					start: `${TODAY}T06:00`,
+					end: `${TODAY}T07:00`,
+					remarks: 'Earlier work without a creation time',
+				},
+			])
+		);
+		renderAssignments();
+
+		const latest = await rowContaining('Added later');
+		const earlier = await rowContaining('Added earlier');
+		const rows = within(activityTable()).getAllByRole('row');
+		expect(rows.slice(1, 5)).toEqual([
+			latest,
+			earlier,
+			await rowContaining('Later work without a creation time'),
+			await rowContaining('Earlier work without a creation time'),
+		]);
+
+		const user = userEvent.setup();
+		await user.click(screen.getByRole('button', { name: 'Manhours' }));
+		await user.click(screen.getByRole('button', { name: 'Clear' }));
+		expect(within(activityTable()).getAllByRole('row')[1]).toBe(latest);
 	});
 
 	it('keeps same-day endpoints time-only when Date Completed is different', async () => {
@@ -753,6 +801,63 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		await expectTotals('8', '0');
 	});
 
+	it.each([
+		['From', '2026-11-26', '2026-11-29'],
+		['To', '2026-11-23', '2026-11-26'],
+	])('opens the recorded week via %s', async (label, from, to) => {
+		const olderDate = '2026-11-26';
+		apiGet.mockImplementation(async (url, params) => {
+			if (url !== '/api/work-periods') {
+				throw new Error(`Unexpected request: ${url}`);
+			}
+			return periodPayload(
+				params.week,
+				params.week === PREVIOUS_WEEK
+					? [
+							{
+								...OVERNIGHT_PERIOD,
+								start: `${olderDate}T09:00`,
+								end: `${olderDate}T11:00`,
+								dateCompleted: olderDate,
+								remarks: 'Older Work Period',
+								durationSeconds: 7200,
+								weekSeconds: 7200,
+							},
+						]
+					: []
+			);
+		});
+		const assignment = PRELOADED_DATA.assignments[0];
+		renderAssignments({
+			preloadedData: {
+				...PRELOADED_DATA,
+				assignments: [
+					{
+						...assignment,
+						daily_entries: [
+							{ date: olderDate, hours: 8, remarks: 'Older daily entry' },
+						],
+					},
+				],
+			},
+		});
+
+		expect(
+			await screen.findByText('No work recorded this week.')
+		).toBeVisible();
+		const input = screen.getByLabelText(label);
+		const candidate = input.cloneNode();
+		candidate.value = olderDate;
+		expect(candidate).toBeValid();
+		fireEvent.change(input, { target: { value: olderDate } });
+
+		expect(input).toHaveValue(olderDate);
+		expect(screen.getByLabelText('From')).toHaveValue(from);
+		expect(screen.getByLabelText('To')).toHaveValue(to);
+		expect(await screen.findByText('Older Work Period')).toBeVisible();
+		expect(screen.getByText('Older daily entry')).toBeVisible();
+	});
+
 	it('defaults From and To to the selected IST week and filters adjacent dates', async () => {
 		apiGet.mockImplementation(async (url) => {
 			if (url === '/api/work-periods') return periodPayload(CURRENT_WEEK, []);
@@ -894,17 +999,15 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		expect(screen.getByDisplayValue('No sub-activity')).toBeInTheDocument();
 	});
 
-	it('posts an explicitly dated overnight Work Period and emits save evidence', async () => {
+	it('saves today’s Work Period with the employee-reported status', async () => {
 		const onSaved = vi.fn();
 		window.addEventListener('activity-log-saved', onSaved);
 		renderAssignments();
 		const user = await openAddForm();
 		await chooseAssembly(user);
-		await setEndpointDate(user, 'Start Period', YESTERDAY);
-		await setEndpointDate(user, 'End Period', TODAY);
-		await setEndpoint(user, 'Start Period', '10', '00', 'PM');
-		await setEndpoint(user, 'End Period', '12', '00', 'AM');
-		expect(screen.getByLabelText('Date Completed')).toHaveValue(TODAY);
+		await user.selectOptions(screen.getByLabelText('Status'), 'Completed');
+		await setEndpoint(user, 'Start Period', '09', '00', 'AM');
+		await setEndpoint(user, 'End Period', '10', '00', 'AM');
 		fireEvent.change(screen.getByLabelText('Quantity'), {
 			target: { value: '2.5' },
 		});
@@ -920,11 +1023,12 @@ describe('ProjectActivityAssignments Work Periods', () => {
 				disciplineId: 'd1',
 				activityId: 'a2',
 				subActivityId: null,
-				start: '2026-12-01T22:00',
-				end: `${TODAY}T00:00`,
+				start: `${TODAY}T09:00`,
+				end: `${TODAY}T10:00`,
 				quantity: 2.5,
 				dateCompleted: TODAY,
 				remarks: 'Completed assembly',
+				status: 'Completed',
 			});
 		});
 		await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
@@ -950,60 +1054,26 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		expect(await screen.findByRole('alert')).toHaveTextContent(
 			'End must be after Start.'
 		);
-		expect(screen.getByLabelText('Start Period Date')).toHaveValue(TODAY);
-		expect(screen.getByLabelText('End Period Date')).toHaveValue(TODAY);
 		expect(apiPost).not.toHaveBeenCalled();
 	});
 
-	it('defaults both work dates and tracks End until Date Completed changes independently', async () => {
-		renderAssignments();
-		const user = await openAddForm();
-		const startDate = screen.getByLabelText('Start Period Date');
-		const endDate = screen.getByLabelText('End Period Date');
-		const dateCompleted = screen.getByLabelText('Date Completed');
-		expect(startDate).toHaveValue(TODAY);
-		expect(endDate).toHaveValue(TODAY);
-		expect(dateCompleted).toHaveValue(TODAY);
-		expect(dateCompleted).not.toBeRequired();
-
-		await user.click(screen.getByLabelText('Start Period date'));
-		fireEvent.change(startDate, { target: { value: YESTERDAY } });
-		await user.click(screen.getByLabelText('End Period date'));
-		fireEvent.change(endDate, { target: { value: YESTERDAY } });
-		expect(dateCompleted).toHaveValue(YESTERDAY);
-
-		fireEvent.change(dateCompleted, { target: { value: CURRENT_WEEK } });
-		fireEvent.change(endDate, { target: { value: TODAY } });
-		expect(startDate).toHaveValue(YESTERDAY);
-		expect(endDate).toHaveValue(TODAY);
-		expect(dateCompleted).toHaveValue(CURRENT_WEEK);
-	});
-
-	it('uses the End date when Date Completed is left blank', async () => {
+	it('does not move an open draft to the next day after IST midnight', async () => {
 		renderAssignments();
 		const user = await openAddForm();
 		await chooseAssembly(user);
 		await setEndpoint(user, 'Start Period', '09', '00', 'AM');
 		await setEndpoint(user, 'End Period', '10', '00', 'AM');
 		fireEvent.change(screen.getByLabelText('Activity Description'), {
-			target: { value: 'Default completion date' },
+			target: { value: 'Draft open at midnight' },
 		});
-		fireEvent.change(screen.getByLabelText('Date Completed'), {
-			target: { value: '' },
-		});
+		vi.setSystemTime(new Date('2026-12-02T18:30:00Z'));
 
 		await user.click(screen.getByRole('button', { name: 'Save Work Period' }));
 
-		await waitFor(() =>
-			expect(apiPost).toHaveBeenCalledWith(
-				'/api/work-periods',
-				expect.objectContaining({
-					start: `${TODAY}T09:00`,
-					end: `${TODAY}T10:00`,
-					dateCompleted: TODAY,
-				})
-			)
+		expect(await screen.findByRole('alert')).toHaveTextContent(
+			'You can only log or change work for today (IST).'
 		);
+		expect(apiPost).not.toHaveBeenCalled();
 	});
 
 	it('rejects equal clocks for a new Work Period without calling the API', async () => {
@@ -1072,12 +1142,8 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		renderAssignments();
 		const user = await openAddForm();
 		await chooseAssembly(user);
-		await user.click(screen.getByLabelText('Start Period date'));
-		fireEvent.change(screen.getByLabelText('Start Period Date'), {
-			target: { value: YESTERDAY },
-		});
-		await setEndpoint(user, 'Start Period', '10', '00', 'PM');
-		await setEndpoint(user, 'End Period', '01', '00', 'AM');
+		await setEndpoint(user, 'Start Period', '09', '00', 'AM');
+		await setEndpoint(user, 'End Period', '10', '00', 'AM');
 		fireEvent.change(screen.getByLabelText('Quantity'), {
 			target: { value: '4' },
 		});
@@ -1095,9 +1161,8 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		expect(screen.getByLabelText('Discipline')).toHaveValue('d1');
 		expect(screen.getByLabelText('Activity')).toHaveValue('a2');
 		expect(screen.getByLabelText('Sub Activity')).toHaveValue('');
-		expect(periodButton('Start Period')).toHaveTextContent('10:00 PM');
-		expect(periodButton('End Period')).toHaveTextContent('01:00 AM');
-		expect(screen.getByLabelText('Date Completed')).toHaveValue(TODAY);
+		expect(periodButton('Start Period')).toHaveTextContent('09:00 AM');
+		expect(periodButton('End Period')).toHaveTextContent('10:00 AM');
 		expect(screen.getByLabelText('Quantity')).toHaveValue(4);
 		expect(screen.getByLabelText('Activity Description')).toHaveValue(
 			'Keep this remark'
@@ -1106,7 +1171,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		window.removeEventListener('activity-log-saved', onSaved);
 	});
 
-	it('edits one eligible overnight row in place without moving its saved dates', async () => {
+	it('edits today’s Work Period and status without changing its date', async () => {
 		apiGet.mockImplementation(async (url) => {
 			if (url === '/api/work-periods')
 				return periodPayload(CURRENT_WEEK, [EDITABLE_PERIOD]);
@@ -1130,12 +1195,23 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		expect(editor).toContainElement(table);
 		const editRow = periodButton('Start Period', within(table)).closest('tr');
 		expect(periodButton('Start Period', within(editRow))).toHaveTextContent(
-			'10:00 PM'
+			'09:00 AM'
 		);
 		expect(periodButton('End Period', within(editRow))).toHaveTextContent(
-			'02:00 AM'
+			'11:00 AM'
 		);
-		await setEndpoint(user, 'End Period', '03', '00', 'AM');
+		expect(
+			within(editRow).queryByLabelText('Work timing')
+		).not.toBeInTheDocument();
+		expect(
+			within(editRow).queryByLabelText('Date Completed')
+		).not.toBeInTheDocument();
+		expect(within(editRow).getByLabelText('Status')).toHaveValue('In Progress');
+		await user.selectOptions(
+			within(editRow).getByLabelText('Status'),
+			'Completed'
+		);
+		await setEndpoint(user, 'End Period', '12', '00', 'PM');
 		fireEvent.change(screen.getByLabelText('Quantity'), {
 			target: { value: '2' },
 		});
@@ -1145,95 +1221,16 @@ describe('ProjectActivityAssignments Work Periods', () => {
 			expect(apiPut).toHaveBeenCalledWith('/api/work-periods', {
 				id: EDITABLE_PERIOD.id,
 				projectId: 1,
-				start: '2026-12-01T22:00',
-				end: `${TODAY}T03:00`,
+				start: `${TODAY}T09:00`,
+				end: `${TODAY}T12:00`,
 				quantity: 2,
 				dateCompleted: TODAY,
 				remarks: 'Today’s work',
+				status: 'Completed',
 			});
 		});
 		await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
 		window.removeEventListener('activity-log-saved', onSaved);
-	});
-
-	it('edits Start and End dates explicitly while keeping Date Completed in sync until changed', async () => {
-		apiGet.mockImplementation(async (url) => {
-			if (url === '/api/work-periods')
-				return periodPayload(CURRENT_WEEK, [EDITABLE_PERIOD]);
-			if (url === '/api/activity-master/options') {
-				return { success: true, data: DISCIPLINE_OPTIONS };
-			}
-			throw new Error(`Unexpected request: ${url}`);
-		});
-		const user = userEvent.setup();
-		renderAssignments();
-		await user.click(
-			await screen.findByRole('button', {
-				name: 'Edit Work Period for Foundation Work',
-			})
-		);
-		await user.click(screen.getByLabelText('Start Period date'));
-		fireEvent.change(screen.getByLabelText('Start Period Date'), {
-			target: { value: TODAY },
-		});
-		await user.click(screen.getByLabelText('End Period date'));
-		const endDate = screen.getByLabelText('End Period Date');
-		fireEvent.change(endDate, { target: { value: YESTERDAY } });
-		expect(screen.getByLabelText('Date Completed')).toHaveValue(YESTERDAY);
-		fireEvent.change(endDate, { target: { value: TODAY } });
-		expect(screen.getByLabelText('Date Completed')).toHaveValue(TODAY);
-		await setEndpoint(user, 'Start Period', '09', '00', 'AM');
-		await setEndpoint(user, 'End Period', '10', '00', 'AM');
-
-		await user.click(screen.getByRole('button', { name: 'Save Work Period' }));
-
-		await waitFor(() =>
-			expect(apiPut).toHaveBeenCalledWith(
-				'/api/work-periods',
-				expect.objectContaining({
-					start: `${TODAY}T09:00`,
-					end: `${TODAY}T10:00`,
-					dateCompleted: TODAY,
-				})
-			)
-		);
-	});
-
-	it('changes only quantity attribution when an existing Date Completed changes', async () => {
-		apiGet.mockImplementation(async (url) => {
-			if (url === '/api/work-periods')
-				return periodPayload(CURRENT_WEEK, [EDITABLE_PERIOD]);
-			if (url === '/api/activity-master/options') {
-				return { success: true, data: DISCIPLINE_OPTIONS };
-			}
-			throw new Error(`Unexpected request: ${url}`);
-		});
-		const user = userEvent.setup();
-		renderAssignments();
-		await user.click(
-			await screen.findByRole('button', {
-				name: 'Edit Work Period for Foundation Work',
-			})
-		);
-		fireEvent.change(screen.getByLabelText('Date Completed'), {
-			target: { value: '2026-12-01' },
-		});
-		fireEvent.change(screen.getByLabelText('Quantity'), {
-			target: { value: '2' },
-		});
-		await user.click(screen.getByRole('button', { name: 'Save Work Period' }));
-
-		await waitFor(() => {
-			expect(apiPut).toHaveBeenCalledWith('/api/work-periods', {
-				id: EDITABLE_PERIOD.id,
-				projectId: 1,
-				start: '2026-12-01T22:00',
-				end: `${TODAY}T02:00`,
-				quantity: 2,
-				dateCompleted: '2026-12-01',
-				remarks: 'Today’s work',
-			});
-		});
 	});
 
 	it('makes older Work Periods visibly read-only', async () => {
@@ -1245,7 +1242,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		});
 		expect(lock).toBeDisabled();
 		expect(lock).toHaveAccessibleDescription(
-			'Both work dates must be today or yesterday to edit.'
+			'Only work logged for today (IST) can be edited.'
 		);
 	});
 
