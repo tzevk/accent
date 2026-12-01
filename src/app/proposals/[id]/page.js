@@ -2,6 +2,7 @@
 
 import Navbar from '@/components/Navbar';
 import { useState, useEffect, useCallback, useMemo } from 'react';
+import Link from 'next/link';
 import { useRouter, useParams } from 'next/navigation';
 import { fetchJSON } from '@/utils/http';
 import { useSessionRBAC } from '@/utils/client-rbac';
@@ -39,15 +40,6 @@ export default function ProposalPage() {
 	const [proposal, setProposal] = useState(null);
 	const [linkedLead, setLinkedLead] = useState(null);
 	const [loading, setLoading] = useState(true);
-	// Local form state for editing proposal
-	const [formData, setFormData] = useState({
-		title: '',
-		value: '',
-		due_date: '',
-		notes: '',
-		client_name: '',
-	});
-	const [isEditing, setIsEditing] = useState(false);
 
 	// Versions & approvals state
 	const [versions, setVersions] = useState([]);
@@ -155,14 +147,6 @@ export default function ProposalPage() {
 							/* ignore lead fetch errors */
 						}
 					}
-
-					setFormData({
-						title: proposalData?.title || '',
-						value: proposalData?.value ?? '',
-						due_date: proposalData?.due_date || '',
-						notes: proposalData?.notes || '',
-						client_name: proposalData?.client_name || '',
-					});
 				} else {
 					// Defensive logging: result may be undefined or not contain error field
 					console.error(
@@ -179,32 +163,6 @@ export default function ProposalPage() {
 
 		fetchProposal();
 	}, [routeId]);
-
-	const handleFormChange = (e) => {
-		const { name, value } = e.target;
-		setFormData((prev) => ({ ...prev, [name]: value }));
-	};
-
-	const handleSave = async () => {
-		try {
-			if (!proposal?.id) return alert('Proposal not loaded');
-			const result = await fetchJSON(`/api/proposals/${proposal.id}`, {
-				method: 'PUT',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify(formData),
-			});
-			if (result?.success) {
-				setProposal((prev) => ({ ...prev, ...formData }));
-				setIsEditing(false);
-				alert('Proposal updated successfully!');
-			} else {
-				alert('Error updating proposal: ' + (result?.error || 'unknown'));
-			}
-		} catch (error) {
-			console.error('Error:', error);
-			alert('Error updating proposal');
-		}
-	};
 
 	// Quotation form handlers
 	const handleQuotationChange = (section, field, value) => {
@@ -1116,32 +1074,13 @@ export default function ProposalPage() {
 										</div>
 									</div>
 								)}
-								{!isEditing ? (
-									<button
-										onClick={() => setIsEditing(true)}
-										className="px-3 py-1.5 text-sm text-gray-700 bg-white border border-gray-300 rounded-md hover:bg-gray-50 transition-colors flex items-center space-x-1"
-									>
-										<PencilIcon className="h-3 w-3" />
-										<span>Edit</span>
-									</button>
-								) : (
-									<div className="flex space-x-2">
-										<button
-											onClick={() => setIsEditing(false)}
-											className="px-3 py-1.5 text-sm text-gray-700 bg-white border border-gray-300 rounded-md hover:bg-gray-50 transition-colors flex items-center space-x-1"
-										>
-											<XMarkIcon className="h-3 w-3" />
-											<span>Cancel</span>
-										</button>
-										<button
-											onClick={handleSave}
-											className="px-3 py-1.5 text-sm text-white bg-blue-600 rounded-md hover:bg-blue-700 transition-colors flex items-center space-x-1"
-										>
-											<CheckIcon className="h-3 w-3" />
-											<span>Save</span>
-										</button>
-									</div>
-								)}
+								<Link
+									href={`/proposals/${proposal.id}/edit`}
+									className="px-3 py-1.5 text-sm text-gray-700 bg-white border border-gray-300 rounded-md hover:bg-gray-50 transition-colors flex items-center space-x-1"
+								>
+									<PencilIcon className="h-3 w-3" />
+									<span>Edit Proposal</span>
+								</Link>
 							</div>
 						</div>
 					</div>
@@ -1161,64 +1100,32 @@ export default function ProposalPage() {
 										<label className="block text-sm font-medium text-gray-700 mb-1">
 											Title
 										</label>
-										{isEditing ? (
-											<input
-												type="text"
-												name="title"
-												value={formData.title}
-												onChange={handleFormChange}
-												className="w-full px-3 py-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-											/>
-										) : (
-											<p className="text-gray-900">{proposal.title}</p>
-										)}
+										<p className="text-gray-900">{proposal.title}</p>
 									</div>
 
 									<div>
 										<label className="block text-sm font-medium text-gray-700 mb-1">
 											Value
 										</label>
-										{isEditing ? (
-											<input
-												type="number"
-												name="value"
-												value={formData.value}
-												onChange={handleFormChange}
-												placeholder="0.00"
-												step="0.01"
-												className="w-full px-3 py-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-											/>
-										) : (
-											<p className="text-gray-900 text-xl font-semibold">
-												{proposal.value !== null && proposal.value !== undefined
-													? new Intl.NumberFormat('en-IN', {
-															style: 'currency',
-															currency: 'INR',
-														}).format(Number(proposal.value) || 0)
-													: 'Not specified'}
-											</p>
-										)}
+										<p className="text-gray-900 text-xl font-semibold">
+											{proposal.value !== null && proposal.value !== undefined
+												? new Intl.NumberFormat('en-IN', {
+														style: 'currency',
+														currency: 'INR',
+													}).format(Number(proposal.value) || 0)
+												: 'Not specified'}
+										</p>
 									</div>
 
 									<div>
 										<label className="block text-sm font-medium text-gray-700 mb-1">
 											Due Date
 										</label>
-										{isEditing ? (
-											<input
-												type="date"
-												name="due_date"
-												value={formData.due_date || ''}
-												onChange={handleFormChange}
-												className="w-full px-3 py-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-											/>
-										) : (
-											<p className="text-gray-900">
-												{proposal.due_date
-													? new Date(proposal.due_date).toLocaleDateString()
-													: 'Not set'}
-											</p>
-										)}
+										<p className="text-gray-900">
+											{proposal.due_date
+												? new Date(proposal.due_date).toLocaleDateString()
+												: 'Not set'}
+										</p>
 									</div>
 
 									<div>
@@ -1322,20 +1229,9 @@ export default function ProposalPage() {
 								<h3 className="text-lg font-semibold text-gray-900 mb-4">
 									Notes
 								</h3>
-								{isEditing ? (
-									<textarea
-										name="notes"
-										value={formData.notes}
-										onChange={handleFormChange}
-										rows={4}
-										className="w-full px-3 py-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-										placeholder="Add notes about this proposal..."
-									/>
-								) : (
-									<p className="text-gray-700 whitespace-pre-wrap">
-										{proposal.notes || 'No notes added yet.'}
-									</p>
-								)}
+								<p className="text-gray-700 whitespace-pre-wrap">
+									{proposal.notes || 'No notes added yet.'}
+								</p>
 							</div>
 
 							{/* Annexure / Additional Details (display proposal fields if present) */}
