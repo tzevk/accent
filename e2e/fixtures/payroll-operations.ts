@@ -37,7 +37,15 @@ import { createJourneyUser, type JourneyUser } from './journey-user.ts';
 
 /** Distinct from the ranges the payroll-review and salary-profile fixtures use. */
 const FIXTURE_YEARS = [2036, 2037, 2038, 2039, 2040, 2041] as const;
-const FIXTURE_MONTHS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as const;
+/**
+ * February is excluded. The application charges a flat ₹300 Professional Tax
+ * in February (`src/lib/payroll.js`). The run summary and finalize totals both
+ * apply that correction. This fixture authors ₹200 PT and asserts ₹5,000
+ * deductions and ₹45,000 net. A February slot would legitimately read ₹5,100
+ * and ₹44,900. The February rule has its own unit coverage. These journeys
+ * prove finalization, payment and self-service, not month-specific tax.
+ */
+const FIXTURE_MONTHS = [1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as const;
 
 const EMPLOYEE_CODE_PREFIX = 'E2E-PO';
 const RUN_REMARK_PREFIX = '[payroll-operations]';

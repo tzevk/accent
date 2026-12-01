@@ -4,6 +4,9 @@ const nextConfig: NextConfig = {
 	// Optimize production builds
 	reactStrictMode: true,
 
+	// The default bottom-left badge covers the collapsed sidebar account menu.
+	devIndicators: false,
+
 	// Optimize images
 	images: {
 		formats: ['image/avif', 'image/webp'],
