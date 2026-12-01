@@ -15,6 +15,7 @@ import {
 import { syncCanonicalProposalLink } from '@/server/leads/conversion';
 import { LEAD_CONVERSION_MESSAGES } from '@/lib/lead-conversion';
 import { LeadWorkflowError, toNullableId } from '@/server/leads/shared';
+import { hasColumn } from '@/utils/schema-cache';
 
 export async function GET(request, { params }) {
 	let pool;
@@ -718,6 +719,35 @@ export async function PUT(request, { params }) {
 			);
 		}
 
+		const rejectionReasonSupplied = Object.prototype.hasOwnProperty.call(
+			body,
+			'rejection_reason'
+		);
+		const statusSupplied = Object.prototype.hasOwnProperty.call(body, 'status');
+		let rejectionReason = null;
+		if (rejectionReasonSupplied) {
+			const value = body.rejection_reason;
+			if (value !== null && typeof value !== 'string') {
+				return NextResponse.json(
+					{
+						success: false,
+						error: 'Rejection reason must be a string or null',
+					},
+					{ status: 400 }
+				);
+			}
+			if (typeof value === 'string' && value.length > 2000) {
+				return NextResponse.json(
+					{
+						success: false,
+						error: 'Rejection reason must be 2000 characters or fewer',
+					},
+					{ status: 400 }
+				);
+			}
+			rejectionReason = typeof value === 'string' ? value.trim() || null : null;
+		}
+
 		// Get database connection
 		const { dbConnect } = await import('@/utils/database');
 		pool = await dbConnect();
@@ -755,6 +785,12 @@ export async function PUT(request, { params }) {
 			`SELECT COLUMN_NAME, DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'proposals'`
 		);
 		const existing = new Set(cols.map((c) => c.COLUMN_NAME));
+		if (rejectionReason !== null && !existing.has('rejection_reason')) {
+			return NextResponse.json(
+				{ success: false, error: 'Rejection reasons are not available yet.' },
+				{ status: 503 }
+			);
+		}
 		// A number column never carries an empty string. The browser sends
 		// one for a field the user left blank, and MySQL refuses '' for a
 		// DECIMAL column: "Incorrect decimal value: '' for column
@@ -838,10 +874,19 @@ export async function PUT(request, { params }) {
 		);
 		pushIf('value', body.value ?? body.proposal_value ?? null);
 		pushIf('proposal_value', body.proposal_value ?? body.value ?? null);
-		pushIf('status', body.status ?? null);
+		if (statusSupplied) {
+			pushIf('status', body.status ?? null);
+		}
+		if (statusSupplied && String(body.status).toUpperCase() !== 'REJECTED') {
+			pushIf('rejection_reason', null);
+		} else if (rejectionReasonSupplied) {
+			pushIf('rejection_reason', rejectionReason);
+		}
 		pushIf('due_date', body.due_date ?? body.target_date ?? null);
 		pushIf('target_date', body.target_date ?? body.due_date ?? null);
-		pushIf('notes', body.notes ?? null);
+		if (Object.hasOwn(body, 'notes')) {
+			pushIf('notes', body.notes);
+		}
 		// The Lead link is only written when the request carries it. An
 		// unrelated edit must not silently drop the link of a Proposal that
 		// belongs to an enquiry.
@@ -1182,6 +1227,14 @@ export async function PATCH(request, { params }) {
 
 		const { dbConnect } = await import('@/utils/database');
 		pool = await dbConnect();
+
+		if (
+			Object.prototype.hasOwnProperty.call(body, 'status') &&
+			String(body.status).toUpperCase() !== 'REJECTED' &&
+			(await hasColumn(pool, 'proposals', 'rejection_reason'))
+		) {
+			updates.push(['rejection_reason', null]);
+		}
 
 		const setClauses = updates.map(([k]) => `${k} = ?`).join(', ');
 		const values = [...updates.map(([, v]) => v), id];

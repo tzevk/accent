@@ -6,10 +6,11 @@ import { hashFixturePassword } from '../support.ts';
 import type { ScenarioContext } from '../client.ts';
 
 // The Lead Audit cohort and conversion slice (#402). The report is proved
-// through its authenticated HTTP reads only: fixture Leads, Proposals,
-// Projects, and conversion evidence go straight into the disposable database
-// with explicit times, and every expected figure is derived from those known
-// values, never from the report's own aggregates.
+// through authenticated HTTP reads. Fixture Leads, Proposals, Projects, and
+// conversion evidence go straight into the disposable database with explicit
+// times, except the rejected Proposal reason, which round-trips through the
+// existing Proposal PUT/GET API. Every expected figure is derived from those
+// known values, never from the report's own aggregates.
 
 const DownstreamSchema = z
 	.object({
@@ -163,6 +164,18 @@ const EvidenceRowSchema = z
 		conversion_at: z.string().nullable(),
 		in_period_handoff: z.boolean(),
 		downstream: DownstreamSchema,
+		outcome_group: z
+			.enum([
+				'project',
+				'proposal_only',
+				'proposal_rejected',
+				'disqualified',
+				'still_lead',
+				'unknown',
+			])
+			.optional(),
+		disqualification_reason: z.string().nullable().optional(),
+		proposal_rejection_reason: z.string().nullable().optional(),
 	})
 	.passthrough();
 
@@ -202,6 +215,19 @@ const EvidenceEnvelopeSchema = z
 				disclosures: z.array(
 					z.object({ code: z.string(), text: z.string() }).passthrough()
 				),
+			})
+			.passthrough(),
+	})
+	.passthrough();
+
+const ProposalEnvelopeSchema = z
+	.object({
+		success: z.literal(true),
+		data: z
+			.object({
+				id: z.number(),
+				notes: z.string().nullable(),
+				rejection_reason: z.string().nullable(),
 			})
 			.passthrough(),
 	})
@@ -418,6 +444,33 @@ async function insertConversion(
 		]
 	);
 	assert.ok(result.insertId > 0, 'the conversion evidence has an id');
+}
+
+async function insertStageHistory(
+	context: ScenarioContext,
+	input: {
+		leadId: number;
+		fromStage: string | null;
+		toStage: string;
+		reason: string;
+		recordedAt: string;
+	}
+): Promise<void> {
+	const result = await context.reader.fixtureWrite(
+		`INSERT INTO lead_stage_history (
+       lead_id, from_stage, to_stage, change_source, reason,
+       actor_user_id, recorded_at
+     ) VALUES (?, ?, ?, 'explicit', ?, ?, ?)`,
+		[
+			input.leadId,
+			input.fromStage,
+			input.toStage,
+			input.reason,
+			context.assignee.id,
+			input.recordedAt,
+		]
+	);
+	assert.ok(result.insertId > 0, 'the stage history fixture has an id');
 }
 
 async function setCanonicalLink(
@@ -1485,6 +1538,607 @@ export async function leadAuditConversionScenario(
 		);
 	}
 
+	// ── Current outcomes use cohort membership and verified present state ──
+	// The original fixtures prove that a late handoff stays with its intake
+	// cohort, while an older Lead's period handoff never joins that cohort.
+	const cohortValues = {
+		from_date: PERIOD_FROM,
+		to_date: PERIOD_TO,
+		search,
+		evidence: 'cohort',
+		limit: 25,
+	};
+	const cohortOutcomes = await readEvidence(
+		context,
+		cohortValues,
+		bothGrants.sessionToken
+	);
+	assert.equal(cohortOutcomes.body.pagination.total, 9);
+	assert.deepEqual(
+		cohortOutcomes.body.rows.map((row) => row.id),
+		[j.id, i.id, h.id, g.id, f.id, e.id, d.id, c.id, b.id],
+		'cohort outcomes are newest-first system entries, not period handoffs'
+	);
+	const lateHandoff = cohortOutcomes.body.rows.find((row) => row.id === c.id);
+	assert.ok(lateHandoff, 'the late handoff remains in its intake cohort');
+	assert.equal(lateHandoff.recorded_at, '2026-05-04 09:00:00');
+	assert.equal(lateHandoff.conversion_at, '2026-06-05 10:00:00');
+	assert.equal(lateHandoff.in_period_handoff, false);
+	assert.equal(lateHandoff.outcome_group, 'proposal_only');
+	assert.equal(
+		cohortOutcomes.body.rows.some((row) => row.id === a.id),
+		false,
+		'an older Lead with a period handoff is not a cohort outcome'
+	);
+
+	const activeProject = cohortOutcomes.body.rows.find((row) => row.id === b.id);
+	assert.ok(activeProject, 'the active Project outcome is present');
+	assert.equal(activeProject.outcome_group, 'project');
+	assert.equal(activeProject.downstream.proposal_state, 'available');
+	assert.equal(activeProject.downstream.proposal?.id, proposalB);
+	assert.equal(activeProject.downstream.proposal?.project_state, 'available');
+	assert.equal(activeProject.downstream.proposal?.project?.id, projectB);
+	assert.equal(
+		activeProject.downstream.proposal?.project?.title,
+		`${projectPrefix} B`
+	);
+	assert.equal(activeProject.downstream.proposal?.project?.status, 'ONGOING');
+	assert.equal(Object.hasOwn(activeProject, 'disqualification_reason'), false);
+
+	const relinkedOutcome = cohortOutcomes.body.rows.find(
+		(row) => row.id === h.id
+	);
+	assert.ok(relinkedOutcome, 'the relinked Lead keeps its current outcome');
+	assert.equal(relinkedOutcome.evidence, 'conversion_event');
+	assert.equal(relinkedOutcome.outcome_group, 'proposal_only');
+	assert.equal(
+		relinkedOutcome.downstream.proposal?.id,
+		proposalHNew,
+		'the retained event does not replace the current canonical Proposal'
+	);
+	const stageOnlyOutcome = cohortOutcomes.body.rows.find(
+		(row) => row.id === f.id
+	);
+	assert.equal(stageOnlyOutcome?.outcome_group, 'unknown');
+	assert.equal(
+		stageOnlyOutcome &&
+			Object.hasOwn(stageOnlyOutcome, 'disqualification_reason'),
+		false,
+		'a Converted label without evidence carries no outcome reason'
+	);
+	assert.ok(
+		handoffs.body.rows.every(
+			(row) =>
+				!Object.hasOwn(row, 'outcome_group') &&
+				!Object.hasOwn(row, 'disqualification_reason') &&
+				!Object.hasOwn(row, 'proposal_rejection_reason')
+		),
+		'outcome fields stay scoped to cohort evidence'
+	);
+
+	// Filtering happens before pagination, and total counts the whole group.
+	for (const [outcomeGroup, total] of [
+		['project', 1],
+		['proposal_only', 4],
+		['proposal_rejected', 0],
+		['disqualified', 0],
+		['still_lead', 2],
+		['unknown', 2],
+	] as const) {
+		const grouped = await readEvidence(
+			context,
+			{ ...cohortValues, outcome_group: outcomeGroup, page: 1, limit: 1 },
+			bothGrants.sessionToken
+		);
+		assert.equal(grouped.body.pagination.total, total, `${outcomeGroup} total`);
+		assert.equal(
+			grouped.body.pagination.total_pages,
+			total,
+			`${outcomeGroup} pages use the filtered total`
+		);
+		assert.equal(grouped.body.rows.length, Math.min(total, 1));
+		if (grouped.body.rows[0]) {
+			assert.equal(grouped.body.rows[0].outcome_group, outcomeGroup);
+		}
+	}
+	const proposalPageOne = await readEvidence(
+		context,
+		{
+			...cohortValues,
+			outcome_group: 'proposal_only',
+			page: 1,
+			limit: 2,
+		},
+		bothGrants.sessionToken
+	);
+	const proposalPageTwo = await readEvidence(
+		context,
+		{
+			...cohortValues,
+			outcome_group: 'proposal_only',
+			page: 2,
+			limit: 2,
+		},
+		bothGrants.sessionToken
+	);
+	assert.deepEqual(
+		proposalPageOne.body.rows.map((row) => row.id),
+		[i.id, h.id]
+	);
+	assert.deepEqual(
+		proposalPageTwo.body.rows.map((row) => row.id),
+		[d.id, c.id]
+	);
+	assert.equal(proposalPageOne.body.pagination.total, 4);
+	assert.equal(proposalPageTwo.body.pagination.total, 4);
+	assert.equal(proposalPageTwo.body.pagination.total_pages, 2);
+
+	// Scoped records cover outcomes the original cohort does not contain.
+	// Their marker deliberately excludes the historical ReportConversion search.
+	const outcomeSearch = `${context.runTag} OutcomeProof`;
+	const outcomeProposalPrefix = `${outcomeSearch} Proposal`;
+	const seedOutcomeLead = async (
+		suffix: string,
+		recordedAt: string,
+		stage: string
+	): Promise<Seeded> => {
+		const company = `${outcomeSearch} ${suffix}`;
+		const id = await context.reader.seedReportLead({
+			companyName: company,
+			contactName: `${context.runTag} Contact ${suffix}`,
+			projectDescription: `${context.runTag} outcome proof ${suffix}`,
+			recordedAt,
+			enquiryDate: recordedAt.slice(0, 10),
+			source: 'Website',
+			stage,
+		});
+		context.trackLead(id);
+		return { id, company };
+	};
+	const rejected = await seedOutcomeLead(
+		'Rejected Proposal',
+		'2026-05-19 09:00:00',
+		'Converted'
+	);
+	const rejectedProposal = await insertProposal(context, {
+		title: `${outcomeProposalPrefix} Rejected`,
+		status: 'REJECTED',
+		progress: 100,
+		leadId: rejected.id,
+		canonicalLeadId: rejected.id,
+		createdAt: '2026-05-19 10:00:00',
+	});
+	await setCanonicalLink(context, {
+		leadId: rejected.id,
+		proposalId: rejectedProposal,
+	});
+	const existingNotes = 'Keep these existing Proposal notes';
+	await context.reader.fixtureWrite(
+		'UPDATE proposals SET notes = ? WHERE id = ?',
+		[existingNotes, rejectedProposal]
+	);
+
+	const rejectionReasonInput = '  Budget does not cover the revised scope  ';
+	const rejectionReason = rejectionReasonInput.trim();
+	const reasonlessRejected = await readEvidence(
+		context,
+		{
+			from_date: PERIOD_FROM,
+			to_date: PERIOD_TO,
+			search: outcomeSearch,
+			evidence: 'cohort',
+			limit: 25,
+		},
+		proposalsOnly.sessionToken
+	);
+	assert.equal(
+		reasonlessRejected.body.rows.find((row) => row.id === rejected.id)
+			?.proposal_rejection_reason,
+		null,
+		'a rejected Proposal without a stored reason stays readable'
+	);
+
+	const updatedRejectedProposal = await context.http.put(
+		`/api/proposals/${rejectedProposal}`,
+		{
+			proposal_title: `${outcomeProposalPrefix} Rejected`,
+			status: 'REJECTED',
+			progress: 100,
+			rejection_reason: rejectionReasonInput,
+		},
+		context.proposer.sessionToken
+	);
+	assert.equal(
+		updatedRejectedProposal.status,
+		200,
+		`rejected Proposal update body: ${updatedRejectedProposal.text}`
+	);
+	const proposalGet = await context.http.get(
+		`/api/proposals/${rejectedProposal}`,
+		proposalsOnly.sessionToken
+	);
+	assert.equal(
+		proposalGet.status,
+		200,
+		`rejected Proposal read body: ${proposalGet.text}`
+	);
+	const proposalAfterUpdate = ProposalEnvelopeSchema.parse(
+		proposalGet.json()
+	).data;
+	assert.equal(proposalAfterUpdate.id, rejectedProposal);
+	assert.equal(
+		proposalAfterUpdate.notes,
+		existingNotes,
+		'saving a rejection reason without notes preserves the existing Proposal notes'
+	);
+	assert.equal(
+		proposalAfterUpdate.rejection_reason,
+		rejectionReason,
+		'the Proposal API stores and returns the trimmed rejection reason'
+	);
+	const persistedRejectionReason = await context.reader.fixtureRows(
+		'SELECT rejection_reason FROM proposals WHERE id = ?',
+		[rejectedProposal]
+	);
+	assert.equal(
+		persistedRejectionReason[0]?.rejection_reason,
+		rejectionReason,
+		'the independent reader sees the persisted rejection reason'
+	);
+
+	const disqualified = await seedOutcomeLead(
+		'Current Disqualified',
+		'2026-05-18 09:00:00',
+		'Disqualified'
+	);
+	await insertStageHistory(context, {
+		leadId: disqualified.id,
+		fromStage: 'Attempting Contact',
+		toStage: 'Disqualified',
+		reason: 'Initial reason replaced after review',
+		recordedAt: '2026-05-18 10:00:00',
+	});
+	await insertStageHistory(context, {
+		leadId: disqualified.id,
+		fromStage: 'Disqualified',
+		toStage: 'Attempting Contact',
+		reason: 'Reopened for a fresh scope review',
+		recordedAt: '2026-05-18 11:00:00',
+	});
+	const currentDisqualificationReason = 'Service area is not supported';
+	await insertStageHistory(context, {
+		leadId: disqualified.id,
+		fromStage: 'Attempting Contact',
+		toStage: 'Disqualified',
+		reason: currentDisqualificationReason,
+		recordedAt: '2026-05-18 12:00:00',
+	});
+
+	const unexplainedDisqualified = await seedOutcomeLead(
+		'Disqualified Without Reason',
+		'2026-05-17 09:00:00',
+		'Disqualified'
+	);
+	assert.deepEqual(
+		await context.reader.stageHistory(unexplainedDisqualified.id),
+		[],
+		'the current Disqualified fixture has no recorded stage reason'
+	);
+
+	const staleCanonical = await seedOutcomeLead(
+		'Stale Canonical Link',
+		'2026-05-16 09:00:00',
+		'Qualified'
+	);
+	const staleCanonicalProposal = await insertProposal(context, {
+		title: `${outcomeProposalPrefix} Stale Canonical`,
+		status: 'SENT',
+		progress: 30,
+		leadId: staleCanonical.id,
+		canonicalLeadId: staleCanonical.id,
+		isDeleted: true,
+		createdAt: '2026-05-16 10:00:00',
+	});
+	await setCanonicalLink(context, {
+		leadId: staleCanonical.id,
+		proposalId: staleCanonicalProposal,
+	});
+
+	const retainedOnly = await seedOutcomeLead(
+		'Retained Only Handoff',
+		'2026-05-20 09:00:00',
+		'Converted'
+	);
+	const retainedProposal = await insertProposal(context, {
+		title: `${outcomeProposalPrefix} Retained`,
+		status: 'SENT',
+		progress: 30,
+		leadId: retainedOnly.id,
+		canonicalLeadId: retainedOnly.id,
+		isDeleted: true,
+		createdAt: '2026-05-20 10:00:00',
+	});
+	await setCanonicalLink(context, {
+		leadId: retainedOnly.id,
+		proposalId: retainedProposal,
+	});
+	await insertConversion(context, {
+		leadId: retainedOnly.id,
+		proposalId: retainedProposal,
+		convertedAt: '2026-05-21 10:00:00',
+	});
+
+	const staleReason = await seedOutcomeLead(
+		'Reopened Lead',
+		'2026-05-13 09:00:00',
+		'Attempting Contact'
+	);
+	await insertStageHistory(context, {
+		leadId: staleReason.id,
+		fromStage: 'New',
+		toStage: 'Disqualified',
+		reason: 'Previous enquiry outside service area',
+		recordedAt: '2026-05-14 09:00:00',
+	});
+	await insertStageHistory(context, {
+		leadId: staleReason.id,
+		fromStage: 'Disqualified',
+		toStage: 'Attempting Contact',
+		reason: 'Service area restored',
+		recordedAt: '2026-05-15 09:00:00',
+	});
+
+	const outcomeStageSnapshotSql = `SELECT h.id, h.lead_id, h.from_stage,
+       h.to_stage, h.change_source, h.reason, h.actor_user_id, h.recorded_at
+     FROM lead_stage_history h JOIN leads l ON l.id = h.lead_id
+     WHERE l.company_name LIKE ? ORDER BY h.id`;
+	const outcomeStageSnapshot = await context.reader.fixtureRows(
+		outcomeStageSnapshotSql,
+		[`%${outcomeSearch}%`]
+	);
+	const scopedValues = {
+		from_date: PERIOD_FROM,
+		to_date: PERIOD_TO,
+		search: outcomeSearch,
+		evidence: 'cohort',
+		limit: 25,
+	};
+	const scopedOutcomes = await readEvidence(
+		context,
+		scopedValues,
+		bothGrants.sessionToken
+	);
+	assert.equal(scopedOutcomes.body.pagination.total, 6);
+	assert.deepEqual(
+		scopedOutcomes.body.rows.map((row) => row.id),
+		[
+			retainedOnly.id,
+			rejected.id,
+			disqualified.id,
+			unexplainedDisqualified.id,
+			staleCanonical.id,
+			staleReason.id,
+		]
+	);
+	const rejectedOutcome = scopedOutcomes.body.rows.find(
+		(row) => row.id === rejected.id
+	);
+	assert.ok(rejectedOutcome, 'the rejected Proposal outcome is present');
+	assert.equal(rejectedOutcome.outcome_group, 'proposal_rejected');
+	assert.equal(rejectedOutcome.downstream.proposal?.id, rejectedProposal);
+	assert.equal(rejectedOutcome.downstream.proposal?.status, 'REJECTED');
+	assert.equal(rejectedOutcome.downstream.proposal?.project_state, 'none');
+	assert.equal(rejectedOutcome.downstream.proposal?.project, null);
+	assert.equal(
+		Object.hasOwn(rejectedOutcome, 'disqualification_reason'),
+		false
+	);
+	assert.equal(
+		rejectedOutcome.proposal_rejection_reason,
+		rejectionReason,
+		'the rejected cohort outcome carries the Proposal rejection reason'
+	);
+	assert.ok(
+		scopedOutcomes.body.rows
+			.filter((row) => row.id !== rejected.id)
+			.every((row) => !Object.hasOwn(row, 'proposal_rejection_reason')),
+		'other cohort outcomes carry no Proposal rejection reason'
+	);
+
+	const disqualifiedOutcome = scopedOutcomes.body.rows.find(
+		(row) => row.id === disqualified.id
+	);
+	assert.ok(disqualifiedOutcome, 'the current Disqualified outcome is present');
+	assert.equal(disqualifiedOutcome.stage.value, 'Disqualified');
+	assert.equal(disqualifiedOutcome.outcome_group, 'disqualified');
+	assert.equal(
+		disqualifiedOutcome.disqualification_reason,
+		currentDisqualificationReason,
+		'the latest current disqualification reason is reported'
+	);
+
+	const unexplainedDisqualifiedOutcome = scopedOutcomes.body.rows.find(
+		(row) => row.id === unexplainedDisqualified.id
+	);
+	assert.ok(
+		unexplainedDisqualifiedOutcome,
+		'the Disqualified Lead without a reason is present'
+	);
+	assert.equal(unexplainedDisqualifiedOutcome.stage.value, 'Disqualified');
+	assert.equal(unexplainedDisqualifiedOutcome.outcome_group, 'unknown');
+	assert.equal(
+		Object.hasOwn(unexplainedDisqualifiedOutcome, 'disqualification_reason'),
+		false,
+		'a current Disqualified stage without a recorded reason stays Unknown'
+	);
+
+	const staleCanonicalOutcome = scopedOutcomes.body.rows.find(
+		(row) => row.id === staleCanonical.id
+	);
+	assert.ok(staleCanonicalOutcome, 'the stale canonical link is present');
+	assert.equal(staleCanonicalOutcome.evidence, 'none');
+	assert.equal(staleCanonicalOutcome.handoff_evidenced, false);
+	assert.equal(staleCanonicalOutcome.conversion_at, null);
+	assert.equal(staleCanonicalOutcome.downstream.proposal_state, 'unresolved');
+	assert.equal(staleCanonicalOutcome.outcome_group, 'unknown');
+	const retainedOutcome = scopedOutcomes.body.rows.find(
+		(row) => row.id === retainedOnly.id
+	);
+	assert.ok(retainedOutcome, 'the retained-only handoff is present');
+	assert.equal(retainedOutcome.evidence, 'conversion_event');
+	assert.equal(retainedOutcome.handoff_evidenced, true);
+	assert.equal(retainedOutcome.downstream.proposal_state, 'unresolved');
+	assert.equal(retainedOutcome.outcome_group, 'unknown');
+	const reopenedOutcome = scopedOutcomes.body.rows.find(
+		(row) => row.id === staleReason.id
+	);
+	assert.ok(reopenedOutcome, 'the reopened Lead is present');
+	assert.equal(reopenedOutcome.outcome_group, 'still_lead');
+	assert.equal(
+		Object.hasOwn(reopenedOutcome, 'disqualification_reason'),
+		false,
+		'a past disqualification reason is omitted after reopening'
+	);
+
+	for (const [outcomeGroup, total, id] of [
+		['proposal_rejected', 1, rejected.id],
+		['disqualified', 1, disqualified.id],
+		['still_lead', 1, staleReason.id],
+		['unknown', 3, retainedOnly.id],
+	] as const) {
+		const grouped = await readEvidence(
+			context,
+			{ ...scopedValues, outcome_group: outcomeGroup, page: 1, limit: 1 },
+			bothGrants.sessionToken
+		);
+		assert.equal(grouped.body.pagination.total, total);
+		assert.equal(grouped.body.pagination.total_pages, total);
+		assert.deepEqual(
+			grouped.body.rows.map((row) => row.id),
+			[id]
+		);
+		assert.equal(grouped.body.rows[0]?.outcome_group, outcomeGroup);
+		if (outcomeGroup === 'disqualified') {
+			assert.equal(
+				grouped.body.rows.some((row) => row.id === unexplainedDisqualified.id),
+				false,
+				'the reasonless Disqualified Lead is excluded by the outcome filter'
+			);
+		}
+		if (outcomeGroup === 'proposal_rejected') {
+			assert.equal(
+				grouped.body.rows[0]?.proposal_rejection_reason,
+				rejectionReason,
+				'the filtered rejected outcome retains its reason'
+			);
+		}
+	}
+
+	const proposalRejectedReader = await readEvidence(
+		context,
+		{ ...scopedValues, outcome_group: 'proposal_rejected' },
+		proposalsOnly.sessionToken
+	);
+	assert.equal(
+		proposalRejectedReader.body.rows[0]?.proposal_rejection_reason,
+		rejectionReason,
+		'proposals:read exposes the rejection reason without projects:read'
+	);
+
+	const rejectedHandoff = await readEvidence(
+		context,
+		{ ...scopedValues, evidence: 'handoff' },
+		proposalsOnly.sessionToken
+	);
+	const rejectedHandoffRow = rejectedHandoff.body.rows.find(
+		(row) => row.id === rejected.id
+	);
+	assert.ok(
+		rejectedHandoffRow,
+		'the rejected Proposal remains handoff evidence'
+	);
+	assert.equal(
+		Object.hasOwn(rejectedHandoffRow, 'proposal_rejection_reason'),
+		false,
+		'non-cohort evidence does not carry the Proposal rejection reason'
+	);
+
+	// A restricted downstream read cannot prove a Project or Proposal outcome.
+	const restrictedCohort = await readEvidence(context, cohortValues, token);
+
+	assert.equal(restrictedCohort.body.pagination.total, 9);
+	const restrictedProject = restrictedCohort.body.rows.find(
+		(row) => row.id === b.id
+	);
+	assert.equal(restrictedProject?.outcome_group, 'unknown');
+	assert.equal(restrictedProject?.downstream.proposal_state, 'restricted');
+	assert.equal(restrictedProject?.downstream.proposal, null);
+	const restrictedProposal = restrictedCohort.body.rows.find(
+		(row) => row.id === c.id
+	);
+	assert.equal(restrictedProposal?.outcome_group, 'unknown');
+	assert.equal(restrictedCohort.text.includes(proposalPrefix), false);
+	assert.equal(restrictedCohort.text.includes(projectPrefix), false);
+
+	const proposalOnlyCohort = await readEvidence(
+		context,
+		cohortValues,
+		proposalsOnly.sessionToken
+	);
+	const restrictedProjectLink = proposalOnlyCohort.body.rows.find(
+		(row) => row.id === b.id
+	);
+	assert.equal(restrictedProjectLink?.outcome_group, 'unknown');
+	assert.equal(
+		restrictedProjectLink?.downstream.proposal?.project_state,
+		'restricted'
+	);
+	const proposalWithoutProject = proposalOnlyCohort.body.rows.find(
+		(row) => row.id === c.id
+	);
+	assert.equal(proposalWithoutProject?.outcome_group, 'proposal_only');
+
+	const restrictedScoped = await readEvidence(context, scopedValues, token);
+	assert.equal(restrictedScoped.body.pagination.total, 6);
+	const restrictedRejected = restrictedScoped.body.rows.find(
+		(row) => row.id === rejected.id
+	);
+	assert.equal(restrictedRejected?.outcome_group, 'unknown');
+	assert.equal(restrictedRejected?.downstream.proposal_state, 'restricted');
+	assert.equal(
+		Object.hasOwn(restrictedRejected ?? {}, 'proposal_rejection_reason'),
+		false,
+		'a reader without proposals:read receives no rejection reason field'
+	);
+	const restrictedDisqualified = restrictedScoped.body.rows.find(
+		(row) => row.id === disqualified.id
+	);
+	assert.equal(restrictedDisqualified?.outcome_group, 'disqualified');
+	assert.equal(
+		restrictedDisqualified?.disqualification_reason,
+		currentDisqualificationReason,
+		'downstream restrictions do not hide the current Lead decision'
+	);
+	assert.equal(restrictedScoped.text.includes(outcomeProposalPrefix), false);
+	assert.equal(
+		restrictedScoped.text.includes(rejectionReason),
+		false,
+		'a restricted outcome response does not contain the rejection reason'
+	);
+
+	const invalidOutcome = await context.http.get(
+		`/api/reports/lead-audit/conversion/evidence${query({
+			...scopedValues,
+			outcome_group: 'not_an_outcome_group',
+		})}`,
+		token
+	);
+	assert.equal(invalidOutcome.status, 422);
+	assert.equal(
+		ErrorEnvelopeSchema.parse(invalidOutcome.json()).code,
+		'invalid_outcome_group'
+	);
+
 	// ── Report reads do not mutate the handoff or its evidence ─────────────
 	const leadSnapshotAfter = await context.reader.fixtureRows(leadSnapshotSql, [
 		`%${search}%`,
@@ -1521,4 +2175,11 @@ export async function leadAuditConversionScenario(
 		'the deleted Lead stays deleted'
 	);
 	assert.ok(proposalE1 > 0);
+	assert.deepEqual(
+		await context.reader.fixtureRows(outcomeStageSnapshotSql, [
+			`%${outcomeSearch}%`,
+		]),
+		outcomeStageSnapshot,
+		'current outcome reads do not rewrite stage decisions'
+	);
 }

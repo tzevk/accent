@@ -1,166 +1,146 @@
+# Lead outcomes report
+
 ## Problem Statement
 
-Management and auditing staff need one reliable report for Lead demand, execution, progress, and accountability.
-They need to understand how many Leads entered Accent, what work happened, and which Leads need attention.
-They also need evidence behind ownership changes, qualification decisions, corrections, and Proposal handoffs.
+Management needs one reliable list of the current outcomes of Leads recorded in Accent.
+Readers need to find a Lead, understand its latest verified outcome, and open the relevant downstream record.
 
-The operational Lead workspace already stores much of this evidence, but no dedicated Lead report exists.
-Its queues show current work, not a historical management reconciliation.
-Readers cannot safely equate system entry with actual enquiry arrival, completed activities with contact, or conversion with a sale.
+Lead system entry is not the same as the stated Enquiry Date.
+Lead Conversion is a Proposal handoff, not a sale won.
+A missing Project does not prove that a Lead or Proposal failed.
+Restricted or incomplete downstream evidence must remain unknown rather than become a guessed outcome.
 
-Legacy records contain missing dates, actors, outcomes, and stage history.
-Task dates and statuses change without complete event history.
-Corrections update current facts, so earlier-period figures can change.
-A professional report must expose these limits instead of inventing historical certainty.
+The report uses current corrected facts, including when the selected intake period is in the past.
+It does not reconstruct what the system knew at the end of that period.
 
 ## Solution
 
-Provide an internal **Lead Audit and Performance** report at `/reports/lead-audit`, within the existing Reports navigation.
+Provide an internal **Lead outcomes** report at `/reports/lead-audit`, within the existing Reports navigation.
+Keep the existing route and access grants. The navigation entry is renamed from **Lead Audit and Performance** to **Lead outcomes**.
 
-Organize the report into five views:
+The report is one paginated list of Leads.
 
-- **Overview:** selected-period intake, work, cohort outcomes, and separately labelled current operational risks.
-- **Intake and sources:** system-entry trends, separate Enquiry Date trends, source breakdowns, and the Lead register.
-- **Work and accountability:** completed activities, outreach outcomes, activity authorship, and separate current-owner workload.
-- **Audit evidence:** available activities, decisions, ownership changes, corrections, legacy reviews, and conversion evidence.
-- **Data coverage:** unknown facts, missing dates, incomplete histories, unresolved links, and metric exclusions.
+- Default to the current calendar month through today, using Lead system-entry dates.
+- Show the newest system entries first, with deterministic ordering for equal timestamps.
+- Show each Lead's latest verified outcome from current corrected records.
+- Provide search, a date range, and one outcome filter. Omitting the outcome filter includes all outcomes.
+- Keep the applied filters in the URL so reload, browser Back, and shared links preserve the selection.
+- Show the matching total after all filters, with 25 rows per page.
+- Link each Lead to its existing operational detail.
+- Link the applicable downstream source record when the reader has permission.
+- Show a disqualification reason only when the current outcome is Disqualified.
+- Show a recorded Proposal rejection reason on a rejected Proposal outcome. Add or revise it under **Edit Proposal** after selecting **Rejected**.
 
-Keep Lead operations as the main subject.
-Show permission-controlled Proposal and Project context without treating Lead Conversion as a sale won.
+Do not show the former tabs, overview cards, audit drill-downs, print controls, or export controls.
 
-Provide an interactive report, a complete Excel workbook, and a print-ready management summary.
-Use live corrected facts, with clear generation times, date bases, applied filters, definitions, and coverage disclosures.
-Keep retained deleted-record evidence separate from operational totals.
+### Outcome vocabulary
+
+The `outcome_group` filter and row field use these values.
+
+| Value               | Meaning                                                                                                                             |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `project`           | A permitted, resolved current Project is linked through the Lead's downstream evidence.                                             |
+| `proposal_only`     | A canonical Proposal exists without a linked Project. Draft, approved, and other non-rejected Proposal states remain Proposal only. |
+| `proposal_rejected` | The canonical Proposal has an explicit rejection and no linked Project.                                                             |
+| `disqualified`      | The Lead is currently Disqualified, has a recorded reason, and has no higher-precedence downstream outcome.                         |
+| `still_lead`        | The Lead has a known active stage and no evidenced Proposal or Project outcome.                                                     |
+| `unknown`           | Available evidence cannot establish a verified outcome without guessing.                                                            |
+
+Apply the precedence Project > Proposal > Lead.
+A linked Project takes precedence over Proposal and Lead state.
+An explicit Proposal rejection takes precedence over Proposal-only and Lead state.
+A Proposal without a Project remains Proposal only unless it is explicitly rejected.
+Use the current Lead stage only when downstream evidence does not establish a higher-precedence outcome.
+
+Return `unknown` when downstream evidence is restricted or unresolved and present, when only a retained handoff remains, when a Converted Lead has no supporting evidence, or when the Lead stage is unknown.
+Never infer rejection, disqualification, or failure from the absence of a Project.
+
+### API and storage contract
+
+Use the existing `GET /api/reports/lead-audit/conversion/evidence` operation with `evidence=cohort`.
+The optional `outcome_group` parameter accepts `project`, `proposal_only`, `proposal_rejected`, `disqualified`, `still_lead`, or `unknown`.
+Omit it to include every outcome.
+
+Each cohort row carries `outcome_group` and may carry `disqualification_reason`.
+Supply `disqualification_reason` only for a currently Disqualified outcome.
+Supply `proposal_rejection_reason` only for a rejected Proposal outcome that the reader may see.
+Keep the existing rows, parameters, response conventions, and other evidence modes unchanged.
+Do not add a report endpoint or data store.
+
+### Production rollout
+
+The Proposal editor saves rejection reasons in the nullable `proposals.rejection_reason` column.
+Apply `20261130144318_proposal_rejection_reason` before deploying Lead outcomes.
+If merging to `main` triggers the deployment, apply it before merging.
+Without the column, saving a nonempty rejection reason returns `503`.
+
+1. Confirm a verified backup and get explicit approval for the configured production database.
+2. From the reviewed release candidate, run `npm run migrate:prod:status`.
+   Confirm that every pending migration belongs to the reviewed release.
+3. Run `npm run migrate:prod` from that release candidate.
+4. Run `npm run migrate:prod:status` again and confirm the migration is applied.
+   Verify that `proposals.rejection_reason` exists and accepts `NULL`.
+5. Deploy the application after verification. If application rollback is needed, leave the additive column in place.
+
+### Superseded interface
+
+The earlier **Lead Audit and Performance** interface is superseded.
+It provided Overview, Intake and sources, Work and accountability, Audit evidence, and Data coverage views.
+It also provided Excel export and a print-ready summary.
+Those views and controls are not part of Lead outcomes.
+Their unchanged server operations and historical implementation details remain recorded below for compatibility and audit context.
 
 ## User Stories
 
-1. As a manager, I want one Lead report, so that I can review demand, execution, progress, and accountability.
-2. As a manager, I want a concise overview, so that I can identify issues before opening detailed evidence.
-3. As a manager, I want the current month selected initially, so that I can review current operations immediately.
-4. As a manager, I want period presets and custom dates, so that I can review relevant reporting windows.
-5. As a manager, I want applied filters visible, so that I understand the population behind each figure.
-6. As a manager, I want generation time and time zone, so that I understand the observation time.
-7. As a manager, I want separate system-entry counts, so that recording does not imply actual enquiry arrival.
-8. As a manager, I want separate Enquiry Date counts, so that stated dates do not distort intake trends.
-9. As an auditor, I want missing Enquiry Dates disclosed, so that incomplete arrival evidence remains visible.
-10. As a manager, I want imports counted when recorded, so that system-entry totals match their stated definition.
-11. As a manager, I want separate intake and work views, so that work on older Leads remains visible.
-12. As a manager, I want intake trends, so that I can understand changes in recorded demand.
-13. As a manager, I want source breakdowns, so that I can identify where recorded Leads originate.
-14. As an auditor, I want original source labels preserved, so that reporting does not silently rewrite classifications.
-15. As a manager, I want Unknown source grouped explicitly, so that missing classifications remain visible.
-16. As a manager, I want distinct Lead counts, so that multiple activities or Proposals do not inflate demand.
-17. As a manager, I want a filtered Lead register, so that I can inspect intake evidence.
-18. As a manager, I want current owner filters, so that I can review present responsibility.
-19. As a manager, I want current stage filters, so that I can inspect present qualification progress.
-20. As an auditor, I want current-state filters labelled, so that I do not mistake them for historical assignments.
-21. As a manager, I want source, priority, and search filters, so that I can narrow relevant Lead populations.
-22. As a manager, I want completed calls, emails, meetings, and notes separated, so that different work remains distinguishable.
-23. As a manager, I want plans excluded from completed totals, so that scheduled work cannot appear accomplished.
-24. As a manager, I want distinct Leads with outreach, so that repeated attempts do not inflate Lead coverage.
-25. As a manager, I want outreach separated from successful contact, so that activity volume does not imply engagement.
-26. As a manager, I want unsuccessful calls retained as completed work, so that genuine attempts remain visible.
-27. As a manager, I want confirmed email replies distinguished from sent emails, so that successful contact requires evidence.
-28. As a manager, I want notes separated from outreach, so that documentation alone does not imply contact attempts.
-29. As a manager, I want work grouped by recorded author, so that recording responsibility remains attributable.
-30. As an auditor, I want Unknown author retained, so that missing provenance does not become guessed responsibility.
-31. As a manager, I want current-owner workload separately, so that accountability does not overwrite activity authorship.
-32. As a manager, I want unassigned Leads visible, so that intake responsibility gaps can be addressed.
-33. As an auditor, I want inactive user references preserved, so that account changes cannot erase recorded responsibility.
-34. As a manager, I want actor, activity-type, and outcome filters, so that I can investigate relevant work.
-35. As a manager, I want current untouched Leads visible, so that missing outreach can receive attention.
-36. As a manager, I want current overdue and due-today work visible, so that I can address follow-up risks.
-37. As a manager, I want current No Next Action exceptions, so that I can address missing next steps.
-38. As an auditor, I want current risks timestamped, so that they cannot imply historical backlog.
-39. As a manager, I want current stage distribution, so that I can understand the present Lead pipeline.
-40. As an auditor, I want stage counts separated from funnels, so that missing transitions remain unknown.
-41. As a manager, I want Lead Intake Cohorts, so that later progress relates to consistent intake groups.
-42. As a manager, I want Lead Cohort Conversion Rate, so that handoff progress uses a consistent population.
-43. As a manager, I want separate period handoff counts, so that older-Lead conversions cannot distort cohort rates.
-44. As an auditor, I want conversion evidence requirements stated, so that stage labels alone cannot manufacture handoffs.
-45. As an auditor, I want undated canonical links disclosed separately, so that they cannot become invented period conversions.
-46. As an auditor, I want conversion evidence retained, so that downstream link changes cannot erase recorded handoffs.
-47. As a manager, I want unresolved links disclosed, so that incomplete evidence is not presented as confirmed failure.
-48. As a manager, I want cohort-maturity warnings, so that I can interpret differing observation windows.
-49. As a manager, I want empty rates labelled Not applicable, so that absent populations cannot imply failure.
-50. As a manager, I want Proposal status and progress when permitted, so that I can understand downstream context.
-51. As a manager, I want linked Project context when permitted, so that I can follow the subsequent work.
-52. As an auditor, I want restricted context labelled Restricted, so that denied access cannot imply absent data.
-53. As a manager, I want time to first outreach, so that I can understand observed follow-up speed.
-54. As a manager, I want median and 90th-percentile outreach times, so that typical and slower cases remain distinguishable.
-55. As an auditor, I want timing coverage counts, so that incomplete timestamps cannot create false precision.
-56. As a manager, I want missing-outreach counts beside durations, so that timing summaries cannot hide untouched Leads.
-57. As an auditor, I want negative intervals disclosed, so that imported prehistory does not become zero-duration outreach.
-58. As a manager, I want elapsed times without targets, so that the report cannot invent performance rules.
-59. As an auditor, I want activities separated from decisions, so that work remains distinguishable from administrative changes.
-60. As an auditor, I want known occurrence and recording times separately, so that late entry remains understandable.
-61. As an auditor, I want event-type filters, so that I can inspect relevant decisions and corrections.
-62. As an auditor, I want lifecycle reasons and actors, so that I can examine qualification and disqualification decisions.
-63. As an auditor, I want ownership changes and their actors, so that responsibility changes remain traceable.
-64. As an auditor, I want legacy review evidence, so that resolved uncertainty remains explainable.
-65. As an auditor, I want original and corrected values, so that I can understand how recorded facts changed.
-66. As an auditor, I want correction reasons, actors, and times, so that repairs remain accountable.
-67. As a manager, I want corrected activities counted once, so that corrections do not inflate recorded work.
-68. As an auditor, I want missing historical facts marked unknown, so that dates or people are never invented.
-69. As an auditor, I want evidence references, so that every reported decision can be traced to its source.
-70. As a manager, I want metric drill-downs to retain filters, so that detail explains the selected figure.
-71. As an auditor, I want separate deleted-record evidence, so that deletion cannot hide records or inflate operational totals.
-72. As an auditor, I want deleted evidence readable here, so that unavailable operational pages cannot block review.
-73. As an auditor, I want unknown deletion facts disclosed, so that edit timestamps cannot imply deletion evidence.
-74. As an auditor, I want history limits explained, so that available evidence cannot imply complete compliance auditing.
-75. As a reader, I want loading, empty, and error states, so that failed requests cannot imply zero activity.
-76. As a reader, I want usable narrow-screen and zoomed layouts, so that filters and essential actions remain accessible.
-77. As a reader, I want readable scrolling tables, so that Lead identities and column meanings remain understandable.
-78. As an authorized reader, I want consistent permissions, so that report data and drill-downs share access rules.
-79. As an auditor, I want downstream fields removed server-side when restricted, so that hidden markup cannot disclose them.
-80. As an administrator, I want no automatic grants, so that existing access decisions remain under administrative control.
-81. As an authorized exporter, I want complete workbooks, so that auditing extends beyond the visible page.
-82. As an auditor, I want workbook summaries reconciled with details, so that exports provide internally consistent evidence.
-83. As an auditor, I want definitions and coverage inside Excel, so that shared files retain their interpretation.
-84. As an exporter, I want narrative evidence excluded initially, so that routine sharing avoids unnecessary disclosure.
-85. As an authorized exporter, I want optional narrative evidence, so that notes and reasons support deliberate audits.
-86. As an auditor, I want consistent narrative redaction, so that nested correction data cannot bypass export privacy.
-87. As an administrator, I want separate Excel permission, so that report viewing cannot authorize workbook downloads.
-88. As an exporter, I want user text preserved as text, so that spreadsheet content cannot become executable formulas.
-89. As a manager, I want a print-ready summary, so that I can present findings or save PDFs.
-90. As an auditor, I want printed filters, definitions, and coverage, so that the printed summary remains interpretable.
-91. As a reader, I want live-data warnings, so that corrected figures cannot imply broken frozen-report guarantees.
-92. As an exporter, I want export generation times, so that later downloads can legitimately differ from screen results.
+1. As a manager, I want one Lead outcomes list, so that I can review current outcomes without switching report views.
+2. As a manager, I want the current month selected initially, so that I can review recent system entries immediately.
+3. As a manager, I want custom dates and search, so that I can find a relevant intake population.
+4. As a manager, I want one outcome filter, so that I can review a specific kind of result.
+5. As a manager, I want the matching total and 25 rows per page, so that I can understand and navigate the filtered population.
+6. As a reader, I want the latest corrected outcome, so that old events do not override current facts.
+7. As a reader, I want permission-aware downstream links, so that I can open the applicable source record without exposing restricted data.
+8. As an auditor, I want unknown outcomes kept explicit, so that missing or restricted evidence does not become a guessed failure.
+9. As a manager, I want the current disqualification reason, so that I can understand why a Lead was disqualified.
+10. As an administrator, I want the existing route and grants preserved, so that the rename does not change access.
 
 ## Implementation Decisions
 
 ### Module shape and integration
 
-- Build one deep Lead reporting module behind a small, authenticated report interface.
-- Keep query rules, metric populations, evidence selection, coverage, and authorization consistent across consumers.
-- Let interactive views, evidence drill-downs, print, and Excel use the same reporting definitions.
-- Reuse existing Lead vocabulary, queue definitions, source authorization, database access, and report conventions.
-- Extend the existing Reports navigation rather than replacing its root surface, which currently serves payroll slips.
+- Reuse the existing Lead reporting module and its authenticated read operations.
+- Keep query rules, evidence selection, coverage, and authorization consistent across existing consumers.
+- Let the Lead outcomes list read the existing cohort evidence operation.
+- Reuse existing Lead vocabulary, source authorization, database access, and report conventions.
+- Keep the existing Reports navigation, route, and grants.
 - Do not create a generic reporting framework, new event store, parallel Lead lifecycle, or source-cleaning subsystem.
-- No new business tables or source-data migrations are required by this feature.
+- No new business tables or source-data migrations are required.
 - Use the shared database pool and existing connection limits. Do not create a report-specific pool.
 - Preserve existing operational write behavior. Report reads must not change Leads, work, ownership, or history.
 
-### Interface and interaction contract
+### Current interface and interaction contract
 
-- Provide authenticated read operations for report views and paginated evidence, plus a separate authenticated Excel download operation.
-- Accept selected calendar dates and the filters relevant to the requested view.
-- Default to the current calendar month through today, with all permitted records selected.
-- Provide current owner, source, current stage, priority, and search filters.
-- Support actor, activity type, outcome, and event type on work and evidence views where relevant.
-- Distinguish current-owner and current-stage filters from historical actor and decision facts.
-- Display each section's applied scope. Do not silently treat incompatible filters as effective.
-- Use Apply as the primary filter action. Provide Reset, Export Excel, and Print as secondary actions.
-- Selecting a figure reveals its matching evidence while retaining applied filters.
-- Active Leads may link to their existing operational detail. Deleted evidence must remain inspectable within the report.
-- Keep ordering deterministic across pagination, including ties between different event types.
-- Calculate full-dataset totals independently of the visible page. Preserve distinct Lead counts across one-to-many joins.
-- Return observation time, actual time zone, applied scope, date basis, coverage, and metric definitions with report results.
-- Use existing success and error response conventions. Anonymous requests return 401; missing required grants return 403.
-- Reject invalid dates, reversed ranges, and unsupported closed-vocabulary filters with a clear validation response.
-- Preserve stored free-text source labels. Do not reject unknown source labels merely because they lack a taxonomy.
-- Represent unavailable values as unknown, restricted, or not applicable as appropriate, never fabricated zeroes.
-- Avoid stale or failed requests masquerading as an empty successful report.
+- Read the cohort population from the existing conversion evidence operation.
+- Keep the existing shared date and search parameters. Date filtering uses Lead system-entry dates.
+- Default to the current calendar month through today.
+- Apply search, dates, and the optional outcome filter before calculating the matching total and paginating.
+- Return 25 rows per page and order by system-entry date descending, with deterministic tie-breaking.
+- Resolve each row from current corrected state at the observation time, not from state at the selected period's end.
+- Return `outcome_group` on every cohort row and `disqualification_reason` only for a current Disqualified outcome.
+- Keep restricted downstream facts absent from payloads. Never infer an outcome from absent protected fields.
+- Link the Lead and, when applicable and permitted, the downstream source record.
+- Use the existing success and error response conventions. Anonymous requests return 401; missing required grants return 403; invalid parameters return 422.
+- Keep loading, empty, and error states distinct so that a failed request cannot look like an empty successful report.
+- Do not show tabs, overview cards, audit drill-downs, print controls, or export controls.
+
+The following server data and authorization contracts remain unchanged.
+Some are no longer exposed by the current interface, but existing consumers and evidence modes still use them.
+
+### Superseded toolbar and drill-down contract
+
+The former shared toolbar supported period presets, current owner, source, current stage, priority, actor, activity type, outcome, and event-type filters.
+It also provided Apply, Reset, Export Excel, Print, and metric drill-downs.
+Those controls are superseded and must not be restored to Lead outcomes.
+The existing server parameters remain unchanged for their existing callers.
 
 ### Date bases and populations
 
@@ -266,7 +246,11 @@ Keep retained deleted-record evidence separate from operational totals.
 - Render user content as text in the interface and workbook. Do not interpret it as HTML or spreadsheet formulas.
 - Do not imply that export permission can prevent browser printing, copying, or screenshots of authorized visible data.
 
-### Excel, print, and presentation
+### Superseded Excel and print interface
+
+The earlier interface provided Excel export and a print-ready management summary.
+Those controls are superseded and must not appear on Lead outcomes.
+The following requirements are historical interface detail; the existing server operations remain unchanged.
 
 - Export the complete applied result rather than only the current page.
 - Include summary and methodology, intake register, source breakdown, completed work, and author breakdown.
@@ -280,11 +264,34 @@ Keep retained deleted-record evidence separate from operational totals.
 - Print a management summary with metadata, definitions, and material coverage limits.
 - Remove navigation and interactive controls from print, and repeat table headings when tables span pages.
 - Let users save PDF through browser printing. Do not add server-side PDF generation.
-- Preserve reading order and shared alignment. Lead identity leads detail rows; metadata and actions follow.
-- Stack toolbar controls and summary groups at narrow widths before placing wide tables in labelled scroll regions.
+
+### Current presentation
+
+- Keep the list, filters, matching total, and pagination in one reading order.
+- Preserve Lead identity and outcome context at narrow widths and increased zoom.
+- Use labelled horizontal scrolling only when the table cannot fit.
+- Do not add summary cards or secondary audit, print, or export actions.
 - Keep critical controls reachable, preserve table context, and avoid clipping at narrow widths or increased zoom.
 
 ## Testing Decisions
+
+The original test inventory below is historical context for the unchanged server operations.
+It is not a requirement to restore the superseded interface.
+
+### Current report acceptance
+
+1. The initial range is the current calendar month through today, based on Lead system-entry dates.
+2. Results are newest first, with stable ordering for equal system-entry timestamps.
+3. Search, custom dates, and the single outcome filter produce the matching total before pagination.
+4. Pages contain at most 25 rows and retain the applied filters.
+5. Every outcome group follows the documented precedence and evidence rules.
+6. Restricted or unresolved downstream evidence, retained-only handoffs, Converted without evidence, and unknown Lead stages remain `unknown`.
+7. A Proposal without a Project is Proposal only unless explicitly rejected.
+8. A disqualification reason appears only for a current Disqualified outcome.
+9. Lead and downstream links respect the existing read grants.
+10. Corrections change the current outcome without adding report storage.
+11. The former tabs, cards, audit drill-downs, print controls, and export controls are absent.
+12. Existing non-cohort evidence modes and server contracts remain unchanged.
 
 ### Confirmed seam
 
@@ -385,7 +392,7 @@ These are fixture expectations, not claims of an executed test.
 
 ## Out of Scope
 
-- Implementing the feature during this specification task.
+- New Lead outcome capture or editing workflows; outcomes derive from existing corrected facts.
 - External customer portals, tenant isolation, customer-specific sharing, or public report links.
 - New Lead intake, ownership, lifecycle, correction, or conversion workflows.
 - Immutable issued reports, report-numbering workflows, retained report snapshots, or formal issuance controls.
@@ -399,25 +406,20 @@ These are fixture expectations, not claims of an executed test.
 - A complete compliance-grade audit of every generic edit or task reschedule.
 - New business tables, a new event store, a generic reporting framework, or a separate database pool.
 - Server-generated PDFs, scheduled email delivery, public downloads, or attempts to prevent screenshots.
+- Restoring the superseded audit, print, or export interface to Lead outcomes.
 - A new permanent browser-testing framework or broad test-suite restructuring.
 
 ## Further Notes
 
-The user approved the report design and then confirmed the authenticated HTTP integration seam.
-This specification synthesizes those decisions without reopening the design interview.
+The earlier [Lead Audit and Performance report design](https://github.com/tzevk/accent/blob/HEAD/docs/app/reports/lead-audit-design.md) and specification remain historical records.
+The current Lead outcomes operations in this document supersede their interface decisions.
+Unchanged server API contracts remain valid for existing callers.
 
 The domain glossary defines Lead, Lead Conversion, Lead Owner, Lead Activity, Lead Correction, Lead Intake, and cohort terminology.
 Respect ADR-0031 on legacy evidence and canonical Proposals, and ADR-0032 on the activity log and transactional handoff.
-In particular, Lead Conversion is Proposal handoff, not Proposal acceptance or a Project start.
-
-The approved design is recorded in [Lead Audit and Performance report design](https://github.com/tzevk/accent/blob/HEAD/docs/app/reports/lead-audit-design.md).
-The repository copy of this specification is maintained alongside that design.
-Local documentation changes must be committed before their GitHub file links become available.
+Lead Conversion is Proposal handoff, not Proposal acceptance or a Project start.
 
 The report remains live and correction-sensitive.
-Excel files are evidence copies, not immutable issued system records.
-Generation times do not guarantee identical values across separately observed screen and export results.
+It does not create immutable issued reports or new outcome history.
 
-Repository research and seam confirmation are complete.
-No feature code, schema changes, application runtime checks, integration runs, or browser checks are included in this specification task.
-Publish this specification as a GitHub issue with ready-for-agent; no further triage is required.
+Local documentation changes must be committed before their GitHub file links become available.
