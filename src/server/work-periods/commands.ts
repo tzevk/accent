@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { PoolConnection } from 'mysql2/promise';
 import { sql } from 'drizzle-orm';
 import { drizzle, type MySql2Database } from 'drizzle-orm/mysql2';
+import { v7 as createWorkPeriodId } from 'uuid';
 import {
 	assertNoWorkPeriodOverlap,
 	deleteWorkPeriod,
@@ -1070,7 +1071,7 @@ export async function createWorkPeriod(
 			);
 		}
 
-		const id = randomUUID();
+		const id = createWorkPeriodId();
 		const saved = await insertWorkPeriod(ddb, {
 			id,
 			assignmentId: assignment.id,

@@ -397,6 +397,55 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		expect(screen.queryByLabelText('Manhours')).not.toBeInTheDocument();
 	});
 
+	it('shows the last-added Work Period first regardless of its work time', async () => {
+		apiGet.mockImplementation(async () =>
+			periodPayload(CURRENT_WEEK, [
+				{
+					...EDITABLE_PERIOD,
+					id: '019aa000-0000-7000-8000-000000000001',
+					start: `${TODAY}T08:00`,
+					end: `${TODAY}T09:00`,
+					remarks: 'Added earlier',
+				},
+				{
+					...EDITABLE_PERIOD,
+					id: '019aa000-0001-7000-8000-000000000001',
+					start: `${TODAY}T07:00`,
+					end: `${TODAY}T08:00`,
+					remarks: 'Added later',
+				},
+				{
+					...EDITABLE_PERIOD,
+					id: '019aa000-0002-4000-8000-000000000001',
+					remarks: 'Later work without a creation time',
+				},
+				{
+					...EDITABLE_PERIOD,
+					id: '019aa000-0003-4000-8000-000000000001',
+					start: `${TODAY}T06:00`,
+					end: `${TODAY}T07:00`,
+					remarks: 'Earlier work without a creation time',
+				},
+			])
+		);
+		renderAssignments();
+
+		const latest = await rowContaining('Added later');
+		const earlier = await rowContaining('Added earlier');
+		const rows = within(activityTable()).getAllByRole('row');
+		expect(rows.slice(1, 5)).toEqual([
+			latest,
+			earlier,
+			await rowContaining('Later work without a creation time'),
+			await rowContaining('Earlier work without a creation time'),
+		]);
+
+		const user = userEvent.setup();
+		await user.click(screen.getByRole('button', { name: 'Manhours' }));
+		await user.click(screen.getByRole('button', { name: 'Clear' }));
+		expect(within(activityTable()).getAllByRole('row')[1]).toBe(latest);
+	});
+
 	it('keeps same-day endpoints time-only when Date Completed is different', async () => {
 		apiGet.mockImplementation(async (url) => {
 			if (url === '/api/work-periods') {

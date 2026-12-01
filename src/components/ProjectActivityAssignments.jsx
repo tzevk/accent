@@ -421,6 +421,10 @@ const EMPTY_ADD_FORM = {
 	activityStatus: '',
 };
 
+const DEFAULT_ACTIVITY_SORT = { key: 'added', dir: 'desc' };
+const SORTABLE_WORK_PERIOD_ID =
+	/^[a-f0-9]{8}-[a-f0-9]{4}-7[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+
 const textCollator = new Intl.Collator(undefined, {
 	numeric: true,
 	sensitivity: 'base',
@@ -595,7 +599,7 @@ function ProjectActivityAssignmentsForUser({
 	);
 	const [search, setSearch] = useState('');
 	const [statusFilter, setStatusFilter] = useState('all');
-	const [sort, setSort] = useState({ key: 'due_date', dir: 'desc' });
+	const [sort, setSort] = useState(DEFAULT_ACTIVITY_SORT);
 	const [isAdding, setIsAdding] = useState(false);
 	const [addForm, setAddForm] = useState({ ...EMPTY_ADD_FORM });
 	const [editing, setEditing] = useState(null);
@@ -819,6 +823,10 @@ function ProjectActivityAssignmentsForUser({
 					? numberValue(period.quantity)
 					: 0,
 			dateCompleted: period.dateCompleted || '',
+			// UUIDv7 sorts by save time. Older IDs only have a recorded work time.
+			addedOrder: SORTABLE_WORK_PERIOD_ID.test(period.id)
+				? `1${period.id}`
+				: `0${period.dateCompleted || ''}${period.start || ''}`,
 			status: period.status || assignment?.status || 'Not Started',
 			remarks: period.remarks || '',
 		};
@@ -834,6 +842,7 @@ function ProjectActivityAssignmentsForUser({
 		manhours: row.hours,
 		rangeManhours: row.hours,
 		dateCompleted: row.date,
+		addedOrder: `0${row.date}`,
 		rangeQuantity: row.quantity,
 	}));
 
@@ -881,6 +890,8 @@ function ProjectActivityAssignmentsForUser({
 					return numberValue(row.defaultManhours);
 				case 'planned_hours':
 					return numberValue(row.manhours);
+				case 'added':
+					return row.addedOrder;
 				case 'qty_completed':
 					return numberValue(row.quantity);
 				case 'due_date':
@@ -924,7 +935,7 @@ function ProjectActivityAssignmentsForUser({
 		setSort((previous) => {
 			if (previous.key !== key) return { key, dir: 'asc' };
 			if (previous.dir === 'asc') return { key, dir: 'desc' };
-			return { key: null, dir: 'asc' };
+			return DEFAULT_ACTIVITY_SORT;
 		});
 	};
 
@@ -933,7 +944,7 @@ function ProjectActivityAssignmentsForUser({
 		setStatusFilter('all');
 		setFromDate(activeWeek);
 		setToDate(weekEnd);
-		setSort({ key: 'due_date', dir: 'desc' });
+		setSort(DEFAULT_ACTIVITY_SORT);
 	};
 
 	const changeWeek = (offset) => {
@@ -1649,7 +1660,7 @@ function ProjectActivityAssignmentsForUser({
 						</select>
 						{(search ||
 							statusFilter !== 'all' ||
-							sort.key ||
+							sort.key !== DEFAULT_ACTIVITY_SORT.key ||
 							fromDate !== activeWeek ||
 							toDate !== weekEnd) && (
 							<button
