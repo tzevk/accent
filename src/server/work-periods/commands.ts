@@ -1029,7 +1029,7 @@ export async function createWorkPeriod(
 			);
 		} else {
 			requireTeam(lockedProject, actor);
-			requireSelfEndpoints(input.startMs, input.endMs, nowMs);
+			requireSelfDay(input, nowMs);
 			const disciplineId = requireIdentifier(
 				options.disciplineId,
 				'Discipline'
@@ -1202,16 +1202,18 @@ function workPeriodNotFound(): WorkPeriodCommandError {
 	return commandError(404, 'WORK_PERIOD_NOT_FOUND', 'Work Period not found');
 }
 
-function requireSelfEndpoints(
-	startMs: number,
-	endMs: number,
+function requireSelfDay(
+	period: Pick<WorkPeriodInput, 'startMs' | 'endMs' | 'dateCompleted'>,
 	nowMs: number
 ): void {
-	if (!isSelfServicePeriod(startMs, endMs, nowMs)) {
+	if (
+		!isSelfServicePeriod(period.startMs, period.endMs, nowMs) ||
+		period.dateCompleted !== istDate(nowMs)
+	) {
 		throw commandError(
 			403,
 			'OUTSIDE_SELF_SERVICE_WINDOW',
-			'Both Start and End must fall today or yesterday in IST. Contact an authorized manager for older work.'
+			'You can only log or change work for today (IST). Contact an authorized manager for older work.'
 		);
 	}
 }
@@ -1221,8 +1223,8 @@ function requireSelfWindow(
 	input: WorkPeriodInput | undefined,
 	nowMs: number
 ): void {
-	requireSelfEndpoints(period.startMs, period.endMs, nowMs);
-	if (input) requireSelfEndpoints(input.startMs, input.endMs, nowMs);
+	requireSelfDay(period, nowMs);
+	if (input) requireSelfDay(input, nowMs);
 }
 
 export async function updateWorkPeriodCommand(

@@ -234,12 +234,12 @@ test('work period reaches My Timesheet across IST midnight', async ({
 	await expect(subActivity).toHaveValue('');
 	const startTime = seeded.self.start.slice(11);
 	const endTime = seeded.self.end.slice(11);
-	await editor
-		.getByLabel('Work timing', { exact: true })
-		.selectOption('yesterday');
-	await expect(page.getByLabel('Date Completed', { exact: true })).toHaveValue(
-		seeded.self.date
+	await expect(editor.getByLabel('Work timing', { exact: true })).toHaveCount(
+		0
 	);
+	await expect(
+		editor.locator(`time[datetime="${seeded.self.date}"]`)
+	).toBeVisible();
 	for (const [label, time] of [
 		['Start Period', startTime],
 		['End Period', endTime],
@@ -285,8 +285,7 @@ test('work period reaches My Timesheet across IST midnight', async ({
 		catalogSubActivityId: null,
 	});
 
-	// Reopen the Employee's weekly view. Yesterday can belong to the previous
-	// week on Monday; the fixture names that week explicitly in IST.
+	// Reopen the saved week even if midnight passed after the save.
 	await page.reload();
 	await expect(
 		page.getByRole('heading', { name: 'My Project Activities', exact: true })

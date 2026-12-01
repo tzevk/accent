@@ -289,6 +289,7 @@ export async function GET(request: Request): Promise<Response> {
 							record.userId === user.id &&
 							record.projectId !== null &&
 							currentProjects.has(record.projectId) &&
+							record.dateCompleted === window.today &&
 							isSelfServicePeriod(record.startMs, record.endMs, nowMs)
 					)
 				),

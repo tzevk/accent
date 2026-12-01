@@ -340,6 +340,39 @@ describe('work periods route weekly contract', () => {
 		});
 	});
 
+	it('shows yesterday and overnight work but marks both read-only', async () => {
+		mocks.readWorkPeriods.mockResolvedValue([
+			period({
+				id: 'yesterday',
+				startMs: Date.parse('2026-11-25T10:00:00+05:30'),
+				endMs: Date.parse('2026-11-25T11:00:00+05:30'),
+				dateCompleted: '2026-11-25',
+			}),
+			period({
+				id: 'overnight',
+				startMs: Date.parse('2026-11-25T22:00:00+05:30'),
+				endMs: Date.parse('2026-11-26T02:00:00+05:30'),
+			}),
+			period({
+				id: 'older-quantity',
+				dateCompleted: '2026-11-25',
+			}),
+		]);
+
+		const response = await GET(request('GET'));
+
+		expect(response.status).toBe(200);
+		expect(await response.json()).toMatchObject({
+			data: {
+				periods: [
+					{ id: 'yesterday', editable: false },
+					{ id: 'overnight', editable: false },
+					{ id: 'older-quantity', editable: false },
+				],
+			},
+		});
+	});
+
 	it('shows a quantity-only week row without crediting extra time', async () => {
 		mocks.readWorkPeriods.mockResolvedValue([
 			period({
@@ -574,7 +607,7 @@ describe('work periods route mutations', () => {
 			new WorkPeriodCommandError(
 				403,
 				'OUTSIDE_SELF_SERVICE_WINDOW',
-				'Both Start and End must fall today or yesterday in IST. Contact an authorized manager for older work.'
+				'You can only log or change work for today (IST). Contact an authorized manager for older work.'
 			)
 		);
 
