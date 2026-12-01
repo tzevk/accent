@@ -637,7 +637,8 @@ textarea::placeholder {
 	top: 64px;
 	bottom: 0;
 	left: 48px;
-	z-index: 30;
+	/* Keep task controls clickable while the hover sidebar overlaps the panel. */
+	z-index: 45;
 }
 
 @media (prefers-reduced-motion: no-preference) {
