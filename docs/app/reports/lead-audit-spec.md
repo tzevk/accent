@@ -67,10 +67,26 @@ Supply `proposal_rejection_reason` only for a rejected Proposal outcome that the
 Keep the existing rows, parameters, response conventions, and other evidence modes unchanged.
 Do not add a report endpoint or data store.
 
+### Production rollout
+
+The Proposal editor saves rejection reasons in the nullable `proposals.rejection_reason` column.
+Apply `20261130144318_proposal_rejection_reason` before deploying Lead outcomes.
+If merging to `main` triggers the deployment, apply it before merging.
+Without the column, saving a nonempty rejection reason returns `503`.
+
+1. Confirm a verified backup and get explicit approval for the configured production database.
+2. From the reviewed release candidate, run `npm run migrate:prod:status`.
+   Confirm that every pending migration belongs to the reviewed release.
+3. Run `npm run migrate:prod` from that release candidate.
+4. Run `npm run migrate:prod:status` again and confirm the migration is applied.
+   Verify that `proposals.rejection_reason` exists and accepts `NULL`.
+5. Deploy the application after verification. If application rollback is needed, leave the additive column in place.
+
 ### Superseded interface
 
 The earlier **Lead Audit and Performance** interface is superseded.
-It provided Performance, Investigate, Intake and sources, Work and accountability, Audit evidence, and Data coverage views, together with Excel export and a print-ready summary.
+It provided Overview, Intake and sources, Work and accountability, Audit evidence, and Data coverage views.
+It also provided Excel export and a print-ready summary.
 Those views and controls are not part of Lead outcomes.
 Their unchanged server operations and historical implementation details remain recorded below for compatibility and audit context.
 

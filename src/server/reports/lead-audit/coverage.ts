@@ -45,7 +45,6 @@ interface LeadFactsRow {
 	proposal_conflict: number | string;
 	converted_without_date: number | string;
 	converted_without_evidence: number | string;
-	undated_disqualification: number | string;
 }
 
 interface EvidenceFactsRow {
@@ -111,12 +110,7 @@ export async function readLeadAuditCoverageSection(
             AND l.converted_at IS NULL
             AND NOT EXISTS (
               SELECT 1 FROM lead_conversions cv WHERE cv.lead_id = l.id
-            ) THEN 1 ELSE 0 END) AS converted_without_evidence,
-          SUM(CASE WHEN l.enquiry_status = 'Disqualified' AND NOT EXISTS (
-              SELECT 1 FROM lead_stage_history h
-              WHERE h.lead_id = l.id AND h.change_source = 'explicit'
-                AND h.to_stage = 'Disqualified' AND h.recorded_at IS NOT NULL
-            ) THEN 1 ELSE 0 END) AS undated_disqualification
+            ) THEN 1 ELSE 0 END) AS converted_without_evidence
         FROM leads l
         WHERE ${leadCondition.sql}`,
 			leadCondition.params
@@ -201,14 +195,6 @@ export async function readLeadAuditCoverageSection(
 	const deletedActivities = toNumber(deletedActivityRows[0]?.total);
 
 	const stats: LeadAuditCoverageStat[] = [
-		stat(
-			'undated_disqualification',
-			'Disqualified Leads without a dated decision',
-			toNumber(leads?.undated_disqualification),
-			'Current Disqualified Leads matching the Lead filters',
-			'Excluded from Investigate. A legacy label or last edit does not establish when a Lead closed.',
-			true
-		),
 		stat(
 			'lead_population',
 			'Active Leads in the applied current-state scope',

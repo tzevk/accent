@@ -226,6 +226,7 @@ const ProposalEnvelopeSchema = z
 		data: z
 			.object({
 				id: z.number(),
+				notes: z.string().nullable(),
 				rejection_reason: z.string().nullable(),
 			})
 			.passthrough(),
@@ -1711,6 +1712,11 @@ export async function leadAuditConversionScenario(
 		leadId: rejected.id,
 		proposalId: rejectedProposal,
 	});
+	const existingNotes = 'Keep these existing Proposal notes';
+	await context.reader.fixtureWrite(
+		'UPDATE proposals SET notes = ? WHERE id = ?',
+		[existingNotes, rejectedProposal]
+	);
 
 	const rejectionReasonInput = '  Budget does not cover the revised scope  ';
 	const rejectionReason = rejectionReasonInput.trim();
@@ -1760,6 +1766,11 @@ export async function leadAuditConversionScenario(
 		proposalGet.json()
 	).data;
 	assert.equal(proposalAfterUpdate.id, rejectedProposal);
+	assert.equal(
+		proposalAfterUpdate.notes,
+		existingNotes,
+		'saving a rejection reason without notes preserves the existing Proposal notes'
+	);
 	assert.equal(
 		proposalAfterUpdate.rejection_reason,
 		rejectionReason,

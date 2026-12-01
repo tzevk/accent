@@ -16,8 +16,7 @@ import type {
 } from './audit-types';
 
 export const LEAD_AUDIT_VIEWS = [
-	{ key: 'overview', label: 'Performance' },
-	{ key: 'investigate', label: 'Investigate' },
+	{ key: 'overview', label: 'Overview' },
 	{ key: 'intake', label: 'Intake and sources' },
 	{ key: 'work', label: 'Work and accountability' },
 	{ key: 'audit', label: 'Audit evidence' },

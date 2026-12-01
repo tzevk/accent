@@ -113,6 +113,7 @@ export default function EditProposalPage() {
 		status: 'DRAFT',
 		priority: 'MEDIUM',
 		progress: 0,
+		notes: '',
 		rejection_reason: '',
 		discussion: '',
 
@@ -289,6 +290,7 @@ Dispute Resolution
 						status: p.status ?? 'DRAFT',
 						priority: p.priority ?? 'MEDIUM',
 						progress: p.progress ?? 0,
+						notes: p.notes ?? '',
 						rejection_reason: p.rejection_reason ?? '',
 						discussion: p.discussion ?? '',
 						software: p.software ?? '',

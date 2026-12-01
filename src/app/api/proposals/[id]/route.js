@@ -884,7 +884,9 @@ export async function PUT(request, { params }) {
 		}
 		pushIf('due_date', body.due_date ?? body.target_date ?? null);
 		pushIf('target_date', body.target_date ?? body.due_date ?? null);
-		pushIf('notes', body.notes ?? null);
+		if (Object.hasOwn(body, 'notes')) {
+			pushIf('notes', body.notes);
+		}
 		// The Lead link is only written when the request carries it. An
 		// unrelated edit must not silently drop the link of a Proposal that
 		// belongs to an enquiry.
