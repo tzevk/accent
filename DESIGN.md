@@ -191,12 +191,12 @@ Accent ships both schemes. `:root[data-theme='light']` and `:root[data-theme='da
 
 ## Layout
 
-The desktop shell reserves a 64px band at the top for the fixed navbar (`h-16`, `scroll-padding-top: 64px`). The shadcn sidebar starts below that band. The desktop sidebar starts as a 3rem (48px) icon rail and expands to 16rem (256px) while hovered. The header button or Cmd/Ctrl+B can keep it open after the pointer leaves. The mobile sheet is 18rem (288px).
+The desktop shell reserves a 64px band for the fixed navbar. The sidebar starts below it as a 3rem (48px) icon rail. On hover, the same panel reveals its full 16rem (256px) width over the page. The page stays still until the sidebar is pinned with the header button or Cmd/Ctrl+B. Reduced-motion users see the change instantly. The mobile sheet is 18rem (288px).
 
 At `md` and above, the Accent mark and sidebar toggle share the collapsed rail's centerline. The navbar stays full width, and both shell dividers use the same lilac.
 The navbar lifts the mark artwork by 4px to offset the asset's transparent top padding. The link and navigation controls stay in place.
 
-Vertical rhythm is 8px-based: header and footer `p-2`, menu padding `p-2`, 32px menu rows (`h-8`), 28px submenu rows (`h-7`), 32px group labels (`h-8`). The Masters submenu indents with `mx-3.5` and a left border, and hides entirely in icon mode. The footer is separated by a 1px `border-t`. Open content offsets by 64px for the navbar, and the task panel sits at `left: 256px` while the sidebar is expanded.
+Vertical rhythm is 8px-based: header and footer `p-2`, menu padding `p-2`, 32px menu rows (`h-8`), 28px submenu rows (`h-7`), 32px group labels (`h-8`). The Masters submenu indents with `mx-3.5` and a left border, and hides entirely in icon mode. The footer is separated by a 1px `border-t`. Open content offsets by 64px for the navbar. The task panel sits at `left: 256px` while the sidebar is pinned.
 
 Responsive behavior is structural: below `md` the desktop panel is hidden and navigation arrives as a slide-in sheet; the top bar keeps the Accent mark, the theme switch, the notification bell and the menu trigger. Between `md` and `lg` the sidebar is present while top-bar section links stay collapsed into the sheet.
 
