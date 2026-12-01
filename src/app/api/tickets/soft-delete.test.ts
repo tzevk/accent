@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GET as idGET, DELETE as idDELETE } from '@/app/api/tickets/[id]/route';
 import { POST, PUT } from '@/app/api/tickets/route';
 
@@ -58,6 +58,8 @@ function authUser(overrides: Record<string, unknown> = {}) {
 }
 
 beforeEach(() => {
+	vi.useFakeTimers({ toFake: ['Date'] });
+	vi.setSystemTime(new Date('2026-11-15T12:00:00Z'));
 	vi.resetAllMocks();
 	mocks.dbConnect.mockResolvedValue({
 		execute: mocks.execute,
@@ -81,6 +83,10 @@ beforeEach(() => {
 	]);
 	mocks.canHandleTicket.mockResolvedValue(false);
 	mocks.enqueueTicketEmails.mockResolvedValue(undefined);
+});
+
+afterEach(() => {
+	vi.useRealTimers();
 });
 
 describe('Tickets — ticket routing and access', () => {
