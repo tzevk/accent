@@ -53,7 +53,7 @@ export default function RootLayout({ children }) {
 					<SessionProvider>
 						<SpellCheckProvider>
 							<TooltipProvider>
-								<SidebarProvider>
+								<SidebarProvider defaultOpen={false} expandOnHover>
 									{/* First focusable element: the skip link precedes the sidebar and the navigation. */}
 									<SkipToMainLink />
 									<Sidebar />

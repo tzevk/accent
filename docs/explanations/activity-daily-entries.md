@@ -141,9 +141,10 @@ every week its half-open interval overlaps, with one stable identity and its
 original endpoints. Weekly seconds are the intersection with that week; a
 period ending at Monday 00:00 contributes no time to the new week.
 
-The date filters count only elapsed hours inside the selected dates. A period
-also appears if its quantity belongs to the selected dates, even if none of
-its hours do. Historical Daily Activity Entries appear on their recorded dates.
+**From** and **To** include both dates and can span multiple weeks. The totals
+include only hours worked within that range. A Work Period also appears if its
+quantity counts toward a date in the range, even if none of its hours do.
+Historical Daily Activity Entries appear on their recorded dates.
 Project Activity assignments without recorded work do not appear as rows, but
 their Projects remain available in **Add**.
 

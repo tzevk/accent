@@ -282,7 +282,7 @@ export default function Sidebar() {
 			style={{ top: 64, height: 'calc(100svh - 4rem)' }}
 		>
 			<SidebarHeader className="px-1.5 py-2">
-				<SidebarTrigger className="focus:ring-0 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-sidebar-ring" />
+				<SidebarTrigger className="focus:ring-0 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-sidebar-ring aria-pressed:bg-sidebar-accent aria-pressed:text-sidebar-accent-foreground" />
 			</SidebarHeader>
 			<SidebarContent>
 				<SidebarGroup>
@@ -368,7 +368,7 @@ export default function Sidebar() {
 								<div className="flex size-8 shrink-0 items-center justify-center rounded-full bg-sidebar-primary text-xs font-semibold text-sidebar-primary-foreground">
 									{displayName ? displayName.slice(0, 2).toUpperCase() : ''}
 								</div>
-								<div className="min-w-0 flex-1 text-left group-data-[collapsible=icon]:hidden">
+								<div className="min-w-0 flex-1 text-left group-data-[collapsible=icon]:sr-only">
 									<p className="truncate text-xs font-medium text-sidebar-foreground">
 										{displayName}
 									</p>

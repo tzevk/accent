@@ -427,6 +427,154 @@ describe('work periods route weekly contract', () => {
 	});
 });
 
+describe('work periods route dashboard range contract', () => {
+	function rangeRequest(from: string, to: string, extra = '') {
+		return request(
+			'GET',
+			undefined,
+			`http://localhost/api/work-periods?userId=42&from=${from}&to=${to}${extra}`
+		);
+	}
+
+	it('reads one dashboard range ending on the inclusive To date', async () => {
+		mocks.readWorkPeriods.mockResolvedValue([
+			period({
+				id: 'first-week',
+				startMs: Date.parse('2026-11-10T10:00:00+05:30'),
+				endMs: Date.parse('2026-11-10T11:00:00+05:30'),
+				dateCompleted: '2026-11-10',
+			}),
+			period({
+				id: 'inclusive-end',
+				startMs: Date.parse('2026-11-30T10:00:00+05:30'),
+				endMs: Date.parse('2026-11-30T11:00:00+05:30'),
+				dateCompleted: '2026-11-30',
+			}),
+			period({
+				id: 'quantity-only-end',
+				startMs: Date.parse('2026-11-01T10:00:00+05:30'),
+				endMs: Date.parse('2026-11-01T11:00:00+05:30'),
+				quantity: '3',
+				dateCompleted: '2026-11-30',
+			}),
+			period({ id: 'today', dateCompleted: '2026-11-26' }),
+		]);
+
+		const response = await GET(rangeRequest('2026-11-09', '2026-11-30'));
+
+		expect(response.status).toBe(200);
+		expect(mocks.readWorkPeriods).toHaveBeenCalledTimes(1);
+		expect(mocks.readWorkPeriods).toHaveBeenCalledWith(expect.anything(), {
+			employeeId: 9,
+			weekStart: Date.parse('2026-11-09T00:00:00+05:30'),
+			weekEnd: Date.parse('2026-12-01T00:00:00+05:30'),
+		});
+
+		const body = await response.json();
+		expect(body).toMatchObject({
+			success: true,
+			data: {
+				canLog: true,
+				readOnly: false,
+				today: '2026-11-26',
+				periods: [
+					{ id: 'first-week', editable: false },
+					{
+						id: 'inclusive-end',
+						start: '2026-11-30T10:00',
+						end: '2026-11-30T11:00',
+						quantity: 2,
+						dateCompleted: '2026-11-30',
+						durationSeconds: 3600,
+						editable: false,
+					},
+					{ id: 'quantity-only-end', quantity: 3, editable: false },
+					{ id: 'today', editable: true },
+				],
+			},
+		});
+		expect(body.data).not.toHaveProperty('weekStart');
+		for (const row of body.data.periods) {
+			expect(row).not.toHaveProperty('weekSeconds');
+			expect(row).not.toHaveProperty('weekQuantity');
+		}
+	});
+
+	it('accepts the same From and To as one inclusive IST day', async () => {
+		mocks.readWorkPeriods.mockResolvedValue([period()]);
+
+		const response = await GET(rangeRequest('2026-11-26', '2026-11-26'));
+
+		expect(response.status).toBe(200);
+		expect(mocks.readWorkPeriods).toHaveBeenCalledWith(expect.anything(), {
+			employeeId: 9,
+			weekStart: Date.parse('2026-11-26T00:00:00+05:30'),
+			weekEnd: Date.parse('2026-11-27T00:00:00+05:30'),
+		});
+		const body = await response.json();
+		expect(body).toMatchObject({
+			data: { periods: [{ id: 'period-1', editable: true }] },
+		});
+		expect(body.data).not.toHaveProperty('weekStart');
+	});
+
+	it.each([
+		[
+			'a date that does not exist',
+			'userId=42&from=2026-11-31&to=2026-12-01',
+			'from and to must be valid inclusive IST dates in YYYY-MM-DD format.',
+		],
+		[
+			'a malformed date',
+			'userId=42&from=09-11-2026&to=2026-11-30',
+			'from and to must be valid inclusive IST dates in YYYY-MM-DD format.',
+		],
+		[
+			'an empty range boundary',
+			'userId=42&from=&to=2026-11-30',
+			'from and to must be valid inclusive IST dates in YYYY-MM-DD format.',
+		],
+		[
+			'a missing To',
+			'userId=42&from=2026-11-09',
+			'from and to must be provided together.',
+		],
+		[
+			'a missing From',
+			'userId=42&to=2026-11-30',
+			'from and to must be provided together.',
+		],
+		[
+			'reversed bounds',
+			'userId=42&from=2026-11-30&to=2026-11-09',
+			'from must be on or before to.',
+		],
+		[
+			'a week selector',
+			'userId=42&from=2026-11-09&to=2026-11-30&week=2026-11-23',
+			'from and to cannot be combined with week.',
+		],
+		[
+			'a project selector',
+			'userId=42&from=2026-11-09&to=2026-11-30&projectId=7',
+			'from and to are only available for the dashboard.',
+		],
+	])('rejects %s without opening the database', async (_case, query, error) => {
+		const response = await GET(
+			request('GET', undefined, `http://localhost/api/work-periods?${query}`)
+		);
+
+		expect(response.status).toBe(400);
+		expect(await response.json()).toMatchObject({
+			success: false,
+			code: 'INVALID_WORK_PERIOD',
+			error,
+		});
+		expect(mocks.dbConnect).not.toHaveBeenCalled();
+		expect(mocks.readWorkPeriods).not.toHaveBeenCalled();
+	});
+});
+
 describe('work periods route mutations', () => {
 	it.each([[], null, 'not-an-object'])(
 		'rejects a non-object JSON body before opening the database',

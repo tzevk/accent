@@ -1,5 +1,9 @@
 import { z } from 'zod';
-import { WORK_PERIOD_ACTIVITY_STATUSES } from '@/lib/work-periods';
+import {
+	istDate,
+	parseIstLocal,
+	WORK_PERIOD_ACTIVITY_STATUSES,
+} from '@/lib/work-periods';
 
 export type WorkPeriodCommandErrorCode =
 	| 'INVALID_WORK_PERIOD'
@@ -192,30 +196,82 @@ export const updateWorkPeriodSchema = workPeriodFieldsSchema
 
 export const deleteWorkPeriodSchema = workPeriodMutationScopeSchema;
 
-export const workPeriodQuerySchema = z.object({
-	projectId: z.preprocess(
-		(value) => (value === '' ? undefined : value),
-		requiredIdentifier('projectId').optional()
-	),
-	userId: z.preprocess(
-		(value) => (value === '' ? undefined : value),
-		z
-			.string({ error: 'userId must be a valid User Account id.' })
+const IST_RANGE_DATE_ERROR =
+	'from and to must be valid inclusive IST dates in YYYY-MM-DD format.';
+
+const istDateRangeBoundarySchema = z
+	.string({ error: IST_RANGE_DATE_ERROR })
+	.trim()
+	.regex(/^\d{4}-\d{2}-\d{2}$/, { error: IST_RANGE_DATE_ERROR })
+	.refine(
+		(value) => {
+			const midnightMs = parseIstLocal(`${value}T00:00`);
+			return midnightMs !== null && istDate(midnightMs) === value;
+		},
+		{ error: IST_RANGE_DATE_ERROR }
+	)
+	.transform((value) => parseIstLocal(`${value}T00:00`)!);
+
+export const workPeriodQuerySchema = z
+	.object({
+		projectId: z.preprocess(
+			(value) => (value === '' ? undefined : value),
+			requiredIdentifier('projectId').optional()
+		),
+		userId: z.preprocess(
+			(value) => (value === '' ? undefined : value),
+			z
+				.string({ error: 'userId must be a valid User Account id.' })
+				.trim()
+				.regex(/^\d+$/, { error: 'userId must be a valid User Account id.' })
+				.transform(Number)
+				.pipe(
+					z.int().positive({ error: 'userId must be a valid User Account id.' })
+				)
+				.optional()
+		),
+		week: z
+			.string({
+				error: 'week must be a valid Monday in YYYY-MM-DD format.',
+			})
 			.trim()
-			.regex(/^\d+$/, { error: 'userId must be a valid User Account id.' })
-			.transform(Number)
-			.pipe(
-				z.int().positive({ error: 'userId must be a valid User Account id.' })
-			)
-			.optional()
-	),
-	week: z
-		.string({
-			error: 'week must be a valid Monday in YYYY-MM-DD format.',
-		})
-		.trim()
-		.regex(/^\d{4}-\d{2}-\d{2}$/, {
-			error: 'week must be a valid Monday in YYYY-MM-DD format.',
-		})
-		.optional(),
-});
+			.regex(/^\d{4}-\d{2}-\d{2}$/, {
+				error: 'week must be a valid Monday in YYYY-MM-DD format.',
+			})
+			.optional(),
+		from: istDateRangeBoundarySchema.optional(),
+		to: istDateRangeBoundarySchema.optional(),
+	})
+	.superRefine((query, context) => {
+		const { from, to } = query;
+		if ((from === undefined) !== (to === undefined)) {
+			context.addIssue({
+				code: 'custom',
+				message: 'from and to must be provided together.',
+				path: [from === undefined ? 'from' : 'to'],
+			});
+			return;
+		}
+		if (from === undefined || to === undefined) return;
+		if (from > to) {
+			context.addIssue({
+				code: 'custom',
+				message: 'from must be on or before to.',
+				path: ['from'],
+			});
+		}
+		if (query.week !== undefined) {
+			context.addIssue({
+				code: 'custom',
+				message: 'from and to cannot be combined with week.',
+				path: ['week'],
+			});
+		}
+		if (query.projectId !== undefined) {
+			context.addIssue({
+				code: 'custom',
+				message: 'from and to are only available for the dashboard.',
+				path: ['projectId'],
+			});
+		}
+	});

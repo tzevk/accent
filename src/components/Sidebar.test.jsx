@@ -43,10 +43,10 @@ vi.mock('@/context/SessionContext', () => ({ clearSessionCache: vi.fn() }));
 
 import Sidebar from '@/components/Sidebar';
 
-function renderSidebar() {
+function renderSidebar(providerProps) {
 	return render(
 		<TooltipProvider>
-			<SidebarProvider>
+			<SidebarProvider {...providerProps}>
 				<Sidebar />
 			</SidebarProvider>
 		</TooltipProvider>
@@ -83,6 +83,41 @@ describe('Sidebar employee master children', () => {
 			ok: true,
 			json: async () => ({ success: false, data: { unread_count: 0 } }),
 		});
+	});
+
+	it('expands on mouse entry and collapses on mouse exit', () => {
+		renderSidebar({ defaultOpen: false, expandOnHover: true });
+		const panel = screen
+			.getByRole('button', { name: 'Keep sidebar open' })
+			.closest('[data-slot="sidebar-container"]');
+		const sidebar = panel.closest('[data-slot="sidebar"]');
+
+		expect(sidebar).toHaveAttribute('data-state', 'collapsed');
+		fireEvent.pointerEnter(panel, { pointerType: 'touch' });
+		expect(sidebar).toHaveAttribute('data-state', 'collapsed');
+		fireEvent.pointerEnter(panel, { pointerType: 'mouse' });
+		expect(sidebar).toHaveAttribute('data-state', 'expanded');
+		fireEvent.pointerLeave(panel, { pointerType: 'mouse' });
+		expect(sidebar).toHaveAttribute('data-state', 'collapsed');
+	});
+
+	it('keeps the sidebar expanded after mouse exit when pinned', () => {
+		renderSidebar({ defaultOpen: false, expandOnHover: true });
+		const pin = screen.getByRole('button', {
+			name: 'Keep sidebar open',
+			pressed: false,
+		});
+		const panel = pin.closest('[data-slot="sidebar-container"]');
+		const sidebar = panel.closest('[data-slot="sidebar"]');
+
+		fireEvent.pointerEnter(panel, { pointerType: 'mouse' });
+		fireEvent.click(pin);
+		fireEvent.pointerLeave(panel, { pointerType: 'mouse' });
+		expect(sidebar).toHaveAttribute('data-state', 'expanded');
+		expect(pin).toHaveAttribute('aria-pressed', 'true');
+
+		fireEvent.click(pin);
+		expect(sidebar).toHaveAttribute('data-state', 'collapsed');
 	});
 
 	it('links the merged hub as the employee list entry', () => {
