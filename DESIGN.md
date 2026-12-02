@@ -191,12 +191,12 @@ Accent ships both schemes. `:root[data-theme='light']` and `:root[data-theme='da
 
 ## Layout
 
-The desktop shell reserves a 64px band at the top for the fixed navbar (`h-16`, `scroll-padding-top: 64px`). The shadcn sidebar begins at `top: 64px` and runs to `calc(100svh - 4rem)`, so the two layers never overlap. Its expanded width is 16rem (256px); collapsed width is 3rem (48px); the mobile sheet is 18rem (288px). The panel state is persisted in a 7-day `sidebar_state` cookie, toggleable with the header trigger, the rail, or Cmd/Ctrl+B.
+The desktop shell reserves a 64px band for the fixed navbar. The sidebar starts below it as a 3rem (48px) icon rail. On hover, the same panel reveals its full 16rem (256px) width over the page. The page stays still until the sidebar is pinned with the header button or Cmd/Ctrl+B. Reduced-motion users see the change instantly. The mobile sheet is 18rem (288px).
 
 At `md` and above, the Accent mark and sidebar toggle share the collapsed rail's centerline. The navbar stays full width, and both shell dividers use the same lilac.
 The navbar lifts the mark artwork by 4px to offset the asset's transparent top padding. The link and navigation controls stay in place.
 
-Vertical rhythm is 8px-based: header and footer `p-2`, menu padding `p-2`, 32px menu rows (`h-8`), 28px submenu rows (`h-7`), 32px group labels (`h-8`). The Masters submenu indents with `mx-3.5` and a left border, and hides entirely in icon mode. The footer is separated by a 1px `border-t`. Open content offsets by 64px for the navbar, and the task panel sits at `left: 256px` while the sidebar is expanded.
+Vertical rhythm is 8px-based: header and footer `p-2`, menu padding `p-2`, 32px menu rows (`h-8`), 28px submenu rows (`h-7`), 32px group labels (`h-8`). The Masters submenu indents with `mx-3.5` and a left border, and hides entirely in icon mode. The footer is separated by a 1px `border-t`. Open content offsets by 64px for the navbar. The task panel sits at `left: 256px` while the sidebar is pinned.
 
 Responsive behavior is structural: below `md` the desktop panel is hidden and navigation arrives as a slide-in sheet; the top bar keeps the Accent mark, the theme switch, the notification bell and the menu trigger. Between `md` and `lg` the sidebar is present while top-bar section links stay collapsed into the sheet.
 
@@ -204,7 +204,7 @@ The Proposals and Projects lists follow the Leads page gutters and panel height.
 
 The user dashboard uses the same page gutters. Its attendance tiles adapt to the content width, and the activity editor keeps its columns inside a keyboard-scrollable table.
 
-**The Persistent Spine Rule.** One panel, two widths — 16rem or 3rem — with state preserved across reloads. No hover-reveal rail or competing flyout in the sidebar; the only expandable group is Masters.
+**The Persistent Spine Rule.** The same panel expands from 3rem to 16rem. Masters remains its only expandable group.
 
 ## Elevation & Depth
 
@@ -279,7 +279,7 @@ The values below describe the light theme; the dark theme restates the semantic 
 ### Don't:
 
 - **Don't** add a Reports group to the sidebar; Reports belongs to the top bar in this build.
-- **Don't** introduce a hover-rail / flyout hybrid or a second expandable sidebar group; the spine holds one 16rem-or-3rem state.
+- **Don't** add a separate flyout for sidebar labels or a second expandable sidebar group.
 - **Don't** hardcode white surfaces, black text or gray borders in a new screen; a screen that only works in one scheme is incomplete.
 - **Don't** animate a theme change from the keyboard, assistive technology, the operating system, a reduced-motion preference or a browser without view transitions; the 400ms circle belongs to a deliberate pointer press.
 - **Don't** use Heroicons inside the shadcn sidebar; the top bar owns that outline set for its menu items.

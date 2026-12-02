@@ -563,16 +563,90 @@ textarea::placeholder {
 	}
 }
 
-/* Todo panel positioning follows the shadcn sidebar state. */
+/* Reveal the fixed-width hover sidebar without resizing the dashboard or its rows. */
+[data-hover-reveal] > [data-slot='sidebar-container'] {
+	--sidebar-cut: 0px;
+	--sidebar-motion-duration: 140ms;
+	z-index: 40;
+	clip-path: inset(0 var(--sidebar-cut) 0 0);
+}
+
+[data-hover-reveal][data-state='collapsed'] > [data-slot='sidebar-container'] {
+	--sidebar-cut: calc(var(--sidebar-width) - var(--sidebar-width-icon));
+	--sidebar-motion-duration: 100ms;
+}
+
+[data-hover-reveal] > [data-slot='sidebar-container']::after {
+	content: '';
+	position: absolute;
+	inset-block: 0;
+	right: 0;
+	width: 1px;
+	background: var(--sidebar-border);
+	pointer-events: none;
+	transform: translateX(calc(-1 * var(--sidebar-cut)));
+}
+
+[data-hover-reveal][data-state='collapsed']
+	[data-slot='sidebar-content']
+	[data-sidebar='menu-button']
+	> span {
+	opacity: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	[data-hover-reveal]
+		[data-slot='sidebar-content']
+		[data-sidebar='menu-button']
+		> span {
+		transition: opacity 65ms ease-out 16ms;
+	}
+
+	[data-hover-reveal][data-state='collapsed']
+		[data-slot='sidebar-content']
+		[data-sidebar='menu-button'] {
+		/* Keep the full highlight while the edge retreats, then snap to the rail. */
+		transition: width 0s var(--sidebar-motion-duration);
+	}
+
+	[data-hover-reveal][data-state='collapsed']
+		[data-slot='sidebar-content']
+		[data-sidebar='menu-button']
+		> span {
+		transition: opacity 75ms ease-out;
+	}
+
+	[data-hover-reveal] > [data-slot='sidebar-container'],
+	[data-hover-reveal] > [data-slot='sidebar-container']::after {
+		transition-duration: var(--sidebar-motion-duration);
+		transition-timing-function: cubic-bezier(0.23, 1, 0.32, 1);
+	}
+
+	[data-hover-reveal] > [data-slot='sidebar-container'] {
+		transition-property: clip-path;
+	}
+
+	[data-hover-reveal] > [data-slot='sidebar-container']::after {
+		transition-property: transform;
+	}
+}
+
+/* Todo panel positioning follows the reserved sidebar width. */
 .todo-panel {
 	position: fixed;
 	top: 64px;
 	bottom: 0;
 	left: 48px;
-	z-index: 30;
-	transition: left 0.2s ease-out;
+	/* Keep task controls clickable while the hover sidebar overlaps the panel. */
+	z-index: 45;
 }
-.group\/sidebar-wrapper:has([data-slot='sidebar'][data-state='expanded'])
+
+@media (prefers-reduced-motion: no-preference) {
+	.group\/sidebar-wrapper:not(:has([data-hover-reveal])) .todo-panel {
+		transition: left 0.2s ease-out;
+	}
+}
+.group\/sidebar-wrapper:has([data-slot='sidebar'][data-layout='expanded'])
 	.todo-panel {
 	left: 256px;
 }

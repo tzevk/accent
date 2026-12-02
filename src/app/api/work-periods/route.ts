@@ -44,6 +44,8 @@ import { drizzle } from 'drizzle-orm/mysql2';
 
 type JsonBody = Record<string, unknown>;
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 function jsonError(status: number, code: string, error: string): Response {
 	return Response.json({ success: false, error, code }, { status });
 }
@@ -142,12 +144,11 @@ function weekWindow(requestedWeek: string | undefined, nowMs: number) {
 
 function periodRow(
 	record: WorkPeriodListingRecord,
-	weekStart: string,
-	weekEnd: string,
+	week: { start: string; end: string } | null,
 	editable: boolean
 ) {
 	const quantity = Number(record.quantity);
-	return {
+	const row = {
 		id: record.id,
 		assignmentId: record.assignmentId,
 		projectId: record.projectId,
@@ -168,9 +169,17 @@ function periodRow(
 		dateCompleted: record.dateCompleted,
 		remarks: record.remarks ?? '',
 		durationSeconds: (record.endMs - record.startMs) / 1000,
-		weekSeconds: workPeriodWeekSeconds(record.startMs, record.endMs, weekStart),
+	};
+	if (week === null) return { ...row, editable };
+	return {
+		...row,
+		weekSeconds: workPeriodWeekSeconds(
+			record.startMs,
+			record.endMs,
+			week.start
+		),
 		weekQuantity:
-			record.dateCompleted >= weekStart && record.dateCompleted < weekEnd
+			record.dateCompleted >= week.start && record.dateCompleted < week.end
 				? Number.isFinite(quantity)
 					? quantity
 					: 0
@@ -208,7 +217,15 @@ export async function GET(request: Request): Promise<Response> {
 		}
 
 		const nowMs = Date.now();
+		const range =
+			query.from !== undefined && query.to !== undefined
+				? { weekStart: query.from, weekEnd: query.to + DAY_MS }
+				: null;
 		const window = weekWindow(query.week, nowMs);
+		const bounds = range ?? {
+			weekStart: window.weekStartMs,
+			weekEnd: window.weekEndMs,
+		};
 		db = await dbConnect();
 		const ddb = drizzle({ client: db });
 
@@ -241,8 +258,7 @@ export async function GET(request: Request): Promise<Response> {
 					periods: records.map((record) =>
 						periodRow(
 							record,
-							window.weekStart,
-							window.weekEnd,
+							{ start: window.weekStart, end: window.weekEnd },
 							editableAssignments.has(record.assignmentId)
 						)
 					),
@@ -251,6 +267,10 @@ export async function GET(request: Request): Promise<Response> {
 			});
 		}
 
+		const weekColumns =
+			range === null ? { start: window.weekStart, end: window.weekEnd } : null;
+		const weekStartField =
+			range === null ? { weekStart: window.weekStart } : {};
 		const employee = await getLinkedEmployee(db, targetUserId);
 		if (!employee) {
 			return Response.json({
@@ -259,15 +279,14 @@ export async function GET(request: Request): Promise<Response> {
 					canLog: false,
 					readOnly,
 					today: window.today,
-					weekStart: window.weekStart,
+					...weekStartField,
 					periods: [],
 				},
 			});
 		}
 		const records = await readWorkPeriods(ddb, {
 			employeeId: employee.employeeId,
-			weekStart: window.weekStartMs,
-			weekEnd: window.weekEndMs,
+			...bounds,
 		});
 		const currentProjects =
 			!readOnly && records.length > 0
@@ -279,12 +298,11 @@ export async function GET(request: Request): Promise<Response> {
 				canLog: !readOnly,
 				readOnly,
 				today: window.today,
-				weekStart: window.weekStart,
+				...weekStartField,
 				periods: records.map((record) =>
 					periodRow(
 						record,
-						window.weekStart,
-						window.weekEnd,
+						weekColumns,
 						!readOnly &&
 							record.userId === user.id &&
 							record.projectId !== null &&

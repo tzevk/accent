@@ -801,31 +801,29 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		await expectTotals('8', '0');
 	});
 
-	it.each([
-		['From', '2026-11-26', '2026-11-29'],
-		['To', '2026-11-23', '2026-11-26'],
-	])('opens the recorded week via %s', async (label, from, to) => {
+	it('preserves both dates and shows work from every week in the selected range', async () => {
 		const olderDate = '2026-11-26';
+		const olderPeriod = {
+			...OVERNIGHT_PERIOD,
+			id: 'wp-older',
+			start: `${olderDate}T09:00`,
+			end: `${olderDate}T11:00`,
+			dateCompleted: olderDate,
+			remarks: 'Older Work Period',
+			durationSeconds: 7200,
+		};
 		apiGet.mockImplementation(async (url, params) => {
 			if (url !== '/api/work-periods') {
 				throw new Error(`Unexpected request: ${url}`);
 			}
-			return periodPayload(
-				params.week,
-				params.week === PREVIOUS_WEEK
-					? [
-							{
-								...OVERNIGHT_PERIOD,
-								start: `${olderDate}T09:00`,
-								end: `${olderDate}T11:00`,
-								dateCompleted: olderDate,
-								remarks: 'Older Work Period',
-								durationSeconds: 7200,
-								weekSeconds: 7200,
-							},
-						]
-					: []
-			);
+			if (params.from === olderDate && [TODAY, WEEK_END].includes(params.to)) {
+				return periodPayload(undefined, [
+					olderPeriod,
+					BOUNDARY_PERIOD,
+					EDITABLE_PERIOD,
+				]);
+			}
+			return periodPayload(params.week, [BOUNDARY_PERIOD, EDITABLE_PERIOD]);
 		});
 		const assignment = PRELOADED_DATA.assignments[0];
 		renderAssignments({
@@ -835,27 +833,54 @@ describe('ProjectActivityAssignments Work Periods', () => {
 					{
 						...assignment,
 						daily_entries: [
+							{ date: '2026-11-25', hours: 9, remarks: 'Before range' },
 							{ date: olderDate, hours: 8, remarks: 'Older daily entry' },
+							...assignment.daily_entries,
+							{ date: TODAY, hours: 1, qty_done: 1, remarks: 'Last day entry' },
+							{ date: '2026-12-03', hours: 9, remarks: 'After range' },
 						],
 					},
 				],
 			},
 		});
 
-		expect(
-			await screen.findByText('No work recorded this week.')
-		).toBeVisible();
-		const input = screen.getByLabelText(label);
-		const candidate = input.cloneNode();
-		candidate.value = olderDate;
-		expect(candidate).toBeValid();
-		fireEvent.change(input, { target: { value: olderDate } });
-
-		expect(input).toHaveValue(olderDate);
-		expect(screen.getByLabelText('From')).toHaveValue(from);
-		expect(screen.getByLabelText('To')).toHaveValue(to);
+		const from = screen.getByLabelText('From');
+		const to = screen.getByLabelText('To');
+		fireEvent.change(from, { target: { value: olderDate } });
+		expect(to).toHaveValue(WEEK_END);
+		fireEvent.change(to, { target: { value: TODAY } });
+		expect(from).toHaveValue(olderDate);
+		expect(to).toHaveValue(TODAY);
 		expect(await screen.findByText('Older Work Period')).toBeVisible();
 		expect(screen.getByText('Older daily entry')).toBeVisible();
+		expect(screen.getAllByText('Sunday to Monday')).toHaveLength(1);
+		expect(screen.getByText('Today’s work')).toBeVisible();
+		expect(screen.getByText('Last day entry')).toBeVisible();
+		expect(screen.queryByText('Before range')).not.toBeInTheDocument();
+		expect(screen.queryByText('After range')).not.toBeInTheDocument();
+		await expectTotals('19.5', '17.5');
+	});
+
+	it('keeps a reversed selection editable without treating it as an empty result', async () => {
+		renderAssignments();
+		await screen.findByText('Overnight work');
+		const from = screen.getByLabelText('From');
+		const to = screen.getByLabelText('To');
+		fireEvent.change(to, { target: { value: YESTERDAY } });
+		fireEvent.change(from, { target: { value: TODAY } });
+
+		expect(to).toHaveValue(YESTERDAY);
+		expect(from).toHaveAccessibleDescription('From must be on or before To.');
+		expect(screen.queryByText('Overnight work')).not.toBeInTheDocument();
+		expect(
+			screen.queryByText('No work recorded in this date range.')
+		).not.toBeInTheDocument();
+
+		fireEvent.change(from, { target: { value: '' } });
+		expect(from).toHaveAccessibleDescription('Choose both dates.');
+		fireEvent.change(from, { target: { value: YESTERDAY } });
+		expect(await screen.findByText('Overnight work')).toBeVisible();
+		expect(from).not.toHaveAttribute('aria-invalid');
 	});
 
 	it('defaults From and To to the selected IST week and filters adjacent dates', async () => {

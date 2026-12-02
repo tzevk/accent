@@ -17,12 +17,7 @@
 
 import { query } from '@/utils/database';
 import { isWeeklyOff } from '@/utils/weekly-off';
-import {
-	hoursByDateForMonth,
-	parseDailyEntries,
-	parseDailyEntryRecords,
-	sumLoggedHoursForMonth,
-} from '@/lib/logged-hours';
+import { parseDailyEntries, parseDailyEntryRecords } from '@/lib/logged-hours';
 import { istDate } from '@/lib/work-periods';
 
 // ─── Public types ───────────────────────────────────────────────────
@@ -394,6 +389,14 @@ export function buildProjectRows(rawRows: DbRow[], month: string): TsProject[] {
 	const rows: TsProject[] = [];
 	for (const r of rawRows) {
 		const entries = parseDailyEntries(r.daily_entries);
+		const days: Record<string, number> = {};
+		let totalHours = 0;
+		// Keep elapsed time precise until the grid formats it as a clock.
+		for (const { date, hours } of entries) {
+			if (!date.startsWith(month)) continue;
+			days[date] = (days[date] ?? 0) + hours;
+			totalHours += hours;
+		}
 		rows.push({
 			project_id: n(r, 'project_id') || null,
 			project_code: s(r, 'project_code'),
@@ -409,8 +412,8 @@ export function buildProjectRows(rawRows: DbRow[], month: string): TsProject[] {
 			qty_completed: quantityForMonth(r.daily_entries, month),
 			start_date: s(r, 'start_date', '') || null,
 			due_date: s(r, 'due_date', '') || null,
-			days: hoursByDateForMonth([entries], month),
-			total_hours: sumLoggedHoursForMonth([entries], month),
+			days,
+			total_hours: totalHours,
 		});
 	}
 	return rows;
@@ -437,7 +440,7 @@ export function computeMonthlyHours(
 	if (withProjectHours.length > 0) {
 		for (const p of withProjectHours) {
 			for (const [date, hours] of Object.entries(p.days)) {
-				daily[date] = round2((daily[date] || 0) + hours);
+				daily[date] = (daily[date] ?? 0) + hours;
 			}
 		}
 		// Rules: the man-hours grid shows at most the standard working day
@@ -447,8 +450,8 @@ export function computeMonthlyHours(
 				? settings.standard_working_hours
 				: DEFAULT_SETTINGS.standard_working_hours;
 		for (const [date, hours] of Object.entries(daily)) {
-			overtimeDaily[date] = round2(Math.max(0, hours - std));
-			daily[date] = round2(Math.min(hours, std));
+			overtimeDaily[date] = Math.max(0, hours - std);
+			daily[date] = Math.min(hours, std);
 		}
 	} else {
 		for (const day of days) {
@@ -457,16 +460,14 @@ export function computeMonthlyHours(
 		}
 	}
 
-	const normal = round2(Object.values(daily).reduce((a, b) => a + b, 0));
-	const overtime = round2(
-		Object.values(overtimeDaily).reduce((a, b) => a + b, 0)
-	);
+	const normal = Object.values(daily).reduce((a, b) => a + b, 0);
+	const overtime = Object.values(overtimeDaily).reduce((a, b) => a + b, 0);
 	return {
 		daily,
 		normal,
 		overtime_daily: overtimeDaily,
 		overtime,
-		total: round2(normal + overtime),
+		total: normal + overtime,
 		source: withProjectHours.length > 0 ? 'project' : 'attendance',
 	};
 }

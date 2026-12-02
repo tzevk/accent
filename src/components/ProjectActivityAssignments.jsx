@@ -450,11 +450,9 @@ function periodClock(endpoint) {
 	return endpoint?.slice(11, 16) ?? '';
 }
 
-function periodRangeManhours(start, end, rangeStart, rangeEnd) {
+function periodRangeManhours(start, end, rangeStartMs, rangeEndMs) {
 	const startMs = parseIstLocal(start);
 	const endMs = parseIstLocal(end);
-	const rangeStartMs = parseIstLocal(`${rangeStart}T00:00`);
-	const rangeEndMs = parseIstLocal(`${shiftIstDate(rangeEnd, 1)}T00:00`);
 	if (
 		startMs === null ||
 		endMs === null ||
@@ -507,11 +505,12 @@ function PeriodTime({ endpoint, dateCompleted, showDate = true }) {
 	);
 }
 
-function formatWeekRange(weekStart) {
-	const start = formatDate(`${weekStart}T00:00:00+05:30`, {
+function formatDateRange(from, to) {
+	if (from === to) return formatDateLabel(from);
+	const start = formatDate(`${from}T00:00:00+05:30`, {
 		timeZone: 'Asia/Kolkata',
 	}).split(' ');
-	const end = formatDate(`${shiftIstDate(weekStart, 6)}T00:00:00+05:30`, {
+	const end = formatDate(`${to}T00:00:00+05:30`, {
 		timeZone: 'Asia/Kolkata',
 	}).split(' ');
 	const startDay = start[0].replace(/^0/, '');
@@ -592,6 +591,7 @@ function ProjectActivityAssignmentsForUser({
 	const descriptionId = `${formId}-description`;
 	const actionErrorId = `${formId}-error`;
 	const periodsCaptionId = `${formId}-periods-caption`;
+	const rangeErrorId = `${formId}-range-error`;
 	const [week, setWeek] = useState(currentWeekStart);
 	const [fromDate, setFromDate] = useState(currentWeekStart);
 	const [toDate, setToDate] = useState(() =>
@@ -607,6 +607,16 @@ function ProjectActivityAssignmentsForUser({
 	const descriptionRequiredError = 'Enter an Activity Description.';
 	const descriptionInvalid = actionError === descriptionRequiredError;
 	const editorOpen = isAdding || Boolean(editing);
+	const weekEnd = shiftIstDate(week, 6);
+	const rangeStartMs = parseIstLocal(`${fromDate}T00:00`);
+	const rangeEndDayMs = parseIstLocal(`${toDate}T00:00`);
+	const rangeError =
+		rangeStartMs === null || rangeEndDayMs === null
+			? 'Choose both dates.'
+			: fromDate > toDate
+				? 'From must be on or before To.'
+				: '';
+	const isFullWeekRange = fromDate === week && toDate === weekEnd;
 
 	useEffect(() => {
 		if (descriptionInvalid) {
@@ -633,15 +643,22 @@ function ProjectActivityAssignmentsForUser({
 	});
 
 	const periodsQuery = useQuery({
-		queryKey: ['work-periods', userId, week],
+		queryKey: isFullWeekRange
+			? ['work-periods', userId, week]
+			: ['work-periods', userId, fromDate, toDate],
 		queryFn: async () => {
-			const response = await apiGet('/api/work-periods', { week, userId });
+			const response = await apiGet(
+				'/api/work-periods',
+				isFullWeekRange
+					? { week, userId }
+					: { from: fromDate, to: toDate, userId }
+			);
 			if (!response?.success) {
 				throw new Error(response?.error || 'Work Periods could not load.');
 			}
 			return response.data;
 		},
-		enabled: Boolean(userId && !fetchFailed),
+		enabled: Boolean(userId && !fetchFailed && !rangeError),
 	});
 
 	const optionsQuery = useQuery({
@@ -656,7 +673,7 @@ function ProjectActivityAssignmentsForUser({
 		enabled: Boolean(userId && isAdding && !fetchFailed),
 	});
 
-	const periodData = periodsQuery.data;
+	const periodData = rangeError ? undefined : periodsQuery.data;
 
 	const emitActivityLogSaved = (response) => {
 		if (typeof window === 'undefined') return;
@@ -735,8 +752,6 @@ function ProjectActivityAssignmentsForUser({
 	const currentWeek = periodData?.today
 		? weekStartFor(periodData.today)
 		: currentWeekStart();
-	const activeWeek = periodData?.weekStart || week;
-	const weekEnd = shiftIstDate(activeWeek, 6);
 	const disciplineOptions = optionsQuery.data || [];
 	const selectedDiscipline = disciplineOptions.find(
 		(discipline) => String(discipline.id) === String(addForm.disciplineId)
@@ -768,30 +783,41 @@ function ProjectActivityAssignmentsForUser({
 	periods.forEach(pushProject);
 
 	const assignmentsById = new Map(assignments.map((row) => [row.id, row]));
-	const rangeStart = fromDate || activeWeek;
-	const rangeEnd = toDate || weekEnd;
-	const rangeStartMidnight = `${rangeStart}T00:00`;
-	const isFullWeekRange = rangeStart === activeWeek && rangeEnd === weekEnd;
-
-	const legacyWeekRows = assignments.flatMap((assignment) =>
-		rawLegacyEntries(assignment)
-			.map((entry, index) => ({
-				key: `${assignment.id}-${entry?.date || 'undated'}-${index}`,
-				projectId: assignment.project_id,
-				projectCode: assignment.project_code || '',
-				projectName: assignment.project_name || '',
-				discipline: assignment.discipline || '',
-				activityName: assignment.activity_name || 'Unnamed Activity',
-				subActivityName: assignment.sub_activity_name || '',
-				defaultManhours: numberValue(assignment.default_manhours),
-				date: String(entry?.date || '').slice(0, 10),
-				hours: numberValue(entry?.hours),
-				quantity: numberValue(entry?.qty_done),
-				remarks: entry?.remarks || '',
-				status: assignment.status || 'Not Started',
-			}))
-			.filter((row) => row.date >= activeWeek && row.date <= weekEnd)
-	);
+	// IST has a fixed offset, so the day after To starts exactly 24 hours later.
+	const rangeEndMs = rangeEndDayMs === null ? null : rangeEndDayMs + 86_400_000;
+	const legacyRows = [];
+	if (!rangeError) {
+		for (const assignment of assignments) {
+			rawLegacyEntries(assignment).forEach((entry, index) => {
+				const dateCompleted = String(entry?.date || '').slice(0, 10);
+				if (dateCompleted < fromDate || dateCompleted > toDate) return;
+				const hours = numberValue(entry?.hours);
+				const quantity = numberValue(entry?.qty_done);
+				legacyRows.push({
+					kind: 'legacy',
+					key: `legacy-${assignment.id}-${dateCompleted}-${index}`,
+					period: null,
+					projectId: assignment.project_id,
+					projectCode: assignment.project_code || '',
+					projectName: assignment.project_name || '',
+					discipline: assignment.discipline || '',
+					activityName: assignment.activity_name || 'Unnamed Activity',
+					subActivityName: assignment.sub_activity_name || '',
+					defaultManhours: numberValue(assignment.default_manhours),
+					start: '',
+					end: '',
+					manhours: hours,
+					rangeManhours: hours,
+					quantity,
+					rangeQuantity: quantity,
+					dateCompleted,
+					addedOrder: `0${dateCompleted}`,
+					remarks: entry?.remarks || '',
+					status: assignment.status || 'Not Started',
+				});
+			});
+		}
+	}
 
 	const workRows = periods.map((period) => {
 		const assignment = assignmentsById.get(period.assignmentId);
@@ -815,11 +841,16 @@ function ProjectActivityAssignmentsForUser({
 			manhours: numberValue(period.durationSeconds) / 3600,
 			rangeManhours: isFullWeekRange
 				? numberValue(period.weekSeconds) / 3600
-				: periodRangeManhours(period.start, period.end, rangeStart, rangeEnd),
+				: periodRangeManhours(
+						period.start,
+						period.end,
+						rangeStartMs,
+						rangeEndMs
+					),
 			quantity: numberValue(period.quantity),
 			rangeQuantity: isFullWeekRange
 				? numberValue(period.weekQuantity)
-				: period.dateCompleted >= rangeStart && period.dateCompleted <= rangeEnd
+				: period.dateCompleted >= fromDate && period.dateCompleted <= toDate
 					? numberValue(period.quantity)
 					: 0,
 			dateCompleted: period.dateCompleted || '',
@@ -832,31 +863,12 @@ function ProjectActivityAssignmentsForUser({
 		};
 	});
 
-	const legacyRows = legacyWeekRows.map((row) => ({
-		...row,
-		kind: 'legacy',
-		key: `legacy-${row.key}`,
-		period: null,
-		start: '',
-		end: '',
-		manhours: row.hours,
-		rangeManhours: row.hours,
-		dateCompleted: row.date,
-		addedOrder: `0${row.date}`,
-		rangeQuantity: row.quantity,
-	}));
-
 	const baseRows = [...workRows, ...legacyRows];
 	const statusOptions = Array.from(
 		new Set(baseRows.map((row) => row.status).filter(Boolean))
 	).sort(textCollator.compare);
 
 	const normalizedSearch = search.trim().toLowerCase();
-	const quantityInRange = (row) =>
-		row.kind === 'period' &&
-		numberValue(row.quantity) > 0 &&
-		row.dateCompleted >= rangeStart &&
-		row.dateCompleted <= rangeEnd;
 	let flatRows = baseRows.filter((row) => {
 		const matchesSearch =
 			!normalizedSearch ||
@@ -866,11 +878,7 @@ function ProjectActivityAssignmentsForUser({
 			).includes(normalizedSearch);
 		const matchesStatus = statusFilter === 'all' || row.status === statusFilter;
 		const matchesDate =
-			row.kind === 'period'
-				? (row.start.slice(0, 10) <= rangeEnd &&
-						row.end > rangeStartMidnight) ||
-					quantityInRange(row)
-				: row.dateCompleted >= rangeStart && row.dateCompleted <= rangeEnd;
+			row.kind === 'legacy' || row.rangeManhours > 0 || row.rangeQuantity > 0;
 		return matchesSearch && matchesStatus && matchesDate;
 	});
 
@@ -942,13 +950,16 @@ function ProjectActivityAssignmentsForUser({
 	const clearFilters = () => {
 		setSearch('');
 		setStatusFilter('all');
-		setFromDate(activeWeek);
+		setFromDate(week);
 		setToDate(weekEnd);
 		setSort(DEFAULT_ACTIVITY_SORT);
 	};
 
 	const changeWeek = (offset) => {
-		const nextWeek = shiftIstDate(week, offset);
+		const nextWeek = shiftIstDate(
+			rangeError ? week : weekStartFor(fromDate),
+			offset
+		);
 		setWeek(nextWeek);
 		setFromDate(nextWeek);
 		setToDate(shiftIstDate(nextWeek, 6));
@@ -958,27 +969,6 @@ function ProjectActivityAssignmentsForUser({
 		setWeek(currentWeek);
 		setFromDate(currentWeek);
 		setToDate(shiftIstDate(currentWeek, 6));
-	};
-
-	const changeRangeDate = (endpoint, date) => {
-		const setDate = endpoint === 'from' ? setFromDate : setToDate;
-		if (!date) {
-			setDate('');
-			return;
-		}
-		if (parseIstLocal(`${date}T00:00`) === null) return;
-
-		const selectedWeek = weekStartFor(date);
-		if (selectedWeek !== activeWeek) {
-			setWeek(selectedWeek);
-			setFromDate(endpoint === 'from' ? date : selectedWeek);
-			setToDate(endpoint === 'to' ? date : shiftIstDate(selectedWeek, 6));
-			return;
-		}
-
-		setDate(date);
-		if (endpoint === 'from' && date > rangeEnd) setToDate(date);
-		if (endpoint === 'to' && date < rangeStart) setFromDate(date);
 	};
 
 	const openAddRow = () => {
@@ -1507,7 +1497,7 @@ function ProjectActivityAssignmentsForUser({
 				</div>
 			)}
 
-			{periodsQuery.isError && (
+			{!rangeError && periodsQuery.isError && (
 				<div
 					role="alert"
 					className="mx-3 mt-2 flex flex-wrap items-center gap-2 rounded border border-red-200 bg-red-50 px-2 py-1 text-xs text-red-800"
@@ -1577,7 +1567,9 @@ function ProjectActivityAssignmentsForUser({
 								role="status"
 								className="px-1 text-xs font-semibold text-[#4A1254] whitespace-nowrap"
 							>
-								{formatWeekRange(activeWeek)}
+								{rangeError
+									? 'Custom range'
+									: formatDateRange(fromDate, toDate)}
 							</span>
 							<button
 								type="button"
@@ -1588,7 +1580,7 @@ function ProjectActivityAssignmentsForUser({
 							>
 								<ChevronRightIcon className="w-3.5 h-3.5" aria-hidden="true" />
 							</button>
-							{activeWeek !== currentWeek && (
+							{(week !== currentWeek || !isFullWeekRange) && (
 								<button
 									type="button"
 									onClick={showCurrentWeek}
@@ -1600,33 +1592,35 @@ function ProjectActivityAssignmentsForUser({
 						</div>
 						<div>
 							<label
-								htmlFor="activity-start-date"
+								htmlFor={`${formId}-from`}
 								className="block text-xs font-semibold uppercase tracking-wide text-gray-500 mb-1"
 							>
 								From
 							</label>
 							<input
-								id="activity-start-date"
+								id={`${formId}-from`}
 								type="date"
 								value={fromDate}
-								onChange={(event) =>
-									changeRangeDate('from', event.target.value)
-								}
+								onChange={(event) => setFromDate(event.target.value)}
+								aria-invalid={rangeError ? true : undefined}
+								aria-describedby={rangeError ? rangeErrorId : undefined}
 								className="block h-8 px-2 text-xs border border-gray-300 rounded focus:border-purple-500 focus:ring-1 focus:ring-purple-200 focus:outline-none"
 							/>
 						</div>
 						<div>
 							<label
-								htmlFor="activity-end-date"
+								htmlFor={`${formId}-to`}
 								className="block text-xs font-semibold uppercase tracking-wide text-gray-500 mb-1"
 							>
 								To
 							</label>
 							<input
-								id="activity-end-date"
+								id={`${formId}-to`}
 								type="date"
 								value={toDate}
-								onChange={(event) => changeRangeDate('to', event.target.value)}
+								onChange={(event) => setToDate(event.target.value)}
+								aria-invalid={rangeError ? true : undefined}
+								aria-describedby={rangeError ? rangeErrorId : undefined}
 								className="block h-8 px-2 text-xs border border-gray-300 rounded focus:border-purple-500 focus:ring-1 focus:ring-purple-200 focus:outline-none"
 							/>
 						</div>
@@ -1661,8 +1655,7 @@ function ProjectActivityAssignmentsForUser({
 						{(search ||
 							statusFilter !== 'all' ||
 							sort.key !== DEFAULT_ACTIVITY_SORT.key ||
-							fromDate !== activeWeek ||
-							toDate !== weekEnd) && (
+							!isFullWeekRange) && (
 							<button
 								type="button"
 								onClick={clearFilters}
@@ -1678,6 +1671,15 @@ function ProjectActivityAssignmentsForUser({
 								: ''}{' '}
 							{flatRows.length === 1 ? 'activity' : 'activities'}
 						</span>
+						{rangeError && (
+							<p
+								id={rangeErrorId}
+								role="alert"
+								className="basis-full text-xs text-red-800"
+							>
+								{rangeError}
+							</p>
+						)}
 					</div>
 
 					{optionsQuery.isError && isAdding && !actionError && (
@@ -1745,7 +1747,8 @@ function ProjectActivityAssignmentsForUser({
 								</thead>
 								<tbody className="divide-y divide-gray-300">
 									{isAdding && renderAddForm()}
-									{periodsQuery.isPending &&
+									{!rangeError &&
+										periodsQuery.isPending &&
 										!periodData &&
 										!isAdding &&
 										flatRows.length === 0 && (
@@ -1758,19 +1761,26 @@ function ProjectActivityAssignmentsForUser({
 												</td>
 											</tr>
 										)}
-									{periodsQuery.isError && !periodData && !isAdding && (
-										<tr>
-											<td
-												colSpan={COLS}
-												className="py-6 px-4 text-center text-sm text-red-800"
-											>
-												Work Periods could not load. Use Try again above.
-											</td>
-										</tr>
-									)}
-									{flatRows.length === 0 &&
-										!periodsQuery.isPending &&
+									{!rangeError &&
+										periodsQuery.isError &&
+										!periodData &&
 										!isAdding && (
+											<tr>
+												<td
+													colSpan={COLS}
+													className="py-6 px-4 text-center text-sm text-red-800"
+												>
+													Work Periods could not load. Use Try again above.
+												</td>
+											</tr>
+										)}
+									{flatRows.length === 0 &&
+										!rangeError &&
+										!isAdding &&
+										(periodsQuery.isSuccess ||
+											(periodsQuery.isError &&
+												baseRows.length === 0 &&
+												assignableProjects.length > 0)) && (
 											<tr>
 												<td
 													colSpan={COLS}
@@ -1778,7 +1788,13 @@ function ProjectActivityAssignmentsForUser({
 												>
 													{baseRows.length === 0 ? (
 														<>
-															<p>No work recorded this week.</p>
+															{periodsQuery.isSuccess && (
+																<p>
+																	{isFullWeekRange
+																		? 'No work recorded this week.'
+																		: 'No work recorded in this date range.'}
+																</p>
+															)}
 															{assignableProjects.length > 0 && (
 																<div className="mt-4 space-y-2 text-left max-w-md mx-auto">
 																	<p className="text-xs font-semibold text-gray-700">

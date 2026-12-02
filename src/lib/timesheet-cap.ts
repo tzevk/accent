@@ -18,10 +18,6 @@ export interface CapableProject {
 
 const DEFAULT_STANDARD_HOURS = 8;
 
-function round2(v: number): number {
-	return Math.round(v * 100) / 100;
-}
-
 /**
  * Return new project objects whose `days` are capped so that, per day, the
  * rows sum to at most `standardHours` (default 8). When a day's logged
@@ -51,11 +47,10 @@ export function capProjectDays<T extends CapableProject>(
 		let totalHours = 0;
 		for (const [date, hours] of Object.entries(project.days)) {
 			const total = dailyTotal[date] || 0;
-			const capped =
-				total > std ? round2((hours * std) / total) : round2(hours);
+			const capped = total > std ? (hours * std) / total : hours;
 			days[date] = capped;
 			totalHours += capped;
 		}
-		return { ...project, days, total_hours: round2(totalHours) };
+		return { ...project, days, total_hours: totalHours };
 	});
 }

@@ -36,6 +36,7 @@ type SidebarContextProps = {
 	state: 'expanded' | 'collapsed';
 	open: boolean;
 	setOpen: (open: boolean) => void;
+	setHovered?: (hovered: boolean) => void;
 	openMobile: boolean;
 	setOpenMobile: (open: boolean) => void;
 	isMobile: boolean;
@@ -55,6 +56,7 @@ function useSidebar() {
 
 function SidebarProvider({
 	defaultOpen = true,
+	expandOnHover = false,
 	open: openProp,
 	onOpenChange: setOpenProp,
 	className,
@@ -63,11 +65,13 @@ function SidebarProvider({
 	...props
 }: React.ComponentProps<'div'> & {
 	defaultOpen?: boolean;
+	expandOnHover?: boolean;
 	open?: boolean;
 	onOpenChange?: (open: boolean) => void;
 }) {
 	const isMobile = useIsMobile();
 	const [openMobile, setOpenMobile] = React.useState(false);
+	const [hovered, setHovered] = React.useState(false);
 
 	// This is the internal state of the sidebar.
 	// We use openProp and setOpenProp for control from outside the component.
@@ -111,19 +115,30 @@ function SidebarProvider({
 
 	// We add a state so that we can do data-state="expanded" or "collapsed".
 	// This makes it easier to style the sidebar with Tailwind classes.
-	const state = open ? 'expanded' : 'collapsed';
+	const state =
+		open || (expandOnHover && !isMobile && hovered) ? 'expanded' : 'collapsed';
 
 	const contextValue = React.useMemo<SidebarContextProps>(
 		() => ({
 			state,
 			open,
 			setOpen,
+			setHovered: expandOnHover ? setHovered : undefined,
 			isMobile,
 			openMobile,
 			setOpenMobile,
 			toggleSidebar,
 		}),
-		[state, open, setOpen, isMobile, openMobile, setOpenMobile, toggleSidebar]
+		[
+			state,
+			open,
+			setOpen,
+			expandOnHover,
+			isMobile,
+			openMobile,
+			setOpenMobile,
+			toggleSidebar,
+		]
 	);
 
 	return (
@@ -162,7 +177,14 @@ function Sidebar({
 	variant?: 'sidebar' | 'floating' | 'inset';
 	collapsible?: 'offcanvas' | 'icon' | 'none';
 }) {
-	const { isMobile, state, openMobile, setOpenMobile } = useSidebar();
+	const { isMobile, open, state, openMobile, setOpenMobile, setHovered } =
+		useSidebar();
+
+	const hoverReveal =
+		Boolean(setHovered) &&
+		collapsible === 'icon' &&
+		variant === 'sidebar' &&
+		side === 'left';
 
 	if (collapsible === 'none') {
 		return (
@@ -210,6 +232,8 @@ function Sidebar({
 			className="group peer hidden text-sidebar-foreground md:block"
 			data-state={state}
 			data-collapsible={state === 'collapsed' ? collapsible : ''}
+			data-hover-reveal={hoverReveal ? '' : undefined}
+			data-layout={hoverReveal && !open ? 'collapsed' : state}
 			data-variant={variant}
 			data-side={side}
 			data-slot="sidebar"
@@ -218,26 +242,44 @@ function Sidebar({
 			<div
 				data-slot="sidebar-gap"
 				className={cn(
-					'relative w-(--sidebar-width) bg-transparent transition-[width] duration-200 ease-linear',
+					'relative w-(--sidebar-width) bg-transparent',
+					!hoverReveal &&
+						'motion-safe:transition-[width] duration-200 ease-linear',
 					'group-data-[collapsible=offcanvas]:w-0',
 					'group-data-[side=right]:rotate-180',
 					variant === 'floating' || variant === 'inset'
 						? 'group-data-[collapsible=icon]:w-[calc(var(--sidebar-width-icon)+(--spacing(4)))]'
-						: 'group-data-[collapsible=icon]:w-(--sidebar-width-icon)'
+						: collapsible === 'icon' &&
+								'group-data-[layout=collapsed]:w-(--sidebar-width-icon)'
 				)}
 			/>
 			<div
 				data-slot="sidebar-container"
 				data-side={side}
 				className={cn(
-					'fixed inset-y-0 z-10 hidden h-svh w-(--sidebar-width) transition-[left,right,width] duration-200 ease-linear data-[side=left]:left-0 data-[side=left]:group-data-[collapsible=offcanvas]:left-[calc(var(--sidebar-width)*-1)] data-[side=right]:right-0 data-[side=right]:group-data-[collapsible=offcanvas]:right-[calc(var(--sidebar-width)*-1)] md:flex',
+					'fixed inset-y-0 z-10 hidden h-svh w-(--sidebar-width) data-[side=left]:left-0 data-[side=left]:group-data-[collapsible=offcanvas]:left-[calc(var(--sidebar-width)*-1)] data-[side=right]:right-0 data-[side=right]:group-data-[collapsible=offcanvas]:right-[calc(var(--sidebar-width)*-1)] md:flex',
+					!hoverReveal &&
+						'motion-safe:transition-[left,right,width] duration-200 ease-linear',
 					// Adjust the padding for floating and inset variants.
 					variant === 'floating' || variant === 'inset'
 						? 'p-2 group-data-[collapsible=icon]:w-[calc(var(--sidebar-width-icon)+(--spacing(4))+2px)]'
-						: 'group-data-[collapsible=icon]:w-(--sidebar-width-icon) group-data-[side=left]:border-r group-data-[side=right]:border-l',
+						: !hoverReveal &&
+								'group-data-[collapsible=icon]:w-(--sidebar-width-icon) group-data-[side=left]:border-r group-data-[side=right]:border-l',
 					className
 				)}
 				{...props}
+				onPointerEnter={(event) => {
+					props.onPointerEnter?.(event);
+					if (collapsible === 'icon' && event.pointerType === 'mouse') {
+						setHovered?.(true);
+					}
+				}}
+				onPointerLeave={(event) => {
+					props.onPointerLeave?.(event);
+					if (collapsible === 'icon' && event.pointerType === 'mouse') {
+						setHovered?.(false);
+					}
+				}}
 			>
 				<div
 					data-sidebar="sidebar"
@@ -256,7 +298,8 @@ function SidebarTrigger({
 	onClick,
 	...props
 }: React.ComponentProps<typeof Button>) {
-	const { toggleSidebar } = useSidebar();
+	const { isMobile, open, setHovered, toggleSidebar } = useSidebar();
+	const canPin = !isMobile && Boolean(setHovered);
 
 	return (
 		<Button
@@ -265,6 +308,8 @@ function SidebarTrigger({
 			variant="ghost"
 			size="icon"
 			className={cn(className)}
+			aria-pressed={canPin ? open : undefined}
+			title={canPin ? 'Keep sidebar open' : undefined}
 			onClick={(event) => {
 				onClick?.(event);
 				toggleSidebar();
@@ -272,7 +317,9 @@ function SidebarTrigger({
 			{...props}
 		>
 			<PanelLeftIcon />
-			<span className="sr-only">Toggle Sidebar</span>
+			<span className="sr-only">
+				{canPin ? 'Keep sidebar open' : 'Toggle Sidebar'}
+			</span>
 		</Button>
 	);
 }
@@ -475,7 +522,7 @@ function SidebarMenuItem({ className, ...props }: React.ComponentProps<'li'>) {
 }
 
 const sidebarMenuButtonVariants = cva(
-	'peer/menu-button group/menu-button flex w-full items-center gap-2 overflow-hidden rounded-md p-2 text-left text-sm ring-sidebar-ring outline-hidden transition-[width,height,padding] group-has-data-[sidebar=menu-action]/menu-item:pr-8 group-data-[collapsible=icon]:size-8! group-data-[collapsible=icon]:p-2! hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 active:bg-sidebar-accent active:text-sidebar-accent-foreground disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 data-open:hover:bg-sidebar-accent data-open:hover:text-sidebar-accent-foreground data-active:bg-sidebar-accent data-active:font-medium data-active:text-sidebar-accent-foreground [&_svg]:size-4 [&_svg]:shrink-0 [&>span:last-child]:truncate',
+	'peer/menu-button group/menu-button flex w-full items-center gap-2 overflow-hidden rounded-md p-2 text-left text-sm ring-sidebar-ring outline-hidden group-has-data-[sidebar=menu-action]/menu-item:pr-8 group-data-[collapsible=icon]:size-8! group-data-[collapsible=icon]:p-2! hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 active:bg-sidebar-accent active:text-sidebar-accent-foreground disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 data-open:hover:bg-sidebar-accent data-open:hover:text-sidebar-accent-foreground data-active:bg-sidebar-accent data-active:font-medium data-active:text-sidebar-accent-foreground [&_svg]:size-4 [&_svg]:shrink-0 [&>span:last-child]:truncate',
 	{
 		variants: {
 			variant: {

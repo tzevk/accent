@@ -89,7 +89,11 @@ export default function TodoList() {
 			});
 			const data = await res.json();
 			if (data.success) {
-				setTodos((prev) => [data.data, ...prev]);
+				setTodos((prev) =>
+					prev.some((todo) => todo.id === data.data.id)
+						? prev
+						: [data.data, ...prev]
+				);
 				setNewTodo({
 					title: '',
 					description: '',
