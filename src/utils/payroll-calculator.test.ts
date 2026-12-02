@@ -767,7 +767,10 @@ describe('payroll generation — locked terms, recorded provenance and durable u
 	});
 
 	/** One connection for the slip writes, holiday reads and existing-slip check. */
-	function generationDb(existingSlipIds: number[] = []) {
+	function generationDb(
+		existingSlipIds: number[] = [],
+		attendanceRows: unknown[] = []
+	) {
 		const inserted: Array<{ sql: string; params: unknown[] }> = [];
 		const db = {
 			execute: vi.fn(async (sql: string, params: unknown[] = []) => {
@@ -784,6 +787,9 @@ describe('payroll generation — locked terms, recorded provenance and durable u
 						})),
 						undefined,
 					];
+				}
+				if (text.includes('FROM employee_attendance')) {
+					return [attendanceRows, undefined];
 				}
 				if (text.includes('FROM payroll_schedules')) return [[], undefined];
 				return [[], undefined];
@@ -855,6 +861,71 @@ describe('payroll generation — locked terms, recorded provenance and durable u
 				actorId: 9,
 			})
 		);
+	});
+
+	it('records application leave fractions on the slip without double-counting an unpaid HD half', async () => {
+		const { db, inserted } = generationDb(
+			[],
+			[
+				{ employee_id: 7, status: 'CL', leave_days: '0.50' },
+				{ employee_id: 7, status: 'PL', leave_days: '1.00' },
+				{ employee_id: 7, status: 'UL', leave_days: '0.50' },
+				// Application-backed unpaid half day: its .5 is LWP, not a second deduction.
+				{ employee_id: 7, status: 'HD', leave_days: '0.50' },
+				// Historical HD: null keeps the original half-day deduction.
+				{ employee_id: 7, status: 'HD', leave_days: null },
+			]
+		);
+		vi.mocked(loadPayrollRunRoster).mockResolvedValue({
+			month: '2026-08-01',
+			members: [member(7)],
+			excluded: [],
+		} as never);
+
+		await generatePayrollSlip(7, '2026-08-01', { db: db as never });
+
+		expect(inserted).toHaveLength(1);
+		const slip = slipValues(inserted[0]);
+		const standardDays = Number(slip.standard_working_days);
+		// Paid CL .5 + PL 1 + the two HD present halves.
+		expect(slip.days_present).toBe(2.5);
+		expect(slip.days_leave).toBe(1.5);
+		// UL .5 + the application HD .5; the historical HD is not LWP.
+		expect(slip.days_absent).toBe(1);
+		expect(slip.lop_days).toBe(1);
+		// Days absent already deducts the application HD; only the historical HD
+		// half is deducted through the half-day path, so neither counts twice.
+		expect(slip.payable_days).toBeCloseTo(standardDays - 1.5);
+	});
+
+	it('records the same leave fractions from the batch attendance read', async () => {
+		const { db, inserted } = generationDb(
+			[],
+			[
+				{ employee_id: 8, status: 'SL', leave_days: '0.50' },
+				{ employee_id: 8, status: 'LWP', leave_days: '1.00' },
+				{ employee_id: 8, status: 'HD', leave_days: '0.50' },
+			]
+		);
+		vi.mocked(loadPayrollRunRoster).mockResolvedValue({
+			month: '2026-08-01',
+			members: [member(8)],
+			excluded: [],
+		} as never);
+
+		await generatePayrollSlipsBatch([8], '2026-08-01', false, null, {
+			db: db as never,
+		});
+
+		expect(inserted).toHaveLength(1);
+		const slip = slipValues(inserted[0]);
+		const standardDays = Number(slip.standard_working_days);
+		expect(slip.days_present).toBe(1);
+		expect(slip.days_leave).toBe(0.5);
+		// LWP 1 + the application HD .5; the HD half is deducted once.
+		expect(slip.days_absent).toBe(1.5);
+		expect(slip.lop_days).toBe(1.5);
+		expect(slip.payable_days).toBeCloseTo(standardDays - 1.5);
 	});
 
 	it('locks the candidate population before pricing an all-employee run and records use only for new slips', async () => {

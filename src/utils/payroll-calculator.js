@@ -296,6 +296,83 @@ export async function getEmployeeMonthlyHours(
 }
 
 /**
+ * Leave fraction authored by a leave application on one Attendance Record.
+ * `0.5` is a half day and `1` a full application leave; null covers ordinary
+ * flags and historical rows, which keep the status's whole-day convention.
+ * @param {object} record
+ * @returns {number|null}
+ */
+function applicationLeaveDays(record) {
+	const raw = record?.leave_days;
+	if (raw === null || raw === undefined || raw === '') return null;
+	const value = typeof raw === 'string' ? parseFloat(raw) : Number(raw);
+	return Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+/** Empty per-month Attendance Record counters. */
+function createAttendanceCounts() {
+	return {
+		daysPresent: 0,
+		daysAbsent: 0,
+		daysLeave: 0,
+		weeklyOff: 0,
+		holidays: 0,
+		halfDays: 0,
+		legacyHalfDays: 0,
+		totalOvertimeHours: 0,
+	};
+}
+
+/**
+ * Add one Attendance Record to the month's counters for Payroll Slip evidence.
+ * Paid leave is credited by its application fraction, so an approved half day
+ * is half a leave day and half a present day. `HD` stays one half day; when an
+ * application backs it, only its unpaid fraction joins LWP. A legacy HD (null
+ * `leave_days`) keeps the original half-day deduction, so its unpaid half is
+ * never counted twice.
+ * @param {object} counts
+ * @param {object} record
+ */
+function addAttendanceRecord(counts, record) {
+	const leaveDays = applicationLeaveDays(record);
+	switch (record.status) {
+		case 'P': // Present
+			counts.daysPresent++;
+			break;
+		case 'A': // Absent
+			counts.daysAbsent++;
+			break;
+		case 'PL': // Paid Leave
+		case 'CL': // Casual Leave
+		case 'SL': // Sick Leave
+		case 'EL': // Earned Leave
+			counts.daysLeave += leaveDays ?? 1;
+			counts.daysPresent += leaveDays ?? 1; // Paid leaves count as present
+			break;
+		case 'UL': // Unpaid Leave
+		case 'LWP': // Leave Without Pay
+			counts.daysAbsent += leaveDays ?? 1;
+			break;
+		case 'HD': // Half Day
+			counts.halfDays++;
+			counts.daysPresent += 0.5;
+			// Only an authored leave fraction moves the unpaid half to LWP; a
+			// null (or unusable) fraction keeps the legacy half-day deduction.
+			if (leaveDays) counts.daysAbsent += leaveDays;
+			else counts.legacyHalfDays++;
+			break;
+		case 'WO': // Weekly Off
+			counts.weeklyOff++;
+			break;
+		case 'H': // Holiday (from attendance - may be additional company holidays)
+			counts.holidays++;
+			break;
+	}
+	if (record.is_weekly_off) counts.weeklyOff++;
+	counts.totalOvertimeHours += parseFloat(record.overtime_hours || 0);
+}
+
+/**
  * Get employee's attendance summary for a given month
  * Integrates with holiday_master for official holidays
  * @param {number} employeeId - Employee ID
@@ -322,7 +399,8 @@ export async function getEmployeeAttendance(
 			`SELECT 
         status,
         overtime_hours,
-        is_weekly_off
+        is_weekly_off,
+        leave_days
        FROM employee_attendance 
        WHERE employee_id = ? 
          AND DATE_FORMAT(attendance_date, '%Y-%m') = ?`,
@@ -330,71 +408,35 @@ export async function getEmployeeAttendance(
 		);
 
 		// Calculate attendance summary
-		let daysPresent = 0;
-		let daysAbsent = 0;
-		let daysLeave = 0;
-		let weeklyOff = 0;
-		let holidays = workingDaysInfo.holidaysNotOnSunday; // Use holidays from holiday_master
-		let halfDays = 0;
-		let totalOvertimeHours = 0;
-
-		records.forEach((record) => {
-			switch (record.status) {
-				case 'P': // Present
-					daysPresent++;
-					break;
-				case 'A': // Absent
-					daysAbsent++;
-					break;
-				case 'PL': // Paid Leave
-				case 'CL': // Casual Leave
-				case 'SL': // Sick Leave
-				case 'EL': // Earned Leave
-					daysLeave++;
-					daysPresent++; // Paid leaves count as present for salary
-					break;
-				case 'UL': // Unpaid Leave
-				case 'LWP': // Leave Without Pay
-					daysAbsent++;
-					break;
-				case 'HD': // Half Day
-					halfDays++;
-					daysPresent += 0.5;
-					break;
-				case 'WO': // Weekly Off
-					weeklyOff++;
-					break;
-				case 'H': // Holiday (from attendance - may be additional company holidays)
-					holidays++;
-					break;
-			}
-
-			if (record.is_weekly_off) weeklyOff++;
-			totalOvertimeHours += parseFloat(record.overtime_hours || 0);
-		});
+		const counts = createAttendanceCounts();
+		counts.holidays = workingDaysInfo.holidaysNotOnSunday; // Use holidays from holiday_master
+		records.forEach((record) => addAttendanceRecord(counts, record));
 
 		// If no attendance records found, assume full month present
 		const hasAttendanceData = records.length > 0;
 		const effectivePresentDays = hasAttendanceData
-			? daysPresent
+			? counts.daysPresent
 			: standardWorkingDays;
-		const lossOfPayDays = hasAttendanceData ? daysAbsent : 0;
+		const lossOfPayDays = hasAttendanceData ? counts.daysAbsent : 0;
 
 		// Payable days = standard working days - explicit absences (LWP/UL only) - half day deductions.
 		// Days without attendance records are NOT treated as absences — only explicit
 		// unpaid leave/absent entries reduce pay. This prevents salary reduction when
-		// attendance hasn't been fully entered for the month.
-		const payableDays = standardWorkingDays - lossOfPayDays - halfDays * 0.5;
+		// attendance hasn't been fully entered for the month. An application-backed
+		// unpaid HD carries its fraction in daysAbsent above, so only a legacy HD
+		// (null leave_days) is deducted again here.
+		const payableDays =
+			standardWorkingDays - lossOfPayDays - counts.legacyHalfDays * 0.5;
 
 		return {
 			standardWorkingDays,
 			daysPresent: effectivePresentDays,
 			daysAbsent: lossOfPayDays,
-			daysLeave,
-			weeklyOff: weeklyOff + workingDaysInfo.sundays,
-			holidays,
-			halfDays,
-			totalOvertimeHours,
+			daysLeave: counts.daysLeave,
+			weeklyOff: counts.weeklyOff + workingDaysInfo.sundays,
+			holidays: counts.holidays,
+			halfDays: counts.halfDays,
+			totalOvertimeHours: counts.totalOvertimeHours,
 			hasAttendanceData,
 			// Payable days = standard working days minus only explicit absences
 			payableDays,
@@ -967,7 +1009,7 @@ async function batchGetAttendance(db, employeeIds, month) {
 	const monthPrefix = month.substring(0, 7);
 
 	const [records] = await db.execute(
-		`SELECT employee_id, status, overtime_hours, is_weekly_off
+		`SELECT employee_id, status, overtime_hours, is_weekly_off, leave_days
      FROM employee_attendance
      WHERE employee_id IN (${placeholders})
        AND DATE_FORMAT(attendance_date, '%Y-%m') = ?`,
@@ -990,61 +1032,25 @@ async function batchGetAttendance(db, employeeIds, month) {
 			continue;
 		}
 
-		let daysPresent = 0,
-			daysAbsent = 0,
-			daysLeave = 0;
-		let weeklyOff = 0,
-			holidays = 0,
-			halfDays = 0,
-			totalOvertimeHours = 0;
-
-		for (const record of empRecords) {
-			switch (record.status) {
-				case 'P':
-					daysPresent++;
-					break;
-				case 'A':
-					daysAbsent++;
-					break;
-				case 'PL':
-				case 'CL':
-				case 'SL':
-				case 'EL':
-					daysLeave++;
-					daysPresent++;
-					break;
-				case 'UL':
-				case 'LWP':
-					daysAbsent++;
-					break;
-				case 'HD':
-					halfDays++;
-					daysPresent += 0.5;
-					break;
-				case 'WO':
-					weeklyOff++;
-					break;
-				case 'H':
-					holidays++;
-					break;
-			}
-			if (record.is_weekly_off) weeklyOff++;
-			totalOvertimeHours += parseFloat(record.overtime_hours || 0);
-		}
+		const counts = createAttendanceCounts();
+		for (const record of empRecords) addAttendanceRecord(counts, record);
 
 		resultMap.set(empId, {
 			standardWorkingDays,
-			daysPresent,
-			daysAbsent,
-			daysLeave,
-			weeklyOff: weeklyOff + workingDaysInfo.sundays,
-			holidays: holidays + workingDaysInfo.holidaysNotOnSunday,
-			halfDays,
-			totalOvertimeHours,
+			daysPresent: counts.daysPresent,
+			daysAbsent: counts.daysAbsent,
+			daysLeave: counts.daysLeave,
+			weeklyOff: counts.weeklyOff + workingDaysInfo.sundays,
+			holidays: counts.holidays + workingDaysInfo.holidaysNotOnSunday,
+			halfDays: counts.halfDays,
+			totalOvertimeHours: counts.totalOvertimeHours,
 			hasAttendanceData: true,
-			// Payable days = standard working days - explicit absences - half day deductions
-			payableDays: standardWorkingDays - daysAbsent - halfDays * 0.5,
-			lopDays: daysAbsent,
+			// Payable days = standard working days - explicit absences - half day
+			// deductions. An application-backed unpaid HD already contributed its
+			// fraction to daysAbsent, so only a legacy HD is deducted again here.
+			payableDays:
+				standardWorkingDays - counts.daysAbsent - counts.legacyHalfDays * 0.5,
+			lopDays: counts.daysAbsent,
 			holidayList: workingDaysInfo.holidayList,
 		});
 	}

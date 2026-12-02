@@ -1,10 +1,11 @@
 /**
  * In-app notification producer.
  *
- * v1 scope: alert approvers (super_admin or leaves:approve holders) when a
- * new leave application awaits review. Producers insert rows directly; the
+ * Alert users who can open the review queue when a new leave application
+ * awaits review. Producers insert rows directly; the
  * per-user feed is read through /api/notifications.
  */
+import { RESOURCES, PERMISSIONS } from '@/utils/permissions';
 import { dbConnect } from '@/utils/database';
 import { formatDate } from '@/lib/format';
 import { mergePermissions } from '@/utils/rbac';
@@ -38,10 +39,14 @@ export function filterApprovers(rows, applicantId) {
 		.filter((row) => {
 			if (Number(row.id) === Number(applicantId)) return false;
 			if (row.is_super_admin) return true;
-			return mergePermissions(
+			const grants = mergePermissions(
 				parsePermissions(row.role_permissions),
 				parsePermissions(row.user_permissions)
-			).includes('leaves:approve');
+			);
+			return (
+				grants.includes(`${RESOURCES.LEAVES}:${PERMISSIONS.READ}`) &&
+				grants.includes(`${RESOURCES.LEAVES}:${PERMISSIONS.APPROVE}`)
+			);
 		})
 		.map((row) => row.id);
 }

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
 	mockExecute: vi.fn(),
+	mockQuery: vi.fn(),
 	mockRelease: vi.fn(),
 	mockDbConnect: vi.fn(),
 	mockGetCurrentUser: vi.fn(),
@@ -18,6 +19,7 @@ const { GET } = await import('@/app/api/users/[id]/attendance/route');
 
 const db = {
 	execute: mocks.mockExecute,
+	query: mocks.mockQuery,
 	release: mocks.mockRelease,
 };
 
@@ -36,6 +38,7 @@ interface AttendanceRecordRow {
 	in_time: string | null;
 	out_time: string | null;
 	overtime_hours: number | string | null;
+	leave_days?: number | string | null;
 }
 
 interface PunchRow {
@@ -44,7 +47,17 @@ interface PunchRow {
 	direction: string | null;
 }
 
+interface LeaveTypeRow {
+	id: number;
+	name: string;
+	code: string;
+	is_paid: number | string;
+	quota: number | string;
+	requires_balance: number | string;
+}
+
 interface LeaveRow {
+	leave_type_id: number;
 	total_leaves: number | string;
 	used_leaves: number | string;
 }
@@ -91,6 +104,7 @@ function linkedClock(
 let clockRows: EmployeeClockRow[];
 let attendanceRows: AttendanceRecordRow[];
 let punchRows: PunchRow[];
+let leaveTypeRows: LeaveTypeRow[];
 let leaveRows: LeaveRow[];
 let accessRows: AccessRow[];
 let screenRows: Array<{ idle_time_minutes: number | string | null }>;
@@ -105,13 +119,27 @@ function result<T>(rows: T[]): [T[], []] {
 	return [rows, []];
 }
 
+function sqlText(value: unknown): string {
+	if (typeof value === 'string') return value;
+	if (value !== null && typeof value === 'object' && 'sql' in value) {
+		return typeof value.sql === 'string' ? value.sql : String(value.sql);
+	}
+	return String(value);
+}
+
 /** Route each database-boundary query to its canned rows. */
 function answer(sql: unknown): Promise<[unknown[], []]> {
-	const text = String(sql);
+	const text = sqlText(sql);
 	if (text.includes('LEFT JOIN employees')) {
 		return employeeContextQueryFails
 			? Promise.reject(new Error('employee link unavailable'))
 			: Promise.resolve(result(clockRows));
+	}
+	if (text.includes('INNER JOIN employees')) {
+		return Promise.resolve(result([{ employee_id: 12 }]));
+	}
+	if (text.includes('FROM leave_types')) {
+		return Promise.resolve(result(leaveTypeRows));
 	}
 	if (text.includes('FROM employee_attendance')) {
 		return attendanceQueryFails
@@ -142,13 +170,16 @@ function answer(sql: unknown): Promise<[unknown[], []]> {
 }
 
 function callsFor(fragment: string): Array<{ sql: string; params: unknown[] }> {
-	const calls = mocks.mockExecute.mock.calls as Array<[unknown, unknown[]]>;
-	return calls
-		.filter(([sql]) => String(sql).includes(fragment))
+	const executeCalls = mocks.mockExecute.mock.calls as Array<
+		[unknown, unknown[]?]
+	>;
+	const queryCalls = mocks.mockQuery.mock.calls as Array<[unknown, unknown[]?]>;
+	return [...executeCalls, ...queryCalls]
 		.map(([sql, params]) => ({
-			sql: String(sql),
-			params,
-		}));
+			sql: sqlText(sql),
+			params: params ?? [],
+		}))
+		.filter(({ sql }) => sql.includes(fragment));
 }
 
 async function attendance(userId = '42'): Promise<{
@@ -176,7 +207,25 @@ describe('GET /api/users/[id]/attendance — shared dashboard contract', () => {
 		clockRows = [linkedClock()];
 		attendanceRows = [];
 		punchRows = [];
-		leaveRows = [{ total_leaves: 24, used_leaves: 0 }];
+		leaveTypeRows = [
+			{
+				id: 1,
+				name: 'Privilege Leave',
+				code: 'PL',
+				is_paid: 1,
+				quota: 21,
+				requires_balance: 1,
+			},
+			{
+				id: 5,
+				name: 'Loss of Pay',
+				code: 'LWP',
+				is_paid: 0,
+				quota: 0,
+				requires_balance: 0,
+			},
+		];
+		leaveRows = [{ leave_type_id: 1, total_leaves: 24, used_leaves: 0 }];
 		accessRows = [
 			{
 				login_time: '09:06',
@@ -192,6 +241,7 @@ describe('GET /api/users/[id]/attendance — shared dashboard contract', () => {
 		accessQueryFails = false;
 		screenQueryFails = false;
 		mocks.mockExecute.mockImplementation((sql: unknown) => answer(sql));
+		mocks.mockQuery.mockImplementation((sql: unknown) => answer(sql));
 	});
 
 	it('keeps CRM Log In independent and omits legacy attendance fields', async () => {
@@ -432,12 +482,62 @@ describe('GET /api/users/[id]/attendance — shared dashboard contract', () => {
 		expect(body.data?.overtimeHours).toBe(0);
 	});
 
-	it('reports a linked empty month as zero rather than unavailable', async () => {
+	it('reports a linked empty month as explicit zero rather than unavailable', async () => {
+		leaveTypeRows = [
+			{
+				id: 5,
+				name: 'Loss of Pay',
+				code: 'LWP',
+				is_paid: 0,
+				quota: 0,
+				requires_balance: 0,
+			},
+		];
+		leaveRows = [];
+
 		const { body } = await attendance();
 
 		expect(body.data?.daysPresent).toBe(0);
 		expect(body.data?.overtimeHours).toBe(0);
-		expect(body.data?.leaves).toEqual({ total: 24, used: 0, balance: 24 });
+		expect(body.data?.leaves).toEqual({ total: 0, used: 0, balance: 0 });
+	});
+
+	it('sums active-type entitlements and per-type remaining for the dashboard', async () => {
+		leaveTypeRows = [
+			{
+				id: 1,
+				name: 'Privilege Leave',
+				code: 'PL',
+				is_paid: 1,
+				quota: 21,
+				requires_balance: 1,
+			},
+			{
+				id: 2,
+				name: 'Casual Leave',
+				code: 'CL',
+				is_paid: 1,
+				quota: 12,
+				requires_balance: 1,
+			},
+			{
+				id: 5,
+				name: 'Loss of Pay',
+				code: 'LWP',
+				is_paid: 0,
+				quota: 0,
+				requires_balance: 0,
+			},
+		];
+		leaveRows = [{ leave_type_id: 1, total_leaves: 5, used_leaves: 8 }];
+
+		const { body } = await attendance();
+
+		// PL's recorded 5 replaces its 21 quota; CL falls back to its
+		// configured 12; the non-quota type is an explicit zero. The overused
+		// PL contributes 0 remaining, so balance is 0 + 12 — never the
+		// aggregate total-minus-used figure of 9.
+		expect(body.data?.leaves).toEqual({ total: 17, used: 8, balance: 12 });
 	});
 
 	it('keeps CRM Log In available without a live linked Employee', async () => {
@@ -467,6 +567,8 @@ describe('GET /api/users/[id]/attendance — shared dashboard contract', () => {
 		expect(body.data?.leaves).toBeNull();
 		expect(callsFor('FROM employee_attendance')).toHaveLength(0);
 		expect(callsFor('FROM attendance_logs')).toHaveLength(0);
+		expect(callsFor('INNER JOIN employees')).toHaveLength(0);
+		expect(callsFor('FROM leave_types')).toHaveLength(0);
 		expect(callsFor('FROM employee_leaves')).toHaveLength(0);
 
 		const [linkQuery] = callsFor('LEFT JOIN employees');
@@ -511,7 +613,7 @@ describe('GET /api/users/[id]/attendance — shared dashboard contract', () => {
 
 	it('leaves attendance unavailable without an activity fallback when the monthly record read fails', async () => {
 		attendanceQueryFails = true;
-		leaveRows = [{ total_leaves: 24, used_leaves: 2 }];
+		leaveRows = [{ leave_type_id: 1, total_leaves: 24, used_leaves: 2 }];
 
 		const { status, body } = await attendance();
 

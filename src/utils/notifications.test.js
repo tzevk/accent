@@ -23,22 +23,29 @@ describe('filterApprovers', () => {
 		const rows = [
 			candidate({
 				id: 2,
-				role_permissions: ['projects:read', 'leaves:approve'],
+				role_permissions: ['projects:read', 'leaves:read', 'leaves:approve'],
 			}),
 		];
 		expect(filterApprovers(rows, 99)).toEqual([2]);
 	});
 
 	it('includes approvers via user-level permissions', () => {
-		const rows = [candidate({ id: 3, user_permissions: ['leaves:approve'] })];
+		const rows = [
+			candidate({
+				id: 3,
+				role_permissions: ['leaves:read'],
+				user_permissions: ['leaves:approve'],
+			}),
+		];
 		expect(filterApprovers(rows, 99)).toEqual([3]);
 	});
 
-	it('excludes read-only holders and the applicant', () => {
+	it('excludes partial grants and the applicant', () => {
 		const rows = [
 			candidate({ id: 4, user_permissions: ['leaves:read'] }),
-			candidate({ id: 5, user_permissions: ['leaves:approve'] }),
+			candidate({ id: 5, user_permissions: ['leaves:read', 'leaves:approve'] }),
 			candidate({ id: 6, is_super_admin: 1 }),
+			candidate({ id: 10, user_permissions: ['leaves:approve'] }),
 		];
 		// applicant is id 5 — excluded despite being an approver
 		expect(filterApprovers(rows, 5)).toEqual([6]);
@@ -46,7 +53,10 @@ describe('filterApprovers', () => {
 
 	it('handles permissions stored as JSON strings', () => {
 		const rows = [
-			candidate({ id: 7, role_permissions: '["leaves:approve"]' }),
+			candidate({
+				id: 7,
+				role_permissions: '["leaves:read","leaves:approve"]',
+			}),
 			candidate({ id: 8, user_permissions: '["leaves:read"]' }),
 		];
 		expect(filterApprovers(rows, 99)).toEqual([7]);

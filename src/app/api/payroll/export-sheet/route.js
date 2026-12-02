@@ -6,6 +6,8 @@ import {
 	PERMISSIONS,
 } from '@/utils/api-permissions';
 import ExcelJS from 'exceljs';
+import { sql } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/mysql2';
 import {
 	FEBRUARY_PT,
 	isFebruaryMonth,
@@ -24,6 +26,18 @@ const safeNum = (v) => {
 };
 /** Safely convert to string, stripping null/undefined */
 const safeStr = (v) => (v == null ? '' : String(v));
+
+/** Normalize a Drizzle/mysql2 SELECT result, refusing unexpected shapes. */
+function rowsOf(result) {
+	if (Array.isArray(result)) {
+		if (Array.isArray(result[0])) return result[0];
+		return result;
+	}
+	if (result && typeof result === 'object' && Array.isArray(result.rows)) {
+		return result.rows;
+	}
+	throw new Error('Unexpected attendance query result');
+}
 
 /**
  * GET - Export salary sheet as Excel file
@@ -122,48 +136,54 @@ export async function GET(request) {
 			}
 		).reduce((sum, day) => sum + day, 0);
 
-		// Get days_present per employee from attendance table
+		// Get live daily LWP per employee from employee_attendance. The
+		// application-authored leave_days fraction is authoritative: LWP/UL
+		// rows carry their full or half quantity, and an unpaid half-day is an
+		// HD row whose leave_days = 0.5. The derived summary table is never
+		// consulted here — a stale month must not override the slip's own
+		// classification when live daily rows exist.
 		const employeeIds = slips.map((s) => s.employee_id);
-		const attendanceMap = {};
-		const lwpMap = {};
+		const liveLwp = new Map();
 		if (employeeIds.length > 0) {
+			const monthStart = `${yearNum}-${String(monthNum).padStart(2, '0')}-01`;
+			const nextMonthStart =
+				monthNum === 12
+					? `${yearNum + 1}-01-01`
+					: `${yearNum}-${String(monthNum + 1).padStart(2, '0')}-01`;
 			try {
-				const placeholders = employeeIds.map(() => '?').join(',');
-				const monthKey = `${yr}-${mn}`;
-				const [attendanceRows] = await db.execute(
-					`SELECT 
-            employee_id,
-            COUNT(DISTINCT DATE(attendance_date)) as days_present
-          FROM employee_attendance 
-          WHERE employee_id IN (${placeholders})
-          AND DATE_FORMAT(attendance_date, '%Y-%m') = ?
-          AND status IN ('P', 'HD', 'OT')
-          GROUP BY employee_id`,
-					[...employeeIds, monthKey]
+				const ddb = drizzle({ client: db });
+				const idList = sql.join(
+					employeeIds.map((id) => sql`${id}`),
+					sql`, `
 				);
-				for (const row of attendanceRows) {
-					attendanceMap[row.employee_id] = row.days_present || 0;
-				}
-			} catch (attErr) {
-				console.log('Attendance fetch for export skipped:', attErr.message);
-			}
-
-			// Get LWP days per employee from employee_attendance_summary
-			const monthKey = `${yr}-${mn}`;
-			try {
-				const placeholders2 = employeeIds.map(() => '?').join(',');
-				const [lwpRows] = await db.execute(
-					`SELECT employee_id, total_lwp
-           FROM employee_attendance_summary
-           WHERE employee_id IN (${placeholders2})
-           AND month = ?`,
-					[...employeeIds, monthKey]
-				);
-				for (const row of lwpRows) {
-					lwpMap[row.employee_id] = parseInt(row.total_lwp) || 0;
+				const result = await ddb.execute(sql`
+					SELECT employee_id,
+					       COALESCE(SUM(
+					         CASE
+					           WHEN UPPER(status) IN ('LWP', 'UL')
+					             THEN COALESCE(leave_days, 1)
+					           WHEN UPPER(status) = 'HD'
+					             THEN COALESCE(leave_days, 0)
+					           ELSE 0
+					         END
+					       ), 0) AS lwp_days,
+					       COUNT(*) AS attendance_rows
+					FROM employee_attendance
+					WHERE employee_id IN (${idList})
+					  AND attendance_date >= ${monthStart}
+					  AND attendance_date < ${nextMonthStart}
+					GROUP BY employee_id
+				`);
+				for (const row of rowsOf(result)) {
+					const id = Number(row.employee_id);
+					if (!Number.isInteger(id)) continue;
+					liveLwp.set(id, {
+						days: safeNum(row.lwp_days),
+						hasRows: safeNum(row.attendance_rows) > 0,
+					});
 				}
 			} catch (lwpErr) {
-				console.log('LWP fetch for export skipped:', lwpErr.message);
+				console.log('Live LWP fetch for export skipped:', lwpErr.message);
 			}
 		}
 
@@ -514,10 +534,11 @@ export async function GET(request) {
 				// All numeric values use safeNum() to guarantee finite numbers (never NaN/Infinity/strings)
 				const tds = safeNum(slip.tds);
 				const totalDays = daysInMonth;
+				const live = liveLwp.get(Number(slip.employee_id));
+				// Live daily rows win; an employee with no attendance rows this
+				// month keeps the slip's recorded classification.
 				const lopDays =
-					lwpMap[slip.employee_id] != null
-						? safeNum(lwpMap[slip.employee_id])
-						: safeNum(slip.lop_days);
+					live && live.hasRows ? live.days : safeNum(slip.lop_days);
 				const absentDays = Math.max(lopDays, safeNum(slip.days_absent));
 				const daysLeave = safeNum(slip.days_leave);
 				const weeklyOff = weeklyOffDaysInMonth;

@@ -26,6 +26,42 @@ describe('computeAttendanceSummary', () => {
 		expect(summary.payable).toBe(0);
 	});
 
+	it('credits a half-day paid leave fraction without fabricating worked hours', () => {
+		const summary = computeAttendanceSummary(
+			{
+				'2026-08-01': { status: 'PL', leave_days: 0.5 },
+				'2026-08-02': { status: 'EL', leave_days: 0.5 },
+			},
+			{}
+		);
+		expect(summary.PL).toBe(0.5);
+		expect(summary.EL).toBe(0.5);
+		expect(summary.payable).toBe(1);
+		expect(summary.totalHours).toBe(0);
+	});
+
+	it('adds an unpaid HD half to LWP while keeping HD payable once', () => {
+		const summary = computeAttendanceSummary(
+			{
+				'2026-08-01': { status: 'HD', leave_days: 0.5 },
+			},
+			{}
+		);
+		expect(summary.HD).toBe(1);
+		expect(summary.LWP).toBe(0.5);
+		expect(summary.payable).toBe(0.5);
+		expect(summary.totalHours).toBe(4);
+	});
+
+	it('credits a half-day unpaid leave by its fraction', () => {
+		const summary = computeAttendanceSummary(
+			{ '2026-08-01': { status: 'UL', leave_days: 0.5 } },
+			{}
+		);
+		expect(summary.LWP).toBe(0.5);
+		expect(summary.payable).toBe(0);
+	});
+
 	it('counts overtime rows as Present for working-hours totals', () => {
 		const summary = computeAttendanceSummary(
 			{

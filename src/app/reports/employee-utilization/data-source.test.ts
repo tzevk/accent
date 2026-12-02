@@ -301,6 +301,110 @@ describe('buildCapacity', () => {
 		expect(capacity.capacity_hours).toBe(188);
 	});
 
+	it('credits 4h for a paid half-day leave fraction', () => {
+		const capacity = buildCapacity(
+			MAY,
+			[{ date: '2026-05-04', status: 'PL', leave_days: 0.5 }],
+			new Set()
+		);
+		expect(capacity.leave_days).toBe(0.5);
+		expect(capacity.half_days).toBe(0);
+		expect(capacity.capacity_hours).toBe(188);
+	});
+
+	it('zeroes capacity for a full application leave from leave_days', () => {
+		const capacity = buildCapacity(
+			MAY,
+			[{ date: '2026-05-04', status: 'PL', leave_days: 1 }],
+			new Set()
+		);
+		expect(capacity.leave_days).toBe(1);
+		expect(capacity.capacity_hours).toBe(184);
+	});
+
+	it('counts UL as a full leave on both the fraction and legacy paths', () => {
+		const withFraction = buildCapacity(
+			MAY,
+			[{ date: '2026-05-04', status: 'UL', leave_days: 1 }],
+			new Set()
+		);
+		expect(withFraction.leave_days).toBe(1);
+		expect(withFraction.capacity_hours).toBe(184);
+
+		const legacy = buildCapacity(
+			MAY,
+			[{ date: '2026-05-04', status: 'UL' }],
+			new Set()
+		);
+		expect(legacy.leave_days).toBe(1);
+		expect(legacy.capacity_hours).toBe(184);
+	});
+
+	it('keeps Sandwich leave on off days out of the working-day basis', () => {
+		const capacity = buildCapacity(
+			MAY,
+			[
+				{ date: '2026-05-04', status: 'PL', leave_days: 1 },
+				// Converted 2nd Saturday and Sunday: the approval clears the
+				// stored off flag, but the Sandwich extra must not become a
+				// working day here.
+				{
+					date: '2026-05-09',
+					status: 'PL',
+					leave_days: 1,
+					is_weekly_off: 0,
+				},
+				{
+					date: '2026-05-10',
+					status: 'PL',
+					leave_days: 1,
+					is_weekly_off: 0,
+				},
+				{ date: '2026-05-11', status: 'PL', leave_days: 1 },
+			],
+			new Set()
+		);
+		// Only 4 and 11 May are actual working days; the extra deduction
+		// does not inflate the basis or reduce capacity a second time.
+		expect(capacity.working_days).toBe(24);
+		expect(capacity.month_working_days).toBe(24);
+		expect(capacity.gross_capacity_hours).toBe(192);
+		expect(capacity.leave_days).toBe(2);
+		expect(capacity.capacity_hours).toBe(176);
+	});
+
+	it('keeps an explicitly flagged off day off even with a leave fraction', () => {
+		const capacity = buildCapacity(
+			MAY,
+			[
+				{
+					date: '2026-05-04',
+					status: 'PL',
+					leave_days: 1,
+					is_weekly_off: 1,
+				},
+			],
+			new Set()
+		);
+		expect(capacity.weekly_off_days).toBe(8);
+		expect(capacity.working_days).toBe(23);
+		expect(capacity.leave_days).toBe(0);
+		expect(capacity.capacity_hours).toBe(184);
+	});
+
+	it('keeps an explicit working override for a plain HD row on a Sunday', () => {
+		const capacity = buildCapacity(
+			MAY,
+			[{ date: '2026-05-03', status: 'HD', is_weekly_off: 0 }],
+			new Set()
+		);
+		// The 24 scheduled working days plus the worked Sunday's half day.
+		expect(capacity.working_days).toBe(25);
+		expect(capacity.half_days).toBe(1);
+		expect(capacity.gross_capacity_hours).toBe(200);
+		expect(capacity.capacity_hours).toBe(196);
+	});
+
 	it('keeps capacity for absent days (unsanctioned, still expected)', () => {
 		const capacity = buildCapacity(
 			MAY,
@@ -450,6 +554,12 @@ describe('basisDaysInMonth (payroll Basis Hours calendar)', () => {
 		// July 2026: 31 days, 4 Sundays (5/12/19/26) → 27 basis days.
 		expect(basisDaysInMonth('2026-07', new Set())).toBe(27);
 		expect(basisDaysInMonth('garbage', new Set())).toBe(0);
+	});
+
+	it('includes a holiday on the real last day of February', () => {
+		// February 2026: 28 days, Sundays 1/8/15/22 → 24 basis days; a
+		// holiday on the 28th shortens it to 23, never a guessed day 31.
+		expect(basisDaysInMonth('2026-02', new Set(['2026-02-28']))).toBe(23);
 	});
 });
 
@@ -838,6 +948,24 @@ describe('buildTeamRow', () => {
 		expect(row.utilization_percent).toBe(9.09);
 		expect(row.utilization_band).toBe('under');
 		expect(row.bench_cost!).toBeGreaterThan(0);
+		// Leave consumes capacity, never salary: a full month stays full CTC.
+		expect(row.monthly_cost).toBe(22000);
+	});
+
+	it('keeps salary on the actual working-day basis for paid half-day leave', () => {
+		const row = buildTeamRow({
+			employee_id: 7,
+			month: MAY,
+			daily_entries: [entries({ '2026-05-05': 8 })],
+			attendance: [{ date: '2026-05-04', status: 'PL', leave_days: 0.5 }],
+			holidays: new Set(),
+			profiles: [profile()],
+		});
+		// Half-day leave leaves 188h of capacity; the salary denominator is
+		// still the month's 24 actual working days.
+		expect(row.capacity_hours).toBe(188);
+		expect(row.monthly_cost).toBe(22000);
+		expect(row.fractional_cost! + row.bench_cost!).toBeCloseTo(22000, 2);
 	});
 
 	it('reads overload above 100 with overtime hours', () => {

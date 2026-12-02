@@ -4,7 +4,9 @@
  * One row per employee per month:
  * - Capacity: working days × 8h, net of scheduled weekly offs (Sundays plus
  *   2nd/4th Saturdays), injected active holidays, and approved leave
- *   (full day 8h, half day 4h). Unsanctioned absence keeps its capacity.
+ *   (full day 8h, half day 4h). The leave fraction comes from
+ *   `employee_attendance.leave_days`; a null legacy row falls back to its
+ *   status. Unsanctioned absence keeps its capacity.
  * - Logged Hours: uncapped sum of effective
  *   `logged_activity_assignments.daily_entries` hours (legacy durations plus
  *   Work Period attribution) for the month — overtime counts, so overload
@@ -87,6 +89,8 @@
 import {
 	statusKind,
 	dayTypeFor,
+	leaveDaysForStatus,
+	hasApplicationLeave,
 } from '@/app/reports/timesheet-report/data-source';
 import { isWeeklyOff } from '@/utils/weekly-off';
 import {
@@ -163,6 +167,12 @@ export interface UtilizationAttendance {
 	status: string | null;
 	/** Attendance `is_weekly_off` flag when a record exists; else scheduled. */
 	is_weekly_off?: number | boolean | null;
+	/**
+	 * Application-authored leave on this day: `0.5` for a true half day, `1`
+	 * for a full leave. Null/omitted is a legacy row and falls back to the
+	 * status (HD = half, leave code = full).
+	 */
+	leave_days?: number | string | null;
 }
 
 /**
@@ -180,7 +190,9 @@ export interface UtilizationCapacity {
 	working_days: number;
 	weekly_off_days: number;
 	holiday_days: number;
+	/** Leave charged on actual working days inside the window (0.5 steps). */
 	leave_days: number;
+	/** Working days whose status is a half day (`HD`). */
 	half_days: number;
 	gross_capacity_hours: number;
 	capacity_hours: number;
@@ -377,6 +389,13 @@ export function trendMonths(month: string): string[] {
  * (nothing to net out). The attendance weekly-off flag wins when a record
  * exists; days without records follow the scheduled rule.
  *
+ * The leave fraction comes from `employee_attendance.leave_days` when the
+ * application wrote one (0.5 or 1); a null legacy row falls back to its
+ * status. A leave row on a scheduled off day is a Sandwich conversion, not
+ * an operational working-day override: the day keeps its off-day identity so
+ * the additional deduction never enters the working-day basis. Non-leave
+ * statuses keep their explicit flag override.
+ *
  * Only days inside `window` are counted, in any bucket (`working_days`,
  * `weekly_off_days`, `holiday_days`, `leave_days`, `half_days`,
  * `gross_capacity_hours`, `capacity_hours`); `month_working_days` always
@@ -424,10 +443,26 @@ export function buildCapacity(
 		const date = `${month}-${String(day).padStart(2, '0')}`;
 		const row = byDate.get(date);
 		const flag = row?.is_weekly_off;
-		const weeklyOff =
+		const scheduledOff = isWeeklyOff(date);
+		const leaveFraction = row
+			? leaveDaysForStatus(row.status, row.leave_days ?? null)
+			: 0;
+		let weeklyOff =
 			flag === null || flag === undefined
-				? isWeeklyOff(date)
+				? scheduledOff
 				: flag === true || flag === 1;
+		// A leave row on a scheduled off day is a Sandwich conversion. Its
+		// cleared flag is bookkeeping, not an operational override, so keep
+		// the day off: the extra deduction must not enter the working-day
+		// basis (which would change the salary pro-rating denominator). A
+		// plain HD row without an application fraction keeps its override.
+		if (
+			row &&
+			hasApplicationLeave(row.status, row.leave_days ?? null) &&
+			scheduledOff
+		) {
+			weeklyOff = true;
+		}
 		const dayType = dayTypeFor(date, holidaySet, weeklyOff);
 		if (dayType === 'working') monthWorkingDays++;
 		// Days outside the employment window land in no bucket at all.
@@ -444,8 +479,14 @@ export function buildCapacity(
 		}
 		workingDays++;
 		const kind = statusKind(row?.status ?? null);
-		if (kind === 'leave') {
+		if (leaveFraction >= 1) {
 			leaveDays++;
+			// Full approved leave consumes the whole working day.
+		} else if (leaveFraction > 0) {
+			// A true half day leaves half the standard capacity available.
+			if (kind === 'leave') leaveDays += leaveFraction;
+			else halfDays++;
+			capacityHours += STANDARD_WORKING_HOURS * (1 - leaveFraction);
 		} else if (kind === 'half_day') {
 			halfDays++;
 			capacityHours += HALF_DAY_HOURS;
@@ -1486,7 +1527,7 @@ async function loadUtilizationSpan(
 		const [attendanceRows] = (await query(
 			`SELECT employee_id,
 			        DATE_FORMAT(attendance_date, '%Y-%m-%d') AS date,
-			        status, is_weekly_off
+			        status, is_weekly_off, leave_days
 			 FROM employee_attendance
 			 WHERE attendance_date BETWEEN ? AND ?
 			 ORDER BY attendance_date`,
@@ -1506,6 +1547,10 @@ async function loadUtilizationSpan(
 				date,
 				status: dbStr(r, 'status', '') || null,
 				is_weekly_off: dbNum(r, 'is_weekly_off', 0),
+				leave_days:
+					r['leave_days'] == null || r['leave_days'] === ''
+						? null
+						: dbNum(r, 'leave_days', 0),
 			});
 			byEmployee.set(empId, arr);
 			attendanceByMonth.set(dateMonth, byEmployee);

@@ -95,14 +95,17 @@ function mockDb(options: {
 	slips?: Row[];
 	profiles?: Row[];
 	structures?: Row[];
+	liveLwp?: Row[];
 }): void {
 	const slips = options.slips ?? [SLIP];
 	const profiles = options.profiles ?? [];
 	const structures = options.structures ?? [];
+	const liveLwp = options.liveLwp ?? [];
 
 	mocks.mockExecute.mockImplementation(async (sql: string) => {
 		const text = String(sql);
 		if (text.includes('FROM payroll_slips ps')) return [slips, undefined];
+		if (text.includes('FROM employee_attendance')) return [liveLwp, undefined];
 		if (text.includes('FROM employee_salary_profile'))
 			return [profiles, undefined];
 		if (text.includes('FROM salary_structures')) return [structures, undefined];
@@ -126,6 +129,8 @@ describe('salary-sheet export — recorded salary context (#441)', () => {
 		vi.resetAllMocks();
 		mocks.mockDbConnect.mockResolvedValue({
 			execute: mocks.mockExecute,
+			// Drizzle/mysql2 talks to the connection through query({ sql }, params).
+			query: (options: { sql: string }) => mocks.mockExecute(options.sql),
 			release: vi.fn(),
 		});
 		mocks.mockExecute.mockResolvedValue([[], undefined]);
@@ -176,5 +181,56 @@ describe('salary-sheet export — recorded salary context (#441)', () => {
 		const sheet = await workbookSheet(contract);
 		expect(sheet.getRow(7).getCell(1).value).toBe('Asha Rao');
 		expect(sheet.getRow(8).getCell(1).value).toBe('TOTAL');
+	});
+
+	it('shows live daily LWP fractions, including an unpaid HD half, without repricing gross', async () => {
+		grant('payroll:read');
+		mockDb({
+			liveLwp: [
+				{
+					employee_id: 7,
+					// 1.0 LWP + 0.5 from an HD row whose leave_days is 0.5.
+					lwp_days: '1.5',
+					attendance_rows: 3,
+				},
+			],
+		});
+
+		const res = await get(`?month=${MONTH}`);
+
+		expect(res.status).toBe(200);
+		const sheet = await workbookSheet(res);
+		const row = sheet.getRow(7);
+		// 31-day July, four Sundays: Present 25.5, Paid 29.5, LWP 1.5.
+		expect(row.getCell(9).value).toBe(25.5);
+		expect(row.getCell(10).value).toBe(29.5);
+		expect(row.getCell(11).value).toBe(1.5);
+		// Attendance evidence never changes the slip's money columns.
+		expect(row.getCell(26).value).toBe(40000);
+	});
+
+	it('falls back to the slip classification when no daily rows exist and never reads the summary cache', async () => {
+		grant('payroll:read');
+		mockDb({
+			slips: [{ ...SLIP, lop_days: '2.00' }],
+			liveLwp: [
+				{
+					employee_id: 7,
+					lwp_days: '0',
+					attendance_rows: 0,
+				},
+			],
+		});
+
+		const res = await get(`?month=${MONTH}`);
+
+		expect(res.status).toBe(200);
+		const sheet = await workbookSheet(res);
+		expect(sheet.getRow(7).getCell(11).value).toBe(2);
+		expect(
+			mocks.mockExecute.mock.calls.some(([sql]) =>
+				String(sql).includes('employee_attendance_summary')
+			)
+		).toBe(false);
 	});
 });

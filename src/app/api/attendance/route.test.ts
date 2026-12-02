@@ -5,16 +5,37 @@ const mocks = vi.hoisted(() => ({
 	mockQuery: vi.fn(),
 	mockRelease: vi.fn(),
 	mockDbConnect: vi.fn(),
+	mockWithTransaction: vi.fn(),
 	mockEnsurePermission: vi.fn(),
+	mockLockLeaveEmployee: vi.fn(),
+	mockReverseLeaveBalances: vi.fn(),
+	mockReconcileSandwich: vi.fn(),
+	mockRefreshSummaries: vi.fn(),
+	mockLegacyDates: vi.fn(),
 }));
 
-vi.mock('@/utils/database', () => ({ dbConnect: mocks.mockDbConnect }));
+vi.mock('@/utils/database', () => ({
+	dbConnect: mocks.mockDbConnect,
+	withTransaction: mocks.mockWithTransaction,
+}));
 vi.mock('@/utils/api-permissions', () => ({
 	ensurePermission: mocks.mockEnsurePermission,
 	RESOURCES: { EMPLOYEES: 'employees' },
 	PERMISSIONS: { READ: 'read', UPDATE: 'update' },
 }));
+vi.mock('@/utils/leave-helpers', () => ({
+	lockLeaveEmployee: mocks.mockLockLeaveEmployee,
+	reverseLeaveBalances: mocks.mockReverseLeaveBalances,
+}));
+vi.mock('@/server/leaves/manual-sandwich', () => ({
+	reconcileAttendanceSandwich: mocks.mockReconcileSandwich,
+	approvedLegacyAttendanceDates: mocks.mockLegacyDates,
+}));
+vi.mock('@/server/leaves/attendance-summary', () => ({
+	refreshAttendanceSummaries: mocks.mockRefreshSummaries,
+}));
 
+// Imported after vi.mock hoisting so the route captures the mocked boundaries.
 const { GET, POST } = await import('@/app/api/attendance/route');
 
 const db = {
@@ -22,6 +43,48 @@ const db = {
 	query: mocks.mockQuery,
 	release: mocks.mockRelease,
 };
+
+function postRequest(records: unknown[], month = '2026-08') {
+	return new Request('http://localhost/api/attendance', {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ attendance_records: records, month }),
+	});
+}
+
+function attendanceRow(overrides: Record<string, unknown> = {}) {
+	return {
+		id: 1,
+		employee_id: 1,
+		attendance_date: '2026-08-10',
+		status: 'CL',
+		overtime_hours: 0,
+		is_weekly_off: 0,
+		is_holiday: 0,
+		remarks: null,
+		in_time: null,
+		out_time: null,
+		idle_time: 0,
+		leave_days: null,
+		leave_application_id: null,
+		sandwich_original_status: null,
+		sandwich_leave_type_id: null,
+		sandwich_balance_days: null,
+		...overrides,
+	};
+}
+
+function postedRow(overrides: Record<string, unknown> = {}) {
+	return {
+		employee_id: 1,
+		attendance_date: '2026-08-10',
+		status: 'CL',
+		overtime_hours: 0,
+		is_weekly_off: 0,
+		is_holiday: 0,
+		...overrides,
+	};
+}
 
 describe('attendance punch merge (ADR-0007)', () => {
 	beforeEach(() => {
@@ -34,7 +97,6 @@ describe('attendance punch merge (ADR-0007)', () => {
 	});
 
 	it('merges punch-derived times into stored days and returns punchDays', async () => {
-		// Call 1: attendance records (one stored P day for emp 12).
 		mocks.mockExecute.mockResolvedValueOnce([
 			[
 				{
@@ -57,8 +119,6 @@ describe('attendance punch merge (ADR-0007)', () => {
 			],
 			[],
 		]);
-		// Call 2: mapped punches for the month — blank directions on a
-		// face-scan unit, 09:15 → 19:45 (10.5h worked, 2.5h past the gate).
 		mocks.mockExecute.mockResolvedValueOnce([
 			[
 				{
@@ -81,26 +141,53 @@ describe('attendance punch merge (ADR-0007)', () => {
 		const body = await response.json();
 
 		expect(response.status).toBe(200);
-		// Stored day gets device times, not its stale stored ones.
 		const day = body.summary[0].days['2026-08-12'];
 		expect(day.in_time).toBe('09:15');
 		expect(day.out_time).toBe('19:45');
-		// P day: derived OT wins — 10.5h − 8 = 2.5h past the 2h gate.
 		expect(day.overtime_hours).toBe(2.5);
-		// punchDays feeds client-side prefill for empty cells + Fill Present.
 		expect(body.punchDays['12']['2026-08-12']).toEqual({
 			in_time: '09:15',
 			out_time: '19:45',
 			overtime_hours: 2.5,
 		});
-		// Activity-day machinery is gone (replaced by punches, Q10).
-		expect(body.activityDays).toBeUndefined();
-		// GET stays read-only: only SELECTs, no INSERT/UPDATE.
 		for (const [sql] of mocks.mockExecute.mock.calls) {
 			expect(String(sql).trim().toUpperCase()).not.toMatch(
 				/^(INSERT|UPDATE|DELETE|CREATE|ALTER|DROP)/
 			);
 		}
+	});
+
+	it('passes leave_days through each summary day for fractional summaries', async () => {
+		mocks.mockExecute.mockResolvedValueOnce([
+			[
+				{
+					id: 3,
+					employee_id: 14,
+					attendance_date: '2026-08-14',
+					status: 'CL',
+					overtime_hours: 0,
+					is_weekly_off: 0,
+					is_holiday: 0,
+					remarks: null,
+					in_time: null,
+					out_time: null,
+					idle_time: 0,
+					leave_days: '0.50',
+					employee_code: 'EMP-012',
+					first_name: 'Neha',
+					last_name: 'R',
+					department: 'Ops',
+				},
+			],
+			[],
+		]);
+		mocks.mockExecute.mockResolvedValueOnce([[], []]);
+
+		const response = await GET(
+			new Request('http://localhost/api/attendance?month=2026-08')
+		);
+		const body = await response.json();
+		expect(body.summary[0].days['2026-08-14'].leave_days).toBe(0.5);
 	});
 
 	it('never derives OT on an authored Half Day and flags nothing extra', async () => {
@@ -147,335 +234,260 @@ describe('attendance punch merge (ADR-0007)', () => {
 		);
 		const body = await response.json();
 		const day = body.summary[0].days['2026-08-13'];
-		// Times merge (device observability kept)…
 		expect(day.in_time).toBe('09:00');
 		expect(day.out_time).toBe('19:00');
-		// …but HR's half-day intent wins on hours/OT (ADR-0007): no derived
-		// overtime_hours on HD, so the summary credits 4h, never 10h+.
 		expect(day.overtime_hours).toBe(0);
-		// punchDays still carries its own derived OT for empty-cell prefill
-		// logic — but HD is authored, so client never prefills from it here.
 		expect(body.punchDays['13']['2026-08-13'].in_time).toBe('09:00');
 	});
+});
 
-	it('returns an empty punchDays map when attendance_logs has no rows', async () => {
-		mocks.mockExecute
-			.mockResolvedValueOnce([[], []])
-			.mockResolvedValueOnce([[], []]);
-
-		const response = await GET(
-			new Request('http://localhost/api/attendance?month=2026-08')
+describe('attendance bulk save', () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+		mocks.mockDbConnect.mockResolvedValue(db);
+		mocks.mockWithTransaction.mockImplementation(
+			async (callback: (connection: typeof db) => unknown) => callback(db)
 		);
+		mocks.mockEnsurePermission.mockResolvedValue({
+			authorized: true,
+			response: null,
+		});
+		mocks.mockQuery.mockResolvedValue([[], []]);
+		mocks.mockLockLeaveEmployee.mockResolvedValue(undefined);
+		mocks.mockReconcileSandwich.mockResolvedValue({
+			converted: [],
+			reversed: [],
+			touchedDates: [],
+		});
+		mocks.mockLegacyDates.mockResolvedValue(new Set());
+	});
+
+	it('rejects duplicate Employee/date rows before opening a transaction', async () => {
+		const response = await POST(
+			postRequest([postedRow(), postedRow({ status: 'P' })])
+		);
+		const body = await response.json();
+
+		expect(response.status).toBe(400);
+		expect(body.error).toContain('Duplicate attendance row');
+		expect(mocks.mockWithTransaction).not.toHaveBeenCalled();
+	});
+
+	it('locks Employees in ascending order and uses READ COMMITTED', async () => {
+		mocks.mockQuery.mockResolvedValueOnce([
+			[
+				attendanceRow({ employee_id: 2, status: 'P' }),
+				attendanceRow({ employee_id: 1, status: 'P' }),
+			],
+			[],
+		]);
+
+		const response = await POST(
+			postRequest([
+				postedRow({ employee_id: 2, status: 'P' }),
+				postedRow({ employee_id: 1, status: 'P' }),
+			])
+		);
+
+		expect(response.status).toBe(200);
+		expect(mocks.mockLockLeaveEmployee.mock.calls).toEqual([
+			[db, 1],
+			[db, 2],
+		]);
+		expect(mocks.mockWithTransaction).toHaveBeenCalledWith(
+			expect.any(Function),
+			{
+				isolation: 'READ COMMITTED',
+			}
+		);
+	});
+
+	it('skips an unchanged protected application row even with half-day metadata', async () => {
+		mocks.mockQuery.mockResolvedValueOnce([
+			[
+				attendanceRow({
+					status: 'CL',
+					leave_days: '0.50',
+					leave_application_id: 44,
+					is_weekly_off: 1,
+				}),
+			],
+			[],
+		]);
+
+		const response = await POST(postRequest([postedRow({ status: 'CL' })]));
 		const body = await response.json();
 
 		expect(response.status).toBe(200);
-		expect(body.punchDays).toEqual({});
-		expect(body.activityDays).toBeUndefined();
+		expect(body.successCount).toBe(1);
+		expect(body.conflicts).toBeUndefined();
+		// Only the initial read ran; the protected row was not rewritten.
+		expect(mocks.mockQuery).toHaveBeenCalledTimes(1);
 	});
-});
 
-describe('attendance bulk save Holiday flag', () => {
-	beforeEach(() => {
-		vi.clearAllMocks();
-		mocks.mockDbConnect.mockResolvedValue(db);
-		mocks.mockEnsurePermission.mockResolvedValue({
-			authorized: true,
-			response: null,
+	it('returns 409 and keeps the row when a protected application row differs', async () => {
+		mocks.mockQuery.mockResolvedValueOnce([
+			[
+				attendanceRow({
+					status: 'CL',
+					leave_application_id: 44,
+				}),
+			],
+			[],
+		]);
+
+		const response = await POST(postRequest([postedRow({ status: 'P' })]));
+		const body = await response.json();
+
+		expect(response.status).toBe(409);
+		expect(body.code).toBe('ATTENDANCE_PROTECTED_ROWS');
+		expect(body.conflictCount).toBe(1);
+		expect(body.conflicts[0]).toMatchObject({
+			employee_id: 1,
+			attendance_date: '2026-08-10',
+			reason: 'leave-application',
 		});
-		mocks.mockQuery.mockResolvedValue([{}]);
-		mocks.mockExecute.mockResolvedValue([[]]);
+		expect(mocks.mockQuery).toHaveBeenCalledTimes(1);
 	});
 
-	it('persists is_holiday=1 for Holiday saves', async () => {
-		const response = await POST(
-			new Request('http://localhost/api/attendance', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({
-					attendance_records: [
-						{
-							employee_id: 1,
-							attendance_date: '2026-08-15',
-							status: 'H',
-							overtime_hours: 0,
-							is_weekly_off: 0,
-							is_holiday: 1,
-						},
-					],
-					month: '2026-08',
+	it('protects a legacy Leave #N row whose approved application matches', async () => {
+		mocks.mockQuery.mockResolvedValueOnce([
+			[
+				attendanceRow({
+					status: 'CL',
+					remarks: 'Leave #12',
+					leave_application_id: null,
 				}),
-			})
+			],
+			[],
+		]);
+		mocks.mockLegacyDates.mockResolvedValue(new Set(['2026-08-10']));
+
+		const response = await POST(postRequest([postedRow({ status: 'P' })]));
+
+		expect(response.status).toBe(409);
+		expect((await response.json()).conflicts[0].reason).toBe(
+			'legacy-leave-application'
 		);
-		const body = await response.json();
-		expect(body.success).toBe(true);
-		const [sql, params] = mocks.mockQuery.mock.calls[0];
-		expect(sql).toContain('is_holiday');
-		// values order: employee_id, date, status, ot, weekly_off, holiday, remarks, in, out, idle
-		expect(params[2]).toBe('H');
-		expect(params[5]).toBe(1);
 	});
 
-	it('stores is_holiday=0 for non-Holiday saves', async () => {
-		const response = await POST(
-			new Request('http://localhost/api/attendance', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({
-					attendance_records: [
-						{
-							employee_id: 1,
-							attendance_date: '2026-08-16',
-							status: 'P',
-							overtime_hours: 0,
-							is_weekly_off: 0,
-							is_holiday: 0,
-						},
-					],
-					month: '2026-08',
-				}),
-			})
-		);
-		const body = await response.json();
-		expect(body.success).toBe(true);
-		const [, params] = mocks.mockQuery.mock.calls[0];
-		expect(params[2]).toBe('P');
-		expect(params[5]).toBe(0);
-	});
-});
-
-describe('attendance bulk save Sandwich auto-convert (#234)', () => {
-	beforeEach(() => {
-		vi.clearAllMocks();
-		mocks.mockDbConnect.mockResolvedValue(db);
-		mocks.mockEnsurePermission.mockResolvedValue({
-			authorized: true,
-			response: null,
+	it('writes changed rows, reconciles, and refreshes summaries', async () => {
+		mocks.mockQuery.mockResolvedValue([{}, []]);
+		mocks.mockReconcileSandwich.mockResolvedValue({
+			converted: [
+				{
+					employee_id: 1,
+					attendance_date: '2026-08-10',
+					from: 'WO',
+					to: 'CL',
+				},
+			],
+			reversed: [],
+			touchedDates: ['2026-08-10'],
 		});
-		mocks.mockQuery.mockResolvedValue([{}]);
-		mocks.mockExecute.mockResolvedValue([[]]);
-	});
 
-	function savedStatuses() {
-		const [, params] = mocks.mockQuery.mock.calls[0] as [string, unknown[]];
-		const statuses: string[] = [];
-		for (let i = 2; i < params.length; i += 10)
-			statuses.push(params[i] as string);
-		return { params: params as unknown[], statuses };
-	}
-
-	it('converts a bracketed Weekly Off to the applied leave type', async () => {
-		const response = await POST(
-			new Request('http://localhost/api/attendance', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({
-					attendance_records: [
-						{
-							employee_id: 1,
-							attendance_date: '2026-05-09',
-							status: 'CL',
-							overtime_hours: 0,
-							is_weekly_off: 0,
-							is_holiday: 0,
-						},
-						{
-							employee_id: 1,
-							attendance_date: '2026-05-10',
-							status: 'WO',
-							overtime_hours: 0,
-							is_weekly_off: 1,
-							is_holiday: 0,
-						},
-						{
-							employee_id: 1,
-							attendance_date: '2026-05-11',
-							status: 'CL',
-							overtime_hours: 0,
-							is_weekly_off: 0,
-							is_holiday: 0,
-						},
-					],
-					month: '2026-05',
-				}),
-			})
-		);
+		const response = await POST(postRequest([postedRow({ status: 'P' })]));
 		const body = await response.json();
-		expect(body.success).toBe(true);
-		const { params, statuses } = savedStatuses();
-		// Persisted row for the Sunday carries the leave code, not WO.
-		expect(statuses).toEqual(['CL', 'CL', 'CL']);
-		// Converted flags clear: weekly_off index 4 per record, holiday index 5.
-		expect(params[4]).toBe(0);
-		expect(params[5]).toBe(0);
-		expect(params[14]).toBe(0);
-		expect(params[15]).toBe(0);
+
+		expect(response.status).toBe(200);
 		expect(body.sandwichConverted).toEqual([
 			{
 				employee_id: 1,
-				attendance_date: '2026-05-10',
+				attendance_date: '2026-08-10',
 				from: 'WO',
 				to: 'CL',
 			},
 		]);
+		const written = mocks.mockQuery.mock.calls
+			.map(([query]) => String(query.sql))
+			.find((query) => query.includes('INSERT INTO employee_attendance'));
+		expect(written ?? '').toContain('INSERT INTO employee_attendance');
+		expect(mocks.mockRefreshSummaries).toHaveBeenCalledWith(db, 1, [
+			'2026-08-10',
+		]);
 	});
 
-	it('keeps unsandwiched Weekly Off and Holiday cells untouched', async () => {
-		const response = await POST(
-			new Request('http://localhost/api/attendance', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({
-					attendance_records: [
-						{
-							employee_id: 1,
-							attendance_date: '2026-05-08',
-							status: 'CL',
-							overtime_hours: 0,
-							is_weekly_off: 0,
-							is_holiday: 0,
-						},
-						{
-							employee_id: 1,
-							attendance_date: '2026-05-09',
-							status: 'WO',
-							overtime_hours: 0,
-							is_weekly_off: 1,
-							is_holiday: 0,
-						},
-						{
-							employee_id: 1,
-							attendance_date: '2026-05-10',
-							status: 'WO',
-							overtime_hours: 0,
-							is_weekly_off: 1,
-							is_holiday: 0,
-						},
-					],
-					month: '2026-05',
+	it('reverses the specific debit before editing a derived conversion row', async () => {
+		mocks.mockQuery.mockResolvedValueOnce([
+			[
+				attendanceRow({
+					status: 'CL',
+					is_weekly_off: 1,
+					leave_days: '1.0',
+					sandwich_original_status: 'WO',
+					sandwich_leave_type_id: 7,
+					sandwich_balance_days: '1.0',
 				}),
-			})
-		);
-		const body = await response.json();
-		expect(body.success).toBe(true);
-		const { statuses } = savedStatuses();
-		expect(statuses).toEqual(['CL', 'WO', 'WO']);
-		expect(body.sandwichConverted).toEqual([]);
-	});
+			],
+			[],
+		]);
+		mocks.mockQuery.mockResolvedValue([{}, []]);
 
-	it('converts multi-day WO/H runs bracketed by leave', async () => {
-		const response = await POST(
-			new Request('http://localhost/api/attendance', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({
-					attendance_records: [
-						{
-							employee_id: 7,
-							attendance_date: '2026-05-08',
-							status: 'PL',
-							overtime_hours: 0,
-							is_weekly_off: 0,
-							is_holiday: 0,
-						},
-						{
-							employee_id: 7,
-							attendance_date: '2026-05-09',
-							status: 'WO',
-							overtime_hours: 0,
-							is_weekly_off: 1,
-							is_holiday: 0,
-						},
-						{
-							employee_id: 7,
-							attendance_date: '2026-05-10',
-							status: 'WO',
-							overtime_hours: 0,
-							is_weekly_off: 1,
-							is_holiday: 0,
-						},
-						{
-							employee_id: 7,
-							attendance_date: '2026-05-11',
-							status: 'H',
-							overtime_hours: 0,
-							is_weekly_off: 0,
-							is_holiday: 1,
-						},
-						{
-							employee_id: 7,
-							attendance_date: '2026-05-12',
-							status: 'PL',
-							overtime_hours: 0,
-							is_weekly_off: 0,
-							is_holiday: 0,
-						},
-					],
-					month: '2026-05',
-				}),
-			})
-		);
+		const response = await POST(postRequest([postedRow({ status: 'P' })]));
 		const body = await response.json();
-		expect(body.success).toBe(true);
-		const { statuses } = savedStatuses();
-		expect(statuses).toEqual(['PL', 'PL', 'PL', 'PL', 'PL']);
-		expect(body.sandwichConverted).toHaveLength(3);
-	});
 
-	it('isolates Sandwich runs per employee', async () => {
-		const response = await POST(
-			new Request('http://localhost/api/attendance', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({
-					attendance_records: [
-						{
-							employee_id: 1,
-							attendance_date: '2026-05-09',
-							status: 'CL',
-							overtime_hours: 0,
-							is_weekly_off: 0,
-							is_holiday: 0,
-						},
-						{
-							employee_id: 1,
-							attendance_date: '2026-05-10',
-							status: 'WO',
-							overtime_hours: 0,
-							is_weekly_off: 1,
-							is_holiday: 0,
-						},
-						{
-							employee_id: 1,
-							attendance_date: '2026-05-11',
-							status: 'CL',
-							overtime_hours: 0,
-							is_weekly_off: 0,
-							is_holiday: 0,
-						},
-						{
-							employee_id: 2,
-							attendance_date: '2026-05-10',
-							status: 'WO',
-							overtime_hours: 0,
-							is_weekly_off: 1,
-							is_holiday: 0,
-						},
-					],
-					month: '2026-05',
-				}),
-			})
-		);
-		const body = await response.json();
-		expect(body.success).toBe(true);
-		const { statuses } = savedStatuses();
-		expect(statuses).toEqual(['CL', 'CL', 'CL', 'WO']);
-		expect(body.sandwichConverted).toEqual([
+		expect(response.status).toBe(200);
+		expect(mocks.mockReverseLeaveBalances).toHaveBeenCalledWith(db, 1, [
+			{ leave_type_id: 7, year: 2026, days: 1 },
+		]);
+		expect(body.sandwichReversed).toEqual([
 			{
 				employee_id: 1,
-				attendance_date: '2026-05-10',
-				from: 'WO',
-				to: 'CL',
+				attendance_date: '2026-08-10',
+				from: 'CL',
+				to: 'WO',
 			},
 		]);
+	});
+
+	it('keeps a derived conversion when only its non-status fields change', async () => {
+		mocks.mockQuery.mockResolvedValueOnce([
+			[
+				attendanceRow({
+					status: 'CL',
+					overtime_hours: 0,
+					is_weekly_off: 1,
+					leave_days: '1.0',
+					sandwich_original_status: 'WO',
+					sandwich_leave_type_id: 7,
+					sandwich_balance_days: '1.0',
+				}),
+			],
+			[],
+		]);
+		mocks.mockQuery.mockResolvedValue([{}, []]);
+
+		const response = await POST(
+			postRequest([postedRow({ status: 'CL', overtime_hours: 2 })])
+		);
+
+		expect(response.status).toBe(200);
+		expect(mocks.mockReverseLeaveBalances).not.toHaveBeenCalled();
+		const updateSql = mocks.mockQuery.mock.calls
+			.map(([query]) => String(query.sql))
+			.find((query) => query.includes('ON DUPLICATE KEY UPDATE'));
+		expect(updateSql ?? '').not.toContain('sandwich_original_status = NULL');
+	});
+
+	it('does not re-charge an unchanged derived conversion', async () => {
+		mocks.mockQuery.mockResolvedValueOnce([
+			[
+				attendanceRow({
+					status: 'CL',
+					is_weekly_off: 1,
+					leave_days: '1.0',
+					sandwich_original_status: 'WO',
+					sandwich_leave_type_id: 7,
+					sandwich_balance_days: '1.0',
+				}),
+			],
+			[],
+		]);
+
+		const response = await POST(postRequest([postedRow({ status: 'CL' })]));
+
+		expect(response.status).toBe(200);
+		expect(mocks.mockReverseLeaveBalances).not.toHaveBeenCalled();
+		expect(mocks.mockQuery).toHaveBeenCalledTimes(1);
 	});
 });

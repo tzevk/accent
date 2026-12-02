@@ -15,6 +15,45 @@ import {
 	resolveAccessState,
 	ownershipChangeRequested,
 } from '@/utils/account-links';
+import {
+	PermissionEditorError,
+	isPermissionEditorRequest,
+	parsePermissionEditorPayload,
+	updateUserPermissions,
+} from '@/server/users/permission-editor';
+
+// Fixed self-service baseline for newly created accounts without a role,
+// mirroring the historic role-less backfill (leaves:read + leaves:create).
+const ROLELESS_EMPLOYEE_SELF_SERVICE_PERMISSIONS = [
+	'leaves:read',
+	'leaves:create',
+];
+
+function normalizePermissionKeys(permissions) {
+	if (Array.isArray(permissions)) return permissions;
+	if (typeof permissions === 'string') {
+		try {
+			const parsed = JSON.parse(permissions);
+			return Array.isArray(parsed) ? parsed : [];
+		} catch {
+			return [];
+		}
+	}
+	if (permissions && typeof permissions === 'object') {
+		return Object.values(permissions);
+	}
+	return [];
+}
+
+function withRolelessEmployeeSelfServicePermissions(permissions) {
+	const current = normalizePermissionKeys(permissions).filter(
+		(key) => typeof key === 'string'
+	);
+	return Array.from(
+		new Set([...current, ...ROLELESS_EMPLOYEE_SELF_SERVICE_PERMISSIONS])
+	);
+}
+
 // GET - list users with optional pagination and role information
 export async function GET(request) {
 	let db;
@@ -266,6 +305,15 @@ export async function POST(request) {
 			}
 		}
 
+		// Grant the fixed self-service baseline only when creating a role-less
+		// employee account. Caller-supplied grants were already validated above;
+		// this server-owned default is not part of that grant check and is never
+		// re-applied on edits. Role-bearing and vendor accounts are untouched.
+		const storedPermissions =
+			userAccountType === 'employee' && !role_id
+				? withRolelessEmployeeSelfServicePermissions(permissions)
+				: permissions;
+
 		const [result] = await db.execute(
 			`INSERT INTO users (username, password_hash, email, employee_id, vendor_id, account_type, role_id, permissions, department, full_name, created_by) 
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -277,7 +325,7 @@ export async function POST(request) {
 				userAccountType === 'vendor' ? vendor_id : null,
 				userAccountType,
 				role_id || null,
-				permissions ? JSON.stringify(permissions) : null,
+				storedPermissions ? JSON.stringify(storedPermissions) : null,
 				roleData ? roleData.department : department,
 				fullName || null,
 				auth.user?.id ?? null,
@@ -366,6 +414,34 @@ export async function PUT(request) {
 		);
 		if (auth instanceof Response) return auth;
 		const data = await request.json();
+
+		// Dedicated permission-editor save. This path owns its transaction and
+		// only writes permissions/field_permissions; other PUT callers keep the
+		// generic update contract below.
+		if (isPermissionEditorRequest(data)) {
+			const payload = parsePermissionEditorPayload(data);
+			db = await dbConnect();
+			const trustedIp = request.headers.get('x-vercel-forwarded-for');
+			const ipAddress = trustedIp
+				? trustedIp.split(',')[0].trim() || 'unknown'
+				: 'unknown';
+			const updated = await updateUserPermissions({
+				db,
+				actor: auth.user,
+				payload,
+				audit: {
+					ipAddress,
+					userAgent: request.headers.get('user-agent') || 'unknown',
+				},
+			});
+			invalidateUserCache(payload.id);
+			return NextResponse.json({
+				success: true,
+				data: updated,
+				message: 'User permissions updated',
+			});
+		}
+
 		if (!data.id)
 			return NextResponse.json(
 				{ success: false, error: 'User id is required' },
@@ -527,6 +603,12 @@ export async function PUT(request) {
 			message: 'User updated',
 		});
 	} catch (error) {
+		if (error instanceof PermissionEditorError) {
+			return NextResponse.json(
+				{ success: false, error: error.message },
+				{ status: error.status }
+			);
+		}
 		console.error('Error updating user:', error);
 		return NextResponse.json(
 			{ success: false, error: 'Failed to update user' },

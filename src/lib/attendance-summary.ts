@@ -1,9 +1,17 @@
 /**
  * Attendance grid summary — single source for Payable Day math.
  *
- * Payable Day: P = 1, HD = 0.5, paid leave (PL/CL/SL/EL) = 1;
- * WO/H/A/LWP/UL = 0. Overtime rows (OT) count as Present for
- * working-hours totals. Unpaid codes (UL) group with LWP.
+ * Payable Day: P = 1, HD = 0.5, paid leave (PL/CL/SL/EL) = its
+ * application fraction (1 full, 0.5 half); WO/H/A/LWP/UL = 0. Overtime
+ * rows (OT) count as Present for working-hours totals. Unpaid codes (UL)
+ * group with LWP.
+ *
+ * `leave_days` is the application-authored leave fraction for the date:
+ * NULL on ordinary/legacy rows, 0.5 for a true half-day, 1 for a full
+ * application leave. It never fabricates worked hours. A paid code with
+ * 0.5 credits half that code's payable day; an unpaid HD row with 0.5
+ * credits HD once and adds 0.5 to LWP (the non-worked half), never
+ * increasing payable beyond HD's 0.5.
  *
  * Overtime column is gate-filtered Payable OT: daily excess over
  * standard hours counts only past the 2h payability gate (see
@@ -27,6 +35,8 @@ export interface AttendanceDayInput {
 	overtime_hours?: number | string | null;
 	in_time?: string | null;
 	out_time?: string | null;
+	/** Application-authored leave fraction: null ordinary, 0.5 half, 1 full. */
+	leave_days?: number | string | null;
 }
 
 export interface SalaryProfileInput {
@@ -56,6 +66,17 @@ export interface AttendanceSummary {
 function toNum(value: unknown): number {
 	const n = typeof value === 'string' ? parseFloat(value) : (value as number);
 	return Number.isFinite(n) ? (n as number) : 0;
+}
+
+/**
+ * Leave quantity for one date. Legacy/NULL rows are full application days;
+ * the column otherwise carries 0.5 or 1.
+ */
+function leaveFraction(day: AttendanceDayInput): number {
+	const raw = day.leave_days;
+	if (raw === null || raw === undefined || raw === '') return 1;
+	const value = typeof raw === 'string' ? parseFloat(raw) : raw;
+	return Number.isFinite(value) && value >= 0 ? value : 1;
 }
 
 function hoursForDay(day: AttendanceDayInput): number {
@@ -119,6 +140,7 @@ export function computeAttendanceSummary(
 
 	for (const d of Object.values(days)) {
 		const status = (d.status ?? '').toUpperCase();
+		const leaveDays = leaveFraction(d);
 		switch (status) {
 			case 'OT':
 				summary.OT += 1;
@@ -126,19 +148,30 @@ export function computeAttendanceSummary(
 				break;
 			case 'P':
 			case 'A':
-			case 'HD':
 			case 'WO':
 			case 'H':
+				summary[status] += 1;
+				break;
+			case 'HD':
+				// Half Day stays one row (and 0.5 payable) whether or not the
+				// non-worked half is an application-backed unpaid leave. The
+				// leave fraction only supplies the LWP quantity, never more
+				// payable and never worked hours.
+				summary.HD += 1;
+				if (d.leave_days != null && d.leave_days !== '') {
+					summary.LWP += leaveDays;
+				}
+				break;
 			case 'PL':
 			case 'CL':
 			case 'SL':
 			case 'EL':
-				summary[status] += 1;
+				summary[status] += leaveDays;
 				break;
 			case 'LWP':
 			case 'UL':
 				// Unpaid codes group with Leave Without Pay.
-				summary.LWP += 1;
+				summary.LWP += leaveDays;
 				break;
 			default:
 				break;

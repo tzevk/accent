@@ -6,6 +6,7 @@ import {
 	buildAttendancePunchDays,
 	overlayAttendanceRecordPunch,
 } from '@/lib/attendance-record-punches';
+import { getLeaveBalanceSummary } from '@/server/leaves/balances';
 
 /**
  * GET /api/users/[id]/attendance
@@ -95,7 +96,8 @@ export async function GET(request, { params }) {
                 status,
                 in_time,
                 out_time,
-                overtime_hours
+                overtime_hours,
+                leave_days
               FROM employee_attendance
               WHERE employee_id = ?
                 AND attendance_date >= ?
@@ -140,19 +142,19 @@ export async function GET(request, { params }) {
 					}
 
 					try {
-						const [leaveRows] = await db.execute(
-							`SELECT
-                COALESCE(SUM(total_leaves), 24) AS total_leaves,
-                COALESCE(SUM(used_leaves), 0) AS used_leaves
-              FROM employee_leaves
-              WHERE employee_id = ? AND year = ?`,
-							[employeeId, employeeContext.current_year]
+						const balance = await getLeaveBalanceSummary(
+							db,
+							requestedUserId,
+							Number(employeeContext.current_year)
 						);
-						const leaveData = leaveRows?.[0];
-						const total = Number(leaveData?.total_leaves ?? 24);
-						const used = Number(leaveData?.used_leaves ?? 0);
-						attendanceData.leaves = { total, used, balance: total - used };
+						attendanceData.leaves = {
+							total: balance.totals.total,
+							used: balance.totals.used,
+							balance: balance.totals.balance,
+						};
 					} catch (leaveError) {
+						// A missing live Employee link or unreadable ledger stays
+						// unavailable, never a fabricated quota or zero.
 						console.error('Employee leave fetch skipped:', leaveError);
 					}
 				}

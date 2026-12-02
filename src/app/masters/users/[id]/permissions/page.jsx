@@ -3,7 +3,7 @@
 import Navbar from '@/components/Navbar';
 import { useState, useEffect } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { apiGet } from '@/lib/api-client';
+import { apiGet, apiPut } from '@/lib/api-client';
 import { useParams, useRouter } from 'next/navigation';
 import { useSessionRBAC } from '@/utils/client-rbac';
 import {
@@ -14,10 +14,12 @@ import {
 	PROJECT_PERMISSION_MODULE,
 	PROJECT_SCOPE_OPTIONS,
 	PROJECT_SCOPED_ACTIONS,
-	buildProjectScopesPayload,
-	buildSectionPayload,
 } from '@/lib/project-rights/permission-config';
 import { parseRolePermissions } from '@/lib/role-permissions';
+import {
+	buildUserPermissionEdit,
+	parseUserGrantSnapshot,
+} from '@/lib/user-permission-editor';
 import RolePermissionPanel from './RolePermissionPanel';
 import RolePermissionDialog from '@/components/permissions/RolePermissionDialog';
 import {
@@ -1178,6 +1180,23 @@ const MODULE_FIELDS = {
 			},
 		},
 	},
+	leaves: {
+		name: 'Leave',
+		description: 'Leave applications and approvals',
+		category: 'admin',
+		sections: {
+			leave_details: {
+				name: 'Leave Details',
+				fields: {
+					leave_type: { label: 'Leave Type', type: 'select' },
+					from_date: { label: 'From Date', type: 'date' },
+					to_date: { label: 'To Date', type: 'date' },
+					reason: { label: 'Reason', type: 'textarea' },
+					leave_status: { label: 'Leave Status', type: 'select' },
+				},
+			},
+		},
+	},
 	followups: {
 		name: 'Follow-ups',
 		description: 'Follow-up management for leads and proposals',
@@ -1224,15 +1243,32 @@ const SPECIAL_PERMS = {
 	activities: ['assign'],
 };
 
-const getModulePerms = (module) => [
-	'read',
-	'create',
-	'update',
-	'delete',
-	'export',
-	'import',
-	...(SPECIAL_PERMS[module] || []),
-];
+// Leave only enforces read, create, delete and approve today. Do not offer
+// update/import/export for it just because other modules support them.
+const MODULE_PERM_OVERRIDES = {
+	leaves: ['read', 'create', 'delete', 'approve'],
+};
+
+const getModulePerms = (module) =>
+	MODULE_PERM_OVERRIDES[module] || [
+		'read',
+		'create',
+		'update',
+		'delete',
+		'export',
+		'import',
+		...(SPECIAL_PERMS[module] || []),
+	];
+
+const allModuleActions = (module) =>
+	Object.fromEntries(getModulePerms(module).map((action) => [action, true]));
+
+const noModuleActions = (module) =>
+	Object.fromEntries(getModulePerms(module).map((action) => [action, false]));
+
+const MODULE_ACTIONS = Object.fromEntries(
+	Object.keys(MODULE_FIELDS).map((module) => [module, getModulePerms(module)])
+);
 
 // Layout config for module groups — single source for label + visual cue
 const CATEGORY_GROUPS = [
@@ -1340,10 +1376,14 @@ export default function UserPermissionsPage() {
 	// Loaded field_permissions payload: unknown sibling keys must survive the
 	// projects section tree being written again.
 	const [baseFieldPermissions, setBaseFieldPermissions] = useState({});
+	const [basePermissions, setBasePermissions] = useState([]);
+	// Exact nullable persisted values for permission_edit.before.
+	const [baseGrantSnapshot, setBaseGrantSnapshot] = useState(null);
 	const [originalPermissions, setOriginalPermissions] = useState({});
 	const [activeModule, setActiveModule] = useState(null); // currently selected module for field editing
 	const [expandedSections, setExpandedSections] = useState({});
 	const [saving, setSaving] = useState(false);
+	const [saveStatus, setSaveStatus] = useState(null);
 	const [hasChanges, setHasChanges] = useState(false);
 	const [initializationError, setInitializationError] = useState(null);
 	const [moduleSearch, setModuleSearch] = useState('');
@@ -1405,27 +1445,14 @@ export default function UserPermissionsPage() {
 		if (!userData || !canUsersRead || user?.id === userData.data.id) return;
 		setInitializationError(null);
 		try {
-			// Parse existing permissions (flat array for backward compatibility)
-			let existingPerms = userData.data.permissions;
-			if (typeof existingPerms === 'string') {
-				try {
-					existingPerms = JSON.parse(existingPerms);
-				} catch {
-					existingPerms = [];
-				}
-			}
-			existingPerms = existingPerms || [];
-
-			// Parse field_permissions - now supports nested structure
-			let fieldPerms = userData.data.field_permissions;
-			if (typeof fieldPerms === 'string') {
-				try {
-					fieldPerms = JSON.parse(fieldPerms);
-				} catch {
-					fieldPerms = {};
-				}
-			}
-			fieldPerms = fieldPerms || {};
+			// Keep the exact nullable persisted values for permission_edit.before
+			// while parsing the same columns for the editor.
+			const grantSnapshot = parseUserGrantSnapshot(
+				userData.data.permissions,
+				userData.data.field_permissions
+			);
+			const existingPerms = grantSnapshot.permissions;
+			const fieldPerms = grantSnapshot.fieldPermissions;
 
 			// Scopes are stored beside the modules tree. A granted action with
 			// no stored scope is shown as `led`, the server's fail-closed default.
@@ -1454,85 +1481,57 @@ export default function UserPermissionsPage() {
 				sectionEnabled[moduleKey] = {};
 
 				if (isNestedStructure && fieldPerms.modules?.[moduleKey]) {
-					// Load from nested structure
+					// Load from nested structure. Direct flat grants still count
+					// for every module, so a partial nested entry cannot hide
+					// actions the account already holds. A disabled nested
+					// module contributes no CRUD grants.
 					const savedModule = fieldPerms.modules[moduleKey];
-					enabled[moduleKey] = savedModule.enabled || false;
-					const permObj = {
-						read: savedModule.crud?.read || false,
-						create: savedModule.crud?.create || false,
-						update: savedModule.crud?.update || false,
-						delete: savedModule.crud?.delete || false,
-						export: savedModule.crud?.export || false,
-						import: savedModule.crud?.import || false,
-						convert: savedModule.crud?.convert || false,
-						approve: savedModule.crud?.approve || false,
-						assign: savedModule.crud?.assign || false,
-						close: savedModule.crud?.close || false,
-						reopen: savedModule.crud?.reopen || false,
-					};
+					const nestedEnabled = Boolean(savedModule.enabled);
+					const directActions = getModulePerms(moduleKey).filter((action) =>
+						existingPerms.includes(`${moduleKey}:${action}`)
+					);
+					const permObj = {};
+					getModulePerms(moduleKey).forEach((action) => {
+						permObj[action] =
+							(nestedEnabled && !!savedModule.crud?.[action]) ||
+							directActions.includes(action);
+					});
 					modulePerms[moduleKey] = permObj;
+					enabled[moduleKey] = nestedEnabled || directActions.length > 0;
 
 					// Load sections and fields
 					const sections = moduleDef.sections || {};
 					Object.keys(sections).forEach((sectionKey) => {
 						const savedSection = savedModule.sections?.[sectionKey];
-						sectionEnabled[moduleKey][sectionKey] =
-							savedSection?.enabled || false;
-
 						const fields = sections[sectionKey].fields || {};
+						let hasVisibleField = false;
 						initialFieldPerms[moduleKey][sectionKey] = {};
 						Object.keys(fields).forEach((fieldKey) => {
 							const savedField = savedSection?.fields?.[fieldKey];
-							initialFieldPerms[moduleKey][sectionKey][fieldKey] =
+							const permission =
 								savedField?.permission ||
 								(SIGNATURE_FIELD_DEFAULTS.includes(fieldKey)
 									? 'edit'
 									: fields[fieldKey].sensitive
 										? 'hidden'
 										: 'view');
+							initialFieldPerms[moduleKey][sectionKey][fieldKey] = permission;
+							if (permission !== 'hidden') hasVisibleField = true;
 						});
+
+						sectionEnabled[moduleKey][sectionKey] =
+							directActions.length > 0 && !savedSection
+								? enabled[moduleKey] && hasVisibleField
+								: savedSection?.enabled || false;
 					});
 				} else {
 					// Legacy format - parse from flat arrays
-					const hasRead = existingPerms.includes(`${moduleKey}:read`);
-					const hasCreate = existingPerms.includes(`${moduleKey}:create`);
-					const hasUpdate = existingPerms.includes(`${moduleKey}:update`);
-					const hasDelete = existingPerms.includes(`${moduleKey}:delete`);
-					const hasExport = existingPerms.includes(`${moduleKey}:export`);
-					const hasImport = existingPerms.includes(`${moduleKey}:import`);
-
-					const hasConvert = existingPerms.includes(`${moduleKey}:convert`);
-					const hasApprove = existingPerms.includes(`${moduleKey}:approve`);
-					const hasAssign = existingPerms.includes(`${moduleKey}:assign`);
-					const hasClose = existingPerms.includes(`${moduleKey}:close`);
-					const hasReopen = existingPerms.includes(`${moduleKey}:reopen`);
-
-					modulePerms[moduleKey] = {
-						read: hasRead,
-						create: hasCreate,
-						update: hasUpdate,
-						delete: hasDelete,
-						export: hasExport,
-						import: hasImport,
-						convert: hasConvert,
-						approve: hasApprove,
-						assign: hasAssign,
-						close: hasClose,
-						reopen: hasReopen,
-					};
-
-					enabled[moduleKey] =
-						hasRead ||
-						hasCreate ||
-						hasUpdate ||
-						hasDelete ||
-						hasExport ||
-						hasImport ||
-						hasConvert ||
-						hasApprove ||
-						hasAssign ||
-						hasClose ||
-						hasReopen;
+					const permObj = {};
+					getModulePerms(moduleKey).forEach((action) => {
+						permObj[action] = existingPerms.includes(`${moduleKey}:${action}`);
+					});
+					modulePerms[moduleKey] = permObj;
+					enabled[moduleKey] = Object.values(permObj).some(Boolean);
 
 					// Load legacy field permissions
 					const sections = moduleDef.sections || {};
@@ -1569,7 +1568,9 @@ export default function UserPermissionsPage() {
 			setEnabledModules(enabled);
 			setEnabledSections(sectionEnabled);
 			setProjectScopes(initialScopes);
-			setBaseFieldPermissions(fieldPerms);
+			setBasePermissions(grantSnapshot.permissions);
+			setBaseFieldPermissions(grantSnapshot.fieldPermissions);
+			setBaseGrantSnapshot(grantSnapshot.before);
 			setOriginalPermissions({
 				fieldPermissions: initialFieldPerms,
 				modulePermissions: modulePerms,
@@ -1615,19 +1616,7 @@ export default function UserPermissionsPage() {
 		if (!newEnabled) {
 			setModulePermissions((prev) => ({
 				...prev,
-				[module]: {
-					read: false,
-					create: false,
-					update: false,
-					delete: false,
-					export: false,
-					import: false,
-					convert: false,
-					approve: false,
-					assign: false,
-					close: false,
-					reopen: false,
-				},
+				[module]: noModuleActions(module),
 			}));
 			// Disable all sections in this module
 			const sections = MODULE_FIELDS[module]?.sections || {};
@@ -1726,22 +1715,10 @@ export default function UserPermissionsPage() {
 	};
 
 	const grantFullAccess = (module) => {
-		// Grant all module-level permissions
+		// Grant all module-level permissions this module supports
 		setModulePermissions((prev) => ({
 			...prev,
-			[module]: {
-				read: true,
-				create: true,
-				update: true,
-				delete: true,
-				export: true,
-				import: true,
-				convert: (SPECIAL_PERMS[module] || []).includes('convert'),
-				approve: (SPECIAL_PERMS[module] || []).includes('approve'),
-				assign: (SPECIAL_PERMS[module] || []).includes('assign'),
-				close: (SPECIAL_PERMS[module] || []).includes('close'),
-				reopen: (SPECIAL_PERMS[module] || []).includes('reopen'),
-			},
+			[module]: allModuleActions(module),
 		}));
 		// Enable all sections
 		const sections = MODULE_FIELDS[module]?.sections || {};
@@ -1760,19 +1737,7 @@ export default function UserPermissionsPage() {
 		// Revoke all module-level permissions
 		setModulePermissions((prev) => ({
 			...prev,
-			[module]: {
-				read: false,
-				create: false,
-				update: false,
-				delete: false,
-				export: false,
-				import: false,
-				convert: false,
-				approve: false,
-				assign: false,
-				close: false,
-				reopen: false,
-			},
+			[module]: noModuleActions(module),
 		}));
 		// Disable all sections
 		const sections = MODULE_FIELDS[module]?.sections || {};
@@ -1789,177 +1754,100 @@ export default function UserPermissionsPage() {
 
 	const handleSave = async () => {
 		setSaving(true);
+		setSaveStatus(null);
 		try {
-			// Store old values for audit log
-			const oldModulePermissions = { ...originalPermissions.modulePermissions };
-			const oldFieldPermissions = { ...originalPermissions.fieldPermissions };
-
-			// Build nested permission structure for database
-			const nestedPermissions = {
-				modules: {},
-			};
-
-			// Also maintain flat array for backward compatibility
-			const permissionsArray = [];
-
-			Object.keys(MODULE_FIELDS).forEach((moduleKey) => {
-				const moduleDef = MODULE_FIELDS[moduleKey];
-				const isModuleEnabled = enabledModules[moduleKey];
-				const modulePerms = modulePermissions[moduleKey] || {};
-
-				// Build nested structure (only for enabled modules)
-				if (isModuleEnabled) {
-					nestedPermissions.modules[moduleKey] = {
-						enabled: true,
-						name: moduleDef.name,
-						category: moduleDef.category,
-						crud: {
-							read: !!modulePerms.read,
-							create: !!modulePerms.create,
-							update: !!modulePerms.update,
-							delete: !!modulePerms.delete,
-							export: !!modulePerms.export,
-							import: !!modulePerms.import,
-							convert: !!modulePerms.convert,
-							approve: !!modulePerms.approve,
-							assign: !!modulePerms.assign,
-							close: !!modulePerms.close,
-							reopen: !!modulePerms.reopen,
-						},
-						sections: buildSectionPayload(
-							moduleDef.sections || {},
-							fieldPermissions[moduleKey],
-							enabledSections[moduleKey]
-						),
-					};
-				}
-
-				// Build flat array for backward compatibility
-				if (isModuleEnabled) {
-					if (modulePerms.read) permissionsArray.push(`${moduleKey}:read`);
-					if (modulePerms.create) permissionsArray.push(`${moduleKey}:create`);
-					if (modulePerms.update) permissionsArray.push(`${moduleKey}:update`);
-					if (modulePerms.delete) permissionsArray.push(`${moduleKey}:delete`);
-					if (modulePerms.export) permissionsArray.push(`${moduleKey}:export`);
-					if (modulePerms.import) permissionsArray.push(`${moduleKey}:import`);
-					if (modulePerms.convert)
-						permissionsArray.push(`${moduleKey}:convert`);
-					if (modulePerms.approve)
-						permissionsArray.push(`${moduleKey}:approve`);
-					if (modulePerms.assign) permissionsArray.push(`${moduleKey}:assign`);
-					if (modulePerms.close) permissionsArray.push(`${moduleKey}:close`);
-					if (modulePerms.reopen) permissionsArray.push(`${moduleKey}:reopen`);
-				}
-			});
-
-			// Convert old module permissions to array for comparison
-			const oldPermissionsArray = [];
-			Object.keys(oldModulePermissions).forEach((module) => {
-				const perms = oldModulePermissions[module] || {};
-				if (perms.read) oldPermissionsArray.push(`${module}:read`);
-				if (perms.create) oldPermissionsArray.push(`${module}:create`);
-				if (perms.update) oldPermissionsArray.push(`${module}:update`);
-				if (perms.delete) oldPermissionsArray.push(`${module}:delete`);
-				if (perms.export) oldPermissionsArray.push(`${module}:export`);
-				if (perms.import) oldPermissionsArray.push(`${module}:import`);
-				if (perms.convert) oldPermissionsArray.push(`${module}:convert`);
-				if (perms.approve) oldPermissionsArray.push(`${module}:approve`);
-				if (perms.assign) oldPermissionsArray.push(`${module}:assign`);
-				if (perms.close) oldPermissionsArray.push(`${module}:close`);
-				if (perms.reopen) oldPermissionsArray.push(`${module}:reopen`);
-			});
-
-			const grantedProjectActions = PROJECT_SCOPED_ACTIONS.filter(
-				(action) => modulePermissions.projects?.[action]
-			);
-			const savedProjectScopes = buildProjectScopesPayload(
-				projectScopes,
-				grantedProjectActions
-			);
-			const existingProjectScopes =
-				baseFieldPermissions.projectScopes?.projects || {};
-			const fieldPermissionsPayload = {
-				...baseFieldPermissions,
-				modules: nestedPermissions.modules,
-			};
-			if (
-				grantedProjectActions.length > 0 ||
-				Object.keys(existingProjectScopes).length > 0
-			) {
-				fieldPermissionsPayload.projectScopes = {
-					...baseFieldPermissions.projectScopes,
-					projects: {
-						...existingProjectScopes,
-						...savedProjectScopes,
+			const { before, after } = buildUserPermissionEdit({
+				modules: MODULE_FIELDS,
+				actionsByModule: MODULE_ACTIONS,
+				projectScopedActions: PROJECT_SCOPED_ACTIONS,
+				scopeModule: 'projects',
+				base: {
+					permissions: basePermissions,
+					fieldPermissions: baseFieldPermissions,
+					before: baseGrantSnapshot ?? {
+						permissions: null,
+						field_permissions: null,
 					},
-				};
-			}
-
-			const res = await fetch('/api/users', {
-				method: 'PUT',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({
-					id: user.id,
-					permissions: permissionsArray,
-					field_permissions: fieldPermissionsPayload,
-				}),
-			});
-
-			const data = await res.json();
-			if (data.success) {
-				queryClient.setQueryData(['user-permissions', userId], {
-					...userData,
-					data: {
-						...user,
-						permissions: permissionsArray,
-						field_permissions: fieldPermissionsPayload,
-					},
-				});
-				setBaseFieldPermissions(fieldPermissionsPayload);
-				// Log the permission change to audit logs
-				try {
-					await fetch('/api/audit-logs', {
-						method: 'POST',
-						headers: { 'Content-Type': 'application/json' },
-						body: JSON.stringify({
-							action: 'update_permissions',
-							resource: 'user_permissions',
-							resource_id: user.id,
-							old_value: {
-								permissions: oldPermissionsArray,
-								field_permissions: oldFieldPermissions,
-							},
-							new_value: {
-								permissions: permissionsArray,
-								field_permissions: fieldPermissionsPayload,
-							},
-						}),
-					});
-				} catch (auditError) {
-					console.error('Failed to log audit:', auditError);
-				}
-
-				setOriginalPermissions({
-					fieldPermissions,
-					modulePermissions,
+				},
+				current: {
 					enabledModules,
+					modulePermissions,
 					enabledSections,
+					fieldPermissions,
 					projectScopes,
-				});
-				setHasChanges(false);
-				// Show success notification
-				const notification = document.createElement('div');
-				notification.className =
-					'fixed bottom-4 right-4 bg-green-500 text-white px-6 py-3 rounded-lg shadow-lg z-50 flex items-center space-x-2';
-				notification.innerHTML =
-					'<svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" /></svg><span>Permissions saved successfully!</span>';
-				document.body.appendChild(notification);
-				setTimeout(() => notification.remove(), 3000);
-			} else {
-				alert(data.error || 'Failed to save permissions');
+				},
+				original: originalPermissions,
+			});
+
+			const data = await apiPut('/api/users', {
+				id: user.id,
+				permission_edit: { before, after },
+			});
+			if (!data?.success) {
+				throw new Error(data?.error || 'Failed to save permissions');
 			}
-		} catch {
-			alert('Failed to save permissions');
+
+			const savedData = data.data;
+			if (
+				!savedData ||
+				typeof savedData !== 'object' ||
+				Array.isArray(savedData) ||
+				!Array.isArray(savedData.permissions) ||
+				!savedData.field_permissions ||
+				typeof savedData.field_permissions !== 'object' ||
+				Array.isArray(savedData.field_permissions)
+			) {
+				throw new Error(
+					'The save response did not include the updated permissions.'
+				);
+			}
+			// The save response is authoritative. Never substitute the payload
+			// we just sent if the response omits the persisted grant columns.
+			const savedSnapshot = parseUserGrantSnapshot(
+				savedData.permissions,
+				savedData.field_permissions
+			);
+			const savedGrantPatch = {
+				permissions: savedSnapshot.permissions,
+				field_permissions: savedSnapshot.fieldPermissions,
+			};
+
+			queryClient.setQueryData(['user-permissions', userId], (cached) =>
+				cached
+					? {
+							...cached,
+							data: {
+								...(cached.data || {}),
+								...savedData,
+								...savedGrantPatch,
+							},
+						}
+					: cached
+			);
+			setUser((previous) =>
+				previous ? { ...previous, ...savedData, ...savedGrantPatch } : previous
+			);
+			setBasePermissions(savedSnapshot.permissions);
+			setBaseFieldPermissions(savedSnapshot.fieldPermissions);
+			setBaseGrantSnapshot(savedSnapshot.before);
+			setOriginalPermissions({
+				fieldPermissions,
+				modulePermissions,
+				enabledModules,
+				enabledSections,
+				projectScopes,
+			});
+			setHasChanges(false);
+			setSaveStatus({
+				kind: 'success',
+				message: 'Permissions saved successfully!',
+			});
+		} catch (error) {
+			// Keep the draft on stale or failed saves so it can be retried.
+			setSaveStatus({
+				kind: 'error',
+				message: error?.message || 'Failed to save permissions',
+			});
 		} finally {
 			setSaving(false);
 		}
@@ -2058,19 +1946,7 @@ export default function UserPermissionsPage() {
 			setModulePermissions((prev) => {
 				const next = { ...prev };
 				modulesInCategory.forEach((m) => {
-					next[m] = {
-						read: false,
-						create: false,
-						update: false,
-						delete: false,
-						export: false,
-						import: false,
-						convert: false,
-						approve: false,
-						assign: false,
-						close: false,
-						reopen: false,
-					};
+					next[m] = noModuleActions(m);
 				});
 				return next;
 			});
@@ -2255,6 +2131,20 @@ export default function UserPermissionsPage() {
 						</div>
 					</div>
 				</div>
+
+				{saveStatus && (
+					<div
+						role={saveStatus.kind === 'error' ? 'alert' : 'status'}
+						aria-live={saveStatus.kind === 'error' ? 'assertive' : 'polite'}
+						className={`mb-4 rounded-lg border px-4 py-2 text-sm ${
+							saveStatus.kind === 'error'
+								? 'border-red-200 bg-red-50 text-red-800'
+								: 'border-green-200 bg-green-50 text-green-800'
+						}`}
+					>
+						{saveStatus.message}
+					</div>
+				)}
 
 				{user?.role_id !== null && user?.role_id !== undefined && (
 					<RolePermissionPanel

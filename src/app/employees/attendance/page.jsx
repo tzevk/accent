@@ -18,7 +18,6 @@ import {
 	PAYABLE_OT_TOOLTIP,
 } from '@/lib/attendance-summary';
 import { isWeeklyOff } from '@/utils/weekly-off';
-import { getSandwichConversions } from '@/utils/sandwich';
 import {
 	CalendarDaysIcon,
 	ChevronLeftIcon,
@@ -281,7 +280,9 @@ function AttendancePageInner() {
 	const fetchAttendance = useCallback(async () => {
 		try {
 			const monthStr = `${selectedYear}-${String(selectedMonth).padStart(2, '0')}`;
-			const res = await fetch(`/api/attendance?month=${monthStr}`);
+			const res = await fetch(`/api/attendance?month=${monthStr}`, {
+				cache: 'no-store',
+			});
 			const data = await res.json();
 			if (data.success) {
 				const map = {};
@@ -299,7 +300,11 @@ function AttendancePageInner() {
 	// Fetch holidays
 	const fetchHolidays = useCallback(async () => {
 		try {
-			const res = await fetch(`/api/masters/holidays?year=${selectedYear}`);
+			// Optional holidays are working days (ADR-0005): never seed them
+			// as Sandwich-bracketing H cells.
+			const res = await fetch(
+				`/api/masters/holidays?year=${selectedYear}&include_optional=false`
+			);
 			const data = await res.json();
 			if (data.holidays || data.data) {
 				setHolidays(data.holidays || data.data || []);
@@ -587,36 +592,17 @@ function AttendancePageInner() {
 		setHasChanges(true);
 	};
 
-	// Save attendance — Sandwich rule (ADR-0005): bracketed WO/H preview-convert
-	// to the bracketing leave type so the grid matches the persisted record.
+	// Save attendance — the server owns Sandwich classification (ADR-0005).
+	// The grid posts exactly what the user sees; after a successful save it
+	// reloads the received rows so converted/reversed days are not guessed here.
 	const saveAttendance = async () => {
 		setSaving(true);
 		setSaveMessage(null);
 		try {
-			const convertedData = { ...attendanceData };
-			let convertedCount = 0;
-			Object.entries(attendanceData).forEach(([empId, days]) => {
-				const statusByDate = {};
-				Object.entries(days || {}).forEach(([dateStr, dayData]) => {
-					if (dayData?.status) statusByDate[dateStr] = dayData.status;
-				});
-				const conversions = getSandwichConversions(statusByDate);
-				if (Object.keys(conversions).length > 0) {
-					const empDays = { ...(convertedData[empId] || {}) };
-					Object.entries(conversions).forEach(([dateStr, target]) => {
-						if (empDays[dateStr]?.status) {
-							empDays[dateStr] = { ...empDays[dateStr], status: target };
-							convertedCount += 1;
-						}
-					});
-					convertedData[empId] = empDays;
-				}
-			});
-			if (convertedCount > 0) setAttendanceData(convertedData);
 			const records = [];
 			const monthStr = `${selectedYear}-${String(selectedMonth).padStart(2, '0')}`;
 
-			Object.entries(convertedData).forEach(([empId, days]) => {
+			Object.entries(attendanceData).forEach(([empId, days]) => {
 				Object.entries(days).forEach(([dateStr, dayData]) => {
 					if (dayData.status) {
 						records.push({
@@ -624,8 +610,8 @@ function AttendancePageInner() {
 							attendance_date: dateStr,
 							status: dayData.status,
 							overtime_hours: dayData.overtime_hours || 0,
-							is_weekly_off: dayData.status === 'WO' ? 1 : 0,
-							is_holiday: dayData.status === 'H' ? 1 : 0,
+							is_weekly_off: dayData.is_weekly_off ? 1 : 0,
+							is_holiday: dayData.is_holiday ? 1 : 0,
 							remarks: dayData.remarks || '',
 							in_time: dayData.in_time || null,
 							out_time: dayData.out_time || null,
@@ -643,9 +629,18 @@ function AttendancePageInner() {
 
 			const data = await res.json();
 			if (data.success) {
+				await fetchAttendance();
+				const converted = data.sandwichConverted?.length || 0;
+				const reversed = data.sandwichReversed?.length || 0;
+				const details = [];
+				if (converted > 0)
+					details.push(`${converted} sandwich day(s) converted`);
+				if (reversed > 0) details.push(`${reversed} conversion(s) reversed`);
 				setSaveMessage({
 					type: 'success',
-					text: `Saved ${data.successCount} records successfully!`,
+					text: `Saved ${data.successCount} records successfully!${
+						details.length ? ` ${details.join('; ')}.` : ''
+					}`,
 				});
 				setHasChanges(false);
 			} else {

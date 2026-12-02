@@ -154,6 +154,13 @@ export default function Sidebar() {
 		adminRouteOverride ||
 		(!rbacLoading &&
 			(user?.is_super_admin || can(RESOURCES.VENDORS, PERMISSIONS.READ)));
+	// The review queue is company-wide and its API needs both grants, so it
+	// does not inherit the admin-route visibility override used by the masters.
+	const canReviewLeaves =
+		!rbacLoading &&
+		(Boolean(user?.is_super_admin) ||
+			(can(RESOURCES.LEAVES, PERMISSIONS.READ) &&
+				can(RESOURCES.LEAVES, PERMISSIONS.APPROVE)));
 
 	const masterLinks = [
 		canViewEmployees && {
@@ -168,7 +175,7 @@ export default function Sidebar() {
 			href: '/employees/attendance',
 			active: pathname === '/employees/attendance',
 		},
-		canViewEmployees && {
+		canReviewLeaves && {
 			icon: CalendarDays,
 			label: 'Leave Requests',
 			href: '/employees/leaves',

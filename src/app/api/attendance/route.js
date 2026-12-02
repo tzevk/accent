@@ -1,15 +1,327 @@
 import { NextResponse } from 'next/server';
-import { dbConnect } from '@/utils/database';
+import { drizzle } from 'drizzle-orm/mysql2';
+import { sql } from 'drizzle-orm';
+import { dbConnect, withTransaction } from '@/utils/database';
 import {
 	ensurePermission,
 	RESOURCES,
 	PERMISSIONS,
 } from '@/utils/api-permissions';
-import { getSandwichConversions } from '@/utils/sandwich';
+import { SANDWICH_LEAVE_CODES, isSandwichLeaveStatus } from '@/utils/sandwich';
+import { lockLeaveEmployee, reverseLeaveBalances } from '@/utils/leave-helpers';
 import {
 	buildAttendancePunchDays,
 	overlayAttendanceRecordPunch,
 } from '@/lib/attendance-record-punches';
+import {
+	approvedLegacyAttendanceDates,
+	reconcileAttendanceSandwich,
+} from '@/server/leaves/manual-sandwich';
+import { refreshAttendanceSummaries } from '@/server/leaves/attendance-summary';
+
+const ATTENDANCE_STATUSES = new Set([
+	'P',
+	'A',
+	'HD',
+	'WO',
+	'H',
+	'OT',
+	...SANDWICH_LEAVE_CODES,
+]);
+
+const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/;
+
+class AttendanceRequestError extends Error {
+	constructor(status, message) {
+		super(message);
+		this.name = 'AttendanceRequestError';
+		this.status = status;
+	}
+}
+
+class ProtectedAttendanceError extends Error {
+	constructor(conflicts) {
+		super(
+			`${conflicts.length} protected attendance ${
+				conflicts.length === 1 ? 'row was' : 'rows were'
+			} changed and could not be overwritten`
+		);
+		this.name = 'ProtectedAttendanceError';
+		this.status = 409;
+		this.code = 'ATTENDANCE_PROTECTED_ROWS';
+		this.conflicts = conflicts;
+	}
+}
+
+function isValidDateKey(value) {
+	if (!DATE_PATTERN.test(value)) return false;
+	const parsed = new Date(`${value}T00:00:00Z`);
+	return (
+		!Number.isNaN(parsed.getTime()) &&
+		parsed.toISOString().slice(0, 10) === value
+	);
+}
+
+function optionalNumber(value, field, index, { integer = false, max } = {}) {
+	if (value === null || value === undefined || value === '') return 0;
+	const number = Number(value);
+	if (
+		!Number.isFinite(number) ||
+		number < 0 ||
+		(max !== undefined && number > max) ||
+		(integer && !Number.isInteger(number))
+	) {
+		throw new AttendanceRequestError(
+			400,
+			`Invalid ${field} on record ${index}`
+		);
+	}
+	return number;
+}
+
+function parseFlag(value, field, index) {
+	if (value === null || value === undefined || value === '') return 0;
+	if (value === true || value === 1 || value === '1') return 1;
+	if (value === false || value === 0 || value === '0') return 0;
+	throw new AttendanceRequestError(400, `Invalid ${field} on record ${index}`);
+}
+
+function optionalTime(value, field, index) {
+	if (value === null || value === undefined || value === '') return null;
+	const text = typeof value === 'string' ? value.trim() : '';
+	if (!TIME_PATTERN.test(text)) {
+		throw new AttendanceRequestError(
+			400,
+			`Invalid ${field} on record ${index}`
+		);
+	}
+	return text.length === 5 ? `${text}:00` : text;
+}
+
+function optionalRemarks(value, index) {
+	if (value === null || value === undefined) return null;
+	if (typeof value !== 'string') {
+		throw new AttendanceRequestError(400, `Invalid remarks on record ${index}`);
+	}
+	if (value.length > 500) {
+		throw new AttendanceRequestError(
+			400,
+			`Remarks too long on record ${index}`
+		);
+	}
+	return value.trim() === '' ? null : value;
+}
+
+/**
+ * Strict request rows: one record per Employee/date, a known status, bounded
+ * numeric fields, and a real calendar date. Duplicate keys are rejected rather
+ * than silently letting the last row win.
+ */
+function parseAttendanceRecords(raw) {
+	if (!Array.isArray(raw)) {
+		throw new AttendanceRequestError(
+			400,
+			'Attendance records array is required'
+		);
+	}
+	const records = [];
+	const seen = new Set();
+	raw.forEach((row, index) => {
+		if (row === null || typeof row !== 'object' || Array.isArray(row)) {
+			throw new AttendanceRequestError(400, `Invalid record at index ${index}`);
+		}
+		const employeeId = Number(row.employee_id);
+		if (!Number.isSafeInteger(employeeId) || employeeId <= 0) {
+			throw new AttendanceRequestError(
+				400,
+				`Invalid employee_id on record ${index}`
+			);
+		}
+		const attendanceDate =
+			typeof row.attendance_date === 'string' ? row.attendance_date.trim() : '';
+		if (!isValidDateKey(attendanceDate)) {
+			throw new AttendanceRequestError(
+				400,
+				`Invalid attendance_date on record ${index}`
+			);
+		}
+		const status =
+			typeof row.status === 'string' ? row.status.trim().toUpperCase() : '';
+		if (!ATTENDANCE_STATUSES.has(status)) {
+			throw new AttendanceRequestError(
+				400,
+				`Invalid status on record ${index}`
+			);
+		}
+		const key = `${employeeId}|${attendanceDate}`;
+		if (seen.has(key)) {
+			throw new AttendanceRequestError(
+				400,
+				`Duplicate attendance row for employee ${employeeId} on ${attendanceDate}`
+			);
+		}
+		seen.add(key);
+		records.push({
+			employee_id: employeeId,
+			attendance_date: attendanceDate,
+			status,
+			overtime_hours: optionalNumber(
+				row.overtime_hours,
+				'overtime_hours',
+				index,
+				{ max: 24 }
+			),
+			is_weekly_off: parseFlag(row.is_weekly_off, 'is_weekly_off', index),
+			is_holiday: parseFlag(row.is_holiday, 'is_holiday', index),
+			remarks: optionalRemarks(row.remarks, index),
+			in_time: optionalTime(row.in_time, 'in_time', index),
+			out_time: optionalTime(row.out_time, 'out_time', index),
+			idle_time: optionalNumber(row.idle_time, 'idle_time', index, {
+				integer: true,
+				max: 1440,
+			}),
+		});
+	});
+	return records;
+}
+
+function resultRows(result) {
+	if (Array.isArray(result)) {
+		if (Array.isArray(result[0])) return result[0];
+		return result;
+	}
+	if (result && typeof result === 'object' && 'rows' in result) {
+		return Array.isArray(result.rows) ? result.rows : [];
+	}
+	return [];
+}
+
+function dbDate(value) {
+	return String(value ?? '').slice(0, 10);
+}
+
+function timeKey(value) {
+	return value === null || value === undefined ? '' : String(value).slice(0, 5);
+}
+
+function numberKey(value) {
+	const number = Number(value);
+	return Number.isFinite(number) ? number : 0;
+}
+
+function remarkKey(value) {
+	return value === null || value === undefined ? '' : String(value).trim();
+}
+
+/** Whether a posted row would change anything the grid can author. */
+function sameAttendanceRow(row, posted) {
+	return (
+		String(row.status ?? '')
+			.trim()
+			.toUpperCase() === posted.status &&
+		numberKey(row.overtime_hours) === posted.overtime_hours &&
+		numberKey(row.idle_time) === posted.idle_time &&
+		timeKey(row.in_time) === timeKey(posted.in_time) &&
+		timeKey(row.out_time) === timeKey(posted.out_time) &&
+		remarkKey(row.remarks) === remarkKey(posted.remarks)
+	);
+}
+
+/**
+ * Protected application rows carry device-overlaid times and OT that the grid
+ * echoes back but does not author. Status and remarks are the editable intent;
+ * everything else is preserved and therefore not a conflict.
+ */
+function sameProtectedAttendanceRow(row, posted) {
+	return (
+		String(row.status ?? '')
+			.trim()
+			.toUpperCase() === posted.status &&
+		remarkKey(row.remarks) === remarkKey(posted.remarks)
+	);
+}
+
+/** Normal rows must also carry the canonical status-owned flags. */
+function sameNormalAttendanceRow(row, posted) {
+	if (!sameAttendanceRow(row, posted)) return false;
+	const expectedWeeklyOff = posted.status === 'WO' ? 1 : posted.is_weekly_off;
+	const expectedHoliday = posted.status === 'H' ? 1 : posted.is_holiday;
+	return (
+		numberKey(row.is_weekly_off) === expectedWeeklyOff &&
+		numberKey(row.is_holiday) === expectedHoliday
+	);
+}
+
+async function loadExistingAttendance(ddb, employeeIds, from, to) {
+	const idList = sql.join(
+		employeeIds.map((id) => sql`${id}`),
+		sql`, `
+	);
+	const result = await ddb.execute(sql`
+		SELECT id, employee_id, attendance_date, status, overtime_hours,
+		       is_weekly_off, is_holiday, remarks, in_time, out_time,
+		       idle_time, leave_days, leave_application_id,
+		       sandwich_original_status, sandwich_leave_type_id,
+		       sandwich_balance_days
+		  FROM employee_attendance
+		 WHERE employee_id IN (${idList})
+		   AND attendance_date BETWEEN ${from} AND ${to}
+		 ORDER BY employee_id ASC, attendance_date ASC
+	`);
+	const rows = new Map();
+	for (const row of resultRows(result)) {
+		const employeeId = Number(row.employee_id);
+		const date = dbDate(row.attendance_date);
+		rows.set(`${employeeId}|${date}`, { ...row, employee_id: employeeId });
+	}
+	return rows;
+}
+
+async function upsertAttendance(ddb, record, preserveManualSandwich = false) {
+	const leaveDays = isSandwichLeaveStatus(record.status) ? 1 : null;
+	// WO/H statuses own their canonical flags; other statuses keep the
+	// authored flag (OT on a Holiday, legacy calendar evidence). Derived
+	// conversions skip this branch so their original flags stay intact.
+	const isWeeklyOff = record.status === 'WO' ? 1 : record.is_weekly_off;
+	const isHoliday = record.status === 'H' ? 1 : record.is_holiday;
+	// Editing times/remarks on a still-derived conversion keeps that
+	// conversion and its exact debit; only a status change replaces it.
+	// A row with a durable application id stays untouched even if a racing
+	// writer inserted it between the protected-row read and this upsert.
+	const update = preserveManualSandwich
+		? sql`status = IF(leave_application_id IS NULL, VALUES(status), status),
+		  overtime_hours = IF(leave_application_id IS NULL, VALUES(overtime_hours), overtime_hours),
+		  remarks = IF(leave_application_id IS NULL, VALUES(remarks), remarks),
+		  in_time = IF(leave_application_id IS NULL, VALUES(in_time), in_time),
+		  out_time = IF(leave_application_id IS NULL, VALUES(out_time), out_time),
+		  idle_time = IF(leave_application_id IS NULL, VALUES(idle_time), idle_time),
+		  updated_at = CURRENT_TIMESTAMP`
+		: sql`status = IF(leave_application_id IS NULL, VALUES(status), status),
+		  overtime_hours = IF(leave_application_id IS NULL, VALUES(overtime_hours), overtime_hours),
+		  is_weekly_off = IF(leave_application_id IS NULL, VALUES(is_weekly_off), is_weekly_off),
+		  is_holiday = IF(leave_application_id IS NULL, VALUES(is_holiday), is_holiday),
+		  remarks = IF(leave_application_id IS NULL, VALUES(remarks), remarks),
+		  in_time = IF(leave_application_id IS NULL, VALUES(in_time), in_time),
+		  out_time = IF(leave_application_id IS NULL, VALUES(out_time), out_time),
+		  idle_time = IF(leave_application_id IS NULL, VALUES(idle_time), idle_time),
+		  leave_days = IF(leave_application_id IS NULL, VALUES(leave_days), leave_days),
+		  sandwich_original_status = IF(leave_application_id IS NULL, NULL, sandwich_original_status),
+		  sandwich_leave_type_id = IF(leave_application_id IS NULL, NULL, sandwich_leave_type_id),
+		  sandwich_balance_days = IF(leave_application_id IS NULL, NULL, sandwich_balance_days),
+		  updated_at = CURRENT_TIMESTAMP`;
+	await ddb.execute(sql`
+		INSERT INTO employee_attendance
+		  (employee_id, attendance_date, status, overtime_hours,
+		   is_weekly_off, is_holiday, remarks, in_time, out_time, idle_time,
+		   leave_days)
+		VALUES (${record.employee_id}, ${record.attendance_date}, ${record.status},
+		        ${record.overtime_hours}, ${isWeeklyOff}, ${isHoliday},
+		        ${record.remarks}, ${record.in_time}, ${record.out_time},
+		        ${record.idle_time}, ${leaveDays})
+		ON DUPLICATE KEY UPDATE ${update}
+	`);
+}
 
 // GET - Fetch attendance records
 export async function GET(request) {
@@ -135,6 +447,12 @@ export async function GET(request) {
 					in_time: record.in_time,
 					out_time: record.out_time,
 					idle_time: record.idle_time || 0,
+					// Fractional leave evidence drives the shared payroll/grid
+					// summary (paid .5 leave; unpaid HD + .5 counts as LWP .5).
+					leave_days:
+						record.leave_days === null || record.leave_days === undefined
+							? null
+							: Number(record.leave_days),
 				},
 				punch
 			);
@@ -147,7 +465,7 @@ export async function GET(request) {
 				employeeSummary[record.employee_id].total_absent++;
 			if (record.status === 'PL')
 				employeeSummary[record.employee_id].total_leave++;
-			if (record.is_weekly_off)
+			if (record.status === 'WO')
 				employeeSummary[record.employee_id].total_weekly_off++;
 			employeeSummary[record.employee_id].total_overtime_hours += parseFloat(
 				record.overtime_hours || 0
@@ -171,7 +489,7 @@ export async function GET(request) {
 	}
 }
 
-// POST - Save/Update attendance records (bulk) - OPTIMIZED with batching
+// POST - Save/Update attendance records (bulk)
 export async function POST(request) {
 	// RBAC check
 	const authResultPost = await ensurePermission(
@@ -182,259 +500,266 @@ export async function POST(request) {
 	if (authResultPost instanceof Response) return authResultPost;
 	if (!authResultPost.authorized) return authResultPost.response;
 
-	let connection;
+	let body;
 	try {
-		const body = await request.json();
-		const { attendance_records } = body;
+		body = await request.json();
+	} catch {
+		return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+	}
 
-		if (!attendance_records || !Array.isArray(attendance_records)) {
+	let records;
+	try {
+		records = parseAttendanceRecords(body?.attendance_records);
+	} catch (error) {
+		if (error instanceof AttendanceRequestError) {
 			return NextResponse.json(
-				{ error: 'Attendance records array is required' },
-				{ status: 400 }
+				{ error: error.message },
+				{ status: error.status }
 			);
 		}
+		throw error;
+	}
 
-		if (attendance_records.length === 0) {
-			return NextResponse.json({
-				success: true,
-				message: 'No records to save',
-				successCount: 0,
-				errorCount: 0,
-				sandwichConverted: [],
-			});
+	if (records.length === 0) {
+		return NextResponse.json({
+			success: true,
+			message: 'No records to save',
+			successCount: 0,
+			errorCount: 0,
+			sandwichConverted: [],
+			sandwichReversed: [],
+		});
+	}
+
+	const byEmployee = new Map();
+	const allDates = [];
+	for (const record of records) {
+		if (!byEmployee.has(record.employee_id)) {
+			byEmployee.set(record.employee_id, []);
 		}
+		byEmployee.get(record.employee_id).push(record);
+		allDates.push(record.attendance_date);
+	}
+	const employeeIds = [...byEmployee.keys()].sort((a, b) => a - b);
+	const rangeStart = [...allDates].sort()[0];
+	const rangeEnd = [...allDates].sort().at(-1);
 
-		connection = await dbConnect();
+	try {
+		const outcome = await withTransaction(
+			async (db) => {
+				const ddb = drizzle({ client: db });
 
-		// Sandwich rule (ADR-0005): bracketed Weekly Off / Holiday cells convert
-		// to the bracketing leave type so the record enforces itself. Runs are
-		// per employee over consecutive calendar days; single-sided adjacency,
-		// Present/Absent/Half Day/OT, and gaps never convert.
-		const sandwichConverted = [];
-		try {
-			const byEmployee = new Map();
-			for (const record of attendance_records) {
-				const empId = record.employee_id;
-				const dateKey = String(record.attendance_date || '').slice(0, 10);
-				if (empId == null || !dateKey) continue;
-				if (!byEmployee.has(empId)) byEmployee.set(empId, {});
-				byEmployee.get(empId)[dateKey] = String(
-					record.status || ''
-				).toUpperCase();
-			}
-			for (const [empId, statusByDate] of byEmployee) {
-				const conversions = getSandwichConversions(statusByDate);
-				for (const [dateKey, target] of Object.entries(conversions)) {
-					for (const record of attendance_records) {
-						if (
-							record.employee_id === empId &&
-							String(record.attendance_date || '').slice(0, 10) === dateKey &&
-							['WO', 'H'].includes(String(record.status || '').toUpperCase())
-						) {
-							sandwichConverted.push({
-								employee_id: empId,
-								attendance_date: dateKey,
-								from: String(record.status).toUpperCase(),
-								to: target,
+				// Shared Employee mutex: one canonical order for every writer.
+				for (const employeeId of employeeIds) {
+					await lockLeaveEmployee(db, employeeId);
+				}
+
+				const existing = await loadExistingAttendance(
+					ddb,
+					employeeIds,
+					rangeStart,
+					rangeEnd
+				);
+
+				const legacyProtected = new Set();
+				const existingByEmployee = new Map();
+				for (const row of existing.values()) {
+					const employeeId = Number(row.employee_id);
+					if (!existingByEmployee.has(employeeId)) {
+						existingByEmployee.set(employeeId, []);
+					}
+					existingByEmployee.get(employeeId).push(row);
+				}
+				for (const employeeId of employeeIds) {
+					const dates = await approvedLegacyAttendanceDates(
+						db,
+						employeeId,
+						existingByEmployee.get(employeeId) ?? []
+					);
+					for (const date of dates) {
+						legacyProtected.add(`${employeeId}|${date}`);
+					}
+				}
+
+				const conflicts = [];
+				const writes = [];
+				const routeReversals = [];
+				for (const posted of records) {
+					const key = `${posted.employee_id}|${posted.attendance_date}`;
+					const row = existing.get(key);
+					if (!row) {
+						writes.push(posted);
+						continue;
+					}
+					const applicationOwned = row.leave_application_id != null;
+					const legacyOwned = legacyProtected.has(key);
+					if (applicationOwned || legacyOwned) {
+						if (!sameProtectedAttendanceRow(row, posted)) {
+							conflicts.push({
+								employee_id: posted.employee_id,
+								attendance_date: posted.attendance_date,
+								reason: applicationOwned
+									? 'leave-application'
+									: 'legacy-leave-application',
+								current_status: row.status,
+								attempted_status: posted.status,
 							});
-							record.status = target;
-							record.is_weekly_off = 0;
-							record.is_holiday = 0;
 						}
+						continue;
 					}
+					const originalStatus = String(row.sandwich_original_status ?? '')
+						.trim()
+						.toUpperCase();
+					const derivedTypeId = Number(row.sandwich_leave_type_id);
+					const invalidDebit =
+						row.sandwich_leave_type_id != null &&
+						numberKey(row.sandwich_balance_days) > 0 &&
+						(!Number.isSafeInteger(derivedTypeId) || derivedTypeId <= 0);
+					const strayProvenance =
+						row.sandwich_leave_type_id == null &&
+						(row.sandwich_original_status != null ||
+							row.sandwich_balance_days != null);
+					if (
+						strayProvenance ||
+						invalidDebit ||
+						(row.sandwich_leave_type_id != null &&
+							originalStatus !== 'WO' &&
+							originalStatus !== 'H')
+					) {
+						conflicts.push({
+							employee_id: posted.employee_id,
+							attendance_date: posted.attendance_date,
+							reason: 'manual-sandwich-provenance',
+							current_status: row.status,
+							attempted_status: posted.status,
+						});
+						continue;
+					}
+					if (row.sandwich_leave_type_id != null) {
+						if (sameAttendanceRow(row, posted)) continue;
+						if (
+							String(row.status ?? '')
+								.trim()
+								.toUpperCase() === posted.status
+						) {
+							writes.push({ ...posted, preserveManualSandwich: true });
+							continue;
+						}
+						routeReversals.push(row);
+						writes.push(posted);
+						continue;
+					}
+					if (sameNormalAttendanceRow(row, posted)) continue;
+					writes.push(posted);
 				}
-			}
-		} catch {
-			// Detector is pure; a malformed row must never block the save.
-		}
 
-		// Process in smaller batches of 50 records to avoid query size limits
-		const BATCH_SIZE = 50;
-		let totalProcessed = 0;
-		for (let i = 0; i < attendance_records.length; i += BATCH_SIZE) {
-			const batch = attendance_records.slice(i, i + BATCH_SIZE);
-			const values = [];
-			const placeholders = [];
-
-			for (const record of batch) {
-				const status = (record.status || 'P').substring(0, 20);
-				// Holiday flag persists on H saves; status fallback keeps older
-				// clients (which never sent the flag) writing it correctly.
-				const isHoliday =
-					record.is_holiday === 1 ||
-					record.is_holiday === true ||
-					record.is_holiday === '1' ||
-					status === 'H'
-						? 1
-						: 0;
-				values.push(
-					record.employee_id,
-					record.attendance_date,
-					status,
-					record.overtime_hours || 0,
-					record.is_weekly_off ? 1 : 0,
-					isHoliday,
-					record.remarks || null,
-					record.in_time || null,
-					record.out_time || null,
-					record.idle_time || 0
-				);
-				placeholders.push('(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
-			}
-
-			// Use query instead of execute for better performance with dynamic queries
-			const batchQuery = `
-        INSERT INTO employee_attendance
-          (employee_id, attendance_date, status, overtime_hours, is_weekly_off, is_holiday, remarks, in_time, out_time, idle_time)
-        VALUES ${placeholders.join(', ')}
-        ON DUPLICATE KEY UPDATE
-          status = VALUES(status),
-          overtime_hours = VALUES(overtime_hours),
-          is_weekly_off = VALUES(is_weekly_off),
-          is_holiday = VALUES(is_holiday),
-          remarks = VALUES(remarks),
-          in_time = VALUES(in_time),
-          out_time = VALUES(out_time),
-          idle_time = VALUES(idle_time),
-          updated_at = CURRENT_TIMESTAMP
-      `;
-
-			await connection.query(batchQuery, values);
-			totalProcessed += batch.length;
-		}
-
-		// --- Update monthly summary for each employee ---
-		// Compute per-employee summary from the saved records for this month
-		const monthKey = body.month;
-		if (monthKey) {
-			const [savedRecords] = await connection.execute(
-				`SELECT employee_id, status, overtime_hours, is_weekly_off, in_time, out_time, idle_time
-         FROM employee_attendance
-         WHERE DATE_FORMAT(attendance_date, "%Y-%m") = ?`,
-				[monthKey]
-			);
-
-			const empSummaries = {};
-			savedRecords.forEach((r) => {
-				if (!empSummaries[r.employee_id]) {
-					empSummaries[r.employee_id] = {
-						present: 0,
-						absent: 0,
-						weekly_off: 0,
-						holiday: 0,
-						privilege_leave: 0,
-						casual_leave: 0,
-						sick_leave: 0,
-						lwp: 0,
-						half_day: 0,
-						overtime_hours: 0,
-						working_hours: 0,
-						std_in_time: r.in_time || null,
-						std_out_time: r.out_time || null,
-					};
+				if (conflicts.length > 0) {
+					throw new ProtectedAttendanceError(conflicts);
 				}
-				const s = empSummaries[r.employee_id];
-				if (r.status === 'P') s.present++;
-				if (r.status === 'A') s.absent++;
-				if (r.status === 'WO') s.weekly_off++;
-				if (r.status === 'H') s.holiday++;
-				if (r.status === 'PL') s.privilege_leave++;
-				if (r.status === 'CL') s.casual_leave++;
-				if (r.status === 'SL') s.sick_leave++;
-				if (r.status === 'LWP') s.lwp++;
-				if (r.status === 'HD') s.half_day++;
-				s.overtime_hours += parseFloat(r.overtime_hours || 0);
 
-				// Calculate working hours for present/HD/OT days
-				if (r.status === 'P' || r.status === 'HD' || r.status === 'OT') {
-					const inTime = r.in_time
-						? r.in_time.toString().substring(0, 5)
-						: '09:00';
-					const outTime = r.out_time
-						? r.out_time.toString().substring(0, 5)
-						: '17:30';
-					const [inH, inM] = inTime.split(':').map(Number);
-					const [outH, outM] = outTime.split(':').map(Number);
-					const inDec = inH + inM / 60;
-					const outDec = outH + outM / 60;
-					if (outDec > inDec) {
-						let hrs = outDec - inDec;
-						// Subtract idle time (stored in minutes)
-						const idleHrs = (r.idle_time || 0) / 60;
-						hrs = Math.max(0, hrs - idleHrs);
-						if (r.status === 'HD') hrs = hrs / 2;
-						s.working_hours += hrs;
+				const sandwichReversed = [];
+				for (const row of routeReversals.sort((a, b) =>
+					dbDate(a.attendance_date) < dbDate(b.attendance_date) ? -1 : 1
+				)) {
+					const leaveTypeId = Number(row.sandwich_leave_type_id);
+					const balanceDays = numberKey(row.sandwich_balance_days);
+					if (balanceDays > 0 && Number.isSafeInteger(leaveTypeId)) {
+						await reverseLeaveBalances(db, Number(row.employee_id), [
+							{
+								leave_type_id: leaveTypeId,
+								year: Number(dbDate(row.attendance_date).slice(0, 4)),
+								days: balanceDays,
+							},
+						]);
+					}
+					sandwichReversed.push({
+						employee_id: Number(row.employee_id),
+						attendance_date: dbDate(row.attendance_date),
+						from: String(row.status ?? '').toUpperCase(),
+						to: String(row.sandwich_original_status ?? '').toUpperCase(),
+					});
+				}
+
+				for (const posted of writes) {
+					await upsertAttendance(
+						ddb,
+						posted,
+						posted.preserveManualSandwich === true
+					);
+				}
+
+				const sandwichConverted = [];
+				const summaryDates = new Map();
+				const addSummaryDate = (employeeId, date) => {
+					if (!summaryDates.has(employeeId)) {
+						summaryDates.set(employeeId, new Set());
+					}
+					summaryDates.get(employeeId).add(date);
+				};
+				for (const posted of records) {
+					addSummaryDate(posted.employee_id, posted.attendance_date);
+				}
+
+				for (const employeeId of employeeIds) {
+					const employeeRecords = byEmployee.get(employeeId);
+					const reconciled = await reconcileAttendanceSandwich(
+						db,
+						employeeId,
+						employeeRecords.map((record) => record.attendance_date)
+					);
+					sandwichConverted.push(...reconciled.converted);
+					sandwichReversed.push(...reconciled.reversed);
+					for (const date of reconciled.touchedDates) {
+						addSummaryDate(employeeId, date);
 					}
 				}
 
-				if (r.in_time) s.std_in_time = r.in_time;
-				if (r.out_time) s.std_out_time = r.out_time;
-			});
+				for (const [employeeId, dates] of summaryDates) {
+					await refreshAttendanceSummaries(db, employeeId, [...dates].sort());
+				}
 
-			// Upsert summaries
-			for (const [empId, s] of Object.entries(empSummaries)) {
-				await connection.execute(
-					`INSERT INTO employee_attendance_summary 
-            (employee_id, month, total_present, total_absent, total_weekly_off, total_holiday,
-             total_privilege_leave, total_casual_leave, total_sick_leave, total_lwp, total_half_day,
-             total_overtime_hours, total_working_hours, std_in_time, std_out_time)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON DUPLICATE KEY UPDATE
-             total_present = VALUES(total_present),
-             total_absent = VALUES(total_absent),
-             total_weekly_off = VALUES(total_weekly_off),
-             total_holiday = VALUES(total_holiday),
-             total_privilege_leave = VALUES(total_privilege_leave),
-             total_casual_leave = VALUES(total_casual_leave),
-             total_sick_leave = VALUES(total_sick_leave),
-             total_lwp = VALUES(total_lwp),
-             total_half_day = VALUES(total_half_day),
-             total_overtime_hours = VALUES(total_overtime_hours),
-             total_working_hours = VALUES(total_working_hours),
-             std_in_time = VALUES(std_in_time),
-             std_out_time = VALUES(std_out_time),
-             updated_at = CURRENT_TIMESTAMP`,
-					[
-						empId,
-						monthKey,
-						s.present,
-						s.absent,
-						s.weekly_off,
-						s.holiday,
-						s.privilege_leave,
-						s.casual_leave,
-						s.sick_leave,
-						s.lwp,
-						s.half_day,
-						parseFloat(s.overtime_hours.toFixed(2)),
-						parseFloat(s.working_hours.toFixed(2)),
-						s.std_in_time,
-						s.std_out_time,
-					]
-				);
-			}
-		}
+				return {
+					sandwichConverted,
+					sandwichReversed,
+				};
+			},
+			{ isolation: 'READ COMMITTED' }
+		);
 
 		return NextResponse.json({
 			success: true,
-			message: `Attendance saved: ${totalProcessed} records processed`,
-			successCount: totalProcessed,
+			message: `Attendance saved: ${records.length} records processed`,
+			successCount: records.length,
 			errorCount: 0,
-			sandwichConverted,
+			sandwichConverted: outcome.sandwichConverted,
+			sandwichReversed: outcome.sandwichReversed,
 		});
 	} catch (error) {
+		if (error instanceof ProtectedAttendanceError) {
+			return NextResponse.json(
+				{
+					error: error.message,
+					code: error.code,
+					conflictCount: error.conflicts.length,
+					conflicts: error.conflicts,
+				},
+				{ status: error.status }
+			);
+		}
+		const status = Number(error?.status);
+		if (status === 409) {
+			return NextResponse.json(
+				{
+					error: error.message || 'Attendance conflicts with a leave record',
+					code: error.code || 'ATTENDANCE_CONFLICT',
+				},
+				{ status: 409 }
+			);
+		}
 		console.error('Error saving attendance:', error);
 		return NextResponse.json(
 			{ error: error.message || 'Failed to save attendance' },
 			{ status: 500 }
 		);
-	} finally {
-		if (connection && typeof connection.release === 'function') {
-			try {
-				connection.release();
-			} catch {
-				/* ignore */
-			}
-		}
 	}
 }

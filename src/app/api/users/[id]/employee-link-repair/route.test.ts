@@ -80,7 +80,8 @@ function setSuccessfulDatabaseReplies() {
 			sql.includes('FROM user_work_sessions') ||
 			sql.includes('FROM user_activity_logs') ||
 			sql.includes('FROM user_screen_time') ||
-			sql.includes('FROM user_work_logs')
+			sql.includes('FROM user_work_logs') ||
+			sql.includes('FROM leave_applications')
 		)
 			return [[]];
 		return [{ affectedRows: 1 }];
@@ -120,6 +121,20 @@ describe('POST /api/users/[id]/employee-link-repair', () => {
 		]);
 		expect(mockRevoke).toHaveBeenCalledWith(expect.anything(), 8);
 		expect(mockInvalidate).toHaveBeenCalledWith(8);
+	});
+
+	it('refuses to relink a disabled account with existing leave history', async () => {
+		setSuccessfulDatabaseReplies();
+		const reply = mockExecute.getMockImplementation()!;
+		mockExecute.mockImplementation((sql: string) =>
+			sql.includes('FROM leave_applications')
+				? Promise.resolve([[{ found: 1 }]])
+				: reply(sql)
+		);
+
+		expect((await post()).status).toBe(409);
+		expect(mockCommit).not.toHaveBeenCalled();
+		expect(mockRevoke).not.toHaveBeenCalled();
 	});
 
 	it('rejects missing reason and malformed Employee IDs before connecting', async () => {

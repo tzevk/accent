@@ -1,3 +1,21 @@
+export interface ApiErrorInit {
+	status?: number;
+	details?: unknown;
+	retryAfter?: number | null;
+	url?: string | null;
+	method?: string | null;
+}
+
+export declare class ApiError extends Error {
+	readonly status: number;
+	readonly details: unknown;
+	/** Retry-After header converted to whole seconds, or null when absent. */
+	readonly retryAfter: number | null;
+	readonly url: string | null;
+	readonly method: string | null;
+	constructor(message: string, init?: ApiErrorInit);
+}
+
 export function apiGet<T = unknown>(
 	url: string,
 	params?: Record<string, unknown>

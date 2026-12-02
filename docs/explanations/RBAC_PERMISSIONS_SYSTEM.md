@@ -352,6 +352,8 @@ An **Employee** is an employment record. A **User Account** is an identity for s
 
 Ordinary account creation is the only way to establish an Employee link. Ordinary account editing cannot change ownership. Disabled accounts keep their Employee link, reserve that Employee from a second account, and retain ownership/history. Restore Access reactivates the existing account; disabling it is not a way to free the Employee for reassignment. Account access flags are kept coherent, and disabling access revokes sessions.
 
+New Employee-linked accounts without a role receive direct `leaves:read` and `leaves:create` grants. They never receive approval through this default. Edit these grants in User Accounts → Permissions → Leave. The Leave Requests queue and Employee Leave Report require both `leaves:read` and `leaves:approve`; the report still requires reports access.
+
 An exceptional correction is separate from ordinary editing. A super-admin can repair an inactive account that has no historical activity, must give a reason, and the repair is recorded in an audit ledger. A repair is refused when history would lose attribution; do not guess from names or email. Existing history with an explicit `assignment.employee_id` uses that Employee first; otherwise reports use the canonical linked Employee. A retained link on a deleted account remains available to historical attribution and is not evidence for an active account or a candidate for reassignment.
 
 ## User Account link migration

@@ -2,6 +2,9 @@ import { afterEach, describe, it, expect, vi } from 'vitest';
 import {
 	statusKind,
 	hoursForStatus,
+	leaveDaysForStatus,
+	hasApplicationLeave,
+	monthBounds,
 	weekdayFor,
 	dayTypeFor,
 	isScheduledWeeklyOff,
@@ -11,6 +14,7 @@ import {
 	buildProjectRows,
 	computeMonthlyHours,
 	fetchTimesheetMeta,
+	fetchTimesheetData,
 } from '@/app/reports/timesheet-report/data-source';
 
 const mocks = vi.hoisted(() => ({ query: vi.fn() }));
@@ -45,6 +49,78 @@ describe('fetchTimesheetMeta', () => {
 	});
 });
 
+describe('fetchTimesheetData', () => {
+	it('reads leave_days and bounds non-optional holidays by the real month end', async () => {
+		mocks.query.mockReset();
+		let holidaySql = '';
+		let holidayParams: unknown[] = [];
+		let attendanceSql = '';
+		mocks.query.mockImplementation(async (sql: string, params?: unknown[]) => {
+			if (sql.includes('FROM employees')) {
+				return [
+					[
+						{
+							id: 7,
+							employee_id: 'EMP-007',
+							name: 'Eligible Employee',
+							department: 'Engineering',
+							position: 'Engineer',
+							designation: null,
+						},
+					],
+				];
+			}
+			if (sql.includes('FROM employee_attendance')) {
+				attendanceSql = sql;
+				return [
+					[
+						{
+							date: '2026-02-16',
+							status: 'PL',
+							leave_days: '0.5',
+							overtime_hours: 0,
+							is_weekly_off: 0,
+							is_holiday: 0,
+						},
+					],
+				];
+			}
+			if (sql.includes('FROM holiday_master')) {
+				holidaySql = sql;
+				holidayParams = params ?? [];
+				return [
+					[
+						{
+							name: 'Month-end Holiday',
+							date: '2026-02-28',
+						},
+					],
+				];
+			}
+			return [[]];
+		});
+
+		const data = await fetchTimesheetData(7, '2026-02');
+
+		expect(attendanceSql).toContain('leave_days');
+		expect(holidaySql).toContain('COALESCE(is_optional, 0) = 0');
+		expect(holidayParams).toEqual(['2026-02-01', '2026-02-28']);
+		expect(data.days[15]).toMatchObject({
+			date: '2026-02-16',
+			status: 'PL',
+			leave_days: 0.5,
+			hours: 0,
+		});
+		// The 28th is inside the query range and keeps its holiday identity.
+		expect(data.days[27]).toMatchObject({
+			date: '2026-02-28',
+			day_type: 'holiday',
+			holiday_name: 'Month-end Holiday',
+		});
+		expect(data.summary.leave_days).toBe(0.5);
+	});
+});
+
 describe('statusKind', () => {
 	it('classifies working statuses', () => {
 		expect(statusKind('P')).toBe('present');
@@ -60,6 +136,7 @@ describe('statusKind', () => {
 		expect(statusKind('PL')).toBe('leave');
 		expect(statusKind('CL')).toBe('leave');
 		expect(statusKind('SL')).toBe('leave');
+		expect(statusKind('UL')).toBe('leave');
 		expect(statusKind('LWP')).toBe('leave');
 	});
 
@@ -96,6 +173,71 @@ describe('hoursForStatus', () => {
 		expect(
 			hoursForStatus('HD', { standard_working_hours: 9, half_day_hours: 4.5 })
 		).toBe(4.5);
+	});
+});
+
+describe('leaveDaysForStatus', () => {
+	it('takes an application-authored half or full fraction verbatim', () => {
+		expect(leaveDaysForStatus('PL', 0.5)).toBe(0.5);
+		expect(leaveDaysForStatus('PL', 1)).toBe(1);
+		expect(leaveDaysForStatus('UL', '0.5')).toBe(0.5);
+		expect(leaveDaysForStatus('UL', '1.0')).toBe(1);
+	});
+
+	it('falls back to the legacy status when leave_days is null', () => {
+		expect(leaveDaysForStatus('PL', null)).toBe(1);
+		expect(leaveDaysForStatus('UL', null)).toBe(1);
+		expect(leaveDaysForStatus('HD', null)).toBe(0.5);
+		expect(leaveDaysForStatus('P', null)).toBe(0);
+		expect(leaveDaysForStatus(null, null)).toBe(0);
+	});
+
+	it('ignores a value the application contract does not allow', () => {
+		expect(leaveDaysForStatus('PL', 0.25)).toBe(1);
+		expect(leaveDaysForStatus('PL', 0)).toBe(1);
+		expect(leaveDaysForStatus('PL', 'garbage')).toBe(1);
+	});
+});
+
+describe('hasApplicationLeave', () => {
+	it('accepts an explicit fraction or a leave status', () => {
+		expect(hasApplicationLeave('HD', 0.5)).toBe(true);
+		expect(hasApplicationLeave('PL', 1)).toBe(true);
+		expect(hasApplicationLeave('UL', null)).toBe(true);
+		expect(hasApplicationLeave('PL', null)).toBe(true);
+	});
+
+	it('leaves a plain HD row and ordinary statuses to their flags', () => {
+		expect(hasApplicationLeave('HD', null)).toBe(false);
+		expect(hasApplicationLeave('P', null)).toBe(false);
+		expect(hasApplicationLeave('WO', null)).toBe(false);
+		expect(hasApplicationLeave(null, null)).toBe(false);
+	});
+});
+
+describe('monthBounds', () => {
+	it('ends on the real last calendar day, never a guessed 31', () => {
+		expect(monthBounds('2026-02')).toEqual({
+			start: '2026-02-01',
+			end: '2026-02-28',
+		});
+		expect(monthBounds('2028-02')).toEqual({
+			start: '2028-02-01',
+			end: '2028-02-29',
+		});
+		expect(monthBounds('2026-04')).toEqual({
+			start: '2026-04-01',
+			end: '2026-04-30',
+		});
+		expect(monthBounds('2026-12')).toEqual({
+			start: '2026-12-01',
+			end: '2026-12-31',
+		});
+	});
+
+	it('returns null for a month that is not on the calendar', () => {
+		expect(monthBounds('2026-13')).toBeNull();
+		expect(monthBounds('bogus')).toBeNull();
 	});
 });
 
@@ -232,6 +374,100 @@ describe('buildDays', () => {
 			day_type: 'working',
 			hours: 4,
 		});
+	});
+
+	it('preserves a paid half-day leave fraction without fabricating hours', () => {
+		const rows = [
+			{
+				date: '2026-05-04',
+				status: 'PL',
+				leave_days: '0.5',
+				overtime_hours: 0,
+				is_weekly_off: 0,
+				is_holiday: 0,
+			},
+			{
+				date: '2026-05-05',
+				status: 'UL',
+				leave_days: 1,
+				overtime_hours: 0,
+				is_weekly_off: 0,
+				is_holiday: 0,
+			},
+		];
+		const days = buildDays('2026-05', rows, holidays);
+		expect(days[3]).toMatchObject({
+			status: 'PL',
+			leave_days: 0.5,
+			hours: 0,
+		});
+		expect(days[4]).toMatchObject({
+			status: 'UL',
+			leave_days: 1,
+			hours: 0,
+		});
+	});
+
+	it('keeps a Sandwich leave day on a scheduled off as an off day', () => {
+		const rows = [
+			{
+				date: '2026-05-10', // Sunday
+				status: 'CL',
+				leave_days: 1,
+				overtime_hours: 0,
+				is_weekly_off: 0, // cleared by the leave conversion
+				is_holiday: 0,
+			},
+		];
+		const days = buildDays('2026-05', rows, holidays);
+		expect(days[9]).toMatchObject({
+			status: 'CL',
+			leave_days: 1,
+			is_weekly_off: true,
+			day_type: 'weekly_off',
+		});
+	});
+
+	it('keeps an explicit working override for a plain HD row on a Sunday', () => {
+		const rows = [
+			{
+				date: '2026-05-10', // Sunday
+				status: 'HD',
+				overtime_hours: 0,
+				is_weekly_off: 0,
+				is_holiday: 0,
+			},
+		];
+		const days = buildDays('2026-05', rows, holidays);
+		expect(days[9]).toMatchObject({
+			status: 'HD',
+			leave_days: 0.5,
+			is_weekly_off: false,
+			day_type: 'working',
+			hours: 4,
+		});
+	});
+
+	it('falls back to the status when a legacy row has no leave_days', () => {
+		const rows = [
+			{
+				date: '2026-05-04',
+				status: 'PL',
+				overtime_hours: 0,
+				is_weekly_off: 0,
+				is_holiday: 0,
+			},
+			{
+				date: '2026-05-05',
+				status: 'HD',
+				overtime_hours: 0,
+				is_weekly_off: 0,
+				is_holiday: 0,
+			},
+		];
+		const days = buildDays('2026-05', rows, holidays);
+		expect(days[3]).toMatchObject({ leave_days: 1, hours: 0 });
+		expect(days[4]).toMatchObject({ leave_days: 0.5, hours: 4 });
 	});
 
 	it('treats unrecorded Sundays and 2nd/4th Saturdays as weekly offs', () => {
@@ -412,6 +648,30 @@ describe('buildSummary', () => {
 		expect(summary.standard_hours).toBe(8 + 8 + 4 + 8);
 		expect(summary.overtime_hours).toBe(2);
 		expect(summary.total_hours).toBe(8 + 8 + 4 + 8 + 2);
+	});
+
+	it('sums a paid half-day leave as half a leave day', () => {
+		const rows = [
+			{
+				date: '2026-03-02',
+				status: 'PL',
+				leave_days: 0.5,
+				overtime_hours: 0,
+				is_weekly_off: 0,
+				is_holiday: 0,
+			},
+			{
+				date: '2026-03-03',
+				status: 'UL',
+				leave_days: 1,
+				overtime_hours: 0,
+				is_weekly_off: 0,
+				is_holiday: 0,
+			},
+		];
+		const summary = buildSummary(buildDays('2026-03', rows, []));
+		expect(summary.leave_days).toBe(1.5);
+		expect(summary.half_days).toBe(0);
 	});
 
 	it('handles an empty month', () => {

@@ -367,7 +367,7 @@ describe('attendance page Saturday bulk-mark', () => {
 	});
 });
 
-describe('attendance page Sandwich save auto-convert (#234)', () => {
+describe('attendance page Sandwich save delegates classification (#234)', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		vi.setSystemTime(new Date('2026-08-15T12:00:00'));
@@ -379,8 +379,13 @@ describe('attendance page Sandwich save auto-convert (#234)', () => {
 		vi.unstubAllGlobals();
 	});
 
-	it('converts a bracketed Weekly Off to leave on save and persists it', async () => {
+	it('posts the grid as authored and reflects the server-classified result', async () => {
 		let savedBody = null;
+		let serverDays = {
+			'2026-08-08': { status: 'CL' },
+			'2026-08-09': { status: 'WO' },
+			'2026-08-10': { status: 'CL' },
+		};
 		fetchMock.mockImplementation((url, options) => {
 			if (url.startsWith('/api/employees/list')) {
 				return Promise.resolve({
@@ -405,11 +410,7 @@ describe('attendance page Sandwich save auto-convert (#234)', () => {
 						summary: [
 							{
 								employee_id: 1,
-								days: {
-									'2026-08-08': { status: 'CL' },
-									'2026-08-09': { status: 'WO' },
-									'2026-08-10': { status: 'CL' },
-								},
+								days: serverDays,
 							},
 						],
 						punchDays: {},
@@ -426,6 +427,10 @@ describe('attendance page Sandwich save auto-convert (#234)', () => {
 			}
 			if (url === '/api/attendance' && options?.method === 'POST') {
 				savedBody = JSON.parse(options.body);
+				serverDays = {
+					...serverDays,
+					'2026-08-09': { status: 'CL', leave_days: 1 },
+				};
 				return Promise.resolve({
 					json: async () => ({
 						success: true,
@@ -438,6 +443,7 @@ describe('attendance page Sandwich save auto-convert (#234)', () => {
 								to: 'CL',
 							},
 						],
+						sandwichReversed: [],
 					}),
 				});
 			}
@@ -453,11 +459,11 @@ describe('attendance page Sandwich save auto-convert (#234)', () => {
 		const saved = new Map(
 			savedBody.attendance_records.map((r) => [r.attendance_date, r.status])
 		);
-		// Persisted payload carries the converted leave code, not WO.
-		expect(saved.get('2026-08-09')).toBe('CL');
+		// The grid posts what the user authored; the server owns classification.
+		expect(saved.get('2026-08-09')).toBe('WO');
 		expect(saved.get('2026-08-08')).toBe('CL');
 		expect(saved.get('2026-08-10')).toBe('CL');
-		// Grid matches the persisted record after save.
+		// After save the grid reloads the server-classified rows.
 		expect(await screen.findByTitle(/ 9: Casual Leave$/)).toBeInTheDocument();
 	});
 
