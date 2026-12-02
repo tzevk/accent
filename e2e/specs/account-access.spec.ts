@@ -32,9 +32,9 @@ const ACCOUNT_ACCESS_PERMISSIONS = ['users:read', 'users:update'] as const;
 // Action: sign in through /signin, open User Management, choose Create User,
 // pick that employee, submit the fixture's username and password.
 // Proof: the browser lands on that new account's /masters/users/<id>/permissions
-// editor showing the employee's name and email with 0 enabled modules; an
+// editor showing the employee's name and email with only Leave enabled; an
 // independent database read of the URL's id shows the employee link, active
-// status, no role and no permissions.
+// status, no role, and only the Employee leave self-service grants.
 test('an administrator creates an employee account and lands in its permission editor', async ({
 	page,
 	db,
@@ -127,7 +127,22 @@ test('an administrator creates an employee account and lands in its permission e
 				exact: true,
 			})
 		).toBeVisible();
-		await expect(page.getByText('0 enabled', { exact: true })).toBeVisible();
+		await expect(page.getByText('1 enabled', { exact: true })).toBeVisible();
+		const leaveToggle = page.getByRole('checkbox', { name: 'Disable Leave' });
+		await expect(leaveToggle).toBeChecked();
+		await page
+			.getByRole('button', { name: 'Configure Leave', exact: true })
+			.click();
+		for (const [action, granted] of [
+			['read', 'true'],
+			['create', 'true'],
+			['approve', 'false'],
+			['delete', 'false'],
+		]) {
+			await expect(
+				page.getByRole('button', { name: `${action} for Leave`, exact: true })
+			).toHaveAttribute('aria-pressed', granted);
+		}
 		await expect(
 			page.getByRole('checkbox', {
 				name: 'Enable Employee Master',
@@ -147,7 +162,7 @@ test('an administrator creates an employee account and lands in its permission e
 			isActive: 1,
 			isDeleted: 0,
 			isSuperAdmin: 0,
-			permissions: [],
+			permissions: ['leaves:read', 'leaves:create'],
 			fieldPermissions: {},
 			lastPasswordChange: null,
 			sessions: 0,
