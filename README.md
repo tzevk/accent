@@ -11,7 +11,7 @@ Accent CRM connects sales, project delivery, and back-office work for an enginee
 
 ## Run locally
 
-Use Node.js 24 and MariaDB 10.11. Create a local development database and give your local database user access to it. Copy [`.env.example`](.env.example) to `.env` and set `DB_HOST`, `DB_PORT`, and `DEV_DB_*` for that database. Never point local commands at staging or production.
+Use Node.js 26 and MariaDB 10.11. Create a local development database and give your local database user access to it. Copy [`.env.example`](.env.example) to `.env` and set `DB_HOST`, `DB_PORT`, and `DEV_DB_*` for that database. Never point local commands at staging or production.
 
 ```sh
 npm ci
