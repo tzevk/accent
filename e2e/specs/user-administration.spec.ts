@@ -2,6 +2,7 @@ import { test, expect } from '../support/test.ts';
 import { signInThroughUi } from '../support/auth.ts';
 import {
 	readUserAccountState,
+	readUserPermissionAudits,
 	seedUserAdministrationFixture,
 } from '../fixtures/user-administration.ts';
 
@@ -12,35 +13,87 @@ test.setTimeout(300_000);
 /**
  * The editor reads the account with users:read and saves with users:update.
  * Because it can only grant permissions the caller already holds, the same
- * role carries employees:read and employees:create.
+ * role carries the Employee Master actions under test and the Leave actions
+ * the target already has.
  */
 const PERMISSION_EDITOR_PERMISSIONS = [
 	'users:read',
 	'users:update',
 	'employees:read',
 	'employees:create',
+	'employees:update',
+	'employees:delete',
+	'leaves:read',
+	'leaves:create',
 ] as const;
 
-const TARGET_INITIAL_PERMISSIONS = ['employees:read'] as const;
-const TARGET_EXPECTED_PERMISSIONS = [
+const TARGET_INITIAL_PERMISSIONS = [
 	'employees:create',
 	'employees:read',
+	'employees:update',
+	'leaves:create',
+	'leaves:read',
+	// Deliberately not held by the actor: it must survive because the editor
+	// only manages the modules it knows.
+	'other_expenses:read',
 ] as const;
+
+const TARGET_EXPECTED_PERMISSIONS = [
+	'employees:create',
+	'employees:delete',
+	'employees:read',
+	'employees:update',
+	'leaves:create',
+	'leaves:read',
+	'other_expenses:read',
+] as const;
+
+/**
+ * A nested module the permission editor has no field definitions for. The
+ * save must carry it through unchanged instead of rebuilding `modules` from
+ * only the configured catalogue.
+ */
+const TARGET_NESTED_FIELD_PERMISSIONS = {
+	modules: {
+		legacy_assets: {
+			enabled: true,
+			name: 'Legacy Assets',
+			category: 'module',
+			crud: { read: true },
+			sections: {
+				asset_details: {
+					enabled: true,
+					fields: { asset_name: { permission: 'view' } },
+				},
+			},
+		},
+	},
+};
+
+function sortedPermissionKeys(value: unknown): string[] {
+	if (!Array.isArray(value)) return [];
+	return value
+		.filter((entry): entry is string => typeof entry === 'string')
+		.sort();
+}
 
 /** A password reset writes one existing account; no other grant is needed. */
 const PASSWORD_RESET_PERMISSIONS = ['users:read', 'users:update'] as const;
 
-// Actor: an administrator whose owned role grants exactly users:read,
-// users:update, employees:read and employees:create.
-// Starting state: one namespaced role-less target with exactly employees:read
-// as its direct permission.
-// Action: sign in, open the target from User Management, add Create for
-// Employee Master in its permission editor and save, then leave the editor,
-// reopen the target from the list and reload.
-// Proof: the saved notification appears; the database holds exactly
-// employees:read + employees:create and the nested Employee Master module with
-// read/create; the reopened editor after reload shows both controls pressed
-// and the module enabled.
+// Actor: an administrator whose owned role grants exactly the users, Employee
+// Master and Leave actions under test.
+// Starting state: one namespaced role-less target with granted Employee Master
+// read/create/update, Leave read/create, an unmanaged other_expenses:read the
+// actor does not hold, and a nested legacy_assets module the editor does not
+// configure.
+// Action: sign in, open the target from User Management, grant Delete for
+// Employee Master while Leave keeps its existing read/create, save, then leave
+// the editor, reopen the target from the list and reload.
+// Proof: the saved notification appears; the database keeps every preexisting
+// permission plus the new delete, the unmanaged nested module is untouched,
+// the audit row holds the authored before and persisted after snapshots, and
+// the reopened editor after reload shows the Leave read/create controls pressed
+// with approve still off.
 test('an administrator edits one permission and reopens the saved grant', async ({
 	page,
 	db,
@@ -52,6 +105,7 @@ test('an administrator edits one permission and reopens the saved grant', async 
 		{
 			actorPermissions: PERMISSION_EDITOR_PERMISSIONS,
 			targetPermissions: TARGET_INITIAL_PERMISSIONS,
+			targetFieldPermissions: TARGET_NESTED_FIELD_PERMISSIONS,
 		}
 	);
 	try {
@@ -69,6 +123,7 @@ test('an administrator edits one permission and reopens the saved grant', async 
 			status: 'active',
 			isActive: 1,
 			permissions: [...TARGET_INITIAL_PERMISSIONS],
+			fieldPermissions: TARGET_NESTED_FIELD_PERMISSIONS,
 			sessions: 0,
 		});
 
@@ -123,13 +178,45 @@ test('an administrator edits one permission and reopens the saved grant', async 
 				exact: true,
 			})
 		).toHaveAttribute('aria-pressed', 'true');
-		const createForEmployees = page.getByRole('button', {
-			name: 'create for Employee Master',
+		await expect(
+			page.getByRole('button', {
+				name: 'create for Employee Master',
+				exact: true,
+			})
+		).toHaveAttribute('aria-pressed', 'true');
+		await expect(
+			page.getByRole('button', {
+				name: 'update for Employee Master',
+				exact: true,
+			})
+		).toHaveAttribute('aria-pressed', 'true');
+		const deleteForEmployees = page.getByRole('button', {
+			name: 'delete for Employee Master',
 			exact: true,
 		});
-		await expect(createForEmployees).toHaveAttribute('aria-pressed', 'false');
-		await createForEmployees.click();
-		await expect(createForEmployees).toHaveAttribute('aria-pressed', 'true');
+		await expect(deleteForEmployees).toHaveAttribute('aria-pressed', 'false');
+		await deleteForEmployees.click();
+		await expect(deleteForEmployees).toHaveAttribute('aria-pressed', 'true');
+
+		// Leave arrives with read/create only. Opening its controls must show
+		// exactly those grants instead of silently enabling related actions.
+		await expect(
+			page.getByRole('checkbox', { name: /^Disable Leave/ })
+		).toBeChecked();
+		const configureLeaves = page.getByRole('button', {
+			name: /^Configure Leave/,
+		});
+		await expect(configureLeaves).toBeEnabled();
+		await configureLeaves.click();
+		await expect(
+			page.getByRole('button', { name: /^read for Leave/ })
+		).toHaveAttribute('aria-pressed', 'true');
+		await expect(
+			page.getByRole('button', { name: /^create for Leave/ })
+		).toHaveAttribute('aria-pressed', 'true');
+		await expect(
+			page.getByRole('button', { name: /^approve for Leave/ })
+		).toHaveAttribute('aria-pressed', 'false');
 
 		const saveResponse = page.waitForResponse((response) => {
 			const url = new URL(response.url());
@@ -150,16 +237,49 @@ test('an administrator edits one permission and reopens the saved grant', async 
 
 		const saved = await readUserAccountState(db, target.userId);
 		expect(saved).not.toBeNull();
-		expect([...(saved?.permissions ?? [])].sort()).toEqual([
-			...TARGET_EXPECTED_PERMISSIONS,
-		]);
+		const savedPermissions = [...(saved?.permissions ?? [])].sort();
+		expect(savedPermissions).toEqual([...TARGET_EXPECTED_PERMISSIONS]);
 		const modules = saved?.fieldPermissions.modules as
 			| Record<string, { enabled?: boolean; crud?: Record<string, boolean> }>
 			| undefined;
 		expect(modules?.employees).toMatchObject({
 			enabled: true,
-			crud: { read: true, create: true },
+			crud: { read: true, create: true, update: true, delete: true },
 		});
+		expect(modules?.legacy_assets).toEqual(
+			TARGET_NESTED_FIELD_PERMISSIONS.modules.legacy_assets
+		);
+
+		// The save must leave exactly one audit row for this actor and target,
+		// carrying the authored before state and the state now persisted.
+		const audits = await readUserPermissionAudits(
+			db,
+			fixture.actor.userId,
+			target.userId
+		);
+		expect(audits).toHaveLength(1);
+		const audit = audits[0];
+		expect(audit).toMatchObject({
+			userId: fixture.actor.userId,
+			username: fixture.actor.username,
+			action: 'update_permissions',
+			resource: 'user_permissions',
+			resourceId: target.userId,
+		});
+		expect(sortedPermissionKeys(audit.oldValue?.permissions)).toEqual([
+			...TARGET_INITIAL_PERMISSIONS,
+		]);
+		expect(sortedPermissionKeys(audit.oldValue?.permissions)).toEqual(
+			[...(before?.permissions ?? [])].sort()
+		);
+		expect(audit.oldValue?.field_permissions).toEqual(before?.fieldPermissions);
+		expect(audit.oldValue?.field_permissions).toEqual(
+			TARGET_NESTED_FIELD_PERMISSIONS
+		);
+		expect(sortedPermissionKeys(audit.newValue?.permissions)).toEqual(
+			savedPermissions
+		);
+		expect(audit.newValue?.field_permissions).toEqual(saved?.fieldPermissions);
 
 		// Leave the editor, reopen the same account from the user list, then
 		// force a server read so the proof cannot come from React Query state.
@@ -176,7 +296,7 @@ test('an administrator edits one permission and reopens the saved grant', async 
 		await expect(reopenedRow).toBeVisible();
 		await expect(
 			reopenedRow.getByRole('button', {
-				name: '2 permissions',
+				name: '7 permissions',
 				exact: true,
 			})
 		).toBeVisible();
@@ -200,23 +320,42 @@ test('an administrator edits one permission and reopens the saved grant', async 
 		await page
 			.getByRole('button', { name: 'Configure Employee Master', exact: true })
 			.click();
+		for (const action of ['read', 'create', 'update', 'delete']) {
+			await expect(
+				page.getByRole('button', {
+					name: `${action} for Employee Master`,
+					exact: true,
+				})
+			).toHaveAttribute('aria-pressed', 'true');
+		}
 		await expect(
-			page.getByRole('button', {
-				name: 'read for Employee Master',
-				exact: true,
-			})
+			page.getByRole('checkbox', { name: /^Disable Leave/ })
+		).toBeChecked();
+		await page.getByRole('button', { name: /^Configure Leave/ }).click();
+		await expect(
+			page.getByRole('button', { name: /^read for Leave/ })
 		).toHaveAttribute('aria-pressed', 'true');
 		await expect(
-			page.getByRole('button', {
-				name: 'create for Employee Master',
-				exact: true,
-			})
+			page.getByRole('button', { name: /^create for Leave/ })
 		).toHaveAttribute('aria-pressed', 'true');
+		await expect(
+			page.getByRole('button', { name: /^approve for Leave/ })
+		).toHaveAttribute('aria-pressed', 'false');
 
 		const afterReopen = await readUserAccountState(db, target.userId);
 		expect([...(afterReopen?.permissions ?? [])].sort()).toEqual([
 			...TARGET_EXPECTED_PERMISSIONS,
 		]);
+		const reopenedModules = afterReopen?.fieldPermissions.modules as
+			| Record<string, { enabled?: boolean; crud?: Record<string, boolean> }>
+			| undefined;
+		expect(reopenedModules?.legacy_assets).toEqual(
+			TARGET_NESTED_FIELD_PERMISSIONS.modules.legacy_assets
+		);
+		expect(reopenedModules?.employees).toMatchObject({
+			enabled: true,
+			crud: { read: true, create: true, update: true, delete: true },
+		});
 	} finally {
 		await fixture.dispose();
 	}

@@ -8,7 +8,7 @@
  * The report renders a monthly timesheet matrix for one employee, in the
  * same shape as the Excel monthly-timesheet template used by the company
  * (see docs/extras/*_TIMESHEET_*). Day-level values come from
- * `employee_attendance` (status, overtime), holiday names from
+ * `employee_attendance` (status, leave fraction, overtime), holiday names from
  * `holiday_master`, and the project/activity rows from
  * `logged_activity_assignments`, whose effective `daily_entries` combines
  * legacy duration records with Work Period attribution. Pure helpers
@@ -18,20 +18,24 @@
 import { query } from '@/utils/database';
 import { isWeeklyOff } from '@/utils/weekly-off';
 import { parseDailyEntries, parseDailyEntryRecords } from '@/lib/logged-hours';
+import {
+	hasApplicationLeave,
+	leaveDaysForStatus,
+	statusKind,
+} from '@/lib/leave-classification';
 import { istDate } from '@/lib/work-periods';
+
+export {
+	LEAVE_STATUSES,
+	hasApplicationLeave,
+	leaveDaysForStatus,
+	statusKind,
+} from '@/lib/leave-classification';
+export type { StatusKind } from '@/lib/leave-classification';
 
 // ─── Public types ───────────────────────────────────────────────────
 
 export type DayType = 'working' | 'weekly_off' | 'holiday';
-
-export type StatusKind =
-	| 'present'
-	| 'half_day'
-	| 'weekly_off'
-	| 'holiday'
-	| 'absent'
-	| 'leave'
-	| 'other';
 
 export interface TsEmployee {
 	id: number;
@@ -50,6 +54,12 @@ export interface TsDay {
 	/** Sun / Mon / … */
 	weekday: string;
 	status: string | null;
+	/**
+	 * Application-authored leave charged on this day: 0.5 for a true half
+	 * day, 1 for a full leave, 0 when no application leave applies. A null
+	 * legacy row falls back to its status (HD = 0.5, leave code = 1).
+	 */
+	leave_days: number;
 	overtime_hours: number;
 	is_weekly_off: boolean;
 	is_holiday: boolean;
@@ -108,6 +118,7 @@ export interface TsSummary {
 	weekly_offs: number;
 	holidays: number;
 	absent_days: number;
+	/** Leave days charged; a paid half day contributes 0.5. */
 	leave_days: number;
 	standard_hours: number;
 	overtime_hours: number;
@@ -144,16 +155,6 @@ export interface TimesheetMeta {
 }
 
 // ─── Constants ──────────────────────────────────────────────────────
-
-export const LEAVE_STATUSES = new Set([
-	'PL',
-	'CL',
-	'SL',
-	'ML',
-	'EL',
-	'L',
-	'LWP',
-]);
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
@@ -196,21 +197,35 @@ function n(row: DbRow, key: string, fallback = 0): number {
 	return Number.isFinite(num) ? num : fallback;
 }
 
-// ─── Pure helpers (unit-tested) ─────────────────────────────────────
-
-/** Classify an attendance status into a display kind. */
-export function statusKind(status: string | null | undefined): StatusKind {
-	if (!status) return 'other';
-	const st = status.toUpperCase();
-	if (st === 'P') return 'present';
-	if (st === 'OT') return 'present'; // overtime day still counts as present
-	if (st === 'HD') return 'half_day';
-	if (st === 'WO') return 'weekly_off';
-	if (st === 'H') return 'holiday';
-	if (st === 'A') return 'absent';
-	if (LEAVE_STATUSES.has(st)) return 'leave';
-	return 'other';
+/** A nullable numeric cell: absent/blank stays null instead of becoming 0. */
+function optionalN(row: DbRow | undefined, key: string): number | null {
+	if (!row) return null;
+	const v = row[key];
+	if (v == null || v === '') return null;
+	const num = typeof v === 'number' ? v : parseFloat(String(v));
+	return Number.isFinite(num) ? num : null;
 }
+
+/**
+ * First and last calendar day of a `YYYY-MM` month. The end is the real last
+ * day (28/29/30/31), never a guessed `-31`, so date-range queries stay valid.
+ */
+export function monthBounds(
+	month: string
+): { start: string; end: string } | null {
+	if (!/^\d{4}-\d{2}$/.test(month)) return null;
+	const [year, monthNumber] = month.split('-').map(Number);
+	if (!year || !monthNumber || monthNumber < 1 || monthNumber > 12) {
+		return null;
+	}
+	const last = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
+	return {
+		start: `${month}-01`,
+		end: `${month}-${String(last).padStart(2, '0')}`,
+	};
+}
+
+// ─── Pure helpers (unit-tested) ─────────────────────────────────────
 
 /** Standard (regular) hours credited for an attendance status. */
 export function hoursForStatus(
@@ -252,7 +267,8 @@ export function isScheduledWeeklyOff(date: string): boolean {
 
 /**
  * Build the day matrix for a month from raw attendance rows.
- * `month` is 'YYYY-MM'; rows are { date: 'YYYY-MM-DD', status, overtime_hours, is_weekly_off, is_holiday }.
+ * `month` is 'YYYY-MM'; rows are { date: 'YYYY-MM-DD', status, overtime_hours,
+ * is_weekly_off, is_holiday, leave_days }.
  * Dates with no attendance record are still included (status null) so the
  * grid always shows every day of the month, like the Excel template.
  */
@@ -265,7 +281,7 @@ export function buildDays(
 	const [yearStr, monthStr] = month.split('-');
 	const year = Number(yearStr);
 	const monthNum = Number(monthStr);
-	if (!year || !monthNum) return [];
+	if (!year || !monthNum || monthNum < 1 || monthNum > 12) return [];
 
 	const daysInMonth = new Date(Date.UTC(year, monthNum, 0)).getUTCDate();
 	const holidaySet = new Set(holidays.map((h) => h.date));
@@ -283,11 +299,21 @@ export function buildDays(
 		const rawStatus = row ? row['status'] : undefined;
 		const status =
 			typeof rawStatus === 'string' && rawStatus !== '' ? rawStatus : null;
+		const rawLeaveDays = optionalN(row, 'leave_days');
+		const leaveDays = leaveDaysForStatus(status, rawLeaveDays);
+		const applicationLeave = hasApplicationLeave(status, rawLeaveDays);
 		const weekday = weekdayFor(date);
 		// Weekly off comes from the attendance flag when a record exists;
 		// without a record, apply the company rule (Sundays + 2nd/4th
 		// Saturdays only — the other Saturdays are working days).
-		const weeklyOff = row ? n(row, 'is_weekly_off') === 1 : isWeeklyOff(date);
+		const recordedWeeklyOff = row
+			? n(row, 'is_weekly_off') === 1
+			: isWeeklyOff(date);
+		// An application leave on a scheduled off day is a Sandwich extra:
+		// the approval's cleared flag must not turn the off day into a
+		// working day. Explicit flags on non-leave rows still win.
+		const weeklyOff =
+			applicationLeave && isWeeklyOff(date) ? true : recordedWeeklyOff;
 		const holidayName = holidayNameByDate.get(date) ?? null;
 		// Holiday flag persists on H saves; historical rows without the flag
 		// resolve via the status string (no backfill). Holiday-master
@@ -301,6 +327,7 @@ export function buildDays(
 			day,
 			weekday,
 			status,
+			leave_days: leaveDays,
 			overtime_hours: row ? n(row, 'overtime_hours') : 0,
 			is_weekly_off: weeklyOff,
 			is_holiday: isHoliday,
@@ -330,7 +357,7 @@ export function buildSummary(days: TsDay[]): TsSummary {
 		else if (kind === 'weekly_off') weeklyOffs++;
 		else if (kind === 'holiday') holidays++;
 		else if (kind === 'absent') absentDays++;
-		else if (kind === 'leave') leaveDays++;
+		else if (kind === 'leave') leaveDays += day.leave_days || 1;
 		standardHours += day.hours;
 		overtimeHours += day.overtime_hours;
 	}
@@ -564,24 +591,29 @@ export async function fetchTimesheetData(
 	// or the canonical Employee link on its user account.
 	const [attendanceRows] = (await query(
 		`SELECT DATE_FORMAT(attendance_date, '%Y-%m-%d') AS date,
-		        status, overtime_hours, is_weekly_off, is_holiday
+		        status, leave_days, overtime_hours, is_weekly_off, is_holiday
 		 FROM employee_attendance
 		 WHERE employee_id = ? AND DATE_FORMAT(attendance_date, '%Y-%m') = ?
 		 ORDER BY attendance_date`,
 		[employeeId, month]
 	)) as [DbRow[], unknown];
 
-	const [holidayRows] = (await query(
-		`SELECT name, DATE_FORMAT(date, '%Y-%m-%d') AS date
-		 FROM holiday_master
-		 WHERE is_active = 1 AND date BETWEEN ? AND ?
-		 ORDER BY date`,
-		[`${month}-01`, `${month}-31`]
-	)) as [DbRow[], unknown];
-	const holidays = holidayRows.map((r) => ({
-		name: s(r, 'name'),
-		date: s(r, 'date'),
-	}));
+	const bounds = monthBounds(month);
+	let holidays: { name: string; date: string }[] = [];
+	if (bounds) {
+		const [holidayRows] = (await query(
+			`SELECT name, DATE_FORMAT(date, '%Y-%m-%d') AS date
+			 FROM holiday_master
+			 WHERE is_active = 1 AND COALESCE(is_optional, 0) = 0
+			    AND date BETWEEN ? AND ?
+			 ORDER BY date`,
+			[bounds.start, bounds.end]
+		)) as [DbRow[], unknown];
+		holidays = holidayRows.map((r) => ({
+			name: s(r, 'name'),
+			date: s(r, 'date'),
+		}));
+	}
 
 	// attendance_settings is optional; fall back to the standard defaults.
 	let settings: TsSettings = { ...DEFAULT_SETTINGS };

@@ -562,7 +562,7 @@ export default function UserDashboard({ verifiedUser, backTo }) {
 			<Navbar />
 
 			{/* One-time toast when a recent leave request was approved/rejected */}
-			<LeaveLoginToast />
+			{isOwnDashboard && <LeaveLoginToast />}
 
 			{/* Activity Reminder Modal */}
 			{showActivityReminder && pendingActivities.length > 0 && (

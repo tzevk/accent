@@ -2,6 +2,10 @@
 
 import Image from 'next/image';
 import { capProjectDays } from '@/lib/timesheet-cap';
+import {
+	hasApplicationLeave,
+	leaveDaysForStatus,
+} from '@/lib/leave-classification';
 
 /**
  * The Timesheet grid's own row and cell rendering, shared by both readers of
@@ -27,6 +31,8 @@ export interface TsDay {
 	day: number;
 	weekday: string;
 	status: string | null;
+	/** Application-authored leave fraction (0.5 or 1); absent on legacy data. */
+	leave_days?: number;
 	overtime_hours: number;
 	is_weekly_off: boolean;
 	is_holiday: boolean;
@@ -101,19 +107,23 @@ export interface TimesheetGridProps {
 	employee?: TsEmployee | null;
 }
 
-/** Authored leave statuses, spelled the way the Excel template spells them. */
-const LEAVE_CODES: Record<string, true> = {
-	PL: true,
-	CL: true,
-	SL: true,
-	ML: true,
-	EL: true,
-	L: true,
-	LWP: true,
-};
+/**
+ * Leave days, including an unpaid half day authored as `HD` with an explicit
+ * application fraction. Plain `HD` rows (no application fraction) stay a
+ * working half day.
+ */
+function isLeaveDay(day: TsDay): boolean {
+	return hasApplicationLeave(day.status, day.leave_days ?? null);
+}
 
-function isLeaveStatus(status: string | null): boolean {
-	return !!status && LEAVE_CODES[status.toUpperCase()] === true;
+/** Day tooltip: the status plus the application's half/full classification. */
+function leaveDayTooltip(day: TsDay): string | undefined {
+	if (!isLeaveDay(day)) return undefined;
+	const status = day.status ? day.status.toUpperCase() : 'Leave';
+	const fraction = leaveDaysForStatus(day.status, day.leave_days ?? null);
+	if (fraction === 0.5) return `${status} — half day (0.5)`;
+	if (fraction >= 1) return `${status} — full day (1)`;
+	return status;
 }
 
 const MONTH_NAMES = [
@@ -166,7 +176,7 @@ function isBlueDay(day: TsDay): boolean {
  * Keep the full weekday/holiday wording instead of a short status code.
  */
 function fullDayLabel(day: TsDay): string {
-	if (isLeaveStatus(day.status)) {
+	if (isLeaveDay(day)) {
 		return 'LEAVE';
 	}
 	if (day.day_type === 'holiday') {
@@ -307,6 +317,7 @@ export default function TimesheetGrid({ data, employee }: TimesheetGridProps) {
 						{days.map((day) => (
 							<th
 								key={day.date}
+								title={leaveDayTooltip(day)}
 								className={`border border-black px-0 py-1 text-center font-normal ${isBlueDay(day) ? 'bg-[#0070C0] text-white' : 'bg-white'}`}
 							>
 								{day.weekday}
@@ -331,6 +342,7 @@ export default function TimesheetGrid({ data, employee }: TimesheetGridProps) {
 						{days.map((day) => (
 							<th
 								key={day.date}
+								title={leaveDayTooltip(day)}
 								className={`border border-black px-0 py-1 text-center font-normal tabular-nums ${isBlueDay(day) ? 'bg-[#0070C0] text-white' : 'bg-white'}`}
 							>
 								{String(day.day).padStart(2, '0')}
@@ -370,7 +382,7 @@ export default function TimesheetGrid({ data, employee }: TimesheetGridProps) {
 								</td>
 								{days.map((day) => {
 									const hours = project?.days[day.date] ?? 0;
-									const isLeave = isLeaveStatus(day.status);
+									const isLeave = isLeaveDay(day);
 									const showLabel = isBlueDay(day) || isLeave;
 									const label = showLabel ? fullDayLabel(day) : '';
 									const letter = label[rowIndex] ?? '';
@@ -380,7 +392,7 @@ export default function TimesheetGrid({ data, employee }: TimesheetGridProps) {
 											title={
 												hours > 0
 													? `${project?.activity_name || ''} — ${formatClock(hours)}`
-													: undefined
+													: leaveDayTooltip(day)
 											}
 											className={`border border-black px-0 py-0 text-center align-middle tabular-nums whitespace-nowrap overflow-hidden text-ellipsis ${isBlueDay(day) ? 'bg-[#0070C0] text-white' : isLeave ? 'bg-white text-red-600' : 'bg-white text-black'}`}
 										>
@@ -445,7 +457,9 @@ export default function TimesheetGrid({ data, employee }: TimesheetGridProps) {
 									return (
 										<td
 											key={day.date}
-											title={otValue ? formatClock(otValue) : undefined}
+											title={
+												otValue ? formatClock(otValue) : leaveDayTooltip(day)
+											}
 											className={`border border-black px-0 py-0 text-center align-middle tabular-nums whitespace-nowrap overflow-hidden text-ellipsis ${isBlueDay(day) ? 'bg-[#0070C0] text-white' : 'bg-white text-blue-700'}`}
 										>
 											{rowIndex === 0 && otValue ? formatClock(otValue) : ''}
@@ -473,7 +487,9 @@ export default function TimesheetGrid({ data, employee }: TimesheetGridProps) {
 							return (
 								<td
 									key={day.date}
-									title={dailyValue ? formatClock(dailyValue) : undefined}
+									title={
+										dailyValue ? formatClock(dailyValue) : leaveDayTooltip(day)
+									}
 									className={`border border-black px-0 py-0 text-center align-middle tabular-nums whitespace-nowrap overflow-hidden text-ellipsis ${isBlueDay(day) ? 'bg-[#0070C0] text-white' : 'bg-white'}`}
 								>
 									{dailyValue ? formatClock(dailyValue) : ''}

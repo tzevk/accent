@@ -39,6 +39,11 @@ export interface UserAdministrationSeedOptions {
 	withEmployee?: boolean;
 	/** Seed a role-less target account with these direct permissions. */
 	targetPermissions?: readonly string[];
+	/**
+	 * Seed the target's `field_permissions` payload verbatim. Used to prove
+	 * that nested modules the editor does not configure survive a save.
+	 */
+	targetFieldPermissions?: Record<string, unknown>;
 	/** Seed a namespaced role with these permissions for role administration. */
 	editableRolePermissions?: readonly string[];
 }
@@ -109,6 +114,17 @@ export interface StoredRoleState {
 	permissions: string[];
 }
 
+export interface StoredPermissionAudit {
+	id: number;
+	userId: number;
+	username: string | null;
+	action: string;
+	resource: string;
+	resourceId: number | null;
+	oldValue: Record<string, unknown> | null;
+	newValue: Record<string, unknown> | null;
+}
+
 interface IdentityRow extends RowDataPacket {
 	id: number | string;
 }
@@ -140,6 +156,17 @@ interface UserStateRow extends RowDataPacket {
 	sessions: number | string;
 }
 
+interface PermissionAuditRow extends RowDataPacket {
+	id: number | string;
+	user_id: number | string;
+	username: string | null;
+	action: string;
+	resource: string;
+	resource_id: number | string | null;
+	old_value: unknown;
+	new_value: unknown;
+}
+
 interface OwnedRows {
 	actor: JourneyUser | null;
 	targetId: number | null;
@@ -169,6 +196,7 @@ export async function seedUserAdministrationFixture(
 		options.targetPermissions === undefined
 			? null
 			: normalizePermissions(options.targetPermissions, 'targetPermissions');
+	const targetFieldPermissions = options.targetFieldPermissions ?? null;
 	const editableRolePermissions =
 		options.editableRolePermissions === undefined
 			? null
@@ -219,14 +247,18 @@ export async function seedUserAdministrationFixture(
 				connection,
 				`INSERT INTO users (
             username, password_hash, email, full_name, status, role_id,
-            permissions, is_active, isDelete, is_super_admin, account_type
-          ) VALUES (?, ?, ?, ?, 'active', NULL, ?, 1, 0, 0, 'employee')`,
+            permissions, field_permissions, is_active, isDelete, is_super_admin,
+            account_type
+          ) VALUES (?, ?, ?, ?, 'active', NULL, ?, ?, 1, 0, 0, 'employee')`,
 				[
 					username,
 					passwordHash,
 					email,
 					username,
 					JSON.stringify(targetPermissions),
+					targetFieldPermissions === null
+						? null
+						: JSON.stringify(targetFieldPermissions),
 				]
 			);
 			owned.targetId = userId;
@@ -343,6 +375,38 @@ export async function readStoredRole(
 	};
 }
 
+/**
+ * Independent read of the permission-edit audit trail written for exactly one
+ * actor and one target account. Scoping by both ids keeps unrelated accounts'
+ * rows out even when their timestamps interleave.
+ */
+export async function readUserPermissionAudits(
+	connection: Connection,
+	actorId: number,
+	targetId: number
+): Promise<StoredPermissionAudit[]> {
+	const [rows] = await connection.execute<PermissionAuditRow[]>(
+		`SELECT id, user_id, username, action, resource, resource_id,
+            old_value, new_value
+       FROM audit_logs
+      WHERE user_id = ?
+        AND resource = 'user_permissions'
+        AND resource_id = ?
+      ORDER BY id ASC`,
+		[actorId, targetId]
+	);
+	return rows.map((row) => ({
+		id: Number(row.id),
+		userId: Number(row.user_id),
+		username: row.username === null ? null : String(row.username),
+		action: String(row.action),
+		resource: String(row.resource),
+		resourceId: row.resource_id === null ? null : Number(row.resource_id),
+		oldValue: parseNullableObject(row.old_value),
+		newValue: parseNullableObject(row.new_value),
+	}));
+}
+
 function normalizePermissions(
 	permissions: readonly string[],
 	label: string
@@ -420,15 +484,27 @@ async function cleanupOwned(
 	const targetIds = new Set<number>(owned.createdUserIds);
 	if (owned.targetId !== null) targetIds.add(owned.targetId);
 
-	const [createdRows] = await connection.execute<IdentityRow[]>(
-		owned.employeeId === null
-			? 'SELECT id FROM users WHERE username = ?'
-			: 'SELECT id FROM users WHERE username = ? OR employee_id = ?',
-		owned.employeeId === null
-			? [createdAccountUsername]
-			: [createdAccountUsername, owned.employeeId]
-	);
-	for (const row of createdRows) targetIds.add(Number(row.id));
+	try {
+		const [createdRows] = await connection.execute<IdentityRow[]>(
+			owned.employeeId === null
+				? 'SELECT id FROM users WHERE username = ?'
+				: 'SELECT id FROM users WHERE username = ? OR employee_id = ?',
+			owned.employeeId === null
+				? [createdAccountUsername]
+				: [createdAccountUsername, owned.employeeId]
+		);
+		for (const row of createdRows) targetIds.add(Number(row.id));
+	} finally {
+		// Permission edits write an audit row naming the actor and the target.
+		// All of these ids belong to this fixture, so remove the scoped rows
+		// before the accounts they reference disappear, even when the lookup
+		// above fails.
+		await deletePermissionAudits(
+			connection,
+			targetIds,
+			owned.actor?.userId ?? null
+		);
+	}
 
 	if (targetIds.size > 0) {
 		const ids = [...targetIds];
@@ -462,6 +538,25 @@ async function cleanupOwned(
 		await owned.actor.dispose();
 		owned.actor = null;
 	}
+}
+
+async function deletePermissionAudits(
+	connection: Connection,
+	targetIds: ReadonlySet<number>,
+	actorId: number | null
+): Promise<void> {
+	const auditIds = new Set<number>(targetIds);
+	if (actorId !== null) auditIds.add(actorId);
+	if (auditIds.size === 0) return;
+	const ids = [...auditIds];
+	const placeholders = ids.map(() => '?').join(', ');
+	await connection.execute(
+		`DELETE FROM audit_logs
+      WHERE user_id IN (${placeholders})
+         OR (resource = 'user_permissions'
+             AND resource_id IN (${placeholders}))`,
+		[...ids, ...ids]
+	);
 }
 
 async function insertRow(
@@ -522,4 +617,9 @@ function parseObject(value: unknown): Record<string, unknown> {
 	}
 	if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
 	return parsed as Record<string, unknown>;
+}
+
+function parseNullableObject(value: unknown): Record<string, unknown> | null {
+	if (value === null || value === undefined) return null;
+	return parseObject(value);
 }

@@ -59,6 +59,16 @@ async function post(body = creation) {
 	);
 }
 
+function insertedRecord() {
+	const insert = mockExecute.mock.calls.find(([sql]) =>
+		String(sql).includes('INSERT INTO users')
+	);
+	return {
+		roleId: insert?.[1]?.[6],
+		permissions: JSON.parse(String(insert?.[1]?.[7])) as string[],
+	};
+}
+
 describe('POST /api/users account ownership', () => {
 	beforeEach(() => {
 		mockExecute.mockReset();
@@ -184,5 +194,97 @@ describe('POST /api/users account ownership', () => {
 		expect(insert?.[1]?.[10]).toBe(41);
 		expect(mockCommit).toHaveBeenCalledOnce();
 		expect(mockRollback).not.toHaveBeenCalled();
+	});
+
+	it('grants role-less linked employees only the fixed leaves read/create baseline', async () => {
+		mockExecute
+			.mockResolvedValueOnce([[]])
+			.mockResolvedValueOnce([
+				[{ id: 12, first_name: 'Ada', last_name: 'Lovelace' }],
+			])
+			.mockResolvedValueOnce([[{ id: 12 }]])
+			.mockResolvedValueOnce([[]])
+			.mockResolvedValueOnce([{ insertId: 20 }])
+			.mockResolvedValueOnce([[{ id: 20, username: 'new.employee' }]]);
+
+		const response = await post();
+
+		expect(response.status).toBe(201);
+		expect(mockValidateGrants.mock.calls[0][1]).toEqual(creation);
+		const { permissions } = insertedRecord();
+		expect(permissions).toEqual(['leaves:read', 'leaves:create']);
+		expect(permissions).not.toContain('leaves:approve');
+	});
+
+	it('preserves explicit grants while adding missing leaves defaults for role-less employees', async () => {
+		const explicit = ['attendance:read', 'leaves:read'];
+		mockExecute
+			.mockResolvedValueOnce([[]])
+			.mockResolvedValueOnce([
+				[{ id: 12, first_name: 'Ada', last_name: 'Lovelace' }],
+			])
+			.mockResolvedValueOnce([[{ id: 12 }]])
+			.mockResolvedValueOnce([[]])
+			.mockResolvedValueOnce([{ insertId: 21 }])
+			.mockResolvedValueOnce([[{ id: 21, username: 'new.employee' }]]);
+
+		const response = await post({ ...creation, permissions: explicit });
+
+		expect(response.status).toBe(201);
+		expect(mockValidateGrants.mock.calls[0][1]).toMatchObject({
+			permissions: explicit,
+		});
+		const { permissions } = insertedRecord();
+		expect(permissions).toHaveLength(3);
+		expect(permissions).toEqual(
+			expect.arrayContaining([...explicit, 'leaves:create'])
+		);
+		expect(permissions).not.toContain('leaves:approve');
+	});
+
+	it('does not add leaves defaults to role-less vendor accounts', async () => {
+		mockExecute
+			.mockResolvedValueOnce([[]])
+			.mockResolvedValueOnce([
+				[{ id: 7, vendor_name: 'Acme', contact_person: 'Vera' }],
+			])
+			.mockResolvedValueOnce([{ insertId: 22 }])
+			.mockResolvedValueOnce([[{ id: 22, username: 'vendor.user' }]]);
+
+		const response = await post({
+			username: 'vendor.user',
+			password: 'password',
+			account_type: 'vendor',
+			vendor_id: 7,
+			permissions: [],
+		});
+
+		expect(response.status).toBe(201);
+		expect(mockBeginTransaction).not.toHaveBeenCalled();
+		expect(insertedRecord().permissions).toEqual([]);
+	});
+
+	it('does not add leaves defaults when an explicit role is assigned', async () => {
+		mockExecute
+			.mockResolvedValueOnce([[]])
+			.mockResolvedValueOnce([
+				[{ id: 12, first_name: 'Ada', last_name: 'Lovelace' }],
+			])
+			.mockResolvedValueOnce([[{ id: 3, department: 'Engineering' }]])
+			.mockResolvedValueOnce([[{ id: 12 }]])
+			.mockResolvedValueOnce([[]])
+			.mockResolvedValueOnce([{ insertId: 23 }])
+			.mockResolvedValueOnce([[{ id: 23, username: 'new.employee' }]]);
+
+		const response = await post({
+			...creation,
+			role_id: 3,
+			permissions: ['attendance:read'],
+		});
+
+		expect(response.status).toBe(201);
+		const { roleId, permissions } = insertedRecord();
+		expect(roleId).toBe(3);
+		expect(permissions).toEqual(['attendance:read']);
 	});
 });

@@ -30,6 +30,7 @@ const HISTORY_TABLES = [
 	'user_activity_logs',
 	'user_screen_time',
 	'user_work_logs',
+	'leave_applications',
 ] as const;
 
 async function hasRecordedHistory(

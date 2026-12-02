@@ -59,6 +59,16 @@ const mobilePagesConfig = [
 		resource: 'employees',
 	},
 	{
+		name: 'Leave Requests',
+		href: '/employees/leaves',
+		icon: CalendarDaysIcon,
+		resource: 'leaves',
+		requiredPermissions: [
+			{ resource: 'leaves', permission: 'read' },
+			{ resource: 'leaves', permission: 'approve' },
+		],
+	},
+	{
 		name: 'User Master',
 		href: '/masters/users',
 		icon: ShieldCheckIcon,
@@ -195,6 +205,10 @@ const reportsMenuConfig = [
 		icon: CalendarDaysIcon,
 		resource: 'reports',
 		reportField: 'project_activities', // reuse so existing grants cover the new report
+		requiredPermissions: [
+			{ resource: 'leaves', permission: 'read' },
+			{ resource: 'leaves', permission: 'approve' },
+		],
 	},
 	{
 		name: 'Biometric Attendance Report',
@@ -456,9 +470,14 @@ export default function Navbar() {
 	// Mobile-only page list — mirrors the sidebar, which is hidden below 640px
 	const mobilePageItems = useMemo(() => {
 		if (userLoading || !user) return [];
-		return mobilePagesConfig.filter(
-			(item) => !item.resource || can(item.resource, PERMISSIONS.READ)
-		);
+		return mobilePagesConfig.filter((item) => {
+			const hasResourceGrant =
+				!item.resource || can(item.resource, PERMISSIONS.READ);
+			const hasRequiredGrants = (item.requiredPermissions ?? []).every(
+				({ resource, permission }) => can(resource, permission)
+			);
+			return hasResourceGrant && hasRequiredGrants;
+		});
 	}, [user, userLoading, can, PERMISSIONS]);
 
 	// Broad Admin controls: super admins, admin:read holders and project
@@ -515,7 +534,10 @@ export default function Navbar() {
 			const hasAdditionalGrants = (item.alsoRequires ?? []).every((resource) =>
 				can(resource, PERMISSIONS.READ)
 			);
-			return opensReportSurface && hasAdditionalGrants;
+			const hasRequiredGrants = (item.requiredPermissions ?? []).every(
+				({ resource, permission }) => can(resource, permission)
+			);
+			return opensReportSurface && hasAdditionalGrants && hasRequiredGrants;
 		});
 
 		return filteredItems;

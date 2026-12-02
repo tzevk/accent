@@ -1,6 +1,7 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
+import Link from 'next/link';
 import { useEffect } from 'react';
 import { ArrowLeftIcon } from '@heroicons/react/24/outline';
 import Navbar from '@/components/Navbar';
@@ -50,9 +51,24 @@ export default function UserLeavesPage() {
 								fullScreen={false}
 								size="md"
 							/>
-						) : (
+						) : session.authenticated ? (
 							<div className="bg-white/80 backdrop-blur-sm rounded-xl border border-gray-200/60 shadow-sm p-3 sm:p-4 xl:p-5">
 								<LeaveApplications />
+							</div>
+						) : (
+							<div
+								role="alert"
+								className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
+							>
+								We could not verify your session.{' '}
+								<Link
+									href="/signin"
+									prefetch={false}
+									className="font-semibold underline underline-offset-2"
+								>
+									Sign in again
+								</Link>
+								.
 							</div>
 						)}
 					</div>

@@ -34,6 +34,7 @@ const PRESENT_DAY_COUNT = 3;
 const PAYABLE_OVERTIME_HOURS = 2.5;
 const LEAVE_TOTAL = 20;
 const LEAVE_USED = 6;
+const OTHER_DEFAULT_QUOTAS = 12 + 7 + 15; // CL, SL, EL
 
 const MONTH_NAMES = [
 	'January',
@@ -273,7 +274,7 @@ export async function createEmployeeDashboardFixture(
 		);
 
 		const [leaveTypes] = await connection.execute<RowDataPacket[]>(
-			'SELECT id FROM leave_types ORDER BY id LIMIT 1'
+			"SELECT id FROM leave_types WHERE code = 'PL' AND isDelete = 0"
 		);
 		const leaveTypeId = leaveTypes[0]?.id;
 		if (leaveTypeId === undefined) {
@@ -300,8 +301,8 @@ export async function createEmployeeDashboardFixture(
 			appEntryDays: 1,
 			payableOvertimeHours: PAYABLE_OVERTIME_HOURS,
 			leaveUsed: LEAVE_USED.toFixed(1),
-			leaveTotal: LEAVE_TOTAL.toFixed(1),
-			leaveBalance: LEAVE_TOTAL - LEAVE_USED,
+			leaveTotal: (LEAVE_TOTAL + OTHER_DEFAULT_QUOTAS).toFixed(1),
+			leaveBalance: LEAVE_TOTAL + OTHER_DEFAULT_QUOTAS - LEAVE_USED,
 			dispose,
 		};
 	} catch (error) {

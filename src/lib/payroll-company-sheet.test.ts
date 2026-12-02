@@ -376,6 +376,71 @@ describe('attendance classification', () => {
 		});
 	});
 
+	it('splits an application paid half-day across its leave code and Unrecorded', () => {
+		const result = build({
+			attendance: {
+				state: 'loaded',
+				records: everyDate(MONTH, {
+					'2026-02-10': { status: 'CL', leave_days: '0.50' },
+				}),
+			},
+		});
+		const summary = buckets(result.rows[0]);
+
+		expect(summary).toMatchObject({
+			present: 27,
+			absent: 0,
+			half_days: 0,
+			paid_leave: 0.5,
+			unpaid_leave: 0,
+			unrecorded: 0.5,
+			upcoming_unrecorded: 0,
+			outside_employment: 0,
+			days_paid: 27.5,
+			lwp_days: 0,
+		});
+		expect(summary.paid_leave_by_code).toEqual({
+			PL: 0,
+			CL: 0.5,
+			SL: 0,
+			EL: 0,
+		});
+		expect(summary.reconciliation).toEqual({
+			calendar_balanced: true,
+			paid_balanced: true,
+		});
+		expect(result.rows[0].cells.leave).toEqual({ state: 'number', value: 0.5 });
+	});
+
+	it('keeps an unpaid HD half-day on the existing Present/Absent split', () => {
+		const result = build({
+			attendance: {
+				state: 'loaded',
+				records: everyDate(MONTH, {
+					'2026-02-10': { status: 'HD', leave_days: 0.5 },
+				}),
+			},
+		});
+		const summary = buckets(result.rows[0]);
+
+		expect(summary).toMatchObject({
+			present: 27.5,
+			absent: 0.5,
+			half_days: 1,
+			paid_leave: 0,
+			unpaid_leave: 0,
+			unrecorded: 0,
+			days_paid: 27.5,
+			lwp_days: 0.5,
+		});
+		expect(summary.unpaid_leave_by_code).toEqual({ LWP: 0, UL: 0 });
+		expect(summary.reconciliation).toEqual({
+			calendar_balanced: true,
+			paid_balanced: true,
+		});
+		expect(result.rows[0].cells.leave).toEqual({ state: 'number', value: 0 });
+	});
+
 	it('lets a recorded status override holidays, weekly offs, and stale flags', () => {
 		const result = build({
 			attendance: {

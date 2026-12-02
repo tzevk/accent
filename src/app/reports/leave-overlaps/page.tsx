@@ -14,11 +14,15 @@ import { useSessionRBAC } from '@/utils/client-rbac';
 import { hasProjectActivitiesFieldPermission } from '@/utils/report-permissions';
 import {
 	buildMonthGrid,
+	MAX_REPORT_YEAR,
+	MIN_REPORT_YEAR,
+	normalizeYear,
 	type MonthGrid,
 	type OverlapApplication,
 } from './data-source';
 
 const PAGE_LIMIT = 200;
+const MAX_PAGES = 10;
 const MONTH_NAMES = [
 	'January',
 	'February',
@@ -37,32 +41,43 @@ const MONTH_NAMES = [
 interface LeavesResponse {
 	success: boolean;
 	data?: OverlapApplication[];
+	has_more?: boolean;
 	error?: string;
 }
 
-async function fetchYear(
-	year: number
-): Promise<{ applications: OverlapApplication[]; capped: boolean }> {
-	const safeYear = Math.min(
-		2100,
-		Math.max(2000, Math.trunc(year) || new Date().getFullYear())
-	);
+interface YearLeaves {
+	applications: OverlapApplication[];
+	capped: boolean;
+}
+
+async function fetchYear(year: number): Promise<YearLeaves> {
+	const safeYear = normalizeYear(year);
 	const from = `${safeYear}-01-01`;
 	const to = `${safeYear}-12-31`;
 	const applications: OverlapApplication[] = [];
 	let capped = false;
-	// ponytail: page-loop until short page, capped; dedicated overlaps endpoint if yearly volume ever hurts
-	for (let page = 1; page <= 10; page += 1) {
+	// Explicit team scope + live status keeps this to colleagues' pending/approved
+	// absences; the approver gate above makes that the intended audience.
+	for (let page = 1; page <= MAX_PAGES; page += 1) {
 		const res = (await apiGet('/api/leaves', {
 			from,
 			to,
+			status: 'live',
+			scope: 'team',
 			page,
 			limit: PAGE_LIMIT,
 		})) as LeavesResponse;
-		const rows = res.data ?? [];
-		applications.push(...rows);
-		if (rows.length < PAGE_LIMIT) break;
-		if (page === 10) capped = true;
+		if (res.success === false) {
+			throw new Error(res.error || 'Failed to load leave applications.');
+		}
+		if (!Array.isArray(res.data)) {
+			throw new Error('Leave applications came back in an unexpected shape.');
+		}
+		applications.push(...res.data);
+		if (res.has_more === false) break;
+		// Older API responses lack has_more; a short page still ends the loop.
+		if (res.has_more !== true && res.data.length < PAGE_LIMIT) break;
+		if (page === MAX_PAGES) capped = true;
 	}
 	return { applications, capped };
 }
@@ -113,8 +128,9 @@ function MonthSection({ grid }: { grid: MonthGrid }) {
 										}
 										className={cn(
 											'min-w-7 border border-gray-200 px-1 py-1 text-center font-medium text-gray-600',
-											d.isWeekend && 'bg-yellow-50',
-											d.overlapping && 'bg-red-50 text-red-700'
+											d.overlapping
+												? 'bg-red-50 text-red-700'
+												: d.isWeeklyOff && 'bg-yellow-50'
 										)}
 									>
 										<span className="block text-[10px] leading-tight">
@@ -140,7 +156,7 @@ function MonthSection({ grid }: { grid: MonthGrid }) {
 						</thead>
 						<tbody>
 							{grid.rows.map((row, i) => (
-								<tr key={row.userId}>
+								<tr key={row.identity}>
 									<td className="sticky left-0 border border-gray-200 bg-white px-2 py-1.5 text-center tabular-nums">
 										{i + 1}
 									</td>
@@ -163,9 +179,9 @@ function MonthSection({ grid }: { grid: MonthGrid }) {
 												}
 												className={cn(
 													'h-7 border border-gray-200 text-center',
-													day.isWeekend &&
+													day.isWeeklyOff &&
 														cell.status === null &&
-														'bg-gray-50/60',
+														'bg-yellow-50/60',
 													cell.status === 'approved' && 'bg-[#f5b971]',
 													cell.status === 'pending' &&
 														'border-dashed border-amber-500 bg-amber-100',
@@ -210,10 +226,18 @@ export default function LeaveOverlapsPage() {
 		} | null;
 		can: (resource: string, permission: string) => boolean;
 		RESOURCES: { REPORTS: string; LEAVES: string };
-		PERMISSIONS: { READ: string };
+		PERMISSIONS: { READ: string; APPROVE: string };
 	};
 	const currentYear = new Date().getFullYear();
 	const [year, setYear] = useState(currentYear);
+	const [yearInput, setYearInput] = useState(String(currentYear));
+	const selectedYear = normalizeYear(year, currentYear);
+
+	function commitYear(raw: string) {
+		const next = normalizeYear(Number(raw), currentYear);
+		setYear(next);
+		setYearInput(String(next));
+	}
 
 	const isSuperAdmin =
 		user?.is_super_admin === true || user?.is_super_admin === 1;
@@ -230,33 +254,43 @@ export default function LeaveOverlapsPage() {
 			RESOURCES &&
 			PERMISSIONS &&
 			can(RESOURCES.LEAVES, PERMISSIONS.READ));
-	const hasAccess = Boolean(hasReportAccess && canReadLeaves);
+	const canApproveLeaves =
+		isSuperAdmin ||
+		(can &&
+			RESOURCES &&
+			PERMISSIONS &&
+			can(RESOURCES.LEAVES, PERMISSIONS.APPROVE));
+	const hasAccess = Boolean(
+		hasReportAccess && canReadLeaves && canApproveLeaves
+	);
 
-	const leavesQuery = useQuery<{
-		applications: OverlapApplication[];
-		capped: boolean;
-	}>({
-		queryKey: ['reports', 'leave-overlaps', year],
-		queryFn: () => fetchYear(year),
+	const leavesQuery = useQuery<YearLeaves>({
+		queryKey: ['reports', 'leave-overlaps', selectedYear],
+		queryFn: () => fetchYear(selectedYear),
 		enabled: !authLoading && hasAccess,
 		staleTime: 30_000,
 		refetchOnWindowFocus: false,
 	});
 
+	const applications = useMemo(
+		() => leavesQuery.data?.applications ?? [],
+		[leavesQuery.data]
+	);
+
 	const grids = useMemo<MonthGrid[]>(
 		() =>
 			Array.from({ length: 12 }, (_, m) =>
-				buildMonthGrid(year, m, leavesQuery.data?.applications ?? [])
+				buildMonthGrid(selectedYear, m, applications)
 			),
-		[year, leavesQuery.data]
+		[selectedYear, applications]
 	);
 
 	useEffect(() => {
-		if (year !== currentYear || leavesQuery.isLoading) return;
+		if (selectedYear !== currentYear || leavesQuery.isLoading) return;
 		document
 			.getElementById(`leave-month-${new Date().getMonth()}`)
 			?.scrollIntoView({ block: 'start' });
-	}, [year, currentYear, leavesQuery.isLoading]);
+	}, [selectedYear, currentYear, leavesQuery.isLoading]);
 
 	if (authLoading) {
 		return (
@@ -316,12 +350,23 @@ export default function LeaveOverlapsPage() {
 								<input
 									id="overlap-year"
 									type="number"
-									value={year}
-									min={2000}
-									max={2100}
-									onChange={(e) =>
-										setYear(Number(e.target.value) || currentYear)
-									}
+									value={yearInput}
+									min={MIN_REPORT_YEAR}
+									max={MAX_REPORT_YEAR}
+									onChange={(e) => {
+										const raw = e.target.value;
+										setYearInput(raw);
+										if (/^\d{4}$/.test(raw)) {
+											setYear(normalizeYear(Number(raw), currentYear));
+										}
+									}}
+									onBlur={(e) => commitYear(e.target.value)}
+									onKeyDown={(e) => {
+										if (e.key === 'Enter') {
+											e.preventDefault();
+											commitYear(e.currentTarget.value);
+										}
+									}}
 									className="h-9 w-24 rounded-md border border-white/30 bg-white px-3 text-sm text-black"
 								/>
 								<button
@@ -355,30 +400,49 @@ export default function LeaveOverlapsPage() {
 							<span className="inline-block h-3 w-3 rounded-sm outline outline-2 outline-red-600" />{' '}
 							Overlap day
 						</span>
+						<span className="inline-flex items-center gap-1.5">
+							<span className="inline-block h-3 w-3 rounded-sm bg-yellow-50 ring-1 ring-yellow-200" />{' '}
+							Weekly off
+						</span>
 						<span>Rejected leaves never count.</span>
 					</div>
 					{leavesQuery.data?.capped && (
 						<p className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-2 text-xs text-amber-800">
-							Year has over 2000 leave applications — showing the first 2000, so
-							some overlaps may be missing.
+							Showing the first {applications.length} live leave applications
+							for {selectedYear}. The yearly cap was reached, so some overlaps
+							may be missing.
 						</p>
+					)}
+					{leavesQuery.isError && (
+						<div
+							role="alert"
+							className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-2 text-xs text-red-700"
+						>
+							<span>
+								{leavesQuery.error instanceof Error
+									? leavesQuery.error.message
+									: 'Failed to load leaves.'}
+							</span>
+							<button
+								type="button"
+								onClick={() => leavesQuery.refetch()}
+								disabled={leavesQuery.isFetching}
+								className="rounded-lg border border-red-200 px-2 py-1 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50"
+							>
+								Try again
+							</button>
+						</div>
 					)}
 
 					{leavesQuery.isLoading ? (
 						<p className="py-10 text-center text-sm text-gray-400">
 							Loading leave applications…
 						</p>
-					) : leavesQuery.isError ? (
-						<p className="py-10 text-center text-sm text-red-600">
-							{leavesQuery.error instanceof Error
-								? leavesQuery.error.message
-								: 'Failed to load leaves.'}
-						</p>
-					) : (
+					) : leavesQuery.data ? (
 						grids.map((grid) => (
 							<MonthSection key={`${grid.year}-${grid.month}`} grid={grid} />
 						))
-					)}
+					) : null}
 				</div>
 			</main>
 		</div>

@@ -185,7 +185,7 @@ async function readAttendance(
 
 	try {
 		const [rows] = await db.execute(
-			`SELECT employee_id, attendance_date, status, overtime_hours
+			`SELECT employee_id, attendance_date, status, overtime_hours, leave_days
          FROM employee_attendance
         WHERE employee_id IN (${placeholders(employeeIds.length)})
           AND attendance_date BETWEEN ? AND ?

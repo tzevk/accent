@@ -35,8 +35,9 @@ vi.mock('@/utils/client-rbac', () => ({
 			DELIVERABLES: 'deliverables',
 			COMPANIES: 'companies',
 			VENDORS: 'vendors',
+			LEAVES: 'leaves',
 		},
-		PERMISSIONS: { READ: 'read' },
+		PERMISSIONS: { READ: 'read', APPROVE: 'approve' },
 	}),
 }));
 vi.mock('@/context/SessionContext', () => ({ clearSessionCache: vi.fn() }));
@@ -75,6 +76,8 @@ describe('Sidebar employee master children', () => {
 			'deliverables:read': true,
 			'companies:read': true,
 			'vendors:read': true,
+			'leaves:read': true,
+			'leaves:approve': true,
 		};
 		rbac.loading = false;
 		rbac.roleCode = undefined;
@@ -138,6 +141,45 @@ describe('Sidebar employee master children', () => {
 		expect(
 			screen.getByRole('link', { name: 'Leave Requests' })
 		).toHaveAttribute('href', '/employees/leaves');
+	});
+
+	it('requires leave approve as well as leave read for the review queue', () => {
+		route.pathname = '/user/dashboard';
+		rbac.grants = { 'employees:read': true, 'leaves:read': true };
+		renderSidebar();
+		openMasters();
+
+		expect(screen.queryByRole('link', { name: 'Leave Requests' })).toBeNull();
+	});
+
+	it('hides the review queue when only leave approve is granted', () => {
+		route.pathname = '/user/dashboard';
+		rbac.grants = { 'leaves:approve': true };
+		renderSidebar();
+		openMasters();
+
+		expect(screen.queryByRole('link', { name: 'Leave Requests' })).toBeNull();
+	});
+
+	it('does not reveal the review queue from an admin route alone', () => {
+		route.pathname = '/admin/dashboard';
+		rbac.grants = {};
+		renderSidebar();
+		openMasters();
+
+		expect(screen.queryByRole('link', { name: 'Leave Requests' })).toBeNull();
+	});
+
+	it('shows the review queue from leave grants without employee master access', () => {
+		route.pathname = '/user/dashboard';
+		rbac.grants = { 'leaves:read': true, 'leaves:approve': true };
+		renderSidebar();
+		openMasters();
+
+		expect(
+			screen.getByRole('link', { name: 'Leave Requests' })
+		).toHaveAttribute('href', '/employees/leaves');
+		expect(screen.queryByRole('link', { name: 'Employees' })).toBeNull();
 	});
 
 	it('offers role permission management under the employee master', () => {
@@ -216,6 +258,7 @@ describe('Sidebar employee master children', () => {
 		openMasters();
 
 		expect(screen.getByRole('link', { name: 'Employees' })).toBeTruthy();
+		expect(screen.getByRole('link', { name: 'Leave Requests' })).toBeTruthy();
 		expect(screen.getByRole('link', { name: 'User Master' })).toBeTruthy();
 		expect(screen.getByRole('link', { name: 'Vendor Master' })).toBeTruthy();
 	});

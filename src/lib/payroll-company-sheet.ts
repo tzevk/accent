@@ -179,6 +179,12 @@ export interface CompanySheetAttendanceRecord {
 	readonly status?: string | null;
 	readonly overtime_hours?: number | string | null;
 	/**
+	 * Application-authored leave fraction for the date (`employee_attendance`
+	 * decimal). `0.5` marks a half-day leave; `1` is a full application leave
+	 * and matches the status count. Null on ordinary flags and legacy rows.
+	 */
+	readonly leave_days?: number | string | null;
+	/**
 	 * Historical Boolean cues. The read model deliberately ignores them: an
 	 * explicit recognized status, then the shared calendar rule, decides the
 	 * day. They are accepted only so a raw `employee_attendance` row can be
@@ -261,7 +267,10 @@ export interface CompanySheetAttendanceBuckets {
 	>;
 	readonly holidays: number;
 	readonly weekly_off: number;
-	/** Includes malformed statuses; see `invalid_status`. */
+	/**
+	 * Dates with no recognised status, malformed statuses, and the half of a
+	 * half-day leave that is not covered by the application.
+	 */
 	readonly unrecorded: number;
 	/** The subset of Unrecorded dates after the explicit current date. */
 	readonly upcoming_unrecorded: number;
@@ -751,12 +760,21 @@ function classifyAttendance(
 		const status = normalizeStatus(record?.status);
 		if (status !== null) {
 			counts.recordedDays += 1;
+			// An approved half-day application records the leave fraction. The
+			// other half of the date has no confirmed worked evidence of its own,
+			// so it stays Unrecorded instead of being credited as Present; the
+			// date still counts once toward the calendar.
+			const halfDayLeave = readAmount(record?.leave_days) === 0.5;
 			switch (status) {
 				case 'P':
 				case 'OT':
 					counts.present += 1;
 					break;
 				case 'HD':
+					// The existing HD convention already places the non-worked
+					// half in Absent (and so in LWP Days). An unpaid half-day
+					// application's `leave_days = 0.5` marks that same half, so
+					// counting it again as Unpaid Leave would double count it.
 					counts.present += 0.5;
 					counts.absent += 0.5;
 					counts.halfDays += 1;
@@ -773,8 +791,10 @@ function classifyAttendance(
 				default:
 					if (PAID_LEAVE_SET.has(status)) {
 						const code = status as CompanySheetPaidLeaveCode;
-						counts.paidLeave += 1;
-						paidLeaveByCode[code] += 1;
+						const leavePortion = halfDayLeave ? 0.5 : 1;
+						counts.paidLeave += leavePortion;
+						paidLeaveByCode[code] += leavePortion;
+						if (halfDayLeave) counts.unrecorded += 0.5;
 					} else if (UNPAID_LEAVE_SET.has(status)) {
 						const code = status as CompanySheetUnpaidLeaveCode;
 						counts.unpaidLeave += 1;
