@@ -536,6 +536,25 @@ describe('mixed legacy and Work Period Timesheet', () => {
 		]),
 	};
 
+	it('preserves a one-minute Work Period in the project and monthly totals', () => {
+		const [project] = buildProjectRows(
+			[
+				{
+					...mixedRow,
+					daily_entries: [
+						{ date: '2026-04-30', hours: 1 / 60, work_period_id: 501 },
+					],
+				},
+			],
+			'2026-04'
+		);
+		const monthly = computeMonthlyHours([project], []);
+		expect(project.days['2026-04-30'] * 3600).toBeCloseTo(60);
+		expect(project.total_hours * 3600).toBeCloseTo(60);
+		expect(monthly.normal * 3600).toBeCloseTo(60);
+		expect(monthly.total * 3600).toBeCloseTo(60);
+	});
+
 	it('credits a cross-month period by day without trusting the stale aggregate', () => {
 		const april = buildProjectRows([mixedRow], '2026-04')[0];
 		expect(april).toMatchObject({
