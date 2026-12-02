@@ -563,17 +563,22 @@ textarea::placeholder {
 	}
 }
 
-/* Reveal the fixed-width hover sidebar without resizing the dashboard or its rows. */
+/* Resize only the fixed panel; its inner layout and the dashboard stay put. */
 [data-hover-reveal] > [data-slot='sidebar-container'] {
-	--sidebar-cut: 0px;
 	--sidebar-motion-duration: 140ms;
 	z-index: 40;
-	clip-path: inset(0 var(--sidebar-cut) 0 0);
+	overflow: hidden;
+	overflow: clip;
 }
 
 [data-hover-reveal][data-state='collapsed'] > [data-slot='sidebar-container'] {
-	--sidebar-cut: calc(var(--sidebar-width) - var(--sidebar-width-icon));
+	width: var(--sidebar-width-icon);
 	--sidebar-motion-duration: 100ms;
+}
+
+[data-hover-reveal] [data-slot='sidebar-inner'] {
+	flex: none;
+	width: var(--sidebar-width);
 }
 
 [data-hover-reveal] > [data-slot='sidebar-container']::after {
@@ -584,7 +589,6 @@ textarea::placeholder {
 	width: 1px;
 	background: var(--sidebar-border);
 	pointer-events: none;
-	transform: translateX(calc(-1 * var(--sidebar-cut)));
 }
 
 [data-hover-reveal][data-state='collapsed']
@@ -616,18 +620,10 @@ textarea::placeholder {
 		transition: opacity 75ms ease-out;
 	}
 
-	[data-hover-reveal] > [data-slot='sidebar-container'],
-	[data-hover-reveal] > [data-slot='sidebar-container']::after {
+	[data-hover-reveal] > [data-slot='sidebar-container'] {
 		transition-duration: var(--sidebar-motion-duration);
 		transition-timing-function: cubic-bezier(0.23, 1, 0.32, 1);
-	}
-
-	[data-hover-reveal] > [data-slot='sidebar-container'] {
-		transition-property: clip-path;
-	}
-
-	[data-hover-reveal] > [data-slot='sidebar-container']::after {
-		transition-property: transform;
+		transition-property: width;
 	}
 }
 
