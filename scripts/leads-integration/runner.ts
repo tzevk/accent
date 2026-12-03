@@ -548,14 +548,19 @@ function makeReader(connection: Connection): Reader {
 			);
 			return Number(row?.total ?? 0);
 		},
-		countOpenTransactions: async () => {
-			const row = await firstRow(
-				`SELECT COUNT(*) AS total
-         FROM information_schema.innodb_trx
-         WHERE trx_rows_locked > 0`,
-				[]
-			);
-			return Number(row?.total ?? 0);
+		assertLeadUnlocked: async (leadId) => {
+			// InnoDB's transaction snapshot can still report locks after COMMIT.
+			// Ask the lock manager directly, then release our own lock.
+			await connection.query('START TRANSACTION');
+			try {
+				const row = await firstRow(
+					'SELECT id FROM leads WHERE id = ? FOR UPDATE NOWAIT',
+					[leadId]
+				);
+				assert.ok(row, `Lead ${leadId} exists for the lock check`);
+			} finally {
+				await connection.query('ROLLBACK');
+			}
 		},
 		activityRows: async (leadId) => {
 			const [rows] = await connection.execute(

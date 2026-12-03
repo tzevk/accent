@@ -311,11 +311,8 @@ export interface Reader {
 	proposalFollowups: (proposalId: number) => Promise<DbProposalFollowupRow[]>;
 	/** Every Proposal follow-up in the database, for the rollback proof. */
 	countProposalFollowups: () => Promise<number>;
-	/**
-	 * The open transactions that hold a row lock. A released connection
-	 * with an open transaction would show up here.
-	 */
-	countOpenTransactions: () => Promise<number>;
+	/** Assert that an independent transaction can lock this Lead immediately. */
+	assertLeadUnlocked: (leadId: number) => Promise<void>;
 	userByUsername: (username: string) => Promise<Record<string, unknown> | null>;
 	countLeadsByCompany: (companyName: string) => Promise<number>;
 	/** The calendar day of the database, the date policy of the queues. */
