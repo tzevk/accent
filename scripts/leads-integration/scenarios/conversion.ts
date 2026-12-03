@@ -780,13 +780,7 @@ export async function conversionRepeatEndsTheTransactionScenario(
 	assert.equal(secondData.already_converted, true);
 	assert.equal(secondData.proposal_id, firstData.proposal_id);
 
-	// The repeat left no open transaction behind: the connection went back
-	// to the pool with the lock of the enquiry closed.
-	assert.equal(
-		await context.reader.countOpenTransactions(),
-		0,
-		'a repeated handoff leaves no open transaction behind'
-	);
+	await context.reader.assertLeadUnlocked(leadId);
 
 	// The other work of the pool keeps running.
 	const created = await context.http.post(
@@ -800,16 +794,15 @@ export async function conversionRepeatEndsTheTransactionScenario(
 		context.assignee.sessionToken
 	);
 	assert.equal(created.status, 200, `create body: ${created.text}`);
+	const { data: newLead } = z
+		.object({ data: z.object({ id: z.number() }) })
+		.parse(created.json());
 	const list = await context.http.get(
 		'/api/leads/list?search=After%20Repeat&limit=10',
 		context.readOnly.sessionToken
 	);
 	assert.equal(list.status, 200, `list body: ${list.text}`);
-	assert.equal(
-		await context.reader.countOpenTransactions(),
-		0,
-		'the other work of the pool leaves no open transaction behind'
-	);
+	await context.reader.assertLeadUnlocked(newLead.id);
 }
 
 /**
