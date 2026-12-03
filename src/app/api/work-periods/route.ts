@@ -6,6 +6,7 @@ import {
 	createWorkPeriod,
 	updateWorkPeriodCommand,
 	deleteWorkPeriodCommand,
+	deleteLegacyDailyEntry,
 	WorkPeriodCommandError,
 } from '@/server/work-periods/commands';
 import {
@@ -145,7 +146,8 @@ function weekWindow(requestedWeek: string | undefined, nowMs: number) {
 function periodRow(
 	record: WorkPeriodListingRecord,
 	week: { start: string; end: string } | null,
-	editable: boolean
+	editable: boolean,
+	deletable?: boolean
 ) {
 	const quantity = Number(record.quantity);
 	const row = {
@@ -170,7 +172,8 @@ function periodRow(
 		remarks: record.remarks ?? '',
 		durationSeconds: (record.endMs - record.startMs) / 1000,
 	};
-	if (week === null) return { ...row, editable };
+	const deleteField = deletable === undefined ? {} : { deletable };
+	if (week === null) return { ...row, editable, ...deleteField };
 	return {
 		...row,
 		weekSeconds: workPeriodWeekSeconds(
@@ -185,6 +188,7 @@ function periodRow(
 					: 0
 				: 0,
 		editable,
+		...deleteField,
 	};
 }
 
@@ -243,12 +247,12 @@ export async function GET(request: Request): Promise<Response> {
 				weekStart: window.weekStartMs,
 				weekEnd: window.weekEndMs,
 			});
-			const assignments = await listManagerAssignments(
-				db,
-				projectId,
-				access.project.project_team
-			);
-			const editableAssignments = new Set(assignments.map((row) => row.id));
+			const { assignments, correctionEmployeeIds } =
+				await listManagerAssignments(
+					db,
+					projectId,
+					access.project.project_team
+				);
 			return Response.json({
 				success: true,
 				data: {
@@ -259,7 +263,8 @@ export async function GET(request: Request): Promise<Response> {
 						periodRow(
 							record,
 							{ start: window.weekStart, end: window.weekEnd },
-							editableAssignments.has(record.assignmentId)
+							correctionEmployeeIds.get(record.assignmentId) ===
+								record.employeeId
 						)
 					),
 					assignments,
@@ -299,18 +304,21 @@ export async function GET(request: Request): Promise<Response> {
 				readOnly,
 				today: window.today,
 				...weekStartField,
-				periods: records.map((record) =>
-					periodRow(
+				periods: records.map((record) => {
+					const ownCurrentProject =
+						!readOnly &&
+						record.userId === user.id &&
+						record.projectId !== null &&
+						currentProjects.has(record.projectId);
+					return periodRow(
 						record,
 						weekColumns,
-						!readOnly &&
-							record.userId === user.id &&
-							record.projectId !== null &&
-							currentProjects.has(record.projectId) &&
+						ownCurrentProject &&
 							record.dateCompleted === window.today &&
-							isSelfServicePeriod(record.startMs, record.endMs, nowMs)
-					)
-				),
+							isSelfServicePeriod(record.startMs, record.endMs, nowMs),
+						ownCurrentProject
+					);
+				}),
 			},
 		});
 	} catch (error) {
@@ -475,7 +483,6 @@ export async function DELETE(request: Request): Promise<Response> {
 		const body = await readBody(request);
 		const data = parseWorkPeriodSchema(deleteWorkPeriodSchema, body);
 		const manager = data.manager;
-		const id = data.id;
 		const requestedProjectId = data.projectId;
 		db = await dbConnect();
 		const access = await requireProjectAccess(request, requestedProjectId, {
@@ -491,9 +498,22 @@ export async function DELETE(request: Request): Promise<Response> {
 			if (denied) return denied;
 		}
 
+		if (data.kind === 'legacy') {
+			const deleted = await deleteLegacyDailyEntry({
+				db,
+				actor: user,
+				project: access.project,
+				assignmentId: data.assignmentId,
+				entryIndex: data.entryIndex,
+				revision: data.revision,
+			});
+			return mutationSuccess(deleted.id);
+		}
+
 		const nowMs = Date.now();
 		const project = access.project;
 		const projectId = resolvedProjectId(project);
+		const id = data.id;
 		let employeeId: number | undefined;
 		if (!manager) {
 			const employee = await getLinkedEmployee(db, user.id);

@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
 	createWorkPeriod: vi.fn(),
 	updateWorkPeriodCommand: vi.fn(),
 	deleteWorkPeriodCommand: vi.fn(),
+	deleteLegacyDailyEntry: vi.fn(),
 }));
 
 vi.mock('@/utils/database', () => ({ dbConnect: mocks.dbConnect }));
@@ -49,6 +50,7 @@ vi.mock('@/server/work-periods/commands', async (importOriginal) => {
 		createWorkPeriod: mocks.createWorkPeriod,
 		updateWorkPeriodCommand: mocks.updateWorkPeriodCommand,
 		deleteWorkPeriodCommand: mocks.deleteWorkPeriodCommand,
+		deleteLegacyDailyEntry: mocks.deleteLegacyDailyEntry,
 	};
 });
 
@@ -120,10 +122,14 @@ beforeEach(() => {
 		employeeName: 'Employee Forty Two',
 	});
 	mocks.listCurrentProjectIds.mockResolvedValue(new Set([7]));
-	mocks.listManagerAssignments.mockResolvedValue([]);
+	mocks.listManagerAssignments.mockResolvedValue({
+		assignments: [],
+		correctionEmployeeIds: new Map(),
+	});
 	mocks.createWorkPeriod.mockResolvedValue({ id: 'period-1' });
 	mocks.updateWorkPeriodCommand.mockResolvedValue({ id: 'period-1' });
 	mocks.deleteWorkPeriodCommand.mockResolvedValue({ id: 'period-1' });
+	mocks.deleteLegacyDailyEntry.mockResolvedValue({ id: 'legacy-deleted-1' });
 });
 
 afterEach(() => {
@@ -243,14 +249,17 @@ describe('work periods route authentication and scope', () => {
 
 	it('returns manager assignments only after the existing Project edit policy passes', async () => {
 		mocks.requireProjectAccess.mockResolvedValue(access(true));
-		mocks.listManagerAssignments.mockResolvedValue([
-			{
-				id: 'assignment-1',
-				employeeName: 'Employee Forty Two',
-				activityName: 'Design',
-				subActivityName: '',
-			},
-		]);
+		mocks.listManagerAssignments.mockResolvedValue({
+			assignments: [
+				{
+					id: 'assignment-1',
+					employeeName: 'Employee Forty Two',
+					activityName: 'Design',
+					subActivityName: '',
+				},
+			],
+			correctionEmployeeIds: new Map([['assignment-1', 9]]),
+		});
 
 		const response = await GET(
 			request(
@@ -274,6 +283,76 @@ describe('work periods route authentication and scope', () => {
 				],
 			},
 		});
+	});
+
+	it('marks only periods whose recorded Employee matches the correction map', async () => {
+		mocks.requireProjectAccess.mockResolvedValue(access(true));
+		mocks.listManagerAssignments.mockResolvedValue({
+			assignments: [
+				{
+					id: 'assignment-new',
+					employeeName: 'Linked Employee',
+					activityName: 'Design',
+					subActivityName: '',
+				},
+			],
+			correctionEmployeeIds: new Map([
+				['assignment-historic', 17],
+				['assignment-mismatch', 9],
+			]),
+		});
+		mocks.readWorkPeriods.mockResolvedValue([
+			period({
+				id: 'historic',
+				assignmentId: 'assignment-historic',
+				employeeId: 17,
+				startMs: Date.parse('2026-01-05T10:00:00+05:30'),
+				endMs: Date.parse('2026-01-05T11:30:00+05:30'),
+				dateCompleted: '2026-01-05',
+			}),
+			period({
+				id: 'mismatch',
+				assignmentId: 'assignment-mismatch',
+				employeeId: 8,
+			}),
+			period({
+				id: 'create-option-only',
+				assignmentId: 'assignment-new',
+				employeeId: 12,
+			}),
+		]);
+
+		const response = await GET(
+			request(
+				'GET',
+				undefined,
+				'http://localhost/api/work-periods?projectId=7&week=2026-11-23'
+			)
+		);
+
+		expect(response.status).toBe(200);
+		const body = await response.json();
+		expect(body).toMatchObject({
+			data: {
+				assignments: [
+					{
+						id: 'assignment-new',
+						employeeName: 'Linked Employee',
+						activityName: 'Design',
+					},
+				],
+				periods: [
+					{ id: 'historic', editable: true },
+					{ id: 'mismatch', editable: false },
+					{ id: 'create-option-only', editable: false },
+				],
+			},
+		});
+		expect(
+			body.data.periods.every(
+				(row: Record<string, unknown>) => !('deletable' in row)
+			)
+		).toBe(true);
 	});
 });
 
@@ -369,6 +448,51 @@ describe('work periods route weekly contract', () => {
 					{ id: 'overnight', editable: false },
 					{ id: 'older-quantity', editable: false },
 				],
+			},
+		});
+	});
+
+	it('offers delete only for own current-team rows, independent of the day', async () => {
+		mocks.readWorkPeriods.mockResolvedValue([
+			period({
+				id: 'own-historic',
+				dateCompleted: '2026-11-20',
+				startMs: Date.parse('2026-11-20T10:00:00+05:30'),
+				endMs: Date.parse('2026-11-20T11:00:00+05:30'),
+			}),
+			period({ id: 'other-user', userId: 99 }),
+			period({ id: 'own-other-project', projectId: 8 }),
+		]);
+
+		const response = await GET(request('GET'));
+
+		expect(response.status).toBe(200);
+		expect(await response.json()).toMatchObject({
+			data: {
+				periods: [
+					{ id: 'own-historic', editable: false, deletable: true },
+					{ id: 'other-user', editable: false, deletable: false },
+					{ id: 'own-other-project', editable: false, deletable: false },
+				],
+			},
+		});
+	});
+
+	it('never marks an admin-visible row as deletable', async () => {
+		mocks.getCurrentUser.mockResolvedValue({ ...actor, is_super_admin: 1 });
+		mocks.readWorkPeriods.mockResolvedValue([
+			period({ id: 'someone-else', userId: 99 }),
+		]);
+
+		const response = await GET(
+			request('GET', undefined, 'http://localhost/api/work-periods?userId=99')
+		);
+
+		expect(response.status).toBe(200);
+		expect(await response.json()).toMatchObject({
+			data: {
+				readOnly: true,
+				periods: [{ id: 'someone-else', editable: false, deletable: false }],
 			},
 		});
 	});
@@ -957,6 +1081,158 @@ describe('work periods route mutations', () => {
 		expect(mocks.deleteWorkPeriodCommand).toHaveBeenCalledWith(
 			expect.objectContaining({ id: 'period-1', manager: false, employeeId: 9 })
 		);
+		expect(mocks.deleteLegacyDailyEntry).not.toHaveBeenCalled();
+	});
+
+	it('deletes a legacy duration entry for the acting member without an Employee link', async () => {
+		const revision = 'a'.repeat(64);
+		mocks.getLinkedEmployee.mockResolvedValue(null);
+
+		const response = await DELETE(
+			request('DELETE', {
+				kind: 'legacy',
+				projectId: 7,
+				assignmentId: 'assignment-1',
+				entryIndex: 0,
+				revision,
+			})
+		);
+
+		expect(response.status).toBe(200);
+		expect(await response.json()).toEqual({
+			success: true,
+			data: { id: 'legacy-deleted-1' },
+			affected_rows: 1,
+		});
+		expect(mocks.deleteLegacyDailyEntry).toHaveBeenCalledWith({
+			db,
+			actor,
+			project,
+			assignmentId: 'assignment-1',
+			entryIndex: 0,
+			revision,
+		});
+		expect(mocks.getLinkedEmployee).not.toHaveBeenCalled();
+		expect(mocks.deleteWorkPeriodCommand).not.toHaveBeenCalled();
+	});
+
+	it('refuses legacy deletes outside the current Project Team', async () => {
+		mocks.requireProjectAccess.mockResolvedValue({
+			...access(),
+			project: {
+				...project,
+				project_team: JSON.stringify([{ user_id: 99 }]),
+			},
+		});
+
+		const response = await DELETE(
+			request('DELETE', {
+				kind: 'legacy',
+				projectId: 7,
+				assignmentId: 'assignment-1',
+				entryIndex: 0,
+				revision: 'a'.repeat(64),
+			})
+		);
+
+		expect(response.status).toBe(403);
+		expect(await response.json()).toMatchObject({
+			code: 'PROJECT_ACCESS_DENIED',
+		});
+		expect(mocks.deleteLegacyDailyEntry).not.toHaveBeenCalled();
+		expect(mocks.deleteWorkPeriodCommand).not.toHaveBeenCalled();
+	});
+
+	it('refuses manager scope for a legacy delete before opening the database', async () => {
+		const response = await DELETE(
+			request('DELETE', {
+				kind: 'legacy',
+				manager: true,
+				projectId: 7,
+				assignmentId: 'assignment-1',
+				entryIndex: 0,
+				revision: 'a'.repeat(64),
+			})
+		);
+
+		expect(response.status).toBe(400);
+		expect(await response.json()).toMatchObject({
+			code: 'INVALID_WORK_PERIOD',
+			error: 'Legacy entries can only be deleted from your own dashboard.',
+		});
+		expect(mocks.dbConnect).not.toHaveBeenCalled();
+		expect(mocks.deleteLegacyDailyEntry).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		[
+			'a negative entryIndex',
+			{ entryIndex: -1 },
+			'entryIndex must be a non-negative integer.',
+		],
+		[
+			'a fractional entryIndex',
+			{ entryIndex: 1.5 },
+			'entryIndex must be a non-negative integer.',
+		],
+		[
+			'a missing revision',
+			{ revision: undefined },
+			'revision must be a SHA256 hex digest.',
+		],
+		[
+			'a revision that is not a SHA256 digest',
+			{ revision: 'a'.repeat(63) },
+			'revision must be a SHA256 hex digest.',
+		],
+	] as const)(
+		'rejects %s before opening the database',
+		async (_case, overrides, error) => {
+			const response = await DELETE(
+				request('DELETE', {
+					kind: 'legacy',
+					projectId: 7,
+					assignmentId: 'assignment-1',
+					entryIndex: 0,
+					revision: 'a'.repeat(64),
+					...overrides,
+				})
+			);
+
+			expect(response.status).toBe(400);
+			expect(await response.json()).toMatchObject({
+				code: 'INVALID_WORK_PERIOD',
+				error,
+			});
+			expect(mocks.dbConnect).not.toHaveBeenCalled();
+			expect(mocks.deleteLegacyDailyEntry).not.toHaveBeenCalled();
+		}
+	);
+
+	it('maps a stale legacy revision to the command refusal', async () => {
+		mocks.deleteLegacyDailyEntry.mockRejectedValue(
+			new WorkPeriodCommandError(
+				409,
+				'WORK_PERIOD_WRITE_FAILED',
+				'This historical entry changed. Refresh and try again.'
+			)
+		);
+
+		const response = await DELETE(
+			request('DELETE', {
+				kind: 'legacy',
+				projectId: 7,
+				assignmentId: 'assignment-1',
+				entryIndex: 0,
+				revision: 'a'.repeat(64),
+			})
+		);
+
+		expect(response.status).toBe(409);
+		expect(await response.json()).toMatchObject({
+			success: false,
+			code: 'WORK_PERIOD_WRITE_FAILED',
+		});
 	});
 
 	it('does not leak unexpected database errors', async () => {

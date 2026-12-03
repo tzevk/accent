@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -332,6 +333,90 @@ describe('user activity assignments lastActivityLoggedAt', () => {
 		expect(body.data.assignments[0].qty_completed).toBe(7);
 		expect(body.data.stats.totalActualHours).toBe(12);
 		expect(body.data.stats.totalQtyCompleted).toBe(7);
+	});
+
+	it('exposes a legacy delete revision only for own, current-team, nonempty history', async () => {
+		const entries = [
+			{ date: '2026-10-25', qty_done: 4, hours: 7, remarks: 'Historical' },
+		];
+		const expectedRevision = createHash('sha256')
+			.update(JSON.stringify(entries))
+			.digest('hex');
+
+		mocks.mockExecute
+			.mockResolvedValueOnce([
+				[
+					assignmentRow({
+						id: 'own-team',
+						legacy_daily_entries: JSON.stringify(entries),
+						project_team: JSON.stringify([{ user_id: 42 }]),
+						project_is_deleted: 0,
+					}),
+					assignmentRow({
+						id: 'own-empty',
+						legacy_daily_entries: '[]',
+						project_team: JSON.stringify([{ user_id: 42 }]),
+						project_is_deleted: 0,
+					}),
+					assignmentRow({
+						id: 'own-not-team',
+						legacy_daily_entries: JSON.stringify(entries),
+						project_team: JSON.stringify([{ user_id: 99 }]),
+						project_is_deleted: 0,
+					}),
+					assignmentRow({
+						id: 'own-soft-deleted-project',
+						legacy_daily_entries: JSON.stringify(entries),
+						project_team: JSON.stringify([{ user_id: 42 }]),
+						project_is_deleted: 1,
+					}),
+				],
+			])
+			.mockResolvedValueOnce(evidenceRows(null))
+			.mockResolvedValueOnce([[]]);
+
+		const response = await GET(request(), params());
+		const body = await response.json();
+
+		expect(response.status).toBe(200);
+		const [ownTeam, ownEmpty, ownNotTeam, ownSoftDeleted] =
+			body.data.assignments;
+		expect(ownTeam.legacy_delete_revision).toBe(expectedRevision);
+		expect(ownEmpty).not.toHaveProperty('legacy_delete_revision');
+		expect(ownNotTeam).not.toHaveProperty('legacy_delete_revision');
+		expect(ownSoftDeleted).not.toHaveProperty('legacy_delete_revision');
+		expect(ownSoftDeleted.legacy_daily_entries).toEqual(entries);
+	});
+
+	it('does not expose legacy delete revisions to an admin viewing another user', async () => {
+		mocks.mockGetCurrentUser.mockResolvedValue({
+			id: 7,
+			email: 'admin@example.com',
+			is_super_admin: 1,
+		});
+		mocks.mockExecute
+			.mockResolvedValueOnce([
+				[
+					assignmentRow({
+						legacy_daily_entries: JSON.stringify([
+							{ date: '2026-10-25', qty_done: 4, hours: 7 },
+						]),
+						project_team: JSON.stringify([{ user_id: 7 }, { user_id: 42 }]),
+					}),
+				],
+			])
+			.mockResolvedValueOnce(evidenceRows(null))
+			.mockResolvedValueOnce([[{ email: 'member@example.com' }]])
+			.mockResolvedValueOnce([[]]);
+
+		const response = await GET(request(), params());
+		const body = await response.json();
+
+		expect(response.status).toBe(200);
+		expect(body.data.assignments).toHaveLength(1);
+		expect(body.data.assignments[0]).not.toHaveProperty(
+			'legacy_delete_revision'
+		);
 	});
 
 	it('does not let malformed legacy JSON hide effective entries or totals', async () => {
