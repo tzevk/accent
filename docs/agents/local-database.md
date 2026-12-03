@@ -81,11 +81,11 @@ GitHub Actions runs the Leads authenticated HTTP integration, then the full suit
 
 Only debug locally with explicit authorization and `--local-run-reason`. Do not run `npx playwright test` directly or point the harness at a shared server.
 
-GitHub Actions runs this harness on `ubuntu-latest` with Node 24 against a MariaDB 10.11 service. Use its failure artifacts before considering local reproduction. The commands below are for authorized local debugging only. The [testing and verification rules](../../CODING_STANDARDS.md#testing-and-verification) are canonical.
+GitHub Actions runs this harness on `ubuntu-latest` with Node 26 against a MariaDB 10.11 service. Use its failure artifacts before considering local reproduction. The commands below are for authorized local debugging only. The [testing and verification rules](../../CODING_STANDARDS.md#testing-and-verification) are canonical.
 
 ### First-time setup
 
-1. Use Node 24 (`package.json` engines is `24.x`).
+1. Use Node 26 (`package.json` engines is `26.x`).
 2. Run `npm ci`.
 3. Install Chromium once with `npm run test:e2e:install`. On Linux CI use `npx playwright install --with-deps chromium` so system libraries are installed too.
 4. Use MariaDB 10.11.x. Production is 10.11.15; the harness refuses MySQL and other MariaDB lines.

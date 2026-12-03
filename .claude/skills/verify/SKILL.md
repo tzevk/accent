@@ -86,7 +86,7 @@ inspect the result — not startup, a passing build, or a log line.
   first. Never start a local suite as a completion gate or to replace CI.
 - Push when CI-only evidence is required, then report the job and artifact as
   pending. Continue only with local proof while it runs.
-- Use Node 24 and a disposable loopback MariaDB owned by the harness. Never
+- Use Node 26 and a disposable loopback MariaDB owned by the harness. Never
   edit `.env`, reuse an existing database, or attach to an unowned server.
 - Capture what the run proved: command or CI run, selected scope, tested
   revision, expected result, observed result, and the trace, screenshot, or
