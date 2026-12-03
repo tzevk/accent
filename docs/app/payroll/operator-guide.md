@@ -91,12 +91,14 @@ a salary editor ([ADR-0036](../../adr/0036-effective-dated-salary-revisions.md))
 links **Salary Profiles** and **Contract Pay** to those views, the Payroll Run
 header links to the directory, and every Employee hub salary summary links to
 the shared editor.
-**Back to Salary Profiles** restores the directory's as-of date and pay stream.
+Inactive Employees are hidden by default. Select **Show inactive employees**
+to include them in search, counts, and results. **Back to Salary Profiles**
+restores the directory's date, pay stream, and inactive visibility.
 
 **Pay stream comes from Salary Type, never Employee Type.** Salary Type
 `contract` is the Contract stream; every other supported type is Payroll.
-Employee Type remains a directory category. An Employee with no covering
-agreement stays listed, so a Missing Profile filter cannot hide its owner.
+Employee Type remains a directory category. An active Employee with no
+covering agreement stays listed and appears under **Missing Profile**.
 Missing means no covering canonical or legacy agreement on the as-of date;
 ambiguous history is reported separately because it is neither a stream nor a
 missing profile.

@@ -123,7 +123,7 @@ describe('employees-with-profiles API — payroll-only directory (issue #443)', 
 
 		const res = await GET(
 			new Request(
-				'http://localhost/api/payroll/employees-with-profiles?date=2026-11-15&stream=missing'
+				'http://localhost/api/payroll/employees-with-profiles?date=2026-11-15&stream=missing&include_inactive=1'
 			)
 		);
 
@@ -139,6 +139,7 @@ describe('employees-with-profiles API — payroll-only directory (issue #443)', 
 		const query = mocks.mockLoadDirectory.mock.calls[0][1];
 		expect(query.period.date).toBe('2026-11-15');
 		expect(query.stream).toBe('missing');
+		expect(query.includeInactive).toBe(true);
 	});
 
 	it('rejects an invalid requested date before touching the database', async () => {

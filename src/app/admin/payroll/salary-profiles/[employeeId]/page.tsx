@@ -41,6 +41,8 @@ function SalaryProfileRoute() {
 	const employeeId = employeeIdFromPath(params?.employeeId);
 	const stream = parseSalaryWorkspaceStream(searchParams.get('stream'));
 	const date = incomingDate(searchParams.get('date'));
+	// The editor returns to the directory showing the same employee set.
+	const includeInactive = searchParams.get('include_inactive') === '1';
 	// Only a real calendar day is worth carrying into the directory; the
 	// editor's recovery default is not a user-selected date.
 	const directoryDate = date ? date : null;
@@ -55,6 +57,7 @@ function SalaryProfileRoute() {
 			directoryHref={salaryWorkspaceHref({
 				date: directoryDate,
 				stream,
+				includeInactive,
 			})}
 		/>
 	);
@@ -73,7 +76,8 @@ function SalaryProfileFallback() {
 /**
  * Full-page Salary Profile editor. The route layout already draws the shared
  * navigation and payroll gate; this page reads the digit-only Employee id and
- * the date/stream context on the client, matching the Payroll Slip detail.
+ * the date/stream context and inactive-employee opt-in on the client, matching
+ * the Payroll Slip detail.
  */
 export default function SalaryProfileEditorPage() {
 	return (

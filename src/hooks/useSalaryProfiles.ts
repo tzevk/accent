@@ -26,6 +26,7 @@ export interface SalaryDirectoryRequest {
 	date: string;
 	search: string;
 	stream: SalaryDirectoryFilter | 'all';
+	includeInactive: boolean;
 	page: number;
 	limit: number;
 }
@@ -116,6 +117,8 @@ function directoryUrl(request: SalaryDirectoryRequest): string {
 	const search = request.search.trim();
 	if (search) params.set('search', search);
 	if (request.stream !== 'all') params.set('stream', request.stream);
+	// Inactive employees are opt-in; absent or false sends no query flag.
+	if (request.includeInactive) params.set('include_inactive', '1');
 	params.set('page', String(request.page));
 	params.set('limit', String(request.limit));
 	return `/api/payroll/employees-with-profiles?${params.toString()}`;

@@ -141,9 +141,7 @@ function AgreementCell({ row }: { row: SalaryDirectoryRow }) {
 						agreement.classification.slice(1)}
 				</Badge>
 				{agreement.used && (
-					<Badge tone="bg-emerald-50 text-emerald-800">
-						Used by payroll
-					</Badge>
+					<Badge tone="bg-emerald-50 text-emerald-800">Used by payroll</Badge>
 				)}
 			</div>
 			<p className="text-xs text-muted-foreground">
@@ -170,31 +168,32 @@ function streamCount(
 export interface SalaryProfileListProps {
 	date: string;
 	stream: SalaryWorkspaceStream;
+	includeInactive: boolean;
 	onFiltersChange: (filters: {
 		date: string;
 		stream: SalaryWorkspaceStream;
+		includeInactive: boolean;
 	}) => void;
 }
 
 /**
  * The Payroll → Salary Profiles directory (#444).
  *
- * Every Employee is discoverable at the selected date, including Employees
- * without an agreement and leavers with history. Salary Type, not Employee
- * Type, decides the Payroll/Contract stream here. The date and stream come
- * from the route; search and pagination are local to this view.
+ * Salary Type, not Employee Type, decides the Payroll/Contract stream.
+ * Date, stream and inactive visibility come from the route; search and
+ * pagination are local to this view.
  */
 export function SalaryProfileList({
 	date,
 	stream,
+	includeInactive,
 	onFiltersChange,
 }: SalaryProfileListProps) {
 	const [searchInput, setSearchInput] = useState('');
 	const [search, setSearch] = useState('');
-	const criteriaKey = `${date}\u0000${stream}`;
-	// The page belongs to the criteria it was chosen under. A new date or stream
-	// therefore starts at page 1 on its first render, including an external deep
-	// link, with no mount-time delayed reset.
+	const criteriaKey = `${date}\u0000${stream}\u0000${includeInactive}`;
+	// Pagination belongs to the criteria it was chosen under. Filter changes
+	// start at page 1 on the first render, including external deep links.
 	const [pagination, setPagination] = useState({
 		criteria: criteriaKey,
 		page: 1,
@@ -216,8 +215,8 @@ export function SalaryProfileList({
 	}, [searchInput, search, criteriaKey]);
 
 	const request = useMemo(
-		() => ({ date, search, stream, page, limit: PAGE_SIZE }),
-		[date, search, stream, page]
+		() => ({ date, search, stream, includeInactive, page, limit: PAGE_SIZE }),
+		[date, search, stream, includeInactive, page]
 	);
 	const directoryQuery = useSalaryProfileDirectory(request, Boolean(date));
 
@@ -226,9 +225,7 @@ export function SalaryProfileList({
 	const counts = payload?.counts;
 	const currentPage = payload?.page ?? page;
 	const totalPages =
-		payload && payload.total > 0
-			? Math.ceil(payload.total / payload.limit)
-			: 1;
+		payload && payload.total > 0 ? Math.ceil(payload.total / payload.limit) : 1;
 	const hasNextPage = payload !== undefined && currentPage < totalPages;
 	const showEmptyNavigation =
 		rows.length === 0 && (currentPage > 1 || hasNextPage);
@@ -243,7 +240,8 @@ export function SalaryProfileList({
 						</h1>
 						<p className="mt-1 max-w-2xl text-sm text-muted-foreground">
 							Salary Type decides the pay stream; Employee Type is only a
-							directory category. Employees without an agreement stay listed.
+							directory category. Active employees without an agreement stay
+							listed.
 						</p>
 					</div>
 					<div className="flex shrink-0 items-center gap-3 text-sm">
@@ -267,7 +265,11 @@ export function SalaryProfileList({
 						type="date"
 						value={date}
 						onChange={(event) =>
-							onFiltersChange({ date: event.target.value, stream })
+							onFiltersChange({
+								date: event.target.value,
+								stream,
+								includeInactive,
+							})
 						}
 						className={cn(INPUT_CLASS, 'w-40')}
 					/>
@@ -286,6 +288,21 @@ export function SalaryProfileList({
 						className={cn(INPUT_CLASS, 'w-full')}
 					/>
 				</div>
+				<label className="flex min-h-9 shrink-0 items-center gap-2 text-sm text-foreground">
+					<input
+						type="checkbox"
+						checked={includeInactive}
+						onChange={(event) =>
+							onFiltersChange({
+								date,
+								stream,
+								includeInactive: event.target.checked,
+							})
+						}
+						className="h-4 w-4 accent-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+					/>
+					Show inactive employees
+				</label>
 
 				<fieldset className="min-w-0 sm:ml-auto">
 					<legend className={LABEL_CLASS}>Pay stream</legend>
@@ -298,7 +315,11 @@ export function SalaryProfileList({
 									type="button"
 									aria-pressed={stream === tab.value}
 									onClick={() =>
-										onFiltersChange({ date, stream: tab.value })
+										onFiltersChange({
+											date,
+											stream: tab.value,
+											includeInactive,
+										})
 									}
 									className={cn(
 										'inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2',
@@ -421,6 +442,7 @@ export function SalaryProfileList({
 								employeeId: row.id,
 								date,
 								stream,
+								includeInactive,
 							});
 							return (
 								<li

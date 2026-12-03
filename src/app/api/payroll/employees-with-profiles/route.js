@@ -19,7 +19,7 @@ import {
  * Contract / Missing Profile filters and stable pagination.
  *
  * Query: date=YYYY-MM-DD | month=YYYY-MM, search, stream=payroll|contract|missing,
- *        page, limit
+ *        page, limit, include_inactive=1 (default: active Employees only)
  * Salary data is payroll data: only payroll:read authorizes this route, with no
  * employees:* fallback. Responds with the requested-period agreement state and
  * never the newest agreement as a substitute for an uncovered period.

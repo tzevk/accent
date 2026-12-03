@@ -344,27 +344,41 @@ function renderWithClient(ui: ReactNode) {
 }
 
 /**
- * Holds the list's controlled date and stream the way the route does, so a
- * tab click, a date edit and an external deep link all flow through real props.
+ * Holds the list's controlled filters the way the route does, so controls and
+ * external deep links all flow through real props.
  */
 function renderList(
-	filters: { date?: string; stream?: SalaryWorkspaceStream } = {}
+	filters: {
+		date?: string;
+		stream?: SalaryWorkspaceStream;
+		includeInactive?: boolean;
+	} = {}
 ) {
 	const client = createQueryClient();
 	let setExternalFilters:
-		| ((next: { date: string; stream: SalaryWorkspaceStream }) => void)
+		| ((next: {
+				date: string;
+				stream: SalaryWorkspaceStream;
+				includeInactive?: boolean;
+		  }) => void)
 		| null = null;
 
 	function ListHarness() {
 		const [controlled, setControlled] = useState({
 			date: filters.date ?? '2026-11-15',
 			stream: filters.stream ?? 'all',
+			includeInactive: filters.includeInactive ?? false,
 		});
-		setExternalFilters = setControlled;
+		setExternalFilters = (next) =>
+			setControlled({
+				...next,
+				includeInactive: next.includeInactive ?? false,
+			});
 		return (
 			<SalaryProfileList
 				date={controlled.date}
 				stream={controlled.stream}
+				includeInactive={controlled.includeInactive}
 				onFiltersChange={setControlled}
 			/>
 		);
@@ -377,7 +391,11 @@ function renderList(
 	);
 
 	return {
-		setFilters(next: { date: string; stream: SalaryWorkspaceStream }) {
+		setFilters(next: {
+			date: string;
+			stream: SalaryWorkspaceStream;
+			includeInactive?: boolean;
+		}) {
 			act(() => {
 				if (!setExternalFilters) {
 					throw new Error('SalaryProfileList harness is not mounted');
@@ -445,7 +463,7 @@ beforeEach(() => {
 
 describe('SalaryProfileList', () => {
 	it('lists Employee identity, pay stream, CTC provenance and missing profiles', async () => {
-		api.directory = directoryResponse({
+		const includingInactive = directoryResponse({
 			total: 3,
 			counts: {
 				total: 3,
@@ -487,6 +505,12 @@ describe('SalaryProfileList', () => {
 				}),
 			],
 		});
+		api.directory = {
+			...includingInactive,
+			total: 2,
+			counts: { ...includingInactive.counts, total: 2, missing: 0 },
+			data: includingInactive.data.slice(0, 2),
+		};
 
 		renderList({ date: '2026-11-15' });
 
@@ -506,9 +530,27 @@ describe('SalaryProfileList', () => {
 		expect(within(bilalRow).getByText('Scheduled')).toBeInTheDocument();
 		expect(within(bilalRow).getByText(/legacy gross/)).toBeInTheDocument();
 
-		const chitra = screen.getByRole('link', {
+		const inactive = screen.getByRole('checkbox', {
+			name: 'Show inactive employees',
+		});
+		expect(inactive).not.toBeChecked();
+		expect(api.directoryRequests[0]).not.toContain('include_inactive');
+		expect(
+			screen.queryByRole('link', {
+				name: 'Open salary profile for Chitra Sen (EMP-009)',
+			})
+		).not.toBeInTheDocument();
+
+		api.directory = includingInactive;
+		await userEvent.click(inactive);
+		const chitra = await screen.findByRole('link', {
 			name: 'Open salary profile for Chitra Sen (EMP-009)',
 		});
+		expect(api.directoryRequests.at(-1)).toContain('include_inactive=1');
+		expect(chitra).toHaveAttribute(
+			'href',
+			'/admin/payroll/salary-profiles/9?date=2026-11-15&include_inactive=1'
+		);
 		const chitraRow = chitra.closest('li') as HTMLElement;
 		expect(
 			within(chitraRow).getByText('No salary profile')

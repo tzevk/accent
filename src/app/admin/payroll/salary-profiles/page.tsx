@@ -20,15 +20,16 @@ function SalaryProfilesRoute() {
 	const router = useRouter();
 	const rawDate = searchParams.get('date');
 	const date =
-		rawDate === null
-			? todayInput()
-			: (normalizeSalaryDate(rawDate) ?? '');
+		rawDate === null ? todayInput() : (normalizeSalaryDate(rawDate) ?? '');
 	const stream = parseSalaryWorkspaceStream(searchParams.get('stream'));
+	// Only the explicit opt-in token reveals inactive employees.
+	const includeInactive = searchParams.get('include_inactive') === '1';
 
 	return (
 		<SalaryProfileList
 			date={date}
 			stream={stream}
+			includeInactive={includeInactive}
 			onFiltersChange={(filters) => {
 				router.replace(salaryWorkspaceHref(filters));
 			}}
@@ -49,7 +50,8 @@ function SalaryProfilesFallback() {
 /**
  * Payroll → Salary Profiles directory. The shared segment layout owns the
  * navigation and the payroll permission gate; this route only reads the URL
- * filters and replaces the current history entry when they change.
+ * filters — including the `include_inactive=1` opt-in — and replaces the
+ * current history entry when they change.
  */
 export default function SalaryProfilesPage() {
 	return (

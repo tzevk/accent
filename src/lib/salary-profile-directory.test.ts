@@ -560,6 +560,22 @@ describe('salary profile directory query parsing', () => {
 		expect(query.period.date).toBe('2026-11-15');
 		expect(query.page).toBe(1);
 		expect(query.limit).toBe(25);
+		expect(query.includeInactive).toBe(false);
+	});
+
+	it('includes inactive Employees only for an exact include_inactive=1', () => {
+		expect(
+			parseSalaryDirectoryQuery(new URLSearchParams({ include_inactive: '1' }))
+				.includeInactive
+		).toBe(true);
+
+		for (const raw of ['0', 'true', 'yes', '', ' 1 ']) {
+			expect(
+				parseSalaryDirectoryQuery(
+					new URLSearchParams({ include_inactive: raw })
+				).includeInactive
+			).toBe(false);
+		}
 	});
 
 	it('rejects invalid dates, months and both period inputs', () => {
@@ -673,6 +689,170 @@ class FakeSalaryDirectoryDb implements SalaryDirectoryDb {
 }
 
 describe('salary profile directory bulk loading', () => {
+	it('defaults to active Employees before projections, counts and pagination', async () => {
+		const fake = new FakeSalaryDirectoryDb({
+			employees: [
+				{
+					...employee(1, 'E-001', 'Ada', 'Lovelace', 'Payroll', ' Active '),
+					isDelete: 0,
+				},
+				{
+					...employee(2, 'E-002', 'Grace', 'Hopper', 'Payroll', 'ACTIVE'),
+					isDelete: 0,
+				},
+				{
+					...employee(3, 'E-003', 'Alan', 'Turing', 'Payroll', 'terminated'),
+					isDelete: 0,
+				},
+				{
+					...employee(4, 'E-004', 'No', 'Status', 'Payroll', null),
+					isDelete: 0,
+				},
+				{
+					...employee(5, 'E-005', 'Deleted', 'Person', 'Payroll'),
+					isDelete: 1,
+				},
+			],
+			canonical: [
+				profile(200, 1, '2024-01-01', { employer_cost: 50000 }),
+				profile(201, 2, '2024-01-01', { employer_cost: 60000 }),
+				profile(202, 3, '2024-01-01', {
+					salary_type: 'contract',
+					employer_cost: 70000,
+				}),
+			],
+		});
+
+		const result = await loadSalaryProfileDirectory(
+			fake,
+			parseSalaryDirectoryQuery(
+				new URLSearchParams({ date: '2026-11-15', page: '2', limit: '1' })
+			)
+		);
+
+		expect(result.total).toBe(2);
+		expect(result.data.map((row) => row.id)).toEqual([2]);
+		expect(result.counts).toEqual({
+			total: 2,
+			payroll: 2,
+			contract: 0,
+			missing: 0,
+			ambiguous: 0,
+		});
+
+		const projectionCalls = fake.calls.slice(1);
+		expect(projectionCalls).toHaveLength(4);
+		for (const call of projectionCalls) {
+			expect(call.params).not.toContain(3);
+			expect(call.params).not.toContain(4);
+			expect(call.params).not.toContain(5);
+		}
+	});
+
+	it('keeps inactive search matches hidden until the include_inactive opt-in', async () => {
+		const fake = new FakeSalaryDirectoryDb({
+			employees: [
+				{
+					...employee(1, 'E-001', 'Ada', 'Lovelace', 'Payroll'),
+					isDelete: 0,
+				},
+				{
+					...employee(2, 'E-002', 'Alan', 'Turing', 'Payroll', 'terminated'),
+					isDelete: 0,
+				},
+			],
+			canonical: [profile(200, 2, '2024-01-01', { employer_cost: 50000 })],
+		});
+
+		const hidden = await loadSalaryProfileDirectory(
+			fake,
+			parseSalaryDirectoryQuery(
+				new URLSearchParams({ date: '2026-11-15', search: 'turing' })
+			)
+		);
+		expect(hidden.total).toBe(0);
+		expect(hidden.data).toEqual([]);
+		expect(fake.calls).toHaveLength(1);
+
+		const shown = await loadSalaryProfileDirectory(
+			fake,
+			parseSalaryDirectoryQuery(
+				new URLSearchParams({
+					date: '2026-11-15',
+					search: 'turing',
+					include_inactive: '1',
+				})
+			)
+		);
+		expect(shown.total).toBe(1);
+		expect(shown.data.map((row) => row.id)).toEqual([2]);
+	});
+
+	it('counts and stream-filters inactive Employees only when opted in', async () => {
+		const fake = new FakeSalaryDirectoryDb({
+			employees: [
+				{
+					...employee(1, 'E-001', 'Ada', 'Lovelace', 'Payroll'),
+					isDelete: 0,
+				},
+				{
+					...employee(2, 'E-002', 'Alan', 'Turing', 'Payroll', 'terminated'),
+					isDelete: 0,
+				},
+				{
+					...employee(3, 'E-003', 'Deleted', 'Person', 'Payroll'),
+					isDelete: 1,
+				},
+			],
+			canonical: [
+				profile(200, 1, '2024-01-01', { employer_cost: 50000 }),
+				profile(201, 2, '2024-01-01', {
+					salary_type: 'contract',
+					employer_cost: 70000,
+				}),
+				profile(202, 3, '2024-01-01', {
+					salary_type: 'contract',
+					employer_cost: 80000,
+				}),
+			],
+		});
+
+		const hidden = await loadSalaryProfileDirectory(
+			fake,
+			parseSalaryDirectoryQuery(
+				new URLSearchParams({ date: '2026-11-15', stream: 'contract' })
+			)
+		);
+		expect(hidden.total).toBe(0);
+		expect(hidden.counts).toEqual({
+			total: 1,
+			payroll: 1,
+			contract: 0,
+			missing: 0,
+			ambiguous: 0,
+		});
+
+		const shown = await loadSalaryProfileDirectory(
+			fake,
+			parseSalaryDirectoryQuery(
+				new URLSearchParams({
+					date: '2026-11-15',
+					stream: 'contract',
+					include_inactive: '1',
+				})
+			)
+		);
+		expect(shown.total).toBe(1);
+		expect(shown.data.map((row) => row.id)).toEqual([2]);
+		expect(shown.counts).toEqual({
+			total: 2,
+			payroll: 1,
+			contract: 1,
+			missing: 0,
+			ambiguous: 0,
+		});
+	});
+
 	it('bulk-reads live Employees and period agreements without per-person queries', async () => {
 		const live = Array.from({ length: 20 }, (_, index) =>
 			employee(

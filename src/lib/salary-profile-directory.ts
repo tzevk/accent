@@ -159,6 +159,8 @@ export interface SalaryDirectoryQuery {
 	stream: SalaryDirectoryFilter | 'all';
 	page: number;
 	limit: number;
+	/** Default false: only live Employees with status `active` are listed. */
+	includeInactive: boolean;
 }
 
 export interface SalaryBatchQuery {
@@ -462,6 +464,7 @@ export function parseSalaryDirectoryQuery(
 			DIRECTORY_DEFAULT_LIMIT,
 			DIRECTORY_MAX_LIMIT
 		),
+		includeInactive: params.get('include_inactive') === '1',
 	};
 }
 
@@ -1230,8 +1233,15 @@ export async function loadSalaryProfileDirectory(
 ): Promise<SalaryProfileDirectoryResult> {
 	const employees = await loadLiveEmployees(db);
 	const needle = query.search.trim().toLowerCase();
-	const matching = normalizeEmployees(employees).filter((employee) =>
-		matchesSearch(employee, needle)
+	const includeInactive = query.includeInactive === true;
+	// Hide non-active and status-less Employees unless the caller opts in. The
+	// filter precedes projections so hidden ids are never queried.
+	const matching = normalizeEmployees(employees).filter(
+		(employee) =>
+			matchesSearch(employee, needle) &&
+			(includeInactive ||
+				(employee.status !== null &&
+					employee.status.trim().toLowerCase() === 'active'))
 	);
 	if (matching.length === 0) {
 		return buildSalaryDirectory({
