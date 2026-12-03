@@ -1427,6 +1427,29 @@ describe('salary timeline read (#437)', () => {
 		});
 	});
 
+	it('regression: historical views do not make ended or already-started agreements writable again', async () => {
+		const result = await readSalaryTimeline(fakeDb(readState()), EMPLOYEE_ID, {
+			asOf: '2026-09-15',
+			serverDate: '2026-12-15',
+			permissions: { update: true, delete: true },
+		});
+
+		if (!result.ok) throw new Error(result.message);
+		const previous = result.timeline.agreements.find(
+			(agreement) => agreement.agreement_id === 70
+		);
+		const started = result.timeline.agreements.find(
+			(agreement) => agreement.agreement_id === 72
+		);
+		expect(previous).toMatchObject({
+			classification: 'current',
+			read_only: true,
+			actions: [],
+		});
+		expect(started?.classification).toBe('scheduled');
+		expect(started?.actions).not.toContain('cancel');
+	});
+
 	it('presents no write actions to a payroll read-only caller', async () => {
 		const result = await readSalaryTimeline(fakeDb(readState()), EMPLOYEE_ID, {
 			serverDate: NOW,

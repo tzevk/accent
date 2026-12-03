@@ -28,7 +28,7 @@ Logged Hours  = Σ user_activity_assignments.daily_entries.hours, that calendar 
   reported as unusable; it is never replaced by a legacy amount. The legacy
   fallback is positive-only, so a stored legacy zero is treated as absent, not
   as an agreed zero. The same presence-based rule is used by payroll, the
-  workspace estimate, the utilization report and the cost reports.
+  workspace, the utilization report and the cost reports.
 - **Working days** exclude Sundays and active `holiday_master` holidays
   (`getWorkingDaysForMonth`), so Basis Hours change month to month and the
   rate with them. New agreements require a positive standard daily hours value;
@@ -55,8 +55,8 @@ Logged Hours  = Σ user_activity_assignments.daily_entries.hours, that calendar 
   `employer_cost` is total earnings + genuine employer contributions (PF/ESIC/
   MLWF employer, insurance, gratuity, PF admin, EDLI). A ₹1,000 bonus raises
   earnings and employer cost by ₹1,000 exactly once — it is never added to the
-  employer-contribution total as well. The Salary Profile preview lists Bonus
-  under Earnings for the same reason.
+  employer-contribution total as well. Payroll lists Bonus under Earnings for
+  the same reason.
 
 ### Worked example
 
@@ -83,7 +83,7 @@ a salary editor ([ADR-0036](../../adr/0036-effective-dated-salary-revisions.md))
 | Screen                    | Route                                            | Requires       | Purpose                                                                 |
 | ------------------------- | ------------------------------------------------ | -------------- | ----------------------------------------------------------------------- |
 | Salary Profiles directory | `/admin/payroll/salary-profiles`                 | `payroll:read` | search Employees, choose an as-of date, filter Payroll/Contract/Missing |
-| Salary Profile editor     | `/admin/payroll/salary-profiles/[employeeId]`    | `payroll:read` | agreement history, terms, estimate and permitted actions                |
+| Salary Profile editor     | `/admin/payroll/salary-profiles/[employeeId]`    | `payroll:read` | agreement history, stored terms and permitted actions                   |
 | Employee salary summary   | `/employees` row → rupee button → workspace link | `payroll:read` | read-only summary for the requested anchor                              |
 
 `?stream=payroll|contract|missing` preselects the directory tab and
@@ -91,6 +91,7 @@ a salary editor ([ADR-0036](../../adr/0036-effective-dated-salary-revisions.md))
 links **Salary Profiles** and **Contract Pay** to those views, the Payroll Run
 header links to the directory, and every Employee hub salary summary links to
 the shared editor.
+**Back to Salary Profiles** restores the directory's as-of date and pay stream.
 
 **Pay stream comes from Salary Type, never Employee Type.** Salary Type
 `contract` is the Contract stream; every other supported type is Payroll.
@@ -108,6 +109,9 @@ as-of date:
 - **Previous** — ended before it; read-only.
 - **Cancelled** — retained with its cancellation reason; never prices payroll or
   reports and is read-only.
+
+Changing the as-of date does not make an ended agreement correctable or an
+already-started agreement cancellable.
 
 The canonical Salary Profile in `employee_salary_profile` is the authoritative
 pay agreement. A legacy `salary_structures` entry can still supply a read-only,
@@ -164,25 +168,25 @@ silently rounded. Standard daily hours must be finite and positive.
 
 `gross`, `gross_salary` and `contract_amount` are retained only as read-only
 legacy references. They are not alternative CTC inputs, are never recalculated
-from the preview, and new CTC-first agreements leave them unset. Contract pay
+from an estimate, and new CTC-first agreements leave them unset. Contract pay
 still uses monthly CTC ÷ Basis Hours × Logged Hours; a stored Contract amount
 is not an alternative pay base.
 
-The editor groups supported terms as **Agreement** (Salary Type, dates, monthly
-CTC, standard hours, working days and times), **Allowances, deductions and
-applicability**, **Leave, loan and advance**, **Contract terms** (Contract
-only), **Remarks**, and read-only recorded legacy amounts. A revision copies
-the predecessor's supported settings unless changed. Missing and genuine zero
-values stay visually distinct, and Component Rates remain the source of derived
-components at the selected effective date. Live Privilege Leave usage and balance are attendance-
-derived and **read-only**; saving salary terms never writes that usage.
+The editor groups the supported terms by agreement dates and monthly CTC,
+pay components and their amount overrides, applicability flags, leave
+entitlement with loan and advance, Contract terms where Contract applies,
+Remarks, and read-only recorded legacy amounts. A revision copies the
+predecessor's supported settings unless changed. Missing and genuine zero
+values stay visually distinct. A blank component override uses the Component
+Rate default; a recorded zero is an explicit override. PL entitlement is the
+agreement's stored contractual days, not live attendance-derived usage, and
+saving salary terms never writes that usage.
 
-**Estimate versus saved Payroll Slip.** The estimate explains
-`Hourly Rate = Monthly CTC ÷ Basis Hours` and
-`Estimated gross = Hourly Rate × Logged Hours`. It labels assumed hours when no
-timesheet exists and is always marked **Estimate only — not a generated Payroll
-Slip**. Saving salary terms never regenerates or reprices an existing slip,
-including a draft. The saved slip keeps its own snapshot.
+**The saved Payroll Slip is the recorded snapshot.** Saving salary terms never
+regenerates or reprices an existing slip, including a draft. A slip keeps the
+amounts recorded when it was generated. The editor shows no hourly estimate;
+payroll pricing happens in the Payroll run, and use the explicit reopen →
+delete → generate flow when recorded pay must change.
 
 **Payroll-use protection is permanent.** Committed generation (including a
 draft slip) and committed finalization record durable Employee/month/agreement
@@ -196,9 +200,10 @@ later revision in an unused month. If prior use has no provable month, all
 timeline writes are blocked until the ambiguity is reviewed.
 
 **Conflicts and recovery.** Every write carries the timeline version the editor
-loaded. A stale save returns a conflict and preserves the entered values; use
-**Reload latest terms** before retrying. Conflicting start dates, overlaps and
-ambiguous history are refused instead of overwriting another operator. Duplicate
+loaded. A stale save returns a conflict and preserves the draft. **Reload latest
+terms** keeps the fields you changed and refreshes untouched fields. Review the
+result again before saving. Conflicting start dates, overlaps and ambiguous
+history are refused instead of overwriting another operator. Duplicate
 submissions are disabled while a save is in flight.
 
 **Unsaved salary changes.** A dirty draft is guarded on every exit path.
@@ -252,7 +257,7 @@ as arrears ([ADR-0008](../../adr/0008-payroll-run-lock-and-route-tree.md)).
 | Payroll Slip                                   | `/admin/payroll/slips/[id]`                       | admin, super-admin         | the printable slip document (Print, Download PDF)                                                                 |
 | Component Rates / DA Rates                     | `/admin/payroll/rates`, `/admin/payroll/rates/da` | admin, super-admin         | effective-dated component rates: allowances, PF/ESIC/PT/MLWF, insurance, bonus, incentive, TDS                    |
 | Salary Profiles (workspace)                    | `/admin/payroll/salary-profiles`                  | `payroll:read`             | search Employees, filter Payroll/Contract/Missing, open the editor                                                |
-| Salary Profile editor                          | `/admin/payroll/salary-profiles/[employeeId]`     | `payroll:read`             | dated agreements, monthly CTC, settings, history, estimate, permitted actions                                     |
+| Salary Profile editor                          | `/admin/payroll/salary-profiles/[employeeId]`     | `payroll:read`             | dated agreements, monthly CTC, settings, overrides, history and permitted actions                                 |
 | Contract Pay view                              | `/admin/payroll/salary-profiles?stream=contract`  | `payroll:read`             | the same workspace filtered to Salary Type `contract`                                                             |
 | Salary-slip table (per-slip payment + remarks) | `/reports`                                        | payroll-permissioned users | `PUT /api/payroll/slips` per slip                                                                                 |
 | My Payroll Slips                               | `/user/payslips`                                  | employee                   | own finalized slips + PDF                                                                                         |
@@ -413,7 +418,7 @@ Review it with the payroll owner; paid runs cannot reopen, so pay corrections be
 | Salary summary says unavailable            | No covering canonical or legacy agreement exists for that Employee and date                     | Open the workspace and review the gap; add an agreement only from a permitted date, and never infer today's pay                                    |
 | Salary summary says ambiguous              | Two or more active agreements cover the same date                                               | Review the conflicting agreement history; new writes in the affected range are refused until it is resolved                                        |
 | CTC reads not recorded or invalid          | No explicit canonical CTC exists, or the stored canonical value is unusable                     | Record an explicit monthly CTC. A labelled legacy gross is reference only; never treat missing as zero                                             |
-| Estimate differs from the saved slip       | The estimate is a full-period preview; the slip is a recorded snapshot priced from actual hours | Expected. Generate or regenerate explicitly when recorded pay must change                                                                          |
+| Salary terms differ from a saved slip      | The slip is a recorded snapshot; the editor shows the latest agreement terms                    | Expected. Generate or regenerate explicitly when recorded pay must change                                                                          |
 | Utilization range says Mixed salary causes | The range's unpriced months have different salary causes                                        | The range is counted incomplete and excluded from priced totals; read each month's cause. A single month never reads mixed, and no cause is a zero |
 | Company column shows `Not available`       | No recorded value or confirmed company mapping exists for that field                            | Expected. It is not a zero; do not infer a value from a similar field or current profile                                                           |
 | Attendance counts differ from the slip     | The grid shows current Attendance Records; the Payroll Slip keeps its frozen snapshot           | Expected. Pay follows the recorded Payroll Slip; attendance display changes do not reprice it                                                      |

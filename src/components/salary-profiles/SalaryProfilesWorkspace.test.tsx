@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { ReactNode } from 'react';
 import {
 	act,
@@ -24,6 +25,7 @@ import type {
 
 import { SalaryProfileEditor } from './SalaryProfileEditor';
 import { SalaryProfileList } from './SalaryProfileList';
+import type { SalaryWorkspaceStream } from './salary-workspace-url';
 
 const { routerPush, routerReplace, routerBack, routerState } = vi.hoisted(
 	() => ({
@@ -260,6 +262,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 interface ApiState {
 	directory: SalaryProfileDirectoryResult;
 	directoryStatus: number;
+	directoryGate: { match: string; wait: Promise<void> } | null;
 	timeline: SalaryTimelineDto;
 	directoryRequests: string[];
 	timelineCalls: number;
@@ -270,6 +273,7 @@ interface ApiState {
 const api: ApiState = {
 	directory: directoryResponse(),
 	directoryStatus: 200,
+	directoryGate: null,
 	timeline: timeline(),
 	directoryRequests: [],
 	timelineCalls: 0,
@@ -284,19 +288,15 @@ const fetchMock = vi.fn(
 
 		if (url.startsWith('/api/payroll/employees-with-profiles')) {
 			api.directoryRequests.push(url);
+			if (api.directoryGate && url.includes(api.directoryGate.match)) {
+				await api.directoryGate.wait;
+			}
 			return api.directoryStatus >= 400
 				? jsonResponse(
 						{ success: false, error: 'Salary directory unavailable' },
 						api.directoryStatus
 					)
 				: jsonResponse({ success: true, ...api.directory });
-		}
-
-		if (url.startsWith('/api/payroll/schedules/current')) {
-			return jsonResponse({
-				success: true,
-				data: { date: '2026-11-16', gross_salary: 0, components: {} },
-			});
 		}
 
 		if (method === 'GET' && url.startsWith('/api/payroll/salary-profile')) {
@@ -328,16 +328,64 @@ const fetchMock = vi.fn(
 	}
 );
 
-function renderWithClient(ui: ReactNode) {
-	const client = new QueryClient({
+function createQueryClient() {
+	return new QueryClient({
 		defaultOptions: {
 			queries: { retry: false, gcTime: 0 },
 			mutations: { retry: false },
 		},
 	});
+}
+
+function renderWithClient(ui: ReactNode) {
 	return render(
-		<QueryClientProvider client={client}>{ui}</QueryClientProvider>
+		<QueryClientProvider client={createQueryClient()}>{ui}</QueryClientProvider>
 	);
+}
+
+/**
+ * Holds the list's controlled date and stream the way the route does, so a
+ * tab click, a date edit and an external deep link all flow through real props.
+ */
+function renderList(
+	filters: { date?: string; stream?: SalaryWorkspaceStream } = {}
+) {
+	const client = createQueryClient();
+	let setExternalFilters:
+		| ((next: { date: string; stream: SalaryWorkspaceStream }) => void)
+		| null = null;
+
+	function ListHarness() {
+		const [controlled, setControlled] = useState({
+			date: filters.date ?? '2026-11-15',
+			stream: filters.stream ?? 'all',
+		});
+		setExternalFilters = setControlled;
+		return (
+			<SalaryProfileList
+				date={controlled.date}
+				stream={controlled.stream}
+				onFiltersChange={setControlled}
+			/>
+		);
+	}
+
+	render(
+		<QueryClientProvider client={client}>
+			<ListHarness />
+		</QueryClientProvider>
+	);
+
+	return {
+		setFilters(next: { date: string; stream: SalaryWorkspaceStream }) {
+			act(() => {
+				if (!setExternalFilters) {
+					throw new Error('SalaryProfileList harness is not mounted');
+				}
+				setExternalFilters(next);
+			});
+		},
+	};
 }
 
 async function openEditor() {
@@ -381,6 +429,7 @@ beforeEach(() => {
 	global.fetch = fetchMock as unknown as typeof fetch;
 	api.directory = directoryResponse();
 	api.directoryStatus = 200;
+	api.directoryGate = null;
 	api.timeline = timeline();
 	api.directoryRequests = [];
 	api.timelineCalls = 0;
@@ -439,7 +488,7 @@ describe('SalaryProfileList', () => {
 			],
 		});
 
-		renderWithClient(<SalaryProfileList initialDate="2026-11-15" />);
+		renderList({ date: '2026-11-15' });
 
 		const asha = await screen.findByRole('link', {
 			name: 'Open salary profile for Asha Rao (EMP-007)',
@@ -480,7 +529,7 @@ describe('SalaryProfileList', () => {
 			},
 		});
 
-		renderWithClient(<SalaryProfileList initialDate="2026-11-15" />);
+		renderList({ date: '2026-11-15' });
 		await screen.findByRole('link', {
 			name: 'Open salary profile for Asha Rao (EMP-007)',
 		});
@@ -498,6 +547,56 @@ describe('SalaryProfileList', () => {
 		expect(api.directoryRequests.at(-1)).toContain('date=2026-11-15');
 	});
 
+	it('applies an externally chosen date and stream from the route', async () => {
+		const { setFilters } = renderList({ date: '2026-11-15' });
+		await screen.findByRole('link', {
+			name: 'Open salary profile for Asha Rao (EMP-007)',
+		});
+
+		const before = api.directoryRequests.length;
+		setFilters({ date: '2027-01-15', stream: 'contract' });
+
+		await waitFor(() =>
+			expect(api.directoryRequests.length).toBeGreaterThan(before)
+		);
+		expect(api.directoryRequests.at(-1)).toContain('date=2027-01-15');
+		expect(api.directoryRequests.at(-1)).toContain('stream=contract');
+		expect(screen.getByLabelText('Agreements as of')).toHaveValue('2027-01-15');
+		expect(screen.getByRole('button', { name: 'Contract' })).toHaveAttribute(
+			'aria-pressed',
+			'true'
+		);
+	});
+
+	it('links the selected Employee with the active date and pay stream', async () => {
+		const { setFilters } = renderList({ date: '2026-11-15' });
+
+		const asha = await screen.findByRole('link', {
+			name: 'Open salary profile for Asha Rao (EMP-007)',
+		});
+		expect(asha).toHaveAttribute(
+			'href',
+			'/admin/payroll/salary-profiles/7?date=2026-11-15'
+		);
+
+		setFilters({ date: '2026-12-01', stream: 'contract' });
+
+		await waitFor(() =>
+			expect(api.directoryRequests.at(-1)).toContain('date=2026-12-01')
+		);
+		expect(api.directoryRequests.at(-1)).toContain('stream=contract');
+		await waitFor(() =>
+			expect(
+				screen.getByRole('link', {
+					name: 'Open salary profile for Asha Rao (EMP-007)',
+				})
+			).toHaveAttribute(
+				'href',
+				'/admin/payroll/salary-profiles/7?date=2026-12-01&stream=contract'
+			)
+		);
+	});
+
 	it('shows an empty state when no Employee matches', async () => {
 		api.directory = directoryResponse({
 			total: 0,
@@ -511,7 +610,7 @@ describe('SalaryProfileList', () => {
 			data: [],
 		});
 
-		renderWithClient(<SalaryProfileList initialDate="2026-11-15" />);
+		renderList({ date: '2026-11-15' });
 
 		expect(await screen.findByText(/No Employees match/i)).toBeInTheDocument();
 	});
@@ -519,7 +618,7 @@ describe('SalaryProfileList', () => {
 	it('surfaces a read failure and retries the same date', async () => {
 		api.directoryStatus = 500;
 
-		renderWithClient(<SalaryProfileList initialDate="2026-11-15" />);
+		renderList({ date: '2026-11-15' });
 
 		expect(await screen.findByRole('alert')).toHaveTextContent(
 			/Salary directory unavailable/
@@ -531,9 +630,148 @@ describe('SalaryProfileList', () => {
 		);
 		expect(api.directoryRequests.at(-1)).toContain('date=2026-11-15');
 	});
+
+	it('regression: does not keep the old stream row while the next filter is pending', async () => {
+		renderList();
+		await screen.findByRole('link', {
+			name: 'Open salary profile for Asha Rao (EMP-007)',
+		});
+
+		const deferred = Promise.withResolvers<void>();
+		api.directoryGate = { match: 'stream=contract', wait: deferred.promise };
+		await userEvent.click(screen.getByRole('button', { name: 'Contract' }));
+
+		await waitFor(() =>
+			expect(api.directoryRequests.at(-1)).toContain('stream=contract')
+		);
+		expect(screen.getByRole('button', { name: 'Contract' })).toHaveAttribute(
+			'aria-pressed',
+			'true'
+		);
+		expect(
+			screen.queryByRole('link', {
+				name: 'Open salary profile for Asha Rao (EMP-007)',
+			})
+		).not.toBeInTheDocument();
+
+		api.directory = directoryResponse({
+			total: 1,
+			counts: {
+				total: 1,
+				payroll: 0,
+				contract: 1,
+				missing: 0,
+				ambiguous: 0,
+			},
+			data: [
+				directoryRow({
+					id: 8,
+					employee_id: 'EMP-008',
+					full_name: 'Bilal Khan',
+					employee_type: 'Payroll',
+					agreement: directoryAgreement({
+						agreement_id: 21,
+						salary_type: 'contract',
+						pay_stream: 'contract',
+					}),
+				}),
+			],
+		});
+		deferred.resolve();
+
+		const contract = await screen.findByRole('link', {
+			name: 'Open salary profile for Bilal Khan (EMP-008)',
+		});
+		expect(contract).toBeInTheDocument();
+		expect(
+			screen.queryByRole('link', {
+				name: 'Open salary profile for Asha Rao (EMP-007)',
+			})
+		).not.toBeInTheDocument();
+	});
+
+	it('regression: keeps a way back from an empty page while the total is positive', async () => {
+		const firstPage = directoryResponse({
+			total: 26,
+			counts: {
+				total: 26,
+				payroll: 26,
+				contract: 0,
+				missing: 0,
+				ambiguous: 0,
+			},
+			data: [directoryRow()],
+		});
+		api.directory = firstPage;
+		renderList();
+		await screen.findByRole('link', {
+			name: 'Open salary profile for Asha Rao (EMP-007)',
+		});
+
+		const deferred = Promise.withResolvers<void>();
+		api.directoryGate = { match: 'page=2', wait: deferred.promise };
+		await userEvent.click(screen.getByRole('button', { name: 'Next page' }));
+		await waitFor(() =>
+			expect(api.directoryRequests.at(-1)).toContain('page=2')
+		);
+
+		api.directory = directoryResponse({
+			page: 2,
+			total: 26,
+			counts: {
+				total: 26,
+				payroll: 26,
+				contract: 0,
+				missing: 0,
+				ambiguous: 0,
+			},
+			data: [],
+		});
+		deferred.resolve();
+
+		expect(await screen.findByText(/No Employees match/i)).toBeInTheDocument();
+		const previous = screen.getByRole('button', { name: 'Previous page' });
+		expect(previous).toBeEnabled();
+
+		api.directoryGate = null;
+		api.directory = firstPage;
+		await userEvent.click(previous);
+		expect(
+			await screen.findByRole('link', {
+				name: 'Open salary profile for Asha Rao (EMP-007)',
+			})
+		).toBeInTheDocument();
+	});
 });
 
 describe('SalaryProfileEditor', () => {
+	it('keeps the salary history loaded while entering a date and requests only the applied date', async () => {
+		renderWithClient(
+			<SalaryProfileEditor employeeId={7} initialDate="2026-11-16" />
+		);
+		const history = await screen.findByRole('region', {
+			name: 'Salary history',
+		});
+		const picker = screen.getByLabelText('Agreements as of');
+		const apply = screen.getByRole('button', { name: 'Apply date' });
+		const initialReads = api.timelineCalls;
+
+		fireEvent.change(picker, { target: { value: '' } });
+		expect(apply).toBeDisabled();
+		expect(history).toBeVisible();
+		fireEvent.change(picker, { target: { value: '2026-08-01' } });
+		fireEvent.change(picker, { target: { value: '2026-08-15' } });
+		expect(api.timelineCalls).toBe(initialReads);
+		expect(history).toBeVisible();
+
+		await userEvent.click(apply);
+		await screen.findByRole('region', { name: 'Salary history' });
+		expect(api.timelineCalls).toBe(initialReads + 1);
+		expect(fetchMock.mock.calls.at(-1)?.[0]).toBe(
+			'/api/payroll/salary-profile?employee_id=7&date=2026-08-15'
+		);
+	});
+
 	it('renders Current, Scheduled, Previous and Cancelled history with permitted actions', async () => {
 		api.timeline = timeline({
 			agreements: [
@@ -604,6 +842,8 @@ describe('SalaryProfileEditor', () => {
 			0
 		);
 		expect(within(cancelled).getByText('Hike withdrawn')).toBeInTheDocument();
+		expect(cancelled).toHaveTextContent('Planned start: 01 Jan 2027');
+		expect(cancelled).not.toHaveTextContent('Open-ended');
 		expect(
 			within(previous).queryByRole('button', { name: 'Edit agreement' })
 		).not.toBeInTheDocument();
@@ -612,6 +852,17 @@ describe('SalaryProfileEditor', () => {
 				name: 'New Salary Revision',
 			})
 		).not.toBeInTheDocument();
+
+		const termsHeading = screen.getByRole('heading', {
+			name: 'Agreement terms',
+		});
+		Object.defineProperty(termsHeading, 'scrollIntoView', { value: vi.fn() });
+		within(previous).getByRole('button', { name: 'View terms' }).focus();
+		await userEvent.keyboard('{Enter}');
+		await waitFor(() => expect(termsHeading).toHaveFocus());
+		expect(termsHeading).toHaveAccessibleDescription(
+			'Viewing agreement #13 · read-only'
+		);
 	});
 
 	it('orders multiple Scheduled agreements by ascending effective date', async () => {
@@ -641,29 +892,6 @@ describe('SalaryProfileEditor', () => {
 		expect(scheduled).toHaveLength(2);
 		expect(scheduled[0]).toHaveTextContent('01 Dec 2026');
 		expect(scheduled[1]).toHaveTextContent('01 Feb 2027');
-	});
-
-	it('renders a distinct Earnings group and a distinct Deductions group', async () => {
-		await beginCorrection();
-
-		const earnings = screen.getByRole('region', { name: 'Earnings' });
-		const deductions = screen.getByRole('region', { name: 'Deductions' });
-		expect(earnings).not.toBe(deductions);
-		expect(
-			within(earnings).getByRole('heading', { name: 'Earnings' })
-		).toBeInTheDocument();
-		expect(
-			within(deductions).getByRole('heading', { name: 'Deductions' })
-		).toBeInTheDocument();
-		expect(within(earnings).getByText('Basic')).toBeInTheDocument();
-		expect(within(earnings).getByText('Total Earnings')).toBeInTheDocument();
-		expect(within(deductions).getByText('Employee PF')).toBeInTheDocument();
-		expect(
-			within(deductions).getByText('Total Deductions')
-		).toBeInTheDocument();
-		expect(
-			within(earnings).queryByText('Total Deductions')
-		).not.toBeInTheDocument();
 	});
 
 	it('renders editable applicability settings and saves their flags on a correction', async () => {
@@ -702,10 +930,136 @@ describe('SalaryProfileEditor', () => {
 		);
 		await waitFor(() => expect(api.postCalls).toHaveLength(1));
 		const body = api.postCalls[0];
-		expect(body.pf_applicable).toBe(true);
 		expect(body.esic_applicable).toBe(true);
 		expect(body.pt_applicable).toBe(true);
 		expect(body.mlwf_applicable).toBe(true);
+		expect(body).not.toHaveProperty('pf_applicable');
+	});
+
+	it('regression: shows an edited Basic override in Review and submits only the changed exception', async () => {
+		api.timeline = timeline({
+			agreements: [
+				agreement({
+					settings: {
+						...agreement().settings,
+						is_manual_override: true,
+						basic: 22000,
+						hra: 12000,
+					},
+				}),
+			],
+		});
+
+		await beginCorrection();
+
+		const basic = await screen.findByLabelText('Basic override');
+		expect(basic).toHaveValue(22000);
+		expect(screen.getByLabelText('HRA override')).toHaveValue(12000);
+		expect(
+			screen.queryByRole('checkbox', { name: 'Enable overrides' })
+		).not.toBeInTheDocument();
+		expect(
+			screen.queryByRole('button', { name: /reset override/i })
+		).not.toBeInTheDocument();
+		fireEvent.change(basic, { target: { value: '24000' } });
+
+		await userEvent.click(
+			screen.getByRole('button', { name: 'Review correction' })
+		);
+		const review = reviewRegion();
+		expect(within(review).getByText('Basic (override)')).toBeInTheDocument();
+		expect(within(review).getByText(/₹22,000\.00/)).toBeInTheDocument();
+		expect(within(review).getByText(/₹24,000\.00/)).toBeInTheDocument();
+		expect(screen.getByLabelText('Basic override')).toBeDisabled();
+
+		await userEvent.click(
+			screen.getByRole('button', { name: 'Save correction' })
+		);
+		await waitFor(() => expect(api.postCalls).toHaveLength(1));
+		const body = api.postCalls[0];
+		expect(body.operation).toBe('correct');
+		expect(body.basic).toBe('24000');
+		expect(body).not.toHaveProperty('hra');
+		expect(body).not.toHaveProperty('remarks');
+		expect(body.is_manual_override).toBe(true);
+	});
+
+	it('regression: clearing an approved override amount restores the rate and clears the persisted exception', async () => {
+		api.timeline = timeline({
+			agreements: [
+				agreement({
+					settings: {
+						...agreement().settings,
+						is_manual_override: true,
+						basic: 22000,
+					},
+				}),
+			],
+		});
+
+		await beginCorrection();
+
+		const basic = await screen.findByLabelText('Basic override');
+		expect(basic).toHaveValue(22000);
+		fireEvent.change(basic, { target: { value: '' } });
+		expect(basic).toHaveValue(null);
+
+		await userEvent.click(
+			screen.getByRole('button', { name: 'Review correction' })
+		);
+		const review = reviewRegion();
+		expect(within(review).getByText('Basic (override)')).toBeInTheDocument();
+		expect(within(review).getByText(/₹22,000\.00/)).toBeInTheDocument();
+		expect(within(review).getByText('Not recorded')).toBeInTheDocument();
+
+		await userEvent.click(
+			screen.getByRole('button', { name: 'Save correction' })
+		);
+		await waitFor(() => expect(api.postCalls).toHaveLength(1));
+		const body = api.postCalls[0];
+		expect(body).toHaveProperty('basic', null);
+		expect(body.is_manual_override).toBe(false);
+	});
+
+	it('regression: keeps an explicit zero override distinct from a cleared amount', async () => {
+		await beginCorrection();
+
+		const basic = screen.getByLabelText('Basic override');
+		fireEvent.change(basic, { target: { value: '0' } });
+		await userEvent.click(
+			screen.getByRole('button', { name: 'Review correction' })
+		);
+		const review = reviewRegion();
+		expect(within(review).getByText('Basic (override)')).toBeInTheDocument();
+		expect(within(review).getByText('Not recorded')).toBeInTheDocument();
+		expect(within(review).getByText(/₹0\.00/)).toBeInTheDocument();
+
+		await userEvent.click(
+			screen.getByRole('button', { name: 'Save correction' })
+		);
+		await waitFor(() => expect(api.postCalls).toHaveLength(1));
+		const body = api.postCalls[0];
+		expect(body.basic).toBe('0');
+		expect(body.is_manual_override).toBe(true);
+	});
+
+	it('regression: reports an invalid override against its amount field', async () => {
+		await beginCorrection();
+
+		const basic = screen.getByLabelText('Basic override');
+		fireEvent.change(basic, { target: { value: '-5' } });
+		await userEvent.click(
+			screen.getByRole('button', { name: 'Review correction' })
+		);
+
+		expect(api.postCalls).toHaveLength(0);
+		expect(
+			await screen.findByText('Enter a valid non-negative amount')
+		).toBeInTheDocument();
+		expect(basic).toHaveAttribute('id', 'salary-override-basic');
+		expect(basic).toHaveAttribute('aria-invalid', 'true');
+		expect(screen.queryByRole('region', { name: /review salary/i })).toBe(null);
+		await waitFor(() => expect(basic).toHaveFocus());
 	});
 
 	it('blocks correction of a used agreement while retaining the revision action', async () => {
@@ -845,7 +1199,17 @@ describe('SalaryProfileEditor', () => {
 		expect(api.postCalls[0]).not.toHaveProperty('gross');
 	});
 
-	it('keeps the draft through a stale-version conflict and reloads the latest timeline', async () => {
+	it('regression: keeps the draft through a stale-version conflict without overwriting an untouched external change', async () => {
+		api.timeline = timeline({
+			agreements: [
+				agreement({
+					settings: {
+						...agreement().settings,
+						remarks: 'Original operator note',
+					},
+				}),
+			],
+		});
 		api.post = async () =>
 			jsonResponse(
 				{
@@ -872,20 +1236,49 @@ describe('SalaryProfileEditor', () => {
 		);
 		expect(fieldValue('Monthly CTC')).toBe('55000');
 
-		api.timeline = { ...timeline(), timeline_version: 5 };
+		api.timeline = timeline({
+			timeline_version: 5,
+			agreements: [
+				agreement({
+					settings: {
+						...agreement().settings,
+						remarks: 'Changed by another operator',
+					},
+				}),
+			],
+		});
 		const reads = api.timelineCalls;
 		await userEvent.click(
 			screen.getByRole('button', { name: 'Reload latest terms' })
 		);
 		await waitFor(() => expect(api.timelineCalls).toBeGreaterThan(reads));
+
 		expect(fieldValue('Monthly CTC')).toBe('55000');
+		await waitFor(() =>
+			expect(fieldValue('Remarks')).toBe('Changed by another operator')
+		);
+		expect(
+			screen.queryByRole('region', { name: /review salary/i })
+		).not.toBeInTheDocument();
+		expect(
+			screen.getByRole('button', { name: 'Review correction' })
+		).toBeInTheDocument();
+		expect(
+			screen.queryByRole('button', { name: 'Save correction' })
+		).not.toBeInTheDocument();
 
 		api.post = null;
+		await userEvent.click(
+			screen.getByRole('button', { name: 'Review correction' })
+		);
 		await userEvent.click(
 			screen.getByRole('button', { name: 'Save correction' })
 		);
 		await waitFor(() => expect(api.postCalls).toHaveLength(2));
-		expect(api.postCalls[1].expected_timeline_version).toBe(5);
+		const body = api.postCalls[1];
+		expect(body.expected_timeline_version).toBe(5);
+		expect(body.employer_cost).toBe('55000');
+		expect(body).not.toHaveProperty('remarks');
 	});
 
 	it('prevents duplicate submissions while a save is pending', async () => {
@@ -1001,15 +1394,18 @@ describe('SalaryProfileEditor', () => {
 		expect(body.cancellation_reason).toBe('Hike withdrawn');
 	});
 
-	it('explains CTC, Basis Hours, Logged Hours and the legacy fallback', async () => {
+	it('renders stored terms and legacy references without an hourly estimate or live leave usage', async () => {
 		api.timeline = timeline({
 			agreements: [
 				agreement({
 					ctc: ctc(48000, 'gross_salary'),
 					settings: {
-						std_hours_per_day: 8,
 						salary_type: 'monthly',
-						is_manual_override: false,
+						std_hours_per_day: 8,
+						pl_total: 21,
+						pf_applicable: true,
+						is_manual_override: true,
+						basic: 20000,
 					},
 					legacy_amounts: {
 						gross_salary: 48000,
@@ -1025,19 +1421,52 @@ describe('SalaryProfileEditor', () => {
 		await openEditor();
 
 		expect(
-			await screen.findByText(
-				'Basis Hours = 22 working days × 8 hours per day = 176 hours for November 2026.'
-			)
+			screen.queryByRole('region', { name: 'Estimated pay breakdown' })
+		).not.toBeInTheDocument();
+		expect(
+			screen.queryByRole('heading', { name: /Leave usage/i })
+		).not.toBeInTheDocument();
+		expect(screen.queryByText(/Logged Hours/)).not.toBeInTheDocument();
+
+		expect(fieldValue('Monthly CTC')).toBe('');
+		expect(fieldValue('PL entitlement (days)')).toBe('21');
+		expect(fieldValue('Basic override')).toBe('20000');
+		expect(screen.getByLabelText('Basic override')).toBeDisabled();
+		expect(
+			screen.queryByLabelText('Other allowances override')
+		).not.toBeInTheDocument();
+		expect(screen.getByText(/Recorded references/i)).toBeInTheDocument();
+		expect(screen.getByText('Recorded gross salary')).toBeInTheDocument();
+		expect(screen.getAllByText(/₹48,000\.00/).length).toBeGreaterThan(0);
+	});
+
+	it('regression: hides Create Salary Profile for unknown history without a canonical agreement', async () => {
+		api.timeline = timeline({
+			use: {
+				used: false,
+				ambiguous: false,
+				unknown_history: true,
+				months: [],
+				ambiguous_months: [],
+				agreements: [],
+			},
+			agreements: [],
+			current: {
+				state: 'unavailable',
+				agreement_source: null,
+				agreement_id: null,
+				agreement_ids: [],
+			},
+		});
+
+		await openEditor();
+
+		expect(
+			await screen.findByText(/Known prior payroll use has no provable month/i)
 		).toBeInTheDocument();
 		expect(
-			screen.getAllByText(/not a generated Payroll Slip/i).length
-		).toBeGreaterThan(0);
-		expect(screen.getAllByText(/legacy gross salary/i).length).toBeGreaterThan(
-			0
-		);
-		expect(screen.getAllByText(/Logged Hours/).length).toBeGreaterThan(0);
-		expect(screen.getByText(/Recorded references/i)).toBeInTheDocument();
-		expect(screen.getAllByText(/₹48,000\.00/).length).toBeGreaterThan(0);
+			screen.queryByRole('button', { name: 'Create Salary Profile' })
+		).not.toBeInTheDocument();
 	});
 
 	it('starts a first agreement from the verified joining date without inventing CTC', async () => {
@@ -1214,7 +1643,7 @@ describe('SalaryProfileEditor', () => {
 		).toHaveAttribute('type', 'date');
 		expect(
 			within(contractTerms).getByText(
-				/Contract pay still uses the agreed monthly CTC/
+				'Stored Contract amounts are reference only.'
 			)
 		).toBeInTheDocument();
 	});
@@ -1258,6 +1687,11 @@ describe('SalaryProfileEditor', () => {
 		});
 		const stayButton = within(dialog).getByRole('button', { name: 'Stay' });
 		await waitFor(() => expect(stayButton).toHaveFocus());
+		expect(
+			screen.getByRole('region', { name: 'Salary history' })
+		).toHaveAccessibleName('Salary history');
+		expect(fieldValue('PL entitlement (days)')).toBe('21');
+		expect(dialog).toHaveAccessibleName('Unsaved salary changes');
 		expect(window.location.pathname).toBe('/admin/payroll/salary-profiles/7');
 		expect(
 			screen.getByRole('heading', { name: 'Asha Rao' })

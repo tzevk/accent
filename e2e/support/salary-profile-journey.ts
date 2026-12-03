@@ -532,7 +532,7 @@ export async function openEmployeeFromDirectory(
 					: fixture.employees.noProfile;
 	await directoryRow(page, employee)
 		.getByRole('link', {
-			name: 'Open profile',
+			name: `Open salary profile for ${employee.fullName} (${employee.employeeCode})`,
 			exact: true,
 		})
 		.click();
@@ -548,7 +548,7 @@ export async function openEmployeeFromDirectory(
 
 /**
  * The missing Employee's editor must distinguish "no agreement" from "zero":
- * there is no recorded CTC and no estimate, not a fabricated ₹0.00.
+ * there is no recorded CTC and no hourly preview, not a fabricated ₹0.00.
  */
 export async function expectMissingSalaryEditor(
 	page: Page,
@@ -558,9 +558,7 @@ export async function expectMissingSalaryEditor(
 		page.getByRole('heading', { name: 'No salary agreement', exact: true })
 	).toBeVisible();
 	await expect(page.getByText(/No agreement covers/).first()).toBeVisible();
-	await expect(
-		page.getByText(/No monthly CTC is recorded on this agreement/)
-	).toBeVisible();
+	await expect(page.getByLabel('Monthly CTC', { exact: true })).toHaveValue('');
 	await expect(
 		page.getByRole('button', { name: 'Create Salary Profile', exact: true })
 	).toBeVisible();
@@ -598,19 +596,15 @@ export async function createInitialSalaryAgreement(
 		fixture.employees.noProfile.joiningDate
 	);
 
-	const estimate = page.getByRole('region', {
-		name: 'Estimated pay breakdown',
-	});
-	await expect(estimate).toBeVisible();
-	await expect(estimate).toContainText('Monthly CTC');
-	await expect(estimate).toContainText('₹50,000.00');
-	await expect(estimate).toContainText('Basis Hours =');
-	await expect(estimate).toContainText(
-		'Hourly Rate = Monthly CTC ÷ Basis Hours'
+	await expect(page.getByLabel('Basic override', { exact: true })).toHaveValue(
+		''
 	);
 	await expect(
-		estimate.getByText(/Estimate only — not a generated Payroll Slip/)
-	).toBeVisible();
+		page.getByLabel('Employee PF override', { exact: true })
+	).toHaveValue('');
+	await expect(
+		page.getByRole('checkbox', { name: 'PF', exact: true })
+	).toBeChecked();
 
 	await page
 		.getByRole('button', { name: 'Review new agreement', exact: true })
@@ -805,15 +799,12 @@ export async function expectUsedAgreementProtection(
 	await expect(
 		page.getByRole('button', { name: 'New Salary Revision', exact: true })
 	).toBeVisible();
+	const pl = page.getByLabel('PL entitlement (days)', { exact: true });
+	await expect(pl).toHaveValue('0');
+	await expect(pl).toBeDisabled();
 	await expect(
-		page.getByRole('heading', { name: 'Leave usage (read-only)', exact: true })
-	).toBeVisible();
-	await expect(
-		page.getByText('PL used this year', { exact: true }).locator('..')
-	).toContainText('2');
-	await expect(
-		page.getByText('PL entitlement stored', { exact: true }).locator('..')
-	).toContainText('21');
+		page.getByLabel('Basic override', { exact: true })
+	).toBeDisabled();
 }
 
 /* ── revision and cancellation ─────────────────────────────────────── */
@@ -1093,16 +1084,11 @@ export async function expectExplicitZeroAgreement(
 	await page.goto(
 		employeeEditorUrl(fixture, fixture.employees.zero.id, fixture.zeroAsOfDate)
 	);
-	const estimate = page.getByRole('region', {
-		name: 'Estimated pay breakdown',
-	});
-	await expect(estimate).toBeVisible();
-	const ctcRow = estimate
-		.getByText('Monthly CTC used', { exact: true })
-		.locator('..');
-	await expect(ctcRow).toContainText('₹0.00');
+	await expect(page.getByLabel('Monthly CTC', { exact: true })).toHaveValue(
+		'0'
+	);
 	await expect(
-		page.getByText(/No monthly CTC is recorded on this agreement/)
+		page.getByRole('heading', { name: 'No salary agreement', exact: true })
 	).toHaveCount(0);
 	await expect(page.getByText('Used by payroll', { exact: true })).toHaveCount(
 		0
@@ -1110,8 +1096,8 @@ export async function expectExplicitZeroAgreement(
 }
 
 /**
- * Desktop 1440 and mobile 390 proof of the actual editor: identity, history,
- * terms and estimate remain visible in reading order with no horizontal page
+ * Desktop 1440 and mobile 390 proof of the actual editor: identity, history and
+ * stored terms remain visible in reading order with no horizontal page
  * overflow. Screenshots live under the harness' ignored artifacts directory.
  */
 export async function captureDesktopAndMobileEditor(
@@ -1139,10 +1125,6 @@ export async function captureDesktopAndMobileEditor(
 		}),
 		page.getByRole('heading', { name: 'Salary history', exact: true }),
 		page.getByRole('heading', { name: 'Agreement terms', exact: true }),
-		page.getByRole('heading', {
-			name: 'Estimated pay breakdown',
-			exact: true,
-		}),
 	];
 	const boxes: Array<{ x: number; y: number; width: number; height: number }> =
 		[];

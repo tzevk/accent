@@ -4,7 +4,7 @@ import {
 	validateDailyHours,
 	validateSalaryCtc,
 } from '@/lib/salary-ctc';
-import { R, toNumber } from '@/lib/money';
+import { R } from '@/lib/money';
 import {
 	formatCurrency,
 	formatDate,
@@ -27,9 +27,8 @@ import type {
  *
  * The draft keeps text exactly as entered so a blank monthly CTC stays
  * missing and a typed zero stays a real zero. Money arithmetic is not done
- * here: validation uses the shared CTC/daily-hours validators, display uses
- * src/lib/format, and the estimate is the existing payroll calculator through
- * usePayrollPreview.
+ * here: validation uses the shared CTC and daily-hours validators, and
+ * display uses src/lib/format.
  */
 
 export const UNSAVED_SALARY_MESSAGE =
@@ -87,11 +86,8 @@ export const OVERRIDE_LABELS: Record<string, string> = {
 };
 
 /**
- * Settings the Salary Profiles component editor can submit by name. The
- * estimate offers Other Allowances as a component override even though it is
- * also a first-class draft field, so the whitelist includes it. Keep the list
- * checked against the command interface so an arbitrary draft override key
- * can never become a command field.
+ * Component exceptions the agreement editor can submit. Keep the list
+ * checked against the command interface so arbitrary keys cannot be saved.
  */
 const SALARY_OVERRIDE_KEYS = [
 	'basic',
@@ -99,7 +95,6 @@ const SALARY_OVERRIDE_KEYS = [
 	'hra',
 	'conveyance',
 	'call_allowance',
-	'other_allowances',
 	'incentive',
 	'pf_employee',
 	'esic_employee',
@@ -241,11 +236,9 @@ function isIntegerText(value: string, min: number, max: number): boolean {
 }
 
 export function todayInput(): string {
-	const now = new Date();
-	return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(
-		2,
-		'0'
-	)}-${String(now.getDate()).padStart(2, '0')}`;
+	// The timeline reader uses the UTC day for its server-date seam, so the
+	// client's default must use the same calendar day rather than local time.
+	return new Date().toISOString().slice(0, 10);
 }
 
 export function monthInputOf(date: string): string {
@@ -483,7 +476,7 @@ export function draftFromAgreement(
 function sortedOverrides(overrides: Record<string, string>) {
 	return Object.fromEntries(
 		Object.entries(overrides)
-			.filter(([, value]) => value.trim() !== '')
+			.filter(([key, value]) => isSalaryOverrideKey(key) && value.trim() !== '')
 			.sort(([left], [right]) => left.localeCompare(right))
 	);
 }
@@ -499,72 +492,83 @@ export function draftIsDirty(draft: SalaryDraft, base: SalaryDraft): boolean {
 	return draftFingerprint(draft) !== draftFingerprint(base);
 }
 
-/* --------------------------------------------------------------- calculation */
+const DRAFT_VALUE_KEYS = [
+	'salary_type',
+	'effective_from',
+	'employer_cost',
+	'std_hours_per_day',
+	'std_in_time',
+	'std_out_time',
+	'ot_multiplier',
+	'std_working_days',
+	'da_year',
+	'other_allowances',
+	'remarks',
+	'pl_total',
+	'loan_active',
+	'loan_amount',
+	'loan_amount_per_month',
+	'loan_no_of_months',
+	'loan_total_amount',
+	'advance_active',
+	'advance_amount',
+	'contract_duration',
+	'contract_end_date',
+	'pf_applicable',
+	'esic_applicable',
+	'pt_applicable',
+	'mlwf_applicable',
+	'retention_applicable',
+	'bonus_applicable',
+	'monthly_bonus',
+	'incentive_applicable',
+	'insurance_applicable',
+] as const satisfies readonly Exclude<keyof SalaryDraft, 'overrides'>[];
 
-function assignIfPresent(
-	target: Record<string, unknown>,
-	key: string,
-	value: string
-) {
-	const text = value.trim();
-	if (text !== '') target[key] = text;
-}
-
-export function previewProfileFromDraft(
-	draft: SalaryDraft
-): Record<string, unknown> {
-	const profile: Record<string, unknown> = {
-		salary_type: draft.salary_type,
-	};
-	assignIfPresent(profile, 'employer_cost', draft.employer_cost);
-	assignIfPresent(profile, 'std_hours_per_day', draft.std_hours_per_day);
-	assignIfPresent(profile, 'std_working_days', draft.std_working_days);
-	assignIfPresent(profile, 'other_allowances', draft.other_allowances);
-	assignIfPresent(profile, 'std_in_time', draft.std_in_time);
-	assignIfPresent(profile, 'std_out_time', draft.std_out_time);
-	assignIfPresent(profile, 'ot_multiplier', draft.ot_multiplier);
-	assignIfPresent(profile, 'da_year', draft.da_year);
-	assignIfPresent(profile, 'pl_total', draft.pl_total);
-	assignIfPresent(profile, 'loan_amount', draft.loan_amount);
-	assignIfPresent(
-		profile,
-		'loan_amount_per_month',
-		draft.loan_amount_per_month
-	);
-	assignIfPresent(profile, 'advance_amount', draft.advance_amount);
-	profile.loan_active = draft.loan_active;
-	profile.advance_active = draft.advance_active;
-	for (const { key } of APPLICABILITY_FIELDS) {
-		profile[key] = draft[key];
+/**
+ * Merge a local draft with freshly read server terms after a stale conflict.
+ *
+ * A field the operator did not touch adopts the new server value; a field they
+ * changed keeps the local text. Overrides merge per key so an untouched
+ * external override appears while a local edit or clear is preserved.
+ */
+export function mergeReloadedDraft(
+	base: SalaryDraft,
+	draft: SalaryDraft,
+	latest: SalaryDraft
+): SalaryDraft {
+	const merged: SalaryDraft = { ...latest, overrides: {} };
+	const mergedValues = merged as unknown as Record<string, unknown>;
+	const baseValues = base as unknown as Record<string, unknown>;
+	const draftValues = draft as unknown as Record<string, unknown>;
+	for (const key of DRAFT_VALUE_KEYS) {
+		mergedValues[key] =
+			draftValues[key] === baseValues[key] ? latest[key] : draftValues[key];
 	}
-	return profile;
-}
 
-export function previewProfileFromAgreement(
-	agreement: SalaryTimelineAgreementDto
-): Record<string, unknown> {
-	const profile: Record<string, unknown> = { ...agreement.settings };
-	if (agreement.ctc.legacy_fallback) {
-		delete profile.employer_cost;
-		if (
-			agreement.ctc.source === 'gross' &&
-			agreement.legacy_amounts.gross !== null
-		) {
-			profile.gross = agreement.legacy_amounts.gross;
-		} else if (agreement.legacy_amounts.gross_salary !== null) {
-			profile.gross_salary = agreement.legacy_amounts.gross_salary;
+	const overrideKeys = new Set([
+		...Object.keys(base.overrides),
+		...Object.keys(draft.overrides),
+		...Object.keys(latest.overrides),
+	]);
+	const overrides: Record<string, string> = {};
+	for (const key of overrideKeys) {
+		if (!isSalaryOverrideKey(key)) continue;
+		const local = draft.overrides[key];
+		const original = base.overrides[key];
+		const server = latest.overrides[key];
+		if (local === undefined) {
+			if (original === undefined && server !== undefined) {
+				overrides[key] = server;
+			}
+		} else if (local === original) {
+			if (server !== undefined) overrides[key] = server;
+		} else {
+			overrides[key] = local;
 		}
 	}
-	return profile;
-}
-
-export function basisHoursFor(
-	workingDays: number,
-	hoursPerDay: string
-): number | null {
-	const hours = validateDailyHours(hoursPerDay.trim());
-	if (!hours.valid) return null;
-	return toNumber(R(workingDays).times(hours.hours).toDecimalPlaces(2));
+	merged.overrides = overrides;
+	return merged;
 }
 
 /* ----------------------------------------------------------------- validation */
@@ -584,6 +588,17 @@ const optionalInteger = (min: number, max: number, message: string) =>
 	optionalTextField((value) =>
 		isIntegerText(value, min, max) ? null : message
 	);
+
+function overrideValueError(key: string, value: string): string | null {
+	const text = value.trim();
+	if (text === '') return null;
+	if (key === 'tds_percentage') {
+		return MONEY_PATTERN.test(text) && Number(text) >= 0 && Number(text) <= 100
+			? null
+			: 'Enter TDS between 0 and 100';
+	}
+	return isMoneyText(text) ? null : 'Enter a valid non-negative amount';
+}
 
 const salaryDraftSchema = z.object({
 	salary_type: optionalTextField((value) =>
@@ -697,15 +712,9 @@ export function validateSalaryDraft(
 			'Choose the first day of a month for a salary revision';
 	}
 	for (const [key, value] of Object.entries(draft.overrides)) {
-		const text = String(value).trim();
-		if (text === '') continue;
-		if (key === 'tds_percentage') {
-			if (!MONEY_PATTERN.test(text) || Number(text) < 0 || Number(text) > 100) {
-				errors[`override_${key}`] = 'Enter TDS between 0 and 100';
-			}
-		} else if (!isMoneyText(text)) {
-			errors[`override_${key}`] = 'Enter a valid non-negative amount';
-		}
+		if (!isSalaryOverrideKey(key)) continue;
+		const message = overrideValueError(key, String(value));
+		if (message) errors[`override_${key}`] = message;
 	}
 	const overrideMessages = Object.entries(errors)
 		.filter(([key]) => key.startsWith('override_'))
@@ -730,26 +739,18 @@ export interface SalaryCommandBuildInput {
 	baseDraft: SalaryDraft | null;
 }
 
-function nonEmpty(value: string): boolean {
-	return value.trim() !== '';
-}
-
-/**
- * A blank optional field means "not supplied" only when nothing was stored.
- * When the operator clears a stored value, the command must receive `null` so
- * the correction or successor actually removes it instead of preserving it.
- */
+/** Omit unchanged terms; an explicit clear of a stored term sends null. */
 function clearedOptional(
 	draftValue: string,
 	baseValue: string | undefined,
 	operation: SalaryOperation
 ): string | null | undefined {
 	const text = draftValue.trim();
-	if (text !== '') return text;
-	if (operation !== 'create-initial' && baseValue && baseValue.trim() !== '') {
-		return null;
+	if (operation !== 'create-initial' && text === baseValue?.trim()) {
+		return undefined;
 	}
-	return undefined;
+	if (text !== '') return text;
+	return operation !== 'create-initial' && baseValue?.trim() ? null : undefined;
 }
 
 export function buildSalaryCommandInput({
@@ -766,8 +767,11 @@ export function buildSalaryCommandInput({
 		expected_timeline_version: expectedVersion,
 		employer_cost: draft.employer_cost.trim(),
 		std_hours_per_day: draft.std_hours_per_day.trim(),
-		salary_type: draft.salary_type,
 	};
+	const creating = operation === 'create-initial';
+	if (creating || draft.salary_type !== baseDraft?.salary_type) {
+		input.salary_type = draft.salary_type;
+	}
 
 	if (operation === 'create-initial' || operation === 'revise') {
 		input.effective_from = draft.effective_from;
@@ -786,20 +790,15 @@ export function buildSalaryCommandInput({
 	);
 	if (otherAllowances !== undefined) input.other_allowances = otherAllowances;
 
-	input.remarks = draft.remarks;
+	if (creating || draft.remarks !== baseDraft?.remarks)
+		input.remarks = draft.remarks;
 
 	const daYear = clearedOptional(draft.da_year, baseDraft?.da_year, operation);
 	if (daYear !== undefined) input.da_year = daYear;
 
-	input.pf_applicable = draft.pf_applicable;
-	input.esic_applicable = draft.esic_applicable;
-	input.pt_applicable = draft.pt_applicable;
-	input.mlwf_applicable = draft.mlwf_applicable;
-	input.retention_applicable = draft.retention_applicable;
-	input.bonus_applicable = draft.bonus_applicable;
-	input.monthly_bonus = draft.monthly_bonus;
-	input.incentive_applicable = draft.incentive_applicable;
-	input.insurance_applicable = draft.insurance_applicable;
+	for (const { key } of APPLICABILITY_FIELDS) {
+		if (creating || draft[key] !== baseDraft?.[key]) input[key] = draft[key];
+	}
 
 	const inTime = clearedOptional(
 		draft.std_in_time,
@@ -832,7 +831,9 @@ export function buildSalaryCommandInput({
 	);
 	if (plTotal !== undefined) input.pl_total = plTotal;
 
-	input.loan_active = draft.loan_active;
+	if (creating || draft.loan_active !== baseDraft?.loan_active) {
+		input.loan_active = draft.loan_active;
+	}
 	const loanAmount = clearedOptional(
 		draft.loan_amount,
 		baseDraft?.loan_amount,
@@ -858,7 +859,9 @@ export function buildSalaryCommandInput({
 	);
 	if (loanTotal !== undefined) input.loan_total_amount = loanTotal;
 
-	input.advance_active = draft.advance_active;
+	if (creating || draft.advance_active !== baseDraft?.advance_active) {
+		input.advance_active = draft.advance_active;
+	}
 	const advanceAmount = clearedOptional(
 		draft.advance_amount,
 		baseDraft?.advance_amount,
@@ -866,37 +869,37 @@ export function buildSalaryCommandInput({
 	);
 	if (advanceAmount !== undefined) input.advance_amount = advanceAmount;
 
-	const isContract = draft.salary_type === 'contract';
-	if (isContract || baseDraft?.salary_type === 'contract') {
-		input.contract_duration = draft.contract_duration || 'monthly';
-		if (isContract) {
-			input.contract_end_date = nonEmpty(draft.contract_end_date)
-				? draft.contract_end_date.trim()
-				: null;
+	if (draft.salary_type === 'contract') {
+		if (creating || draft.contract_duration !== baseDraft?.contract_duration) {
+			input.contract_duration = draft.contract_duration;
 		}
+		const endDate = clearedOptional(
+			draft.contract_end_date,
+			baseDraft?.contract_end_date,
+			operation
+		);
+		if (endDate !== undefined) input.contract_end_date = endDate;
 	}
 
-	// Component overrides: send the entered exception, and explicitly clear a
-	// predecessor's override the operator removed.
 	const draftOverrides = sortedOverrides(draft.overrides);
-	const baseOverrides = sortedOverrides(baseDraft?.overrides ?? {});
-	const overrideKeys = Object.keys({ ...baseOverrides, ...draftOverrides });
-	const overrideSettings: Partial<Record<SalaryOverrideKey, string | null>> =
-		{};
+	const baseOverrides = creating
+		? {}
+		: sortedOverrides(baseDraft?.overrides ?? {});
+	const overrideKeys = new Set([
+		...Object.keys(draftOverrides),
+		...Object.keys(baseOverrides),
+	]);
+	let overridesChanged = false;
 	for (const key of overrideKeys) {
 		if (!isSalaryOverrideKey(key)) continue;
 		const value = draftOverrides[key];
-		if (value !== undefined) {
-			overrideSettings[key] = value;
-		} else if (
-			operation !== 'create-initial' &&
-			baseOverrides[key] !== undefined
-		) {
-			overrideSettings[key] = null;
-		}
+		if (value === baseOverrides[key]) continue;
+		input[key] = value ?? null;
+		overridesChanged = true;
 	}
-	input.is_manual_override = Object.keys(draftOverrides).length > 0;
-	Object.assign(input, overrideSettings);
+	if (creating || overridesChanged) {
+		input.is_manual_override = Object.keys(draftOverrides).length > 0;
+	}
 
 	return input;
 }
@@ -914,10 +917,6 @@ export function buildCancelCommandInput(args: {
 		expected_timeline_version: args.expectedVersion,
 		cancellation_reason: args.reason.trim(),
 	};
-}
-
-export function hasDraftOverrides(overrides: Record<string, string>): boolean {
-	return Object.values(overrides).some((value) => value.trim() !== '');
 }
 
 /* -------------------------------------------------------------------- review */
@@ -1017,7 +1016,7 @@ export function reviewRows(
 			label,
 			base?.overrides[key] ?? '',
 			draft.overrides[key] ?? '',
-			'money'
+			key === 'tds_percentage' ? 'number' : 'money'
 		);
 	}
 

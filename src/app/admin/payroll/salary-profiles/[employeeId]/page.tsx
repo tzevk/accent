@@ -2,42 +2,78 @@
 
 import { Suspense } from 'react';
 import { useParams, useSearchParams } from 'next/navigation';
-import Navbar from '@/components/Navbar';
-import { SalaryProfileAccess } from '@/components/salary-profiles/SalaryProfileAccess';
 import { SalaryProfileEditor } from '@/components/salary-profiles/SalaryProfileEditor';
+import {
+	parseSalaryWorkspaceStream,
+	salaryWorkspaceHref,
+} from '@/components/salary-profiles/salary-workspace-url';
+import { normalizeSalaryDate } from '@/lib/salary-profile-timeline';
+
+/**
+ * Digits only. `Number()` would also accept exponents, hex and decimals and
+ * round an unsafe integer into a different Employee id.
+ */
+const EMPLOYEE_ID_PATTERN = /^\d+$/;
+
+function employeeIdFromPath(raw: string | undefined): number {
+	if (typeof raw !== 'string' || !EMPLOYEE_ID_PATTERN.test(raw)) {
+		return Number.NaN;
+	}
+	const employeeId = Number(raw);
+	return Number.isSafeInteger(employeeId) && employeeId > 0
+		? employeeId
+		: Number.NaN;
+}
+
+/**
+ * Absent date means no preference; the editor keeps its current-day default.
+ * A malformed date becomes an empty string so the editor starts from a valid
+ * day it can recover from instead of querying a date that cannot exist.
+ */
+function incomingDate(raw: string | null): string | undefined {
+	if (raw === null) return undefined;
+	return normalizeSalaryDate(raw) ?? '';
+}
 
 function SalaryProfileRoute() {
 	const params = useParams<{ employeeId: string }>();
 	const searchParams = useSearchParams();
-	const employeeId = Number(params?.employeeId);
-	const date = searchParams.get('date') ?? undefined;
+	const employeeId = employeeIdFromPath(params?.employeeId);
+	const stream = parseSalaryWorkspaceStream(searchParams.get('stream'));
+	const date = incomingDate(searchParams.get('date'));
+	// Only a real calendar day is worth carrying into the directory; the
+	// editor's recovery default is not a user-selected date.
+	const directoryDate = date ? date : null;
 
 	return (
-		<SalaryProfileAccess>
-			<div className="min-h-screen bg-gray-50">
-				<Navbar />
-				<SalaryProfileEditor employeeId={employeeId} initialDate={date} />
-			</div>
-		</SalaryProfileAccess>
+		<SalaryProfileEditor
+			// Switching Employees must remount the draft, but a changed URL
+			// date must not discard edits on the Employee already open.
+			key={Number.isSafeInteger(employeeId) ? employeeId : 'invalid'}
+			employeeId={employeeId}
+			initialDate={date}
+			directoryHref={salaryWorkspaceHref({
+				date: directoryDate,
+				stream,
+			})}
+		/>
 	);
 }
 
 function SalaryProfileFallback() {
 	return (
-		<div className="min-h-screen bg-gray-50">
-			<Navbar />
-			<div className="w-full px-4 py-6 sm:px-6 lg:px-8">
-				<p role="status" className="text-sm text-gray-600">
-					Loading salary profile…
-				</p>
-			</div>
+		<div className="w-full px-4 py-6 sm:px-6 lg:px-8">
+			<p role="status" className="text-sm text-muted-foreground">
+				Loading salary profile…
+			</p>
 		</div>
 	);
 }
 
 /**
- * Full-page Salary Profile editor. useParams reads the Employee id on the
- * client, matching the existing Payroll Slip detail route.
+ * Full-page Salary Profile editor. The route layout already draws the shared
+ * navigation and payroll gate; this page reads the digit-only Employee id and
+ * the date/stream context on the client, matching the Payroll Slip detail.
  */
 export default function SalaryProfileEditorPage() {
 	return (

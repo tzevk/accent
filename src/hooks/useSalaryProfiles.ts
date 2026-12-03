@@ -55,12 +55,6 @@ export interface SalaryCommandResult {
 	effective_to: string | null;
 }
 
-export interface SalaryRatesPayload {
-	date: string;
-	gross_salary: number;
-	components: Record<string, unknown>;
-}
-
 /** A salary-route refusal that keeps the machine-readable reason. */
 export class SalaryProfileRequestError extends Error {
 	readonly status: number;
@@ -133,65 +127,30 @@ export function useSalaryProfileDirectory(
 ) {
 	return useQuery<SalaryDirectoryPayload>({
 		queryKey: ['salary-profiles', 'directory', request],
-		queryFn: () =>
-			requestSalaryJson<SalaryDirectoryPayload>(directoryUrl(request)),
+		queryFn: ({ signal }) =>
+			requestSalaryJson<SalaryDirectoryPayload>(directoryUrl(request), {
+				signal,
+			}),
 		enabled,
-		// Filter and page changes keep the previous rows visible while the next
-		// page loads instead of flashing an empty table.
-		placeholderData: (previous) => previous,
 	});
 }
 
 export function useSalaryProfileTimeline(
 	employeeId: number,
-	options: { date: string; month: string },
+	date: string,
 	enabled = true
 ) {
 	const params = new URLSearchParams();
 	params.set('employee_id', String(employeeId));
-	if (options.date) params.set('date', options.date);
-	if (options.month) params.set('month', options.month);
+	if (date) params.set('date', date);
 
 	return useQuery<SalaryTimelinePayload>({
-		queryKey: [
-			'salary-profiles',
-			'timeline',
-			employeeId,
-			options.date,
-			options.month,
-		],
+		queryKey: ['salary-profiles', 'timeline', employeeId, date],
 		queryFn: () =>
 			requestSalaryJson<SalaryTimelinePayload>(
 				`/api/payroll/salary-profile?${params.toString()}`
 			),
 		enabled: enabled && Number.isInteger(employeeId) && employeeId > 0,
-	});
-}
-
-/**
- * Date-effective Component Rates used by the estimate. A failure is surfaced
- * by the preview, never replaced with invented component amounts.
- */
-export function useSalaryComponentRates(
-	date: string,
-	gross: number,
-	enabled = true
-) {
-	const params = new URLSearchParams();
-	params.set('date', date);
-	params.set('gross', String(gross));
-
-	return useQuery<SalaryRatesPayload>({
-		queryKey: ['salary-profiles', 'rates', date, gross],
-		queryFn: async () => {
-			const response = await requestSalaryJson<{
-				success: true;
-				data: SalaryRatesPayload;
-			}>(`/api/payroll/schedules/current?${params.toString()}`);
-			return response.data;
-		},
-		enabled: enabled && Boolean(date),
-		staleTime: 60_000,
 	});
 }
 

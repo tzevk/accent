@@ -31,6 +31,7 @@ import {
 	agreementStart,
 	ambiguousCandidates,
 	asRows,
+	classificationOfRow,
 	formatDate,
 	isEligibleAgreement,
 	legacyTimelineRow,
@@ -190,6 +191,7 @@ function actionsFor(input: {
 	source: SalaryAgreementSource;
 	agreementId: number;
 	classification: SalaryAgreementClassification;
+	currentClassification: SalaryAgreementClassification;
 	isActive: boolean;
 	cancelled: boolean;
 	used: boolean;
@@ -208,6 +210,7 @@ function actionsFor(input: {
 	if (!input.isActive) blockers.add('inactive');
 	if (input.cancelled) blockers.add('cancelled');
 	if (input.classification === 'previous') blockers.add('previous');
+	if (input.currentClassification === 'previous') blockers.add('previous');
 	if (input.used) blockers.add('used');
 	if (input.useAmbiguous) blockers.add('ambiguous_use');
 	if (input.unknownHistory) blockers.add('ambiguous_use');
@@ -219,7 +222,9 @@ function actionsFor(input: {
 		!input.useAmbiguous &&
 		!input.unknownHistory &&
 		(input.classification === 'current' ||
-			input.classification === 'scheduled');
+			input.classification === 'scheduled') &&
+		(input.currentClassification === 'current' ||
+			input.currentClassification === 'scheduled');
 	const revisable =
 		input.isActive &&
 		!input.cancelled &&
@@ -231,7 +236,8 @@ function actionsFor(input: {
 		!input.used &&
 		!input.useAmbiguous &&
 		!input.unknownHistory &&
-		input.classification === 'scheduled';
+		input.classification === 'scheduled' &&
+		input.currentClassification === 'scheduled';
 
 	if (editable) {
 		if (input.canUpdate) actions.push('correct');
@@ -407,6 +413,7 @@ export async function readSalaryTimeline(
 				entry.agreement.agreement_id
 			);
 			const cancelled = entry.agreement.cancelled_at !== null;
+			const currentClassification = classificationOfRow(raw, serverDate);
 			const monthUsed =
 				source === 'employee_salary_profile' &&
 				exactUseMonths.has(monthOf(entry.agreement.effective_from));
@@ -414,6 +421,7 @@ export async function readSalaryTimeline(
 				source,
 				agreementId: entry.agreement.agreement_id,
 				classification: entry.classification,
+				currentClassification,
 				isActive: entry.agreement.is_active,
 				cancelled,
 				used: exact.used || monthUsed,
@@ -428,6 +436,7 @@ export async function readSalaryTimeline(
 				!entry.agreement.is_active ||
 				cancelled ||
 				entry.classification === 'previous' ||
+				currentClassification === 'previous' ||
 				exact.used ||
 				monthUsed ||
 				useAmbiguous ||
