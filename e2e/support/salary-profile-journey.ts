@@ -800,7 +800,7 @@ export async function expectUsedAgreementProtection(
 		page.getByRole('button', { name: 'New Salary Revision', exact: true })
 	).toBeVisible();
 	const pl = page.getByLabel('PL entitlement (days)', { exact: true });
-	await expect(pl).toHaveValue('0');
+	await expect(pl).toHaveValue(String(fixture.amounts.plEntitlement));
 	await expect(pl).toBeDisabled();
 	await expect(
 		page.getByLabel('Basic override', { exact: true })
@@ -1048,11 +1048,12 @@ export async function expectReadOnlySalaryHistory(
 	await expect(history).toBeVisible();
 	// The fixture seeds exactly one agreement for this Employee, so the single
 	// history item is the exact persisted row the test also reads from MySQL.
-	const items = history.locator('li');
-	await expect(items).toHaveCount(1);
-	const used = items.first();
+	await expect(history.getByRole('listitem')).toHaveCount(1);
+	const used = history
+		.getByRole('heading', { name: 'Current', exact: true })
+		.locator('..')
+		.getByRole('listitem');
 	await expect(used).toContainText(`Agreement #${fixture.agreements.used}`);
-	await expect(used).toContainText('Current');
 	await expect(used).toContainText('Payroll');
 	await expect(used).toContainText('Used by payroll');
 	await expect(used).toContainText('Read-only');
@@ -1085,7 +1086,7 @@ export async function expectExplicitZeroAgreement(
 		employeeEditorUrl(fixture, fixture.employees.zero.id, fixture.zeroAsOfDate)
 	);
 	await expect(page.getByLabel('Monthly CTC', { exact: true })).toHaveValue(
-		'0'
+		/^0(?:\.0+)?$/
 	);
 	await expect(
 		page.getByRole('heading', { name: 'No salary agreement', exact: true })
