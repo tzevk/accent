@@ -108,6 +108,10 @@ export const FULL_SUITE_GROUPS: readonly E2EGroupDefinition[] = [
 		specs: [
 			{ file: 'e2e/specs/messages.spec.ts', plannedLogins: 1 },
 			{ file: 'e2e/specs/monitoring.spec.ts', plannedLogins: 2 },
+			{
+				file: 'e2e/specs/project-activity-assignment.spec.ts',
+				plannedLogins: 1,
+			},
 		],
 	},
 	{
@@ -116,7 +120,14 @@ export const FULL_SUITE_GROUPS: readonly E2EGroupDefinition[] = [
 	},
 	{
 		name: 'employee-work-periods',
-		specs: [{ file: 'e2e/specs/employee-time.spec.ts', plannedLogins: 3 }],
+		specs: [{ file: 'e2e/specs/employee-time.spec.ts', plannedLogins: 4 }],
+	},
+	{
+		name: 'historical-work-periods',
+		specs: [
+			{ file: 'e2e/specs/employee-work-history.spec.ts', plannedLogins: 2 },
+			{ file: 'e2e/specs/manager-work-periods.spec.ts', plannedLogins: 2 },
+		],
 	},
 	{
 		name: 'work-period-contention',

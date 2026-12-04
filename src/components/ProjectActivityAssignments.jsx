@@ -358,7 +358,7 @@ const WORK_PERIOD_COLUMNS = [
 	},
 	{
 		label: 'Actions',
-		help: 'Edit or delete eligible Work Periods. A lock means the row is read-only.',
+		help: 'Edit or delete eligible entries. A grey Edit explains why a row cannot be changed.',
 	},
 ];
 
@@ -604,6 +604,10 @@ function ProjectActivityAssignmentsForUser({
 	const [addForm, setAddForm] = useState({ ...EMPTY_ADD_FORM });
 	const [editing, setEditing] = useState(null);
 	const [actionError, setActionError] = useState('');
+	const [legacyReloaded, setLegacyReloaded] = useState(false);
+	const [deletedLegacyEntries, setDeletedLegacyEntries] = useState(
+		() => new Set()
+	);
 	const descriptionRequiredError = 'Enter an Activity Description.';
 	const descriptionInvalid = actionError === descriptionRequiredError;
 	const editorOpen = isAdding || Boolean(editing);
@@ -639,7 +643,9 @@ function ProjectActivityAssignmentsForUser({
 			}
 			return response.data;
 		},
-		enabled: Boolean(userId && !preloadedData && !fetchFailed),
+		enabled: Boolean(
+			userId && !fetchFailed && (!preloadedData || legacyReloaded)
+		),
 	});
 
 	const periodsQuery = useQuery({
@@ -710,10 +716,23 @@ function ProjectActivityAssignmentsForUser({
 			if (variables.method !== 'DELETE') emitActivityLogSaved(response);
 			if (variables.method === 'POST') setIsAdding(false);
 			if (variables.method === 'PUT') setEditing(null);
+			if (variables.legacyEntry) {
+				setDeletedLegacyEntries((previous) => {
+					const next = new Set(previous);
+					next.add(variables.legacyEntry);
+					return next;
+				});
+				setLegacyReloaded(true);
+			}
 			setActionError('');
 			await queryClient.invalidateQueries({
 				queryKey: ['work-periods', userId],
 			});
+			if (variables.legacyEntry) {
+				await queryClient.invalidateQueries({
+					queryKey: ['activity-assignments', userId],
+				});
+			}
 		},
 		onError: (error) => {
 			toast.error(
@@ -735,7 +754,14 @@ function ProjectActivityAssignmentsForUser({
 
 	if (fetchFailed || legacyAccessDenied) return null;
 
-	const legacyData = preloadedData || legacyQuery.data || EMPTY_LEGACY_DATA;
+	const legacyData =
+		(!preloadedData || legacyReloaded) && legacyQuery.data
+			? legacyQuery.data
+			: preloadedData || legacyQuery.data || EMPTY_LEGACY_DATA;
+	// The preloaded snapshot still owns the original entry indices. Once a
+	// legacy delete has run, only freshly fetched rows may drive another one.
+	const legacyRowsAuthoritative =
+		!legacyReloaded || (Boolean(legacyQuery.data) && !legacyQuery.isFetching);
 	const assignments = Array.isArray(legacyData.assignments)
 		? legacyData.assignments
 		: [];
@@ -789,14 +815,24 @@ function ProjectActivityAssignmentsForUser({
 	if (!rangeError) {
 		for (const assignment of assignments) {
 			rawLegacyEntries(assignment).forEach((entry, index) => {
+				if (deletedLegacyEntries.has(entry)) return;
 				const dateCompleted = String(entry?.date || '').slice(0, 10);
 				if (dateCompleted < fromDate || dateCompleted > toDate) return;
 				const hours = numberValue(entry?.hours);
 				const quantity = numberValue(entry?.qty_done);
+				const revision =
+					typeof assignment.legacy_delete_revision === 'string'
+						? assignment.legacy_delete_revision
+						: '';
 				legacyRows.push({
 					kind: 'legacy',
 					key: `legacy-${assignment.id}-${dateCompleted}-${index}`,
 					period: null,
+					assignmentId: assignment.id,
+					entryIndex: index,
+					revision,
+					deletable: Boolean(revision),
+					entry,
 					projectId: assignment.project_id,
 					projectCode: assignment.project_code || '',
 					projectName: assignment.project_name || '',
@@ -1115,7 +1151,7 @@ function ProjectActivityAssignmentsForUser({
 
 	const deletePeriod = (period) => {
 		if (
-			!period.editable ||
+			!period.deletable ||
 			!period.assignmentId ||
 			!canLog ||
 			mutation.isPending
@@ -1124,7 +1160,7 @@ function ProjectActivityAssignmentsForUser({
 		}
 		if (
 			!window.confirm(
-				'Delete this Work Period? The Project Activity and its other Work Periods will not be deleted.'
+				'Delete this Work Period? It will be removed from Logged Hours; only a database copy is retained for administrators. The Project Activity and its other Work Periods will not be deleted.'
 			)
 		) {
 			return;
@@ -1133,6 +1169,36 @@ function ProjectActivityAssignmentsForUser({
 		mutation.mutate({
 			method: 'DELETE',
 			body: { id: period.id, projectId: period.projectId },
+		});
+	};
+
+	const deleteLegacyEntry = (row) => {
+		if (
+			!row.revision ||
+			!canLog ||
+			!legacyRowsAuthoritative ||
+			mutation.isPending
+		) {
+			return;
+		}
+		if (
+			!window.confirm(
+				'Delete this Daily Activity Entry? It will be removed from Logged Hours; only a database copy is retained for administrators. The Project Activity and its other entries will not be deleted.'
+			)
+		) {
+			return;
+		}
+		setActionError('');
+		mutation.mutate({
+			method: 'DELETE',
+			body: {
+				kind: 'legacy',
+				projectId: row.projectId,
+				assignmentId: row.assignmentId,
+				entryIndex: row.entryIndex,
+				revision: row.revision,
+			},
+			legacyEntry: row.entry,
 		});
 	};
 
@@ -1857,6 +1923,26 @@ function ProjectActivityAssignmentsForUser({
 											row.period.assignmentId &&
 											canLog
 										);
+										const canDelete = Boolean(
+											canLog &&
+											(row.kind === 'period'
+												? row.period.deletable && row.period.assignmentId
+												: row.deletable && legacyRowsAuthoritative)
+										);
+										const showHistoricalEdit = Boolean(
+											!canEdit &&
+											(row.kind === 'legacy'
+												? row.revision && canLog
+												: row.period.assignmentId && canLog)
+										);
+										const historicalEditLabel =
+											row.kind === 'legacy'
+												? `Edit Daily Activity Entry for ${activityName}`
+												: `Edit Work Period for ${activityName}`;
+										const historicalEditHelp =
+											row.kind === 'legacy'
+												? 'Duration-only Daily Activity Entries cannot be edited.'
+												: 'Ask a senior with Project edit access to edit this Work Period.';
 										const lockLabel =
 											row.kind === 'legacy'
 												? 'Historical duration-only log'
@@ -1966,34 +2052,63 @@ function ProjectActivityAssignmentsForUser({
 													<StatusBadge status={row.status} />
 												</td>
 												<td className="py-1 px-1 text-center align-middle">
-													{canEdit ? (
+													{canEdit || showHistoricalEdit || canDelete ? (
 														<div className="flex items-center justify-center gap-1">
-															<button
-																type="button"
-																onClick={() => openEditRow(row.period)}
-																disabled={mutation.isPending}
-																className="p-1 rounded text-[#64126D] hover:bg-purple-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-purple-500"
-																title="Edit"
-																aria-label={`Edit Work Period for ${activityName}`}
-															>
-																<PencilSquareIcon
-																	className="w-3.5 h-3.5"
-																	aria-hidden="true"
-																/>
-															</button>
-															<button
-																type="button"
-																onClick={() => deletePeriod(row.period)}
-																disabled={mutation.isPending}
-																className="p-1 rounded text-red-600 hover:bg-red-50 transition-colors disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-500"
-																title="Delete"
-																aria-label={`Delete Work Period for ${activityName}`}
-															>
-																<TrashIcon
-																	className="w-3.5 h-3.5"
-																	aria-hidden="true"
-																/>
-															</button>
+															{canEdit ? (
+																<button
+																	type="button"
+																	onClick={() => openEditRow(row.period)}
+																	disabled={mutation.isPending}
+																	className="p-1 rounded text-[#64126D] hover:bg-purple-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-purple-500"
+																	title="Edit"
+																	aria-label={`Edit Work Period for ${activityName}`}
+																>
+																	<PencilSquareIcon
+																		className="w-3.5 h-3.5"
+																		aria-hidden="true"
+																	/>
+																</button>
+															) : showHistoricalEdit ? (
+																<Tooltip>
+																	<TooltipTrigger
+																		type="button"
+																		aria-disabled="true"
+																		aria-label={historicalEditLabel}
+																		className="p-1 rounded text-gray-400 cursor-not-allowed hover:bg-gray-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-purple-500"
+																	>
+																		<PencilSquareIcon
+																			className="w-3.5 h-3.5"
+																			aria-hidden="true"
+																		/>
+																	</TooltipTrigger>
+																	<TooltipContent>
+																		{historicalEditHelp}
+																	</TooltipContent>
+																</Tooltip>
+															) : null}
+															{canDelete && (
+																<button
+																	type="button"
+																	onClick={() =>
+																		row.kind === 'legacy'
+																			? deleteLegacyEntry(row)
+																			: deletePeriod(row.period)
+																	}
+																	disabled={mutation.isPending}
+																	className="p-1 rounded text-red-600 hover:bg-red-50 transition-colors disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-500"
+																	title="Delete"
+																	aria-label={
+																		row.kind === 'legacy'
+																			? `Delete Daily Activity Entry for ${activityName}`
+																			: `Delete Work Period for ${activityName}`
+																	}
+																>
+																	<TrashIcon
+																		className="w-3.5 h-3.5"
+																		aria-hidden="true"
+																	/>
+																</button>
+															)}
 														</div>
 													) : (
 														<button

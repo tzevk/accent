@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -20,13 +20,26 @@ beforeEach(() => {
 			};
 		}
 		if (path.startsWith('/api/users')) {
-			return { success: true, data: [] };
+			return { success: true, data: [{ id: 42, full_name: 'Mona Member' }] };
 		}
 		if (path.startsWith('/api/activity-master')) {
 			return { success: true, data: [] };
 		}
 		if (path.includes('/assign-activities')) {
-			return { success: true, data: [] };
+			const assignment = {
+				id: 'assignment-1',
+				user_id: 42,
+				activity_name: 'RCC Check',
+				status: 'Not Started',
+			};
+			return {
+				success: true,
+				data: {
+					assignments: [assignment],
+					grouped_by_user: [{ user_id: 42, assignments: [assignment] }],
+					total: 1,
+				},
+			};
 		}
 		return { success: true, data: [] };
 	});
@@ -46,7 +59,7 @@ describe('ProjectActivityTab assignment entry', () => {
 		);
 	});
 
-	it('renders the assignment control and opens the modal with authority', async () => {
+	it('shows existing assignments when an authorized user opens the dialog', async () => {
 		const user = userEvent.setup();
 		render(<ProjectActivityTab projectId={10} canAssignActivity />);
 
@@ -57,12 +70,14 @@ describe('ProjectActivityTab assignment entry', () => {
 
 		await user.click(entry);
 
-		// The modal mounts only for an authorised actor and loads its
-		// assignment list for the same project id.
-		await waitFor(() => {
-			expect(fetchJSON).toHaveBeenCalledWith(
-				expect.stringContaining('/api/projects/10/assign-activities')
-			);
+		const dialog = await screen.findByRole('dialog', {
+			name: 'Assign Activities to Team Members',
 		});
+		expect(
+			await within(dialog).findByRole('heading', {
+				name: 'Assigned Activities (1)',
+			})
+		).toBeVisible();
+		expect(within(dialog).getByText('RCC Check')).toBeVisible();
 	});
 });

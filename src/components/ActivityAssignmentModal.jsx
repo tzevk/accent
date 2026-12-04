@@ -80,8 +80,8 @@ export default function ActivityAssignmentModal({
 			const assignRes = await fetchJSON(
 				`/api/projects/${projectId}/assign-activities`
 			);
-			if (assignRes.success && assignRes.data) {
-				setAssignments(assignRes.data);
+			if (assignRes.success) {
+				setAssignments(assignRes.data.assignments);
 			}
 		} catch (error) {
 			console.error('Failed to load data:', error);
@@ -149,10 +149,7 @@ export default function ActivityAssignmentModal({
 		try {
 			let result = await submitAssignment(assignment);
 
-			if (
-				result?.code === ASSIGNEE_NOT_PROJECT_MEMBER &&
-				!result.success
-			) {
+			if (result?.code === ASSIGNEE_NOT_PROJECT_MEMBER && !result.success) {
 				const user = users.find(
 					(candidate) => String(candidate.id) === String(assignment.user_id)
 				);
@@ -243,7 +240,7 @@ export default function ActivityAssignmentModal({
 
 	return (
 		<Transition appear show={isOpen} as={Fragment}>
-			<Dialog as="div" className="relative z-50" onClose={onClose}>
+			<Dialog as="div" className="fixed inset-0 z-50" onClose={onClose}>
 				<Transition.Child
 					as={Fragment}
 					enter="ease-out duration-300"

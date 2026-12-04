@@ -1,6 +1,7 @@
 import type {
 	APIRequestContext,
 	APIResponse,
+	Locator,
 	Page,
 	Response,
 } from '@playwright/test';
@@ -151,6 +152,26 @@ async function expectMutation(
 	return id;
 }
 
+function weekStartForDate(date: string): string {
+	const anchor = new Date(`${date}T00:00:00Z`);
+	const weekday = anchor.getUTCDay();
+	anchor.setUTCDate(anchor.getUTCDate() + (weekday === 0 ? -6 : 1 - weekday));
+	return anchor.toISOString().slice(0, 10);
+}
+
+async function showWorkWeek(page: Page, weekStart: string): Promise<void> {
+	const response = await page.context().request.get('/api/work-periods');
+	expect(response.status()).toBe(200);
+	const body = await response.json();
+	expect(body.success).toBe(true);
+	if (body.data.weekStart !== weekStart) {
+		await page
+			.getByRole('button', { name: 'Previous week', exact: true })
+			.click();
+	}
+	await expect(page.getByLabel('From', { exact: true })).toHaveValue(weekStart);
+}
+
 function projectRow(page: Page, project: FixtureProject, activityName: string) {
 	return page
 		.getByRole('table')
@@ -158,6 +179,28 @@ function projectRow(page: Page, project: FixtureProject, activityName: string) {
 		.filter({ hasText: project.code })
 		.filter({ hasText: activityName })
 		.first();
+}
+
+async function pickPeriodTime(
+	page: Page,
+	editor: Locator,
+	label: 'Start Period' | 'End Period',
+	time: string
+): Promise<void> {
+	await editor.getByRole('button', { name: `${label} Pick time` }).click();
+	const picker = page.getByRole('dialog', { name: label, exact: true });
+	const hour = Number(time.slice(0, 2));
+	for (const [group, choice] of [
+		['Hour', String(hour % 12 || 12).padStart(2, '0')],
+		['Minute', time.slice(3, 5)],
+		['AM/PM', hour < 12 ? 'AM' : 'PM'],
+	] as const) {
+		await picker
+			.getByRole('group', { name: group, exact: true })
+			.getByText(choice, { exact: true })
+			.click();
+	}
+	await picker.getByRole('button', { name: 'OK', exact: true }).click();
 }
 
 async function expectMonthlyTotal(page: Page, elapsed: string): Promise<void> {
@@ -243,21 +286,8 @@ test('work period reaches My Timesheet across IST midnight', async ({
 	for (const [label, time] of [
 		['Start Period', startTime],
 		['End Period', endTime],
-	]) {
-		await editor.getByRole('button', { name: `${label} Pick time` }).click();
-		const picker = page.getByRole('dialog', { name: label, exact: true });
-		const hour = Number(time.slice(0, 2));
-		for (const [group, choice] of [
-			['Hour', String(hour % 12 || 12).padStart(2, '0')],
-			['Minute', time.slice(3, 5)],
-			['AM/PM', hour < 12 ? 'AM' : 'PM'],
-		]) {
-			await picker
-				.getByRole('group', { name: group, exact: true })
-				.getByText(choice, { exact: true })
-				.click();
-		}
-		await picker.getByRole('button', { name: 'OK', exact: true }).click();
+	] as const) {
+		await pickPeriodTime(page, editor, label, time);
 	}
 	await page.getByLabel('Quantity', { exact: true }).fill('2.5');
 	await editor.getByLabel('Status', { exact: true }).selectOption('Completed');
@@ -418,77 +448,238 @@ test('work period reaches My Timesheet across IST midnight', async ({
 	expect(legacyState.assignment?.totalHours).toBe(1.25);
 });
 
-test('previous week shows historical Daily Activity Entries and Work Periods', async ({
+// Actor: an ordinary linked Employee with no report permissions.
+// Starting state: an owned Project Activity with one real catalog Sub Activity
+// and no recorded Work Periods for today.
+// Action: record today's IST Work Period, correct its quantity and description,
+// delete it from the dashboard, then reopen My Timesheet.
+// Proof: the edited Work Period survives a reload, deletion leaves no active
+// Work Period, and My Timesheet counts none of the deleted hours.
+test('employee records, corrects and deletes a sub-activity Work Period', async ({
 	page,
-	request,
 	db,
 	namespace,
 }) => {
-	const seeded = await seedEmployeeWorkPeriodFixture(db, namespace, 'previous');
+	const seeded = await seedEmployeeWorkPeriodFixture(db, namespace, 'fixed', {
+		primarySubActivity: true,
+	});
 	fixture = seeded;
-	const date = seeded.legacy.date;
-	const remarks = `${namespace} historical Work Period`;
-	await signInThroughRequest(request, seeded.manager);
-	await expectMutation(
-		await request.post('/api/work-periods', {
-			data: {
-				manager: true,
-				projectId: seeded.primary.project.id,
-				assignmentId: seeded.primary.assignmentId,
-				start: `${date}T09:00`,
-				end: `${date}T11:00`,
-				dateCompleted: date,
-				quantity: 0,
-				remarks,
-			},
-		})
-	);
+	const subActivity = seeded.primarySubActivity;
+	if (subActivity === null) {
+		throw new Error('[employee-time] fixture did not seed a Sub Activity');
+	}
 
 	await signInThroughUi(page, seeded.login);
-	const table = page.getByRole('table', { name: 'Project activity table' });
-	await expect(table.getByText('No work recorded this week.')).toBeVisible();
+	await expect(
+		page.getByRole('heading', { name: 'My Project Activities', exact: true })
+	).toBeVisible();
+	const activityTable = page.getByRole('table', {
+		name: 'Project activity table',
+	});
+	await expect(activityTable).toBeVisible();
 	const reminder = page.getByRole('dialog', {
 		name: 'Activity Update Required',
 	});
+	await expect(reminder).toBeVisible();
 	await reminder
 		.getByRole('button', { name: 'Update Now', exact: true })
 		.click();
 
-	const from = page.getByLabel('From', { exact: true });
-	const previous = page.getByRole('button', { name: 'Previous week' });
-	const initialWeek = await from.inputValue();
-	await previous.click();
-	await expect(from).not.toHaveValue(initialWeek);
-	// If the IST week rolled over during sign-in, the target is two weeks back.
-	if ((await from.inputValue()) !== date) await previous.click();
-	await expect(from).toHaveValue(date);
-
-	const recorded = table.getByRole('row').filter({ hasText: remarks });
-	const legacy = table.getByRole('row').filter({
-		has: page
-			.getByRole('cell')
-			.filter({ hasText: seeded.secondary.project.code }),
+	await page.getByRole('button', { name: 'Add', exact: true }).click();
+	const editor = page.getByRole('form', { name: 'Work Period editor' });
+	await expect(editor).toBeVisible();
+	await editor.getByLabel('Project', { exact: true }).selectOption({
+		label: `${seeded.primary.project.code} – ${seeded.primary.project.name}`,
 	});
-	const dateLabel = new Intl.DateTimeFormat('en-IN', {
-		day: '2-digit',
-		month: 'short',
-		year: 'numeric',
-		timeZone: 'UTC',
-	}).format(new Date(`${date}T00:00:00Z`));
-	for (const [row, hours] of [
-		[recorded, '2'],
-		[legacy, '1.25'],
-	] as const) {
-		await expect(row.getByRole('cell').nth(6)).toHaveText(hours);
-		await expect(
-			row.getByRole('cell', { name: dateLabel, exact: true })
-		).toBeVisible();
+	const discipline = editor.getByLabel('Discipline', { exact: true });
+	await expect(discipline).toContainText(seeded.discipline.name);
+	await discipline.selectOption(seeded.discipline.id);
+	const activity = editor.getByLabel('Activity', { exact: true });
+	await expect(activity).toContainText(seeded.primary.name);
+	await activity.selectOption(seeded.primary.id);
+	const subActivitySelect = editor.getByLabel('Sub Activity', {
+		exact: true,
+	});
+	await expect(subActivitySelect).toBeEnabled();
+	await expect(subActivitySelect).toContainText(subActivity.name);
+	await expect(subActivitySelect).toHaveValue('');
+	await subActivitySelect.selectOption(subActivity.id);
+	await expect(subActivitySelect).toHaveValue(subActivity.id);
+
+	const dateTime = await editor
+		.locator('time[datetime]')
+		.getAttribute('datetime');
+	if (dateTime === null) {
+		throw new Error('[employee-time] the editor did not offer a work date');
 	}
+	expect(dateTime).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+	await expect(editor.locator(`time[datetime="${dateTime}"]`)).toBeVisible();
+	for (const [label, time] of [
+		['Start Period', seeded.self.start.slice(11)],
+		['End Period', seeded.self.end.slice(11)],
+	] as const) {
+		await pickPeriodTime(page, editor, label, time);
+	}
+	await editor.getByLabel('Quantity', { exact: true }).fill('3');
+	await editor.getByLabel('Status', { exact: true }).selectOption('Completed');
+	const remarks = `${namespace} lifecycle Work Period`;
+	await editor
+		.getByRole('textbox', { name: 'Activity Description', exact: true })
+		.fill(remarks);
+
+	const savedResponse = page.waitForResponse(
+		(response) =>
+			response.request().method() === 'POST' &&
+			new URL(response.url()).pathname === '/api/work-periods'
+	);
+	await page
+		.getByRole('button', { name: 'Save Work Period', exact: true })
+		.click();
+	const periodId = await expectMutation(await savedResponse);
+
+	const row = activityTable.getByRole('row').filter({ hasText: remarks });
+	await expect(row).toHaveCount(1);
+	await expect(row).toContainText(seeded.primary.project.code);
+	await expect(row).toContainText(seeded.primary.name);
+	await expect(row).toContainText(subActivity.name);
+	await expect(row.getByRole('cell').nth(7)).toHaveText('3');
 	await expect(
-		table
-			.getByRole('row')
-			.filter({ hasText: 'Total Manhours' })
-			.getByRole('cell')
-			.nth(1)
-	).toHaveText('3.25');
+		row.getByRole('cell', { name: 'Completed', exact: true })
+	).toBeVisible();
+
+	const identity = await readWorkPeriodAssignmentIdentity(
+		db,
+		seeded.primary.assignmentId
+	);
+	expect(identity).toMatchObject({
+		disciplineId: seeded.discipline.id,
+		catalogActivityId: seeded.primary.id,
+		catalogSubActivityId: subActivity.id,
+	});
+	let periods = await readWorkPeriods(db, { employeeId: seeded.employee.id });
+	expect(periods).toHaveLength(1);
+	expect(periods[0]).toMatchObject({
+		id: periodId,
+		assignmentId: seeded.primary.assignmentId,
+		startMs: Date.parse(`${dateTime}T${seeded.self.start.slice(11)}:00+05:30`),
+		endMs: Date.parse(`${dateTime}T${seeded.self.end.slice(11)}:00+05:30`),
+		quantity: 3,
+		dateCompleted: dateTime,
+		remarks,
+	});
+
+	await row
+		.getByRole('button', {
+			name: `Edit Work Period for ${seeded.primary.name}`,
+			exact: true,
+		})
+		.click();
+	const editForm = page.getByRole('form', { name: 'Work Period editor' });
+	const correctedRemarks = `${namespace} corrected lifecycle Work Period`;
+	await editForm
+		.getByRole('textbox', { name: 'Activity Description', exact: true })
+		.fill(correctedRemarks);
+	await editForm.getByLabel('Quantity', { exact: true }).fill('4.5');
+	const updatedResponse = page.waitForResponse(
+		(response) =>
+			response.request().method() === 'PUT' &&
+			new URL(response.url()).pathname === '/api/work-periods'
+	);
+	await page
+		.getByRole('button', { name: 'Save Work Period', exact: true })
+		.click();
+	expect(await expectMutation(await updatedResponse)).toBe(periodId);
+	const editedRow = activityTable
+		.getByRole('row')
+		.filter({ hasText: correctedRemarks });
+	await expect(editedRow).toHaveCount(1);
+	await expect(editedRow.getByRole('cell').nth(7)).toHaveText('4.5');
+	await expect(editedRow).toContainText(subActivity.name);
+	periods = await readWorkPeriods(db, { employeeId: seeded.employee.id });
+	expect(periods).toHaveLength(1);
+	expect(periods[0]).toMatchObject({
+		id: periodId,
+		quantity: 4.5,
+		remarks: correctedRemarks,
+	});
+
+	await page.reload();
+	await expect(
+		page.getByRole('heading', { name: 'My Project Activities', exact: true })
+	).toBeVisible();
+	await expect(activityTable).toBeVisible();
+	await showWorkWeek(page, weekStartForDate(dateTime));
+	const reopened = activityTable
+		.getByRole('row')
+		.filter({ hasText: correctedRemarks });
+	await expect(reopened).toHaveCount(1);
+	await expect(reopened.getByRole('cell').nth(7)).toHaveText('4.5');
+
+	const deleteButton = reopened.getByRole('button', {
+		name: `Delete Work Period for ${seeded.primary.name}`,
+		exact: true,
+	});
+	await expect(deleteButton).toBeEnabled();
+	const deleteDialog = page.waitForEvent('dialog');
+	const deletedResponse = page.waitForResponse(
+		(response) =>
+			response.request().method() === 'DELETE' &&
+			new URL(response.url()).pathname === '/api/work-periods'
+	);
+	await Promise.all([
+		deleteButton.click(),
+		deleteDialog.then(async (dialog) => {
+			await dialog.accept();
+			expect(dialog.type()).toBe('confirm');
+			expect(dialog.message()).toContain('Delete this Work Period?');
+		}),
+	]);
+	expect(await expectMutation(await deletedResponse)).toBe(periodId);
+	await expect(
+		activityTable.getByRole('row').filter({ hasText: correctedRemarks })
+	).toHaveCount(0);
+	expect(await readWorkPeriods(db, { employeeId: seeded.employee.id })).toEqual(
+		[]
+	);
+
+	await page.reload();
+	await expect(
+		page.getByRole('heading', { name: 'My Project Activities', exact: true })
+	).toBeVisible();
+	await expect(activityTable).toBeVisible();
+	await showWorkWeek(page, weekStartForDate(dateTime));
+	await expect(
+		activityTable.getByText('No work recorded this week.')
+	).toBeVisible();
+	await expect(
+		activityTable.getByRole('row').filter({ hasText: correctedRemarks })
+	).toHaveCount(0);
+
+	const month = dateTime.slice(0, 7);
+	await page.goto(`/user/timesheet?month=${month}`);
+	await expect(
+		page.getByRole('heading', { name: 'My Timesheet', exact: true })
+	).toBeVisible();
+	await expectMonthlyTotal(page, '0:00:00');
+	const timesheetResponse = await page
+		.context()
+		.request.get(`/api/me/timesheet?month=${month}`);
+	expect(timesheetResponse.status()).toBe(200);
+	const timesheet = await timesheetResponse.json();
+	expect(timesheet.success).toBe(true);
+	expect(timesheet.data.hours.total).toBe(0);
+	const deletedProject = timesheet.data.projects.find(
+		(project: { project_id: number | null }) =>
+			project.project_id === seeded.primary.project.id
+	);
+	if (deletedProject) {
+		expect(deletedProject.total_hours).toBe(0);
+	}
+	const persistedState = await readEmployeeTimeState(db, {
+		userId: seeded.login.userId,
+		projectId: seeded.primary.project.id,
+		assignmentId: seeded.primary.assignmentId,
+	});
+	expect(persistedState.assignment?.dailyEntries).toEqual([]);
+	expect(persistedState.assignment?.totalHours).toBe(0);
 });
