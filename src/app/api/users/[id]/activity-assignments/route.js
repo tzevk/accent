@@ -10,6 +10,7 @@ import {
 	ASSIGNEE_NOT_PROJECT_MEMBER,
 	assigneeNotMemberMessage,
 } from '@/lib/project-rights';
+import { legacyEntriesRevision } from '@/server/work-periods/deleted-entries';
 
 /** The one 409 body shared with the project assignment route. */
 function membershipConflict(name) {
@@ -265,7 +266,9 @@ async function readLastActivitySaveMs(connection, userId) {
  * Fetch all activity assignments for a user through the read-only Logged Hours
  * projection. `daily_entries` combines legacy duration records with Work Period
  * attribution; `legacy_daily_entries` remains the independently decoded raw
- * history for readers that must not invent Start or End values.
+ * history for readers that must not invent Start or End values. Own current-team
+ * rows with nonempty legacy history on an active project also carry a
+ * `legacy_delete_revision` token for the legacy delete route.
  */
 export async function GET(request, { params }) {
 	let db;
@@ -311,7 +314,9 @@ export async function GET(request, { params }) {
         p.project_code,
         p.status AS project_status,
         p.start_date AS project_start_date,
-        p.end_date AS project_end_date
+        p.end_date AS project_end_date,
+        p.project_team AS project_team,
+        p.isDelete AS project_is_deleted
       FROM logged_activity_assignments uaa
       LEFT JOIN projects p ON uaa.project_id = p.project_id
       WHERE uaa.user_id = ?
@@ -347,6 +352,15 @@ export async function GET(request, { params }) {
 			const hasWorkPeriodProjection =
 				row.work_period_entries !== null &&
 				row.work_period_entries !== undefined;
+			const legacyDeleteRevision =
+				isOwnData &&
+				legacyDailyEntries.length > 0 &&
+				row.project_is_deleted !== null &&
+				row.project_is_deleted !== undefined &&
+				Number(row.project_is_deleted) === 0 &&
+				isUserInProjectTeam(row.project_team, currentUser.id, currentUser.email)
+					? legacyEntriesRevision(legacyDailyEntries)
+					: null;
 
 			assignments.push({
 				id: row.id,
@@ -377,6 +391,9 @@ export async function GET(request, { params }) {
 				progress_percentage: parseFloat(row.progress_percentage) || 0,
 				daily_entries: dailyEntries,
 				legacy_daily_entries: legacyDailyEntries,
+				...(legacyDeleteRevision
+					? { legacy_delete_revision: legacyDeleteRevision }
+					: {}),
 			});
 		}
 

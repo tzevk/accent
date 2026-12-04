@@ -13,5 +13,5 @@ try {
 	const detail =
 		error instanceof Error ? (error.stack ?? error.message) : String(error);
 	process.stderr.write(`${detail}\n`);
-	process.exit(1);
+	process.exitCode = 1;
 }

@@ -110,10 +110,13 @@ jobs:
         run: npm run build:prod
 
   e2e:
-    # Both suites share one install and one MariaDB 10.11 service, but each
-    # harness creates and drops its own disposable database and owns the Next
-    # process it starts. Leads seeds migration history; the browser harness
-    # migrates cleanly from scratch.
+    name: e2e (${{ matrix.shard }}/${{ strategy.job-total }})
+    # Each runner owns its MariaDB service. Each group still creates and
+    # drops its own database and app process. Only shard 1 runs Leads.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     needs: [changes, lint, unit-tests]
     if: success() && needs.changes.outputs.runtime == 'true'
     runs-on: ubuntu-latest
@@ -140,11 +143,13 @@ jobs:
           node-version-file: .node-version
           cache: npm
       - run: npm ci
+        id: dependencies
       - name: 'Leads authenticated HTTP integration (issue #368)'
         id: leads
         # Keep the job green so browser setup and the Playwright suite still
         # run after a Leads failure. The final step restores the failure, so
         # neither suite can mask the other.
+        if: matrix.shard == 1
         continue-on-error: true
         env:
           INTEGRATION_DB_HOST: 127.0.0.1
@@ -153,13 +158,15 @@ jobs:
           INTEGRATION_DB_USER: root
           INTEGRATION_DB_PASSWORD: integration-root-pass
           LEADS_INTEGRATION_PORT: 31369
+          LEADS_CI_APP_LOG: ${{ runner.temp }}/accent-leads-next.log
         run: npm run test:integration
       - name: Install Chromium with system dependencies
+        id: chromium
         # success() is true here when checkout, install, and Leads did not abort
         # the job; a tolerated Leads failure still lets the browser suite run.
         if: success()
-        run: npx playwright install --with-deps chromium
-      - name: 'Full Playwright suite (issue #426)'
+        run: npx playwright install --with-deps --only-shell chromium
+      - name: 'Playwright group shard (issue #426)'
         id: playwright
         # Runs only after the shared setup and Chromium install succeeded, even
         # when Leads failed, so browser results stay independent of Leads.
@@ -171,26 +178,94 @@ jobs:
           INTEGRATION_DB_USER: root
           INTEGRATION_DB_PASSWORD: integration-root-pass
           E2E_ISSUE: '426'
+          E2E_GROUP_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+          E2E_SUMMARY_FILE: ${{ runner.temp }}/accent-playwright-summary.md
         run: npm run test:e2e
-      - name: Upload Playwright traces retained by passing retries
-        # `retain-on-failure` keeps the trace.zip from a failed first attempt
-        # even when the retry passes, so upload only those ZIPs on green runs.
-        # The HTML report, screenshots, and videos stay in the failure upload.
+      - name: Stage sanitized app diagnostics beside retained traces
+        # `retain-on-failure` keeps a trace when the retry passes. Move that
+        # group's sanitized next.log into its trace tree only when a trace
+        # exists, so a clean green run stages nothing and groups without a
+        # trace never upload unrelated diagnostics.
+        if: steps.playwright.outcome == 'success'
+        run: |
+          [[ -d e2e/artifacts/groups ]] || exit 0
+          while IFS= read -r -d '' trace; do
+            group_dir="${trace%%/test-results/*}"
+            if [[ -f "$group_dir/next.log" ]]; then
+              mv -- "$group_dir/next.log" "$group_dir/test-results/next.log"
+            fi
+          done < <(find e2e/artifacts/groups -type f -path '*/test-results/*' -name trace.zip -print0)
+      - name: Upload Playwright traces and app diagnostics retained by passing retries
+        id: retry_traces
+        # Only the first-attempt traces and their matched group logs are
+        # uploaded here. HTML reports, screenshots and videos stay in the
+        # failure upload.
         if: steps.playwright.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
-          name: playwright-retained-traces
-          path: e2e/artifacts/**/test-results/**/trace.zip
+          name: playwright-retained-traces-${{ matrix.shard }}
+          path: |
+            e2e/artifacts/**/test-results/**/trace.zip
+            e2e/artifacts/**/test-results/next.log
           retention-days: 7
           if-no-files-found: ignore
       - name: Upload Playwright failure artifacts
+        id: failure_artifacts
         if: failure() && steps.playwright.outcome == 'failure'
         uses: actions/upload-artifact@v4
         with:
-          name: playwright-artifacts
+          name: playwright-artifacts-${{ matrix.shard }}
           path: e2e/artifacts
           retention-days: 7
           if-no-files-found: ignore
+      - name: Upload Leads app diagnostics
+        id: leads_diagnostics
+        if: always() && steps.leads.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: leads-app-diagnostics
+          path: ${{ runner.temp }}/accent-leads-next.log
+          retention-days: 7
+          if-no-files-found: ignore
+      - name: Write end-to-end job summary
+        if: always()
+        continue-on-error: true
+        env:
+          E2E_GROUP_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+          DEPENDENCIES_OUTCOME: ${{ steps.dependencies.outcome }}
+          LEADS_OUTCOME: ${{ steps.leads.outcome }}
+          CHROMIUM_OUTCOME: ${{ steps.chromium.outcome }}
+          PLAYWRIGHT_OUTCOME: ${{ steps.playwright.outcome }}
+          E2E_SUMMARY_FILE: ${{ runner.temp }}/accent-playwright-summary.md
+          RETRY_TRACES_URL: ${{ steps.retry_traces.outputs.artifact-url }}
+          FAILURE_ARTIFACTS_URL: ${{ steps.failure_artifacts.outputs.artifact-url }}
+          LEADS_DIAGNOSTICS_URL: ${{ steps.leads_diagnostics.outputs.artifact-url }}
+        run: |
+          {
+            printf '## End-to-end checks · shard %s\n\n' "$E2E_GROUP_SHARD"
+            printf '| Stage | Result |\n| --- | --- |\n'
+            printf '| Install dependencies | %s |\n' "${DEPENDENCIES_OUTCOME:-not run}"
+            printf '| Leads HTTP integration | %s |\n' "${LEADS_OUTCOME:-not run}"
+            printf '| Install Chromium | %s |\n' "${CHROMIUM_OUTCOME:-not run}"
+            printf '| Playwright browser suite | %s |\n\n' "${PLAYWRIGHT_OUTCOME:-not run}"
+
+            if [[ -s "$E2E_SUMMARY_FILE" ]]; then
+              cat -- "$E2E_SUMMARY_FILE"
+            elif [[ "$PLAYWRIGHT_OUTCOME" == failure ]]; then
+              printf 'No per-test results were written. See the Playwright step log for the first error.\n\n'
+            fi
+
+            if [[ -n "$FAILURE_ARTIFACTS_URL" ]]; then
+              printf '[Download Playwright failure artifacts](%s)\n\n' "$FAILURE_ARTIFACTS_URL"
+            fi
+            if [[ -n "$RETRY_TRACES_URL" ]]; then
+              printf '[Download traces and app diagnostics from first failures](%s)\n\n' "$RETRY_TRACES_URL"
+            fi
+            if [[ -n "$LEADS_DIAGNOSTICS_URL" ]]; then
+              printf '[Download Leads app diagnostics](%s)\n\n' "$LEADS_DIAGNOSTICS_URL"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Fail when the Leads integration failed
         if: always() && steps.leads.outcome == 'failure'
         run: |

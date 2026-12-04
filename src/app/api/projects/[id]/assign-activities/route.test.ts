@@ -137,7 +137,7 @@ describe('POST project activity assignments', () => {
 		expect(mocks.mockExecute.mock.calls).toHaveLength(1);
 	});
 
-	it('creates the assignment for a current team member', async () => {
+	it('creates the assignment for a current team member with the canonical Employee ID', async () => {
 		mocks.mockExecute
 			.mockResolvedValueOnce(
 				identityRows([
@@ -148,14 +148,20 @@ describe('POST project activity assignments', () => {
 					},
 				])
 			)
-			.mockResolvedValueOnce([[{ id: 42, username: 'mona' }]])
+			.mockResolvedValueOnce([[{ id: 42, username: 'mona', employee_id: 7 }]])
 			.mockResolvedValueOnce([[]])
 			.mockResolvedValueOnce([{ affectedRows: 1 }])
 			.mockResolvedValueOnce([{ affectedRows: 1 }]);
 
 		const response = await POST(
 			request({
-				activities: [{ user_id: 42, activity_name: 'RCC Check' }],
+				activities: [
+					{
+						user_id: 42,
+						employee_id: 999,
+						activity_name: 'RCC Check',
+					},
+				],
 			}),
 			params()
 		);
@@ -169,12 +175,47 @@ describe('POST project activity assignments', () => {
 		);
 		expect(insert).toBeDefined();
 		expect(insert[1][1]).toBe(42);
+		// The linked Employee wins over the untrusted request value.
+		expect(insert[1][2]).toBe(7);
+		expect(insert[1]).not.toContain(999);
 
 		// Assignment never changes the team.
 		const teamWrite = mocks.mockExecute.mock.calls.find(([sql]) =>
 			/set\s+project_team/i.test(String(sql))
 		);
 		expect(teamWrite).toBeUndefined();
+	});
+
+	it('keeps an unlinked team member assignable with a null Employee ID', async () => {
+		mocks.mockExecute
+			.mockResolvedValueOnce(
+				identityRows([
+					{
+						id: 42,
+						full_name: 'Mona Member',
+						email: 'member@example.com',
+					},
+				])
+			)
+			.mockResolvedValueOnce([
+				[{ id: 42, username: 'mona', employee_id: null }],
+			])
+			.mockResolvedValueOnce([[]])
+			.mockResolvedValueOnce([{ affectedRows: 1 }])
+			.mockResolvedValueOnce([{ affectedRows: 1 }]);
+
+		const response = await POST(
+			request({
+				activities: [{ user_id: 42, activity_name: 'RCC Check' }],
+			}),
+			params()
+		);
+
+		expect(response.status).toBe(201);
+		const insert = mocks.mockExecute.mock.calls.find(([sql]) =>
+			String(sql).includes('INSERT INTO user_activity_assignments')
+		);
+		expect(insert[1][2]).toBeNull();
 	});
 
 	it('refuses the whole batch before writing when any target is a non-member', async () => {

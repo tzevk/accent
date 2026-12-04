@@ -2,10 +2,9 @@
  * Recorded Work Period persistence — caller-owned transactions.
  *
  * Every function runs on the supplied Drizzle/mysql2 connection. The caller
- * owns begin/commit/rollback and connection release. A mutation must first
- * lock the affected Employee with lockWorkPeriodEmployee(), then perform the
- * overlap check and mutation on that same transaction. Locking reads below are
- * current reads, so a REPEATABLE READ snapshot cannot make that check stale.
+ * owns the READ COMMITTED transaction and connection release. A mutation
+ * locks the affected Employee before checking overlap or changing a period.
+ * Period scans must not lock ranges or unrelated rows.
  *
  * work_periods is authoritative. refreshWorkPeriodEntries() only rebuilds the
  * derived work_period_entries projection; it never changes daily_entries,
@@ -199,9 +198,9 @@ export async function lockWorkPeriodEmployee(
 }
 
 /**
- * Current-read overlap check for the half-open interval [startMs, endMs).
- * The Employee lock serializes all Projects; the locking period read observes
- * commits that finished before this transaction acquired that lock.
+ * Check overlap for the half-open interval [startMs, endMs). An Employee row
+ * lock serializes writes across Projects. READ COMMITTED sees the last save
+ * after acquiring that lock without locking the Work Period index range.
  */
 export async function assertNoWorkPeriodOverlap(
 	db: WorkPeriodStoreDb,
@@ -225,7 +224,7 @@ export async function assertNoWorkPeriodOverlap(
 		db,
 		sql`SELECT id FROM work_periods
 		    WHERE employee_id = ${employeeId} AND start_ms < ${endMs} AND end_ms > ${startMs}${excludeSql}
-		    LIMIT 1 FOR UPDATE`
+		    LIMIT 1`
 	);
 	return rowsOf(result).length === 0;
 }
@@ -411,11 +410,10 @@ function projectedDays(periods: readonly WorkPeriodRecord[]): ProjectedDay[] {
 }
 
 /**
- * Rebuild work_period_entries from canonical periods. The caller must already
- * hold the assignment Employee's row lock. No periods means a NULL projection,
- * which leaves the legacy daily_entries payload wholly untouched. Locking
- * reads bypass an older REPEATABLE READ snapshot; the caller's transaction
- * makes the canonical change and projection atomic.
+ * Rebuild work_period_entries in the same READ COMMITTED transaction as the
+ * canonical change, with the Employee and assignment rows locked. The scan
+ * sees this transaction's writes without locking other Employees' periods.
+ * No periods means a NULL projection; legacy daily_entries is untouched.
  */
 export async function refreshWorkPeriodEntries(
 	db: WorkPeriodStoreDb,
@@ -432,7 +430,7 @@ export async function refreshWorkPeriodEntries(
 		db,
 		sql`SELECT ${sql.raw(WORK_PERIOD_COLUMNS)} FROM work_periods
 		    WHERE assignment_id = ${assignmentId}
-		    ORDER BY start_ms ASC, id ASC FOR UPDATE`
+		    ORDER BY start_ms ASC, id ASC`
 	);
 	const periodRows = rowsOf(periodResult);
 

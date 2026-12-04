@@ -31,7 +31,10 @@ vi.mock('@/server/work-periods/store', () => ({
 }));
 
 const db = {
-	query: mocks.execute,
+	query: (query: unknown, values?: unknown) =>
+		typeof query === 'string'
+			? Promise.resolve()
+			: mocks.execute(query, values),
 	beginTransaction: mocks.beginTransaction,
 	commit: mocks.commit,
 	rollback: mocks.rollback,
@@ -83,9 +86,13 @@ function period(): WorkPeriodRecord {
 	};
 }
 
-function queueCreateReads(currentEmployeeId = 9) {
+function queueCreateReads(
+	linkedEmployeeId = 9,
+	assignmentEmployeeId: number | null = null
+) {
+	const selected = { ...assignment(), employee_id: assignmentEmployeeId };
 	mocks.execute
-		.mockResolvedValueOnce([[assignment()]])
+		.mockResolvedValueOnce([[{ ...selected, linked_employee_id: 9 }]])
 		.mockResolvedValueOnce([
 			[
 				{
@@ -94,8 +101,14 @@ function queueCreateReads(currentEmployeeId = 9) {
 				},
 			],
 		])
-		.mockResolvedValueOnce([[assignment(currentEmployeeId)]])
-		.mockResolvedValueOnce([[assignment(currentEmployeeId)]])
+		.mockResolvedValueOnce([
+			[{ ...selected, linked_employee_id: linkedEmployeeId }],
+		]);
+	if (assignmentEmployeeId === null) {
+		mocks.execute.mockResolvedValueOnce([{ affectedRows: 1 }]);
+	}
+	mocks.execute
+		.mockResolvedValueOnce([[assignment(linkedEmployeeId)]])
 		.mockResolvedValueOnce([{ affectedRows: 1 }]);
 }
 
@@ -167,31 +180,55 @@ describe('Work Period self-service date policy', () => {
 		}
 	);
 
-	it.each(['edit', 'delete'] as const)(
-		'does not let employees %s yesterday’s period',
-		async (action) => {
-			mocks.execute
-				.mockResolvedValueOnce([[assignment()]])
-				.mockResolvedValueOnce([[{ id: 42 }]])
-				.mockResolvedValueOnce([[lockedProject]])
-				.mockResolvedValueOnce([[assignment()]]);
-			const options = { ...selfOptions, id: 'period-1' };
-			const result =
-				action === 'edit'
-					? updateWorkPeriodCommand({ ...options, input: todayInput })
-					: deleteWorkPeriodCommand(options);
+	it('does not let employees edit yesterday’s period', async () => {
+		mocks.execute
+			.mockResolvedValueOnce([[assignment()]])
+			.mockResolvedValueOnce([[{ id: 42 }]])
+			.mockResolvedValueOnce([[lockedProject]])
+			.mockResolvedValueOnce([[assignment()]]);
 
-			await expect(result).rejects.toMatchObject({
-				code: 'OUTSIDE_SELF_SERVICE_WINDOW',
-			});
-			expect(mocks.updateWorkPeriod).not.toHaveBeenCalled();
-			expect(mocks.deleteWorkPeriod).not.toHaveBeenCalled();
-		}
-	);
+		await expect(
+			updateWorkPeriodCommand({
+				...selfOptions,
+				id: 'period-1',
+				input: todayInput,
+			})
+		).rejects.toMatchObject({ code: 'OUTSIDE_SELF_SERVICE_WINDOW' });
+		expect(mocks.updateWorkPeriod).not.toHaveBeenCalled();
+	});
+
+	it('lets the owner delete yesterday’s period and retains it before removal', async () => {
+		mocks.execute
+			.mockResolvedValueOnce([[assignment()]])
+			.mockResolvedValueOnce([[{ id: 42 }]])
+			.mockResolvedValueOnce([[lockedProject]])
+			.mockResolvedValueOnce([[assignment()]])
+			.mockResolvedValueOnce([{ affectedRows: 1 }])
+			.mockResolvedValueOnce([[assignment()]])
+			.mockResolvedValueOnce([{ affectedRows: 1 }]);
+
+		await expect(
+			deleteWorkPeriodCommand({ ...selfOptions, id: 'period-1' })
+		).resolves.toEqual({ id: 'period-1' });
+		const archiveWrite = mocks.execute.mock.calls.find(([query]) =>
+			query.sql.includes('INSERT INTO deleted_project_activity_entries')
+		);
+		expect(archiveWrite?.[1]).toContain(
+			JSON.stringify({
+				activityName: 'Structural design',
+				subActivityName: null,
+				entry: period(),
+			})
+		);
+		expect(mocks.deleteWorkPeriod).toHaveBeenCalledWith(
+			expect.anything(),
+			'period-1'
+		);
+	});
 });
 
 describe('Work Period manager attribution', () => {
-	it('creates against the Employee immutable on the selected assignment', async () => {
+	it('backfills older work for the linked Employee when the assignment has no Employee ID', async () => {
 		queueCreateReads();
 
 		await expect(
@@ -220,7 +257,7 @@ describe('Work Period manager attribution', () => {
 		);
 	});
 
-	it('rejects a stale manager create when the assignment Employee changed', async () => {
+	it('rejects a stale manager create when the User Account link changed', async () => {
 		queueCreateReads(10);
 
 		await expect(
@@ -270,6 +307,7 @@ describe('Work Period manager attribution', () => {
 			])
 			.mockResolvedValueOnce([[assignment()]])
 			.mockResolvedValueOnce([[assignment()]])
+			.mockResolvedValueOnce([{ affectedRows: 1 }])
 			.mockResolvedValueOnce([[assignment()]])
 			.mockResolvedValueOnce([{ affectedRows: 1 }]);
 

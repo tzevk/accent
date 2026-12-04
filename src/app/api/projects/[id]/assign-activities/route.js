@@ -137,7 +137,6 @@ async function firstNonMember(db, project, targets) {
  *   activities: [
  *     {
  *       user_id: number,
- *       employee_id?: number,
  *       activity_name: string,
  *       activity_id?: string,
  *       discipline_name?: string,
@@ -193,6 +192,7 @@ export async function POST(request, { params }) {
 		const nonMember = await firstNonMember(db, access.project, targets);
 		if (nonMember) return assigneeConflict(nonMember.name);
 
+		const ddb = drizzle({ client: db });
 		const project = access.project;
 		const assignmentIds = [];
 		const errors = [];
@@ -213,19 +213,33 @@ export async function POST(request, { params }) {
 					continue;
 				}
 
-				// Verify user exists and is active
-				const [userCheck] = await db.execute(
-					'SELECT id, username FROM users WHERE id = ? AND is_active = 1',
-					[assignment.user_id]
-				);
+				// Verify the target account is current and resolve its canonical
+				// Employee ID. A client-supplied employee_id is never trusted:
+				// manager Work Periods require the assignment to carry the same
+				// live Employee link as the User Account.
+				const targetResult = await ddb.execute(sql`
+					SELECT u.id, u.username, e.id AS employee_id
+					FROM users u
+					LEFT JOIN employees e ON e.id = u.employee_id AND e.isDelete = 0
+					WHERE u.id = ${assignment.user_id}
+					  AND u.is_active = 1
+					  AND u.isDelete = 0
+					LIMIT 1
+				`);
+				const target = rowsOf(targetResult)[0];
 
-				if (userCheck.length === 0) {
+				if (!target) {
 					errors.push({
 						index: i,
 						error: `User ${assignment.user_id} not found or inactive`,
 					});
 					continue;
 				}
+
+				const employeeId =
+					target.employee_id === null || target.employee_id === undefined
+						? null
+						: Number(target.employee_id);
 
 				// Check if similar assignment already exists (same user, project, activity)
 				const [existingCheck] = await db.execute(
@@ -258,7 +272,7 @@ export async function POST(request, { params }) {
 					[
 						assignmentId,
 						assignment.user_id,
-						assignment.employee_id || null,
+						employeeId,
 						projectId,
 						assignment.activity_id || null,
 						assignment.activity_name,

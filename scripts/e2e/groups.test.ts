@@ -12,6 +12,7 @@ import {
 	assertGroupPlan,
 	discoverSpecFiles,
 	planFullSuiteGroups,
+	selectGroupShard,
 	shouldGroupFullSuite,
 	type E2EGroupDefinition,
 } from './groups.ts';
@@ -127,6 +128,34 @@ describe('full-suite selection', () => {
 		expect(new Set(plannedFiles).size).toBe(plannedFiles.length);
 		expect([...plannedFiles].sort()).toEqual([...discovered].sort());
 	});
+});
+
+describe('CI group shards', () => {
+	it('covers every spec exactly once without splitting or reordering a group', () => {
+		const discovered = discoverSpecFiles(PROJECT_ROOT);
+		const groups = planFullSuiteGroups(discovered);
+		const shards = ['1/3', '2/3', '3/3'].map((shard) =>
+			selectGroupShard(groups, shard)
+		);
+		const assigned = shards.flatMap((shard) =>
+			shard.flatMap((group) => group.specs.map((spec) => spec.file))
+		);
+
+		expect(Math.min(...shards.map((shard) => shard.length))).toBeGreaterThan(0);
+		expect([...assigned].sort()).toEqual(discovered);
+		expect(shards[0].slice(0, 3)).toEqual([groups[0], groups[5], groups[6]]);
+		expect(shards[2].slice(0, 3)).toEqual([groups[2], groups[3], groups[8]]);
+		expect(selectGroupShard(groups, '1/1')).toEqual(groups);
+	});
+
+	it.each(['', '0/3', '4/3', '1/0', '1/9999', '1/3/2', '1.5/3'])(
+		'rejects malformed or empty shard selections (%j)',
+		(shard) => {
+			expect(() => selectGroupShard(FULL_SUITE_GROUPS, shard)).toThrow(
+				'E2E_GROUP_SHARD must be index/total'
+			);
+		}
+	);
 });
 
 describe('discovery coverage', () => {
