@@ -995,6 +995,9 @@ async function insertSelfSaveEvidence(
 }
 
 async function transaction<T>(db: Db, work: () => Promise<T>): Promise<T> {
+	// Apply only to this transaction. Period scans read fresh committed data
+	// while the Employee lock serializes writes for the same Employee.
+	await db.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
 	await db.beginTransaction();
 	try {
 		const result = await work();

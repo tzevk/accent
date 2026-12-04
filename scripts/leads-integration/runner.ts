@@ -15,6 +15,7 @@ import {
 	applyDrizzleMigrations,
 	readDrizzleMigrationStatus,
 } from '../db-migrations.ts';
+import { spawnWithAppLog } from '../testing/ci-app-log.ts';
 import type {
 	DbActivityRow,
 	DbConversionRow,
@@ -1785,7 +1786,7 @@ function startAppServer(resolved: ResolvedSafety, port: number): ChildProcess {
 		'bin',
 		'next'
 	);
-	const child = spawn(
+	const child = spawnWithAppLog(
 		process.execPath,
 		[
 			nextBin,
@@ -1800,9 +1801,10 @@ function startAppServer(resolved: ResolvedSafety, port: number): ChildProcess {
 		{
 			env: { ...process.env, ...resolved.serverEnv, PORT: String(port) },
 			cwd: process.cwd(),
-			stdio: 'inherit',
-			shell: false,
-		}
+		},
+		process.env.GITHUB_ACTIONS === 'true'
+			? process.env.LEADS_CI_APP_LOG
+			: undefined
 	);
 	child.on('error', (error) => {
 		log(`server process error: ${error.message}`);
@@ -1863,6 +1865,7 @@ async function runScenario(
 	context: ScenarioContext
 ): Promise<void> {
 	if (selectedScenario && selectedScenario !== name) return;
+	log(`RUN ${name}`);
 	const started = Date.now();
 	try {
 		await scenario(context);
@@ -2071,9 +2074,11 @@ export async function runLeadsIntegration(
 			() =>
 				`127.1.${Math.floor(passedScenarios / 254)}.${(passedScenarios % 254) + 1}`
 		);
+		log('RUN starting the owned app');
 		server = startAppServer(resolved, port);
 		const trackedLeads: number[] = [];
 		await waitForHealth(baseUrl, server, 180000);
+		log('PASS owned app ready');
 		identities = await loginFixtureIdentities(reader, http, runTag);
 		const context: ScenarioContext = {
 			http,

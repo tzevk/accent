@@ -8,6 +8,7 @@ import { startE2EHarness, type E2EHarness } from './environment.ts';
 import {
 	discoverSpecFiles,
 	planFullSuiteGroups,
+	selectGroupShard,
 	shouldGroupFullSuite,
 	type E2EGroupDefinition,
 } from './groups.ts';
@@ -23,7 +24,6 @@ interface PlaywrightResult {
 }
 
 interface GroupOutcome {
-	group: E2EGroupDefinition;
 	testResult: PlaywrightResult | null;
 	testError: unknown;
 	startupError: unknown;
@@ -150,12 +150,27 @@ function groupFailureReasons(outcome: GroupOutcome): string[] {
 	return reasons;
 }
 
-function reportGroupOutcome(outcome: GroupOutcome): void {
+function reportGroupOutcome(
+	outcome: GroupOutcome,
+	label: string,
+	started: number,
+	appLogFile: string | undefined
+): void {
+	const elapsed = `${((performance.now() - started) / 1000).toFixed(1)}s`;
 	const reasons = groupFailureReasons(outcome);
-	if (reasons.length === 0) return;
-	process.stderr.write(
-		`[e2e] group ${outcome.group.name} FAILED:\n- ${reasons.join('\n- ')}\n`
-	);
+	if (reasons.length > 0) {
+		if (appLogFile && existsSync(appLogFile)) {
+			reasons.push(
+				`app diagnostics: ${path.relative(process.cwd(), appLogFile)}`
+			);
+		}
+		process.stderr.write(
+			`[e2e] FAIL ${label} · ${elapsed}\n- ${reasons.join('\n- ')}\n`
+		);
+		return;
+	}
+	const status = outcome.testResult === null ? 'STOP' : 'PASS';
+	process.stdout.write(`[e2e] ${status} ${label} · ${elapsed}\n`);
 }
 
 /**
@@ -166,11 +181,13 @@ function reportGroupOutcome(outcome: GroupOutcome): void {
  */
 async function runGroupedSuite(
 	projectRoot: string,
-	playwrightArgs: readonly string[]
+	playwrightArgs: readonly string[],
+	shard: string | undefined
 ): Promise<number> {
 	let groups: readonly E2EGroupDefinition[];
 	try {
-		groups = planFullSuiteGroups(discoverSpecFiles(projectRoot));
+		const plan = planFullSuiteGroups(discoverSpecFiles(projectRoot));
+		groups = shard === undefined ? plan : selectGroupShard(plan, shard);
 	} catch (error) {
 		process.stderr.write(`${errorMessage(error)}\n`);
 		return 1;
@@ -184,8 +201,9 @@ async function runGroupedSuite(
 		'groups',
 		suiteRunId
 	);
+	const suite = shard === undefined ? 'full suite' : `group shard ${shard}`;
 	process.stdout.write(
-		`[e2e] full suite: ${groups.length} sequential owned groups; artifacts at ${path.relative(projectRoot, artifactsRoot)}\n`
+		`[e2e] ${suite}: ${groups.length} sequential owned groups; artifacts at ${path.relative(projectRoot, artifactsRoot)}\n`
 	);
 	if (playwrightArgs.length > 0) {
 		process.stdout.write(
@@ -209,16 +227,22 @@ async function runGroupedSuite(
 			if (interruptedSignal !== null) break;
 			const group = groups[index];
 			const specFiles = group.specs.map((spec) => spec.file);
+			const label = `${index + 1}/${groups.length} ${group.name}`;
+			const started = performance.now();
+			const groupArtifactsDir = path.join(artifactsRoot, group.name);
+			const appLogFile =
+				shard === undefined
+					? undefined
+					: path.join(groupArtifactsDir, 'next.log');
 			process.stdout.write(
-				`[e2e] group ${index + 1}/${groups.length} ${group.name}: ${specFiles.join(', ')} ` +
-					`(artifacts ${path.relative(projectRoot, path.join(artifactsRoot, group.name))})\n`
+				`[e2e] RUN  ${label} · preparing database and app\n`
 			);
 
 			let harness: E2EHarness | null = null;
 			let startupError: unknown = null;
 			if (interruptedSignal === null) {
 				try {
-					harness = await startE2EHarness({ projectRoot });
+					harness = await startE2EHarness({ projectRoot, appLogFile });
 				} catch (error) {
 					startupError = error;
 				}
@@ -231,14 +255,13 @@ async function runGroupedSuite(
 					break;
 				}
 				const outcome: GroupOutcome = {
-					group,
 					testResult: null,
 					testError: null,
 					startupError,
 					cleanupError: null,
 				};
 				outcomes.push(outcome);
-				reportGroupOutcome(outcome);
+				reportGroupOutcome(outcome, label, started, appLogFile);
 				if (interruptedSignal !== null) break;
 				continue;
 			}
@@ -246,7 +269,7 @@ async function runGroupedSuite(
 			let testResult: PlaywrightResult | null = null;
 			let testError: unknown = null;
 			if (interruptedSignal === null) {
-				const groupArtifactsDir = path.join(artifactsRoot, group.name);
+				process.stdout.write(`[e2e] TEST ${label} · Playwright\n`);
 				try {
 					testResult = await runPlaywright(
 						harness,
@@ -258,6 +281,9 @@ async function runGroupedSuite(
 				}
 			}
 
+			process.stdout.write(
+				`[e2e] CLEAN ${label} · releasing database and app\n`
+			);
 			let cleanupError: unknown = null;
 			try {
 				await harness.stop();
@@ -266,14 +292,13 @@ async function runGroupedSuite(
 			}
 
 			const outcome: GroupOutcome = {
-				group,
 				testResult,
 				testError,
 				startupError: null,
 				cleanupError,
 			};
 			outcomes.push(outcome);
-			reportGroupOutcome(outcome);
+			reportGroupOutcome(outcome, label, started, appLogFile);
 			if (testResult?.signal) {
 				interruptedSignal ??= testResult.signal;
 			}
@@ -290,7 +315,7 @@ async function runGroupedSuite(
 	const completed = outcomes.filter((outcome) => outcome.testResult !== null);
 	if (interruptedSignal !== null) {
 		process.stderr.write(
-			`[e2e] full suite interrupted by ${interruptedSignal}; owned cleanup finished and no further group was started. ` +
+			`[e2e] ${suite} interrupted by ${interruptedSignal}; owned cleanup finished and no further group was started. ` +
 				`${groups.length - outcomes.length} group(s) did not start.\n`
 		);
 	}
@@ -305,7 +330,7 @@ async function runGroupedSuite(
 		completed.length !== groups.length
 	) {
 		process.stderr.write(
-			`[e2e] full suite FAIL: ${passed} of ${groups.length} groups passed; ` +
+			`[e2e] ${suite} FAIL: ${passed} of ${groups.length} groups passed; ` +
 				`${failed.length} failed, ${notCompleted} not completed.\n`
 		);
 		return 1;
@@ -315,7 +340,7 @@ async function runGroupedSuite(
 		0
 	);
 	process.stdout.write(
-		`[e2e] full suite PASS: ${groups.length} groups, ${specCount} specs.\n`
+		`[e2e] ${suite} PASS: ${groups.length} groups, ${specCount} specs.\n`
 	);
 	return 0;
 }
@@ -339,8 +364,19 @@ async function main(): Promise<number> {
 	}
 
 	const projectRoot = process.cwd();
-	if (shouldGroupFullSuite(invocation.playwrightArgs)) {
-		return runGroupedSuite(projectRoot, invocation.playwrightArgs);
+	const grouped = shouldGroupFullSuite(invocation.playwrightArgs);
+	const shard = process.env.E2E_GROUP_SHARD;
+	if (
+		shard !== undefined &&
+		(process.env.GITHUB_ACTIONS !== 'true' || !grouped)
+	) {
+		process.stderr.write(
+			'[e2e] E2E_GROUP_SHARD is only for the grouped GitHub Actions suite.\n'
+		);
+		return 1;
+	}
+	if (grouped) {
+		return runGroupedSuite(projectRoot, invocation.playwrightArgs, shard);
 	}
 	return runSingleHarness(invocation);
 }

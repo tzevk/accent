@@ -25,12 +25,25 @@ GitHub Actions owns routine browser verification. `npm run test:e2e` covers the 
 
 For a full run, register each spec exactly once in [`groups.ts`](../scripts/e2e/groups.ts). A group uses a fresh disposable database and app server. Count real `/api/login` requests across its tests, including real form sign-ins. Keep the group's first-attempt count at or below four. That leaves room for one CI retry per test and the harness's startup login. Keep the real rate limiter enabled.
 
-A Leads integration failure does not skip Playwright or trigger a full browser artifact upload. Leads logs stay on the workflow run, and the final step fails the job.
+CI distributes whole groups across three runners. Each runner has a separate
+MariaDB service. All groups still run, even if another runner fails.
+
+Shard 1 runs Leads integration. A Leads failure does not skip Playwright or
+trigger a browser artifact upload. The final step fails the shard.
+
+After the job finishes, open the run's **Summary** page for the end-to-end
+stage results, failed tests, and tests that passed on retry. The summary links
+to any artifacts the job uploaded.
+
+The live log shows each group's stage and elapsed time. App request timings
+and error categories stay out of the live log. CI does not record URLs,
+payloads, or exception text in these diagnostics. Local app output is unchanged.
 
 GitHub Actions keeps browser artifacts under **Artifacts** on the run's **Summary** page for seven days:
 
-- If Playwright fails, `playwright-artifacts` contains available reports, screenshots, videos, and traces from `e2e/artifacts/`, whether or not Leads failed.
-- If Playwright passes, `playwright-retained-traces` contains only `trace.zip` files from failed attempts that passed on retry. If there are no traces, CI uploads nothing.
+- If a shard fails in Playwright, `playwright-artifacts-<shard>` contains its reports, screenshots, videos, traces, and `next.log` diagnostics.
+- If its Playwright step passes after a retry, `playwright-retained-traces-<shard>` contains the first-attempt traces, plus the sanitized `next.log` for each group that retained a trace. Groups without a trace contribute nothing, and if there are no traces, CI uploads nothing.
+- If Leads integration fails after starting its app, `leads-app-diagnostics` contains its server diagnostics.
 
 A focused local run keeps the existing `npm run test:e2e:report` path.
 
@@ -67,6 +80,8 @@ A focused local run keeps the existing `npm run test:e2e:report` path.
 | [Profile and dashboard](specs/profile-dashboard.spec.ts)                                                                                           | The saved email reopens. The dashboard shows recorded Present and Payable OT, not app-entry days. The same Employee’s Timesheet opens.                                                                            |
 
 [Salary contention](specs/salary-contention.spec.ts) runs in the same harness but checks real database transactions without a browser.
+
+[Work Period independent saves](specs/work-period-independent-save.spec.ts) uses HTTP and MariaDB, not a browser. It verifies that two Employees can save Work Periods concurrently without a deadlock.
 
 The [payroll cleanup regression](specs/payroll-finalize-contention.spec.ts) overlaps finalization with teardown for a different month. Teardown uses `READ COMMITTED` so deleting a missing roster does not lock the index gap needed for the new snapshot.
 

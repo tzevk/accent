@@ -247,6 +247,19 @@ export const FULL_SUITE_GROUPS: readonly E2EGroupDefinition[] = [
 		name: 'project-workspace',
 		specs: [{ file: 'e2e/specs/project-workspace.spec.ts', plannedLogins: 4 }],
 	},
+	// The regression holds a real Employee row and interval-index gap lock on
+	// the canonical table while a second Employee's HTTP save reaches its
+	// INSERT. It gets its own fresh runtime so no neighbouring fixture or
+	// projection write can influence the InnoDB lock wait.
+	{
+		name: 'work-period-independent-save',
+		specs: [
+			{
+				file: 'e2e/specs/work-period-independent-save.spec.ts',
+				plannedLogins: 1,
+			},
+		],
+	},
 ];
 
 /** Playwright's default spec/test file suffixes, limited to the specs tree. */
@@ -485,4 +498,30 @@ export function planFullSuiteGroups(
 	assertGroupPlan(groups);
 	assertGroupCoverage(groups, discoveredSpecs);
 	return groups;
+}
+
+/** Split only between owned groups. Alternate direction to spread early groups. */
+export function selectGroupShard(
+	groups: readonly E2EGroupDefinition[],
+	shard: string
+): readonly E2EGroupDefinition[] {
+	const [, indexText, totalText] = /^([1-9]\d*)\/([1-9]\d*)$/.exec(shard) ?? [];
+	const index = Number(indexText);
+	const total = Number(totalText);
+	if (
+		!Number.isSafeInteger(index) ||
+		!Number.isSafeInteger(total) ||
+		index > total ||
+		total > groups.length
+	) {
+		fail(
+			`E2E_GROUP_SHARD must be index/total (1 <= index <= total <= ${groups.length}).`
+		);
+	}
+
+	return groups.filter((_, position) => {
+		const column = position % total;
+		const row = Math.floor(position / total);
+		return (row % 2 === 0 ? column + 1 : total - column) === index;
+	});
 }
