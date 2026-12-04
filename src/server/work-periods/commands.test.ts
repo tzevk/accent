@@ -31,7 +31,10 @@ vi.mock('@/server/work-periods/store', () => ({
 }));
 
 const db = {
-	query: mocks.execute,
+	query: (query: unknown, values?: unknown) =>
+		typeof query === 'string'
+			? Promise.resolve()
+			: mocks.execute(query, values),
 	beginTransaction: mocks.beginTransaction,
 	commit: mocks.commit,
 	rollback: mocks.rollback,

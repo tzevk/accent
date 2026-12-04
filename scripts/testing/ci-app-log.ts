@@ -12,8 +12,15 @@ const duration = String.raw`\d+(?:\.\d+)?(?:ms|s)`;
 const request = new RegExp(
 	String.raw`^\s*(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) (/\S*) ([1-5]\d\d) in (${duration})(?: \(next\.js: (${duration}), proxy\.ts: (${duration}), application-code: (${duration})\))?\s*$`
 );
-const errorClass =
-	/^\s*(?:[⨯×]\s*)?(?:uncaughtException:\s*)?(Error|TimeoutError|TypeError|ReferenceError|RangeError|SyntaxError|AggregateError|DrizzleQueryError)(?:\s+\[(DrizzleQueryError)\])?:/;
+const workPeriodSaveFailure = String.raw`\[work-periods\] Failed to save Work Period `;
+const errorClass = new RegExp(
+	String.raw`^\s*(?:[⨯×]\s*)?(?:${workPeriodSaveFailure})?(?:uncaughtException:\s*)?(Error|TimeoutError|TypeError|ReferenceError|RangeError|SyntaxError|AggregateError|DrizzleQueryError)(?:\s+\[(DrizzleQueryError)\])?:`
+);
+
+// Node renders own enumerable error properties as `code: '...'` lines. Only
+// these fixed values may reach CI, so unknown or forged codes never leak.
+const databaseCode =
+	/^\s+code: '(ER_LOCK_DEADLOCK|ER_LOCK_WAIT_TIMEOUT|ER_UNKNOWN_STMT_HANDLER|ER_NEED_REPREPARE|ER_SIGNAL_EXCEPTION|ER_DUP_ENTRY|ER_NO_REFERENCED_ROW_2|ER_NO_REFERENCED_ROW|ER_ROW_IS_REFERENCED_2|ER_ROW_IS_REFERENCED|ECONNRESET|ETIMEDOUT|ECONNREFUSED|ENOTFOUND|EPIPE|PROTOCOL_CONNECTION_LOST|PROTOCOL_SEQUENCE_TIMEOUT|DB_CONNECTION_FAILED)',?$/;
 
 // CI artifacts retain timings and error categories, never arbitrary app output.
 function safeDiagnostic(line: string): string | undefined {
@@ -30,6 +37,8 @@ function safeDiagnostic(line: string): string | undefined {
 	if (plain.startsWith('[RBAC] DENIED:')) return 'Permission denied';
 	const error = errorClass.exec(plain);
 	if (error) return `Application error: ${error[2] ?? error[1]}`;
+	const code = databaseCode.exec(plain);
+	if (code) return `Database error: ${code[1]}`;
 }
 
 export function spawnWithAppLog(

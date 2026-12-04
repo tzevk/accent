@@ -247,6 +247,19 @@ export const FULL_SUITE_GROUPS: readonly E2EGroupDefinition[] = [
 		name: 'project-workspace',
 		specs: [{ file: 'e2e/specs/project-workspace.spec.ts', plannedLogins: 4 }],
 	},
+	// The regression holds a real Employee row and interval-index gap lock on
+	// the canonical table while a second Employee's HTTP save reaches its
+	// INSERT. It gets its own fresh runtime so no neighbouring fixture or
+	// projection write can influence the InnoDB lock wait.
+	{
+		name: 'work-period-independent-save',
+		specs: [
+			{
+				file: 'e2e/specs/work-period-independent-save.spec.ts',
+				plannedLogins: 1,
+			},
+		],
+	},
 ];
 
 /** Playwright's default spec/test file suffixes, limited to the specs tree. */

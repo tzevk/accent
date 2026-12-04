@@ -42,7 +42,7 @@ payloads, or exception text in these diagnostics. Local app output is unchanged.
 GitHub Actions keeps browser artifacts under **Artifacts** on the run's **Summary** page for seven days:
 
 - If a shard fails in Playwright, `playwright-artifacts-<shard>` contains its reports, screenshots, videos, traces, and `next.log` diagnostics.
-- If its Playwright step passes after a retry, `playwright-retained-traces-<shard>` contains the first-attempt traces. If there are no traces, CI uploads nothing.
+- If its Playwright step passes after a retry, `playwright-retained-traces-<shard>` contains the first-attempt traces, plus the sanitized `next.log` for each group that retained a trace. Groups without a trace contribute nothing, and if there are no traces, CI uploads nothing.
 - If Leads integration fails after starting its app, `leads-app-diagnostics` contains its server diagnostics.
 
 A focused local run keeps the existing `npm run test:e2e:report` path.
@@ -80,6 +80,8 @@ A focused local run keeps the existing `npm run test:e2e:report` path.
 | [Profile and dashboard](specs/profile-dashboard.spec.ts)                                                                                           | The saved email reopens. The dashboard shows recorded Present and Payable OT, not app-entry days. The same Employee’s Timesheet opens.                                                                            |
 
 [Salary contention](specs/salary-contention.spec.ts) runs in the same harness but checks real database transactions without a browser.
+
+[Work Period independent saves](specs/work-period-independent-save.spec.ts) uses HTTP and MariaDB, not a browser. It verifies that two Employees can save Work Periods concurrently without a deadlock.
 
 The [payroll cleanup regression](specs/payroll-finalize-contention.spec.ts) overlaps finalization with teardown for a different month. Teardown uses `READ COMMITTED` so deleting a missing roster does not lock the index gap needed for the new snapshot.
 

@@ -19,6 +19,11 @@ it('keeps diagnostics from both streams on failure without retaining secrets', a
 			process.stdout.write(' in 514ms (next.js: 198ms, proxy.ts: 91ms, application-code: 225ms)\x1b[0m\r\n');
 			console.log('[RBAC] DENIED: person@example.invalid');
 			console.log('Authorization: Bearer secret');
+			process.stderr.write('[work-periods] Failed to save Work Period DrizzleQueryError: Failed query: insert into work_period (note) values (?) password=secret\n');
+			process.stderr.write("  params: 'person@example.invalid'\n");
+			process.stderr.write("    code: 'ER_LOCK_WAIT_TIMEOUT',\n");
+			process.stderr.write("    sqlMessage: 'Lock wait timeout exceeded for person@example.invalid',\n");
+			process.stderr.write("  code: 'ER_FORGED_secret_token',\n");
 			process.stderr.write('Error [DrizzleQueryError]: SQL password=secret');
 			process.exitCode = 7;
 		`,
@@ -35,11 +40,13 @@ it('keeps diagnostics from both streams on failure without retaining secrets', a
 			.sort();
 		expect(diagnostics).toEqual([
 			'Application error: DrizzleQueryError',
+			'Application error: DrizzleQueryError',
+			'Database error: ER_LOCK_WAIT_TIMEOUT',
 			'GET API 200 in 514ms (next.js: 198ms, proxy.ts: 91ms, application-code: 225ms)',
 			'Permission denied',
 		]);
 		expect(lines.join('\n')).not.toMatch(
-			/secret|person@example|private-id|Bearer|SQL|\x1b/
+			/secret|person@example|private-id|Bearer|SQL|\x1b|ER_FORGED|work_period/
 		);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
