@@ -1,12 +1,14 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import Link from 'next/link';
 import {
 	ArrowPathIcon,
 	ExclamationCircleIcon,
 	UserCircleIcon,
 } from '@heroicons/react/24/outline';
+import { cn } from '@/lib/cn';
 import { formatCurrency } from '@/lib/format';
 import { mul, toNumber } from '@/lib/money';
 import type { SalaryTimelineAgreementDto } from '@/lib/salary-profile-commands';
@@ -15,7 +17,6 @@ import {
 	useSalaryCommand,
 	useSalaryProfileTimeline,
 } from '@/hooks/useSalaryProfiles';
-import { SalaryProfileEstimate } from '@/components/salary-profiles/SalaryProfileEstimate';
 import { SalaryProfileFields } from '@/components/salary-profiles/SalaryProfileFields';
 import { SalaryProfileHistory } from '@/components/salary-profiles/SalaryProfileHistory';
 import { useUnsavedNavigationGuard } from '@/components/salary-profiles/useUnsavedNavigationGuard';
@@ -34,18 +35,12 @@ import {
 	findAgreement,
 	displayDate,
 	displayMonth,
-	formatPeriod,
-	hasDraftOverrides,
-	monthStartOf,
-	previewProfileFromAgreement,
-	previewProfileFromDraft,
+	mergeReloadedDraft,
 	revisionStartFor,
 	reviewRows,
-	salaryTypeLabel,
 	statusLabel,
 	todayInput,
 	validateSalaryDraft,
-	type ApplicabilityKey,
 	type SalaryDraft,
 	type SalaryOperation,
 } from '@/components/salary-profiles/salary-profile-form';
@@ -55,6 +50,31 @@ interface EditingState {
 	agreementId: number | null;
 	expectedVersion: number;
 	baseDraft: SalaryDraft;
+}
+
+const DEFAULT_DIRECTORY_HREF = '/admin/payroll/salary-profiles';
+
+const FIELD_CLASS =
+	'rounded-lg border border-input bg-card px-3 py-2 text-sm text-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-60';
+
+const PRIMARY_BUTTON =
+	'inline-flex min-h-10 items-center justify-center rounded-lg bg-primary px-3 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-50';
+
+const SECONDARY_BUTTON =
+	'inline-flex min-h-10 items-center justify-center rounded-lg border border-input bg-card px-3 py-2 text-sm font-medium text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-50';
+
+const DANGER_BUTTON =
+	'inline-flex min-h-10 items-center justify-center rounded-lg bg-red-600 px-3 py-2 text-sm font-medium text-white hover:bg-red-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-50';
+
+function DetailRow({ label, value }: { label: ReactNode; value: ReactNode }) {
+	return (
+		<div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+			<dt className="min-w-0 text-muted-foreground">{label}</dt>
+			<dd className="min-w-0 break-words text-right font-medium text-foreground">
+				{value}
+			</dd>
+		</div>
+	);
 }
 
 const OPERATION_LABELS: Record<SalaryOperation, string> = {
@@ -137,6 +157,7 @@ function useUnsavedSalaryGuard(
 export interface SalaryProfileEditorProps {
 	employeeId: number;
 	initialDate?: string;
+	directoryHref?: string;
 }
 
 /**
@@ -150,18 +171,16 @@ export interface SalaryProfileEditorProps {
 export function SalaryProfileEditor({
 	employeeId,
 	initialDate,
+	directoryHref = DEFAULT_DIRECTORY_HREF,
 }: SalaryProfileEditorProps) {
 	const validEmployeeId = Number.isInteger(employeeId) && employeeId > 0;
-	const [asOf, setAsOf] = useState(initialDate || todayInput());
-	const [basisMonth, setBasisMonth] = useState(
-		monthStartOf(initialDate || todayInput())
-	);
+	const [asOf, setAsOf] = useState(() => initialDate ?? todayInput());
+	const [dateInput, setDateInput] = useState(asOf);
 	const [viewedKey, setViewedKey] = useState<string | null>(null);
 	const [editing, setEditing] = useState<EditingState | null>(null);
 	const [draft, setDraft] = useState<SalaryDraft | null>(null);
-	const [overrides, setOverrides] = useState<Record<string, string>>({});
-	const [overrideMode, setOverrideMode] = useState(false);
 	const [reviewing, setReviewing] = useState(false);
+	const [reloading, setReloading] = useState(false);
 	const [errors, setErrors] = useState<Record<string, string>>({});
 	const [submitError, setSubmitError] =
 		useState<SalaryProfileRequestError | null>(null);
@@ -173,10 +192,11 @@ export function SalaryProfileEditor({
 	const [cancelError, setCancelError] = useState('');
 	const formRef = useRef<HTMLDivElement>(null);
 	const reviewRef = useRef<HTMLElement>(null);
+	const termsHeadingRef = useRef<HTMLHeadingElement>(null);
 
 	const timelineQuery = useSalaryProfileTimeline(
 		employeeId,
-		{ date: asOf, month: basisMonth },
+		asOf,
 		validEmployeeId && Boolean(asOf)
 	);
 	const timeline = timelineQuery.data?.data ?? null;
@@ -199,16 +219,17 @@ export function SalaryProfileEditor({
 	const activeDraft = editing ? draft : viewDraft;
 	const canUpdate = timeline?.permissions.can_update ?? false;
 	const canCreate = Boolean(
-		timeline && canUpdate && canCreateInitial(timeline)
+		timeline &&
+		canUpdate &&
+		!timeline.use.unknown_history &&
+		canCreateInitial(timeline)
 	);
 	const isDirty = Boolean(
 		editing && draft && draftIsDirty(draft, editing.baseDraft)
 	);
 	const busy = command.isPending;
-	const leaveGuard = useUnsavedNavigationGuard(
-		isDirty,
-		'/admin/payroll/salary-profiles'
-	);
+	const reviewLocked = reviewing || busy || reloading;
+	const leaveGuard = useUnsavedNavigationGuard(isDirty, directoryHref);
 	const leaveStayRef = useRef<HTMLButtonElement>(null);
 	const leaveReturnFocusRef = useRef<HTMLElement | null>(null);
 
@@ -232,44 +253,58 @@ export function SalaryProfileEditor({
 		previous?.focus();
 	}, [leaveGuard.promptOpen]);
 
-	const previewProfile = useMemo(() => {
-		if (editing && draft) return previewProfileFromDraft(draft);
-		if (viewedAgreement) return previewProfileFromAgreement(viewedAgreement);
-		return {};
-	}, [editing, draft, viewedAgreement]);
+	const updateDraft = useCallback(
+		(patch: Partial<SalaryDraft>) => {
+			if (reviewLocked) return;
+			setDraft((previous) => {
+				if (!previous) return previous;
+				const next = { ...previous, ...patch };
+				if ('loan_amount_per_month' in patch || 'loan_no_of_months' in patch) {
+					const emi = next.loan_amount_per_month.trim();
+					const months = next.loan_no_of_months.trim();
+					next.loan_total_amount =
+						/^\d+(\.\d{1,4})?$/.test(emi) && /^\d+$/.test(months)
+							? String(toNumber(mul(emi, months)))
+							: '';
+				}
+				return next;
+			});
+			setErrors((previous) => {
+				if (Object.keys(previous).length === 0) return previous;
+				const next = { ...previous };
+				for (const key of Object.keys(patch)) delete next[key];
+				return next;
+			});
+		},
+		[reviewLocked]
+	);
 
-	const scheduleDate =
-		editing && draft
-			? draft.effective_from
-			: (viewedAgreement?.effective_from ?? timeline?.as_of ?? '');
-
-	const updateDraft = useCallback((patch: Partial<SalaryDraft>) => {
-		setDraft((previous) => {
-			if (!previous) return previous;
-			const next = { ...previous, ...patch };
-			if ('loan_amount_per_month' in patch || 'loan_no_of_months' in patch) {
-				const emi = next.loan_amount_per_month.trim();
-				const months = next.loan_no_of_months.trim();
-				next.loan_total_amount =
-					/^\d+(\.\d{1,4})?$/.test(emi) && /^\d+$/.test(months)
-						? String(toNumber(mul(emi, months)))
-						: '';
-			}
-			return next;
-		});
-		setErrors((previous) => {
-			if (Object.keys(previous).length === 0) return previous;
-			const next = { ...previous };
-			for (const key of Object.keys(patch)) delete next[key];
-			return next;
-		});
-	}, []);
+	const updateOverride = useCallback(
+		(key: string, value: string) => {
+			if (reviewLocked) return;
+			setDraft((previous) => {
+				if (!previous) return previous;
+				const overrides = { ...previous.overrides };
+				if (value === '') delete overrides[key];
+				else overrides[key] = value;
+				return { ...previous, overrides };
+			});
+			setErrors((previous) => {
+				const errorKey = `override_${key}`;
+				if (!(errorKey in previous) && !('overrides' in previous))
+					return previous;
+				const next = { ...previous };
+				delete next[errorKey];
+				delete next.overrides;
+				return next;
+			});
+		},
+		[reviewLocked]
+	);
 
 	const resetEditing = useCallback(() => {
 		setEditing(null);
 		setDraft(null);
-		setOverrides({});
-		setOverrideMode(false);
 		setReviewing(false);
 		setErrors({});
 		setSubmitError(null);
@@ -300,8 +335,6 @@ export function SalaryProfileEditor({
 				baseDraft: base,
 			});
 			setDraft({ ...base, effective_from: startDate });
-			setOverrides({ ...base.overrides });
-			setOverrideMode(hasDraftOverrides(base.overrides));
 			setReviewing(false);
 			setErrors({});
 			setSubmitError(null);
@@ -316,27 +349,36 @@ export function SalaryProfileEditor({
 
 	const requestBegin = useCallback(
 		(operation: SalaryOperation, agreement?: SalaryTimelineAgreementDto) => {
+			if (reviewLocked) return;
 			if (editing && isDirty && !window.confirm(UNSAVED_SALARY_MESSAGE)) {
 				return;
 			}
 			begin(operation, agreement);
 		},
-		[begin, editing, isDirty]
+		[begin, editing, isDirty, reviewLocked]
 	);
 
 	const requestView = useCallback(
 		(agreement: SalaryTimelineAgreementDto) => {
+			if (reviewLocked) return;
 			if (editing) {
 				if (isDirty && !window.confirm(UNSAVED_SALARY_MESSAGE)) return;
 				resetEditing();
 			}
 			setViewedKey(agreementKey(agreement));
+			window.requestAnimationFrame(() => {
+				const heading = termsHeadingRef.current;
+				if (!heading) return;
+				heading.focus({ preventScroll: true });
+				heading.scrollIntoView({ block: 'start' });
+			});
 		},
-		[editing, isDirty, resetEditing]
+		[editing, isDirty, resetEditing, reviewLocked]
 	);
 
 	const requestCancel = useCallback(
 		(agreement: SalaryTimelineAgreementDto) => {
+			if (reviewLocked) return;
 			if (editing) {
 				if (isDirty && !window.confirm(UNSAVED_SALARY_MESSAGE)) return;
 				resetEditing();
@@ -347,11 +389,11 @@ export function SalaryProfileEditor({
 			setCancelError('');
 			setStatus('');
 		},
-		[editing, isDirty, resetEditing]
+		[editing, isDirty, resetEditing, reviewLocked]
 	);
 
 	const requestReview = useCallback(() => {
-		if (!editing || !draft) return;
+		if (!editing || !draft || reviewLocked) return;
 		const validation = validateSalaryDraft(draft, editing.operation);
 		setErrors(validation.errors);
 		setSubmitError(null);
@@ -365,12 +407,12 @@ export function SalaryProfileEditor({
 			return;
 		}
 		setReviewing(true);
-	}, [draft, editing]);
+	}, [draft, editing, reviewLocked]);
 
 	const successMessage = useCallback((operation: SalaryOperation) => {
 		switch (operation) {
 			case 'create-initial':
-				return 'Salary Profile created. The first dated agreement now covers the selected period.';
+				return 'Salary Profile created.';
 			case 'revise':
 				return 'Salary revision saved. The previous agreement is retained and remains readable.';
 			default:
@@ -379,7 +421,7 @@ export function SalaryProfileEditor({
 	}, []);
 
 	const save = useCallback(async () => {
-		if (!editing || !draft || command.isPending) return;
+		if (!editing || !draft || command.isPending || reloading) return;
 		const validation = validateSalaryDraft(draft, editing.operation);
 		if (!validation.ok) {
 			setErrors(validation.errors);
@@ -414,35 +456,122 @@ export function SalaryProfileEditor({
 						)
 			);
 		}
-	}, [command, draft, editing, employeeId, resetEditing, successMessage]);
+	}, [
+		command,
+		draft,
+		editing,
+		employeeId,
+		reloading,
+		resetEditing,
+		successMessage,
+	]);
 
 	const reloadLatest = useCallback(async () => {
-		const result = await timelineQuery.refetch();
-		const fresh = result.data?.data;
-		if (!fresh || !editing) return;
-		const latest =
-			editing.agreementId !== null
-				? (fresh.agreements.find(
-						(agreement) =>
-							agreement.agreement_source === 'employee_salary_profile' &&
-							agreement.agreement_id === editing.agreementId
-					) ?? null)
-				: null;
-		const latestDraft = latest ? draftFromAgreement(latest) : null;
-		setEditing((previous) =>
-			previous
-				? {
-						...previous,
-						expectedVersion: fresh.timeline_version,
-						baseDraft: latestDraft ?? previous.baseDraft,
-					}
-				: previous
-		);
-		setSubmitError(null);
-		setStatus(
-			'Latest terms loaded. Your entries are kept; review the changes before saving.'
-		);
-	}, [editing, timelineQuery]);
+		if (!editing || !draft || command.isPending || reloading) return;
+		setReloading(true);
+		try {
+			const result = await timelineQuery.refetch();
+			if (result.error) {
+				setSubmitError(
+					new SalaryProfileRequestError(
+						result.error.message,
+						0,
+						'reload_failed',
+						null
+					)
+				);
+				return;
+			}
+			const fresh = result.data?.data;
+			if (!fresh) {
+				setSubmitError(
+					new SalaryProfileRequestError(
+						'The latest salary terms could not be loaded.',
+						0,
+						'reload_failed',
+						null
+					)
+				);
+				return;
+			}
+			if (fresh.timeline_version < editing.expectedVersion) {
+				setSubmitError(
+					new SalaryProfileRequestError(
+						'The read returned an older timeline version. Nothing was replaced; try again.',
+						0,
+						'reload_failed',
+						null
+					)
+				);
+				return;
+			}
+
+			const operation = editing.operation;
+			const latest =
+				editing.agreementId !== null
+					? (fresh.agreements.find(
+							(agreement) =>
+								agreement.agreement_source === 'employee_salary_profile' &&
+								agreement.agreement_id === editing.agreementId
+						) ?? null)
+					: null;
+			let actionAllowed: boolean;
+			if (operation === 'create-initial') {
+				actionAllowed =
+					fresh.permissions.can_update &&
+					!fresh.use.unknown_history &&
+					canCreateInitial(fresh);
+			} else {
+				actionAllowed = Boolean(
+					latest &&
+					fresh.permissions.can_update &&
+					latest.actions.includes(operation)
+				);
+			}
+			if (!actionAllowed) {
+				setReviewing(false);
+				setSubmitError(
+					new SalaryProfileRequestError(
+						`The latest timeline no longer allows this ${OPERATION_LABELS[operation]}. Your draft is kept; nothing was overwritten.`,
+						409,
+						'action_unavailable',
+						null
+					)
+				);
+				return;
+			}
+
+			const latestDraft = latest
+				? draftFromAgreement(latest)
+				: createEmptyDraft(createStartFor(fresh));
+			const merged = mergeReloadedDraft(editing.baseDraft, draft, latestDraft);
+			setDraft(merged);
+			setEditing({
+				...editing,
+				expectedVersion: fresh.timeline_version,
+				baseDraft: latestDraft,
+			});
+			setReviewing(false);
+			setErrors({});
+			setSubmitError(null);
+			setStatus(
+				'Latest terms loaded. Your edits were kept; untouched fields now show the latest server values. Review before saving.'
+			);
+		} catch (error) {
+			setSubmitError(
+				new SalaryProfileRequestError(
+					error instanceof Error
+						? error.message
+						: 'The latest salary terms could not be loaded.',
+					0,
+					'reload_failed',
+					null
+				)
+			);
+		} finally {
+			setReloading(false);
+		}
+	}, [command.isPending, draft, editing, reloading, timelineQuery]);
 
 	const confirmCancellation = useCallback(async () => {
 		if (!cancelTarget || !timeline || command.isPending) return;
@@ -487,17 +616,17 @@ export function SalaryProfileEditor({
 			<div className="w-full px-4 py-6 sm:px-6 lg:px-8">
 				<section
 					role="alert"
-					className="max-w-xl rounded-xl border border-red-200 bg-white p-6"
+					className="max-w-xl rounded-xl border border-red-200 bg-card p-6"
 				>
-					<h1 className="text-lg font-semibold text-gray-900">
+					<h1 className="text-lg font-semibold text-foreground">
 						This salary profile link is invalid
 					</h1>
-					<p className="mt-2 text-sm text-gray-600">
+					<p className="mt-2 text-sm text-muted-foreground">
 						The Employee identifier in the address is not a valid Employee id.
 					</p>
 					<Link
-						href="/admin/payroll/salary-profiles"
-						className="mt-4 inline-block text-sm font-medium text-[#64126D] underline"
+						href={directoryHref}
+						className="mt-4 inline-block text-sm font-medium text-primary underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
 					>
 						Back to Salary Profiles
 					</Link>
@@ -506,44 +635,17 @@ export function SalaryProfileEditor({
 		);
 	}
 
-	if (!asOf) {
-		return (
-			<div className="w-full px-4 py-6 sm:px-6 lg:px-8">
-				<section className="max-w-xl rounded-xl border border-gray-200 bg-white p-6">
-					<h1 className="text-lg font-semibold text-gray-900">
-						Choose an as-of date
-					</h1>
-					<p className="mt-2 text-sm text-gray-600">
-						Salary agreements are resolved for a date. Select the date whose
-						covering terms you want to review or change.
-					</p>
-					<input
-						type="date"
-						aria-label="Agreements as of"
-						value={asOf}
-						onChange={(event) => {
-							setAsOf(event.target.value);
-							const month = monthStartOf(event.target.value);
-							if (month) setBasisMonth(month);
-						}}
-						className="mt-3 rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-[#64126D] focus:outline-none focus:ring-2 focus:ring-[#64126D]"
-					/>
-				</section>
-			</div>
-		);
-	}
-
 	if (timelineQuery.isPending) {
 		return (
 			<div className="w-full px-4 py-6 sm:px-6 lg:px-8">
-				<p role="status" className="text-sm text-gray-600">
+				<p role="status" className="text-sm text-muted-foreground">
 					Loading salary profile…
 				</p>
 			</div>
 		);
 	}
 
-	if (timelineQuery.isError || !timeline) {
+	if (!timeline) {
 		return (
 			<div className="w-full px-4 py-6 sm:px-6 lg:px-8">
 				<section
@@ -563,14 +665,17 @@ export function SalaryProfileEditor({
 						<button
 							type="button"
 							onClick={() => void timelineQuery.refetch()}
-							className="inline-flex items-center gap-2 rounded-lg border border-red-300 bg-white px-3 py-1.5 text-sm font-medium text-red-700"
+							className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-red-300 bg-card px-3 py-1.5 text-sm font-medium text-red-700 hover:bg-red-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
 						>
 							<ArrowPathIcon className="h-4 w-4" />
 							Retry
 						</button>
 						<Link
-							href="/admin/payroll/salary-profiles"
-							className="rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-sm font-medium text-gray-700"
+							href={directoryHref}
+							className={cn(
+								'inline-flex min-h-10 items-center',
+								SECONDARY_BUTTON
+							)}
 						>
 							Back to Salary Profiles
 						</Link>
@@ -581,8 +686,6 @@ export function SalaryProfileEditor({
 	}
 
 	const employee = timeline.employee;
-	const basis = timeline.basis;
-	const leave = timeline.leave_usage;
 	const reviewLabel =
 		editing?.operation === 'create-initial'
 			? 'Review new salary agreement'
@@ -592,6 +695,11 @@ export function SalaryProfileEditor({
 	const rows = editing && draft ? reviewRows(editing.baseDraft, draft) : [];
 	const hasChanges =
 		!editing || editing.operation !== 'correct' || isDirty || rows.length > 0;
+	const termsStatus = editing
+		? `Editing: ${OPERATION_LABELS[editing.operation]}`
+		: viewedAgreement
+			? `Viewing agreement #${viewedAgreement.agreement_id} · read-only`
+			: 'Read-only.';
 
 	const referenceRows: Array<{ label: string; value: string }> = [];
 	if (viewedAgreement) {
@@ -655,25 +763,25 @@ export function SalaryProfileEditor({
 		<div className="w-full px-4 py-6 sm:px-6 lg:px-8">
 			<button
 				type="button"
-				onClick={() => attemptLeave('/admin/payroll/salary-profiles')}
-				className="mb-3 inline-flex items-center gap-1 text-sm font-medium text-[#64126D] hover:underline"
+				onClick={() => attemptLeave(directoryHref)}
+				className="mb-3 inline-flex min-h-10 items-center gap-1 rounded text-sm font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
 			>
 				<span aria-hidden="true">←</span> Back to Salary Profiles
 			</button>
 
 			<header className="mb-5">
 				<div className="flex flex-col gap-4 xl:flex-row xl:items-start xl:justify-between">
-					<div>
-						<h1 className="flex items-center gap-2 text-2xl font-bold text-gray-900">
-							<UserCircleIcon className="h-7 w-7 text-[#64126D]" />
+					<div className="min-w-0">
+						<h1 className="flex min-w-0 flex-wrap items-center gap-2 text-2xl font-bold text-foreground">
+							<UserCircleIcon className="h-7 w-7 flex-shrink-0 text-primary" />
 							{employee.full_name}
 						</h1>
-						<p className="mt-1 text-sm text-gray-600">
+						<p className="mt-1 text-sm text-muted-foreground">
 							{employee.employee_code}
 							{employee.department ? ` · ${employee.department}` : ''}
 							{employee.position ? ` · ${employee.position}` : ''}
 						</p>
-						<p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-600">
+						<p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
 							<span>
 								Employee Type (directory category):{' '}
 								<span>{employee.employee_type || 'Not set'}</span>
@@ -690,63 +798,60 @@ export function SalaryProfileEditor({
 								)}
 							</span>
 						</p>
-						<p className="mt-1 text-xs text-gray-500">
-							Salary Type decides the pay stream. Employee Type never selects
-							Payroll or Contract.
-						</p>
 					</div>
 
-					<div className="flex flex-col gap-3 sm:flex-row xl:items-end">
-						<div>
-							<label
-								htmlFor="salary-timeline-date"
-								className="mb-1 block text-sm font-medium text-gray-700"
-							>
-								Agreements as of
-							</label>
+					<form
+						onSubmit={(event) => {
+							event.preventDefault();
+							if (!reviewLocked && dateInput && dateInput !== asOf) {
+								setAsOf(dateInput);
+								if (!editing) setViewedKey(null);
+							}
+						}}
+					>
+						<label
+							htmlFor="salary-timeline-date"
+							className="mb-1 block text-sm font-medium text-foreground"
+						>
+							Agreements as of
+						</label>
+						<div className="flex flex-wrap items-end gap-2">
 							<input
 								id="salary-timeline-date"
 								type="date"
 								required
-								value={asOf}
-								onChange={(event) => {
-									const value = event.target.value;
-									setAsOf(value);
-									const month = monthStartOf(value);
-									if (month) setBasisMonth(month);
-								}}
-								className="rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-[#64126D] focus:outline-none focus:ring-2 focus:ring-[#64126D]"
+								disabled={reviewLocked}
+								value={dateInput}
+								onChange={(event) => setDateInput(event.target.value)}
+								className={FIELD_CLASS}
 							/>
-						</div>
-						<div>
-							<label
-								htmlFor="salary-basis-month"
-								className="mb-1 block text-sm font-medium text-gray-700"
+							<button
+								type="submit"
+								className={SECONDARY_BUTTON}
+								disabled={reviewLocked || !dateInput || dateInput === asOf}
 							>
-								Basis and leave month
-							</label>
-							<input
-								id="salary-basis-month"
-								type="month"
-								required
-								value={basisMonth.slice(0, 7)}
-								onChange={(event) => {
-									const value = event.target.value;
-									setBasisMonth(value ? `${value}-01` : '');
-								}}
-								className="rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-[#64126D] focus:outline-none focus:ring-2 focus:ring-[#64126D]"
-							/>
+								Apply date
+							</button>
 						</div>
-					</div>
+					</form>
 				</div>
 
 				{timelineQuery.isFetching && (
-					<p role="status" className="mt-2 text-xs text-gray-500">
+					<p role="status" className="mt-2 text-xs text-muted-foreground">
 						Refreshing latest terms…
 					</p>
 				)}
+				{timelineQuery.isError && !submitError && (
+					<p
+						role="alert"
+						className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900"
+					>
+						The latest terms could not be refreshed. The last loaded terms stay
+						visible and your draft is kept.
+					</p>
+				)}
 				{!canUpdate && (
-					<p className="mt-2 text-sm text-gray-600">
+					<p className="mt-2 text-sm text-muted-foreground">
 						Your role can read salary profiles but cannot change them.
 					</p>
 				)}
@@ -780,7 +885,7 @@ export function SalaryProfileEditor({
 			{leaveGuard.promptOpen && (
 				<section
 					role="dialog"
-					aria-labelledby="salary-leave-heading"
+					aria-labelledby="salary-unsaved-heading"
 					aria-describedby="salary-leave-description"
 					onKeyDown={(event) => {
 						if (event.key === 'Escape') {
@@ -791,14 +896,14 @@ export function SalaryProfileEditor({
 					className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-4"
 				>
 					<h2
-						id="salary-leave-heading"
-						className="text-lg font-semibold text-gray-900"
+						id="salary-unsaved-heading"
+						className="text-lg font-semibold text-foreground"
 					>
 						Unsaved salary changes
 					</h2>
 					<p
 						id="salary-leave-description"
-						className="mt-1 text-sm text-gray-700"
+						className="mt-1 text-sm text-foreground"
 					>
 						The browser Back button would discard this draft. Stay to keep
 						editing, or discard the draft and return to the previous page.
@@ -808,14 +913,14 @@ export function SalaryProfileEditor({
 							ref={leaveStayRef}
 							type="button"
 							onClick={leaveGuard.stay}
-							className="rounded-lg bg-[#64126D] px-3 py-2 text-sm font-medium text-white hover:bg-[#52105a]"
+							className={PRIMARY_BUTTON}
 						>
 							Stay
 						</button>
 						<button
 							type="button"
 							onClick={leaveGuard.discard}
-							className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50"
+							className={SECONDARY_BUTTON}
 						>
 							Discard
 						</button>
@@ -826,15 +931,15 @@ export function SalaryProfileEditor({
 			{cancelTarget && (
 				<section
 					aria-labelledby="salary-cancel-heading"
-					className="mb-4 rounded-xl border border-red-200 bg-white p-4"
+					className="mb-4 rounded-xl border border-red-200 bg-card p-4"
 				>
 					<h2
 						id="salary-cancel-heading"
-						className="text-lg font-semibold text-gray-900"
+						className="text-lg font-semibold text-foreground"
 					>
 						Cancel scheduled agreement
 					</h2>
-					<p className="mt-1 text-sm text-gray-600">
+					<p className="mt-1 text-sm text-muted-foreground">
 						This retains the scheduled agreement as Cancelled, records the
 						reason in the audit log, and reconnects the predecessor&apos;s
 						coverage. It is not a hard delete.
@@ -842,7 +947,7 @@ export function SalaryProfileEditor({
 					<div className="mt-3 max-w-xl">
 						<label
 							htmlFor="salary-cancel-reason"
-							className="mb-1 block text-sm font-medium text-gray-700"
+							className="mb-1 block text-sm font-medium text-foreground"
 						>
 							Cancellation reason
 						</label>
@@ -851,12 +956,13 @@ export function SalaryProfileEditor({
 							rows={3}
 							maxLength={255}
 							value={cancelReason}
+							disabled={busy}
 							onChange={(event) => setCancelReason(event.target.value)}
 							aria-invalid={Boolean(cancelValidation)}
 							aria-describedby={
 								cancelValidation ? 'salary-cancel-error' : undefined
 							}
-							className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-[#64126D] focus:outline-none focus:ring-2 focus:ring-[#64126D]"
+							className={cn('w-full', FIELD_CLASS)}
 						/>
 						{cancelValidation && (
 							<p
@@ -877,19 +983,20 @@ export function SalaryProfileEditor({
 							type="button"
 							disabled={busy}
 							onClick={() => void confirmCancellation()}
-							className="rounded-lg bg-red-600 px-3 py-2 text-sm font-medium text-white hover:bg-red-700 disabled:opacity-50"
+							className={DANGER_BUTTON}
 						>
 							{busy ? 'Cancelling…' : 'Confirm cancellation'}
 						</button>
 						<button
 							type="button"
+							disabled={busy}
 							onClick={() => {
 								setCancelTarget(null);
 								setCancelReason('');
 								setCancelValidation('');
 								setCancelError('');
 							}}
-							className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50"
+							className={SECONDARY_BUTTON}
 						>
 							Keep agreement
 						</button>
@@ -901,9 +1008,9 @@ export function SalaryProfileEditor({
 				{canCreate && (
 					<button
 						type="button"
-						disabled={busy}
+						disabled={reviewLocked}
 						onClick={() => requestBegin('create-initial')}
-						className="rounded-lg bg-[#64126D] px-3 py-2 text-sm font-medium text-white hover:bg-[#52105a] disabled:opacity-50"
+						className={PRIMARY_BUTTON}
 					>
 						Create Salary Profile
 					</button>
@@ -919,24 +1026,13 @@ export function SalaryProfileEditor({
 							legacy or payroll history exists.
 						</p>
 					)}
-				{viewedAgreement && (
-					<p className="text-xs text-gray-500">
-						Viewing{' '}
-						{formatPeriod(
-							viewedAgreement.effective_from,
-							viewedAgreement.effective_to
-						)}{' '}
-						· {salaryTypeLabel(viewedAgreement.salary_type)} · agreement #
-						{viewedAgreement.agreement_id}
-					</p>
-				)}
 			</div>
 
 			<div className="space-y-4">
 				<SalaryProfileHistory
 					timeline={timeline}
 					selectedKey={viewedAgreement ? agreementKey(viewedAgreement) : null}
-					busy={busy}
+					busy={reviewLocked}
 					onView={requestView}
 					onCorrect={(agreement) => requestBegin('correct', agreement)}
 					onRevise={(agreement) => requestBegin('revise', agreement)}
@@ -945,10 +1041,10 @@ export function SalaryProfileEditor({
 
 				{timeline.agreements.length === 0 && (
 					<section className="rounded-xl border border-amber-200 bg-amber-50 p-4">
-						<h2 className="text-lg font-semibold text-gray-900">
+						<h2 className="text-lg font-semibold text-foreground">
 							No salary agreement
 						</h2>
-						<p className="mt-1 text-sm text-gray-700">
+						<p className="mt-1 text-sm text-foreground">
 							No agreement covers {displayDate(timeline.as_of)}. Payroll cannot
 							price this month until a Salary Profile exists. A first agreement
 							may start on the verified joining date.
@@ -957,23 +1053,24 @@ export function SalaryProfileEditor({
 				)}
 			</div>
 
-			<div className="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_420px]">
+			<div className="mt-4">
 				<div ref={formRef} className="min-w-0">
-					<section
-						aria-labelledby="salary-terms-heading"
-						className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm"
-					>
-						<div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+					<section aria-labelledby="salary-terms-heading" className="min-w-0">
+						<div className="mb-3 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
 							<h2
+								ref={termsHeadingRef}
 								id="salary-terms-heading"
-								className="text-lg font-semibold text-gray-900"
+								tabIndex={-1}
+								aria-describedby="salary-terms-status"
+								className="scroll-mt-4 text-lg font-semibold text-foreground"
 							>
 								Agreement terms
 							</h2>
-							<p className="text-xs text-gray-500">
-								{editing
-									? `Editing: ${OPERATION_LABELS[editing.operation]}`
-									: 'Read-only. Use Edit agreement or New Salary Revision to change these terms.'}
+							<p
+								id="salary-terms-status"
+								className="min-w-0 break-words text-xs text-muted-foreground"
+							>
+								{termsStatus}
 							</p>
 						</div>
 
@@ -981,7 +1078,7 @@ export function SalaryProfileEditor({
 							<SalaryProfileFields
 								draft={activeDraft}
 								errors={editing ? errors : {}}
-								disabled={!editing}
+								disabled={!editing || reviewLocked}
 								effectiveKind={
 									editing?.operation === 'revise' ? 'month' : 'date'
 								}
@@ -991,6 +1088,7 @@ export function SalaryProfileEditor({
 										: 'Effective from'
 								}
 								onChange={updateDraft}
+								onOverrideChange={updateOverride}
 							/>
 						)}
 
@@ -1007,7 +1105,11 @@ export function SalaryProfileEditor({
 											? 'Payroll use protects these terms.'
 											: submitError.code === 'ambiguous_history'
 												? 'Prior payroll use is ambiguous.'
-												: 'The salary change was not saved.'}
+												: submitError.code === 'action_unavailable'
+													? 'This action is no longer available on the latest timeline.'
+													: submitError.code === 'reload_failed'
+														? 'The latest salary terms could not be loaded.'
+														: 'The salary change was not saved.'}
 								</p>
 								<p className="mt-1">{submitError.message}</p>
 								{submitError.details?.actual_version !== undefined && (
@@ -1023,33 +1125,34 @@ export function SalaryProfileEditor({
 								</p>
 								<button
 									type="button"
+									disabled={busy || reloading}
 									onClick={() => void reloadLatest()}
-									className="mt-2 inline-flex items-center gap-2 rounded-lg border border-red-300 bg-white px-3 py-1.5 text-sm font-medium text-red-700 hover:bg-red-100"
+									className="mt-2 inline-flex min-h-10 items-center gap-2 rounded-lg border border-red-300 bg-card px-3 py-1.5 text-sm font-medium text-red-700 hover:bg-red-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-50"
 								>
 									<ArrowPathIcon className="h-4 w-4" />
-									Reload latest terms
+									{reloading ? 'Reloading…' : 'Reload latest terms'}
 								</button>
 							</div>
 						)}
 
 						{editing && (
-							<div className="mt-4 border-t border-gray-200 pt-4">
+							<div className="mt-4 border-t border-border pt-4">
 								{reviewing ? (
 									<section
 										ref={reviewRef}
 										tabIndex={-1}
 										role="region"
 										aria-label={reviewLabel}
-										className="rounded-xl border border-purple-200 bg-purple-50/50 p-4 focus:outline-none focus:ring-2 focus:ring-[#64126D]"
+										className="rounded-xl border border-primary/30 bg-primary/5 p-4 focus:outline-none focus:ring-2 focus:ring-ring"
 									>
-										<h3 className="text-base font-semibold text-gray-900">
+										<h3 className="text-base font-semibold text-foreground">
 											{reviewLabel}
 										</h3>
-										<p className="mt-1 text-sm text-gray-700">
+										<p className="mt-1 text-sm text-foreground">
 											{operationCopy(editing.operation, editing.agreementId)}
 										</p>
 										{editing.operation === 'revise' && activeDraft && (
-											<p className="mt-1 text-sm font-medium text-purple-900">
+											<p className="mt-1 text-sm font-medium text-primary">
 												The previous agreement ends the day before{' '}
 												{displayMonth(activeDraft.effective_from)} and the new
 												terms start on{' '}
@@ -1057,7 +1160,7 @@ export function SalaryProfileEditor({
 											</p>
 										)}
 										{rows.length === 0 ? (
-											<p className="mt-2 text-sm text-gray-600">
+											<p className="mt-2 text-sm text-muted-foreground">
 												No terms changed. Update a value before saving.
 											</p>
 										) : (
@@ -1065,19 +1168,19 @@ export function SalaryProfileEditor({
 												{rows.map((row) => (
 													<div
 														key={row.label}
-														className="grid grid-cols-1 gap-1 border-b border-purple-100 pb-2 sm:grid-cols-3"
+														className="grid grid-cols-1 gap-x-3 gap-y-1 border-b border-primary/15 pb-2 sm:grid-cols-3"
 													>
-														<dt className="text-sm font-medium text-gray-700">
+														<dt className="min-w-0 break-words text-sm font-medium text-foreground">
 															{row.label}
 														</dt>
-														<dd className="text-sm text-gray-600">
-															<span className="font-semibold text-gray-500">
+														<dd className="min-w-0 break-words text-sm text-muted-foreground">
+															<span className="font-semibold text-muted-foreground">
 																Before:
 															</span>{' '}
 															{row.before}
 														</dd>
-														<dd className="text-sm text-gray-900">
-															<span className="font-semibold text-gray-500">
+														<dd className="min-w-0 break-words text-sm text-foreground">
+															<span className="font-semibold text-muted-foreground">
 																After:
 															</span>{' '}
 															{row.after}
@@ -1089,9 +1192,9 @@ export function SalaryProfileEditor({
 										<div className="mt-4 flex flex-wrap gap-2">
 											<button
 												type="button"
-												disabled={busy || !hasChanges}
+												disabled={busy || reloading || !hasChanges}
 												onClick={() => void save()}
-												className="rounded-lg bg-[#64126D] px-4 py-2 text-sm font-medium text-white hover:bg-[#52105a] disabled:opacity-50"
+												className={PRIMARY_BUTTON}
 											>
 												{busy
 													? 'Saving…'
@@ -1103,12 +1206,12 @@ export function SalaryProfileEditor({
 											</button>
 											<button
 												type="button"
-												disabled={busy}
+												disabled={busy || reloading}
 												onClick={() => {
 													setReviewing(false);
 													setSubmitError(null);
 												}}
-												className="rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+												className={SECONDARY_BUTTON}
 											>
 												Back to terms
 											</button>
@@ -1118,7 +1221,7 @@ export function SalaryProfileEditor({
 									<div className="flex flex-wrap items-center justify-end gap-2">
 										<button
 											type="button"
-											disabled={busy}
+											disabled={reviewLocked}
 											onClick={() => {
 												if (!isDirty) {
 													resetEditing();
@@ -1128,15 +1231,15 @@ export function SalaryProfileEditor({
 													resetEditing();
 												}
 											}}
-											className="rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+											className={SECONDARY_BUTTON}
 										>
 											Discard changes
 										</button>
 										<button
 											type="button"
-											disabled={busy}
+											disabled={reviewLocked}
 											onClick={requestReview}
-											className="rounded-lg bg-[#64126D] px-4 py-2 text-sm font-medium text-white hover:bg-[#52105a] disabled:opacity-50"
+											className={PRIMARY_BUTTON}
 										>
 											{editing.operation === 'create-initial'
 												? 'Review new agreement'
@@ -1151,162 +1254,28 @@ export function SalaryProfileEditor({
 					</section>
 				</div>
 
-				<aside className="min-w-0 space-y-4">
-					<SalaryProfileEstimate
-						employeeId={employeeId}
-						month={basis.month}
-						basis={basis}
-						stdHoursPerDay={activeDraft?.std_hours_per_day ?? ''}
-						scheduleDate={scheduleDate}
-						profile={previewProfile}
-						editing={Boolean(editing)}
-						canOverride={canUpdate && Boolean(editing)}
-						overrideMode={overrideMode}
-						overrides={
-							overrideMode ? overrides : (activeDraft?.overrides ?? {})
-						}
-						onOverrideModeChange={(next) => {
-							setOverrideMode(next);
-							if (!next) setOverrides({});
-						}}
-						onOverrideChange={(key, value) =>
-							setOverrides((previous) => ({ ...previous, [key]: value }))
-						}
-						onOverrideReset={(key) =>
-							setOverrides((previous) => {
-								const next = { ...previous };
-								delete next[key];
-								return next;
-							})
-						}
-						onResetOverrides={() => setOverrides({})}
-						onApplicabilityChange={(key: ApplicabilityKey, value: boolean) =>
-							updateDraft({ [key]: value } as Partial<SalaryDraft>)
-						}
-					/>
-
-					<section
-						aria-labelledby="salary-leave-heading"
-						className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm"
-					>
-						<h2
-							id="salary-leave-heading"
-							className="text-base font-semibold text-gray-900"
-						>
-							Leave usage (read-only)
-						</h2>
-						<dl className="mt-2 space-y-1 text-sm">
-							<div className="flex justify-between gap-3">
-								<dt className="text-gray-600">PL entitlement stored</dt>
-								<dd className="font-medium text-gray-900">
-									{leave.pl_total === null ? 'Not recorded' : leave.pl_total}
-								</dd>
-							</div>
-							<div className="flex justify-between gap-3">
-								<dt className="text-gray-600">PL used this year</dt>
-								<dd className="font-medium text-gray-900">{leave.used}</dd>
-							</div>
-							<div className="flex justify-between gap-3">
-								<dt className="text-gray-600">
-									PL used in {displayMonth(leave.month)}
-								</dt>
-								<dd className="font-medium text-gray-900">
-									{leave.month_used}
-								</dd>
-							</div>
-							<div className="flex justify-between gap-3">
-								<dt className="text-gray-600">Balance</dt>
-								<dd className="font-medium text-gray-900">
-									{leave.balance === null ? 'Not recorded' : leave.balance}
-								</dd>
-							</div>
-							<div className="flex justify-between gap-3">
-								<dt className="text-gray-600">Months recorded</dt>
-								<dd className="font-medium text-gray-900">
-									{leave.months_recorded}
-								</dd>
-							</div>
-						</dl>
-						<p className="mt-2 text-xs text-gray-500">
-							Source: attendance summary. Read-only — saving salary terms never
-							writes today&apos;s calculated usage into a dated agreement.
-						</p>
-					</section>
-
-					<section
-						aria-labelledby="salary-basis-heading"
-						className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm"
-					>
-						<h2
-							id="salary-basis-heading"
-							className="text-base font-semibold text-gray-900"
-						>
-							Basis month
-						</h2>
-						<dl className="mt-2 space-y-1 text-sm">
-							<div className="flex justify-between gap-3">
-								<dt className="text-gray-600">Month</dt>
-								<dd className="font-medium text-gray-900">
-									{displayMonth(basis.month)}
-								</dd>
-							</div>
-							<div className="flex justify-between gap-3">
-								<dt className="text-gray-600">Working days</dt>
-								<dd className="font-medium text-gray-900">
-									{basis.working_days}
-								</dd>
-							</div>
-							<div className="flex justify-between gap-3">
-								<dt className="text-gray-600">Agreement standard hours</dt>
-								<dd className="font-medium text-gray-900">
-									{basis.std_hours_per_day ?? 'Not recorded'}
-								</dd>
-							</div>
-							<div className="flex justify-between gap-3">
-								<dt className="text-gray-600">Basis Hours</dt>
-								<dd className="font-medium text-gray-900">
-									{basis.basis_hours ?? '—'}
-								</dd>
-							</div>
-						</dl>
-						<p className="mt-2 text-xs text-gray-500">
-							{basis.std_hours_source === 'agreement'
-								? 'Standard hours come from the selected agreement.'
-								: 'No usable standard daily hours are recorded on the selected agreement.'}
-						</p>
-					</section>
-
+				{referenceRows.length > 0 && (
 					<section
 						aria-labelledby="salary-references-heading"
-						className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm"
+						className="mt-6 border-t border-border pt-4"
 					>
 						<h2
 							id="salary-references-heading"
-							className="text-base font-semibold text-gray-900"
+							className="text-base font-semibold text-foreground"
 						>
 							Recorded references
 						</h2>
-						<p className="mt-1 text-xs text-gray-500">
-							These stored amounts are references only, not operative payroll
-							rates. Payroll prices the agreement from the monthly CTC ÷ Basis
-							Hours × Logged Hours.
-						</p>
-						{referenceRows.length ? (
-							<dl className="mt-2 space-y-1 text-sm">
-								{referenceRows.map((row) => (
-									<div key={row.label} className="flex justify-between gap-3">
-										<dt className="text-gray-600">{row.label}</dt>
-										<dd className="font-medium text-gray-900">{row.value}</dd>
-									</div>
-								))}
-							</dl>
-						) : (
-							<p className="mt-2 text-sm text-gray-600">
-								No legacy amounts are stored on this agreement.
-							</p>
-						)}
+						<dl className="mt-2 max-w-xl space-y-1 text-sm">
+							{referenceRows.map((row) => (
+								<DetailRow
+									key={row.label}
+									label={row.label}
+									value={row.value}
+								/>
+							))}
+						</dl>
 					</section>
-				</aside>
+				)}
 			</div>
 		</div>
 	);

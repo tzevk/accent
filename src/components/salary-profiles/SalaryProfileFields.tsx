@@ -3,16 +3,18 @@
 import type { ReactNode } from 'react';
 import { cn } from '@/lib/cn';
 import {
+	APPLICABILITY_FIELDS,
 	DURATION_OPTIONS,
+	OVERRIDE_LABELS,
 	SALARY_TYPE_OPTIONS,
 	monthInputOf,
 	type SalaryDraft,
 } from '@/components/salary-profiles/salary-profile-form';
 
 const INPUT_CLASS =
-	'w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-[#64126D] focus:outline-none focus:ring-2 focus:ring-[#64126D] disabled:cursor-not-allowed disabled:bg-gray-100 disabled:text-gray-600';
+	'w-full min-w-0 rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:bg-muted disabled:text-muted-foreground aria-invalid:border-destructive';
 const CHECK_CLASS =
-	'h-4 w-4 rounded border-gray-300 text-[#64126D] focus:ring-2 focus:ring-[#64126D] disabled:cursor-not-allowed';
+	'h-4 w-4 shrink-0 rounded border-input accent-primary text-primary focus:ring-2 focus:ring-ring/40 disabled:cursor-not-allowed';
 
 function describedBy(id: string, error?: string, help?: string) {
 	if (error) return `${id}-error`;
@@ -41,18 +43,21 @@ function FieldShell({
 		<div className={cn('min-w-0', className)}>
 			<label
 				htmlFor={id}
-				className="mb-1 block text-sm font-medium text-gray-700"
+				className="mb-1 block text-sm font-medium text-foreground"
 			>
 				{label}
 			</label>
 			{children}
 			{help && !error && (
-				<p id={`${id}-help`} className="mt-1 text-xs text-gray-500">
+				<p id={`${id}-help`} className="mt-1 text-xs text-muted-foreground">
 					{help}
 				</p>
 			)}
 			{error && (
-				<p id={`${id}-error`} className="mt-1 text-xs font-medium text-red-700">
+				<p
+					id={`${id}-error`}
+					className="mt-1 text-xs font-medium text-destructive"
+				>
 					{error}
 				</p>
 			)}
@@ -67,6 +72,7 @@ export interface SalaryProfileFieldsProps {
 	effectiveKind: 'date' | 'month';
 	effectiveLabel: string;
 	onChange: (patch: Partial<SalaryDraft>) => void;
+	onOverrideChange: (key: string, value: string) => void;
 }
 
 /**
@@ -82,12 +88,13 @@ export function SalaryProfileFields({
 	effectiveKind,
 	effectiveLabel,
 	onChange,
+	onOverrideChange,
 }: SalaryProfileFieldsProps) {
 	const isContract = draft.salary_type === 'contract';
 	return (
-		<div className="space-y-6">
-			<fieldset className="rounded-xl border border-gray-200 bg-white p-4">
-				<legend className="px-1 text-sm font-semibold text-gray-900">
+		<div className="min-w-0 space-y-4">
+			<fieldset className="min-w-0 border-t border-border pt-4 first:border-t-0 first:pt-0">
+				<legend className="mb-3 text-sm font-semibold text-foreground">
 					Agreement
 				</legend>
 				<div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
@@ -95,7 +102,7 @@ export function SalaryProfileFields({
 						id="salary-type"
 						label="Salary Type"
 						error={errors.salary_type}
-						help="Salary Type decides the pay stream: Contract is the Contract stream; every other supported type is Payroll."
+						help="Contract goes to Contract pay."
 					>
 						<select
 							id="salary-type"
@@ -108,7 +115,7 @@ export function SalaryProfileFields({
 							aria-describedby={describedBy(
 								'salary-type',
 								errors.salary_type,
-								'Salary Type decides the pay stream: Contract is the Contract stream; every other supported type is Payroll.'
+								'Contract goes to Contract pay.'
 							)}
 							className={INPUT_CLASS}
 						>
@@ -133,8 +140,8 @@ export function SalaryProfileFields({
 						error={errors.effective_from}
 						help={
 							effectiveKind === 'month'
-								? 'Salary revisions start on the first day of a month.'
-								: 'A first agreement may start on the verified joining date. Corrections keep the recorded start unless you deliberately move it.'
+								? 'Starts on the first of the month.'
+								: 'A first agreement can start on the verified joining date.'
 						}
 					>
 						<input
@@ -169,7 +176,7 @@ export function SalaryProfileFields({
 						id="salary-ctc"
 						label="Monthly CTC"
 						error={errors.employer_cost}
-						help="The agreed monthly cost to company. Zero is a real agreed amount; leave it blank only when the CTC is genuinely not recorded."
+						help="Zero is valid."
 					>
 						<input
 							id="salary-ctc"
@@ -187,7 +194,7 @@ export function SalaryProfileFields({
 							aria-describedby={describedBy(
 								'salary-ctc',
 								errors.employer_cost,
-								'The agreed monthly cost to company. Zero is a real agreed amount; leave it blank only when the CTC is genuinely not recorded.'
+								'Zero is valid.'
 							)}
 							className={INPUT_CLASS}
 						/>
@@ -197,7 +204,6 @@ export function SalaryProfileFields({
 						id="salary-std-hours"
 						label="Standard daily hours"
 						error={errors.std_hours_per_day}
-						help="Multiplied by the selected month's working days to give Basis Hours."
 					>
 						<input
 							id="salary-std-hours"
@@ -212,8 +218,7 @@ export function SalaryProfileFields({
 							aria-invalid={Boolean(errors.std_hours_per_day)}
 							aria-describedby={describedBy(
 								'salary-std-hours',
-								errors.std_hours_per_day,
-								"Multiplied by the selected month's working days to give Basis Hours."
+								errors.std_hours_per_day
 							)}
 							className={INPUT_CLASS}
 						/>
@@ -223,7 +228,6 @@ export function SalaryProfileFields({
 						id="salary-std-working-days"
 						label="Standard working days"
 						error={errors.std_working_days}
-						help="A stored assumption. Basis Hours use the payroll calendar's working days."
 					>
 						<input
 							id="salary-std-working-days"
@@ -337,16 +341,15 @@ export function SalaryProfileFields({
 				</div>
 			</fieldset>
 
-			<fieldset className="rounded-xl border border-gray-200 bg-white p-4">
-				<legend className="px-1 text-sm font-semibold text-gray-900">
-					Allowances, deductions and applicability
+			<fieldset className="min-w-0 border-t border-border pt-4 first:border-t-0 first:pt-0">
+				<legend className="mb-3 text-sm font-semibold text-foreground">
+					Allowances and deductions
 				</legend>
 				<div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
 					<FieldShell
 						id="salary-other-allowances"
 						label="Other allowances"
 						error={errors.other_allowances}
-						help="A stored agreed amount. Basic, DA, HRA, statutory deductions and applicability are set in the estimate section below."
 					>
 						<input
 							id="salary-other-allowances"
@@ -367,33 +370,82 @@ export function SalaryProfileFields({
 						/>
 					</FieldShell>
 				</div>
-				<p className="mt-3 text-xs text-gray-500">
-					Component amounts and applicability flags live in the estimate
-					section, where the shared payroll calculation derives them from the
-					date-effective Component Rates. Only deliberate exceptions are stored
-					on the agreement.
-				</p>
-				{errors.overrides && (
-					<p className="mt-2 text-xs font-medium text-red-700">
-						{errors.overrides}
-					</p>
-				)}
+				<fieldset className="mt-4 min-w-0">
+					<legend className="text-sm font-medium text-foreground">
+						Applicable components
+					</legend>
+					<div className="mt-1 flex flex-wrap gap-x-6">
+						{APPLICABILITY_FIELDS.map(({ key, label }) => (
+							<label
+								key={key}
+								className="inline-flex min-h-10 items-center gap-2 text-sm"
+							>
+								<input
+									type="checkbox"
+									name={key}
+									checked={draft[key]}
+									disabled={disabled}
+									onChange={(event) =>
+										onChange({ [key]: event.target.checked })
+									}
+									className={CHECK_CLASS}
+								/>
+								{label}
+							</label>
+						))}
+					</div>
+				</fieldset>
 			</fieldset>
 
-			<fieldset className="rounded-xl border border-gray-200 bg-white p-4">
-				<legend className="px-1 text-sm font-semibold text-gray-900">
+			<fieldset className="min-w-0 border-t border-border pt-4">
+				<legend className="mb-1 text-sm font-semibold text-foreground">
+					Component overrides
+				</legend>
+				<p className="mb-3 text-xs text-muted-foreground">
+					Leave an amount blank to use the standard component rate.
+				</p>
+				<div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+					{Object.entries(OVERRIDE_LABELS).map(([key, label]) => {
+						const id = `salary-override-${key}`;
+						const error = errors[`override_${key}`];
+						return (
+							<FieldShell
+								key={key}
+								id={id}
+								label={`${label} override`}
+								error={error}
+							>
+								<input
+									id={id}
+									name={key}
+									type="number"
+									min="0"
+									max={key === 'tds_percentage' ? '100' : undefined}
+									step="0.01"
+									value={draft.overrides[key] ?? ''}
+									disabled={disabled}
+									onChange={(event) =>
+										onOverrideChange(key, event.target.value)
+									}
+									aria-invalid={Boolean(error)}
+									aria-describedby={describedBy(id, error)}
+									className={INPUT_CLASS}
+								/>
+							</FieldShell>
+						);
+					})}
+				</div>
+			</fieldset>
+
+			<fieldset className="min-w-0 border-t border-border pt-4 first:border-t-0 first:pt-0">
+				<legend className="mb-3 text-sm font-semibold text-foreground">
 					Leave, loan and advance
 				</legend>
-				<p className="mb-3 text-xs text-gray-500">
-					Privilege Leave usage and balance are attendance-derived and shown
-					read-only below. Saving salary terms never writes that usage.
-				</p>
 				<div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
 					<FieldShell
 						id="salary-pl-total"
 						label="PL entitlement (days)"
 						error={errors.pl_total}
-						help="The contractual entitlement stored on the agreement."
 					>
 						<input
 							id="salary-pl-total"
@@ -412,10 +464,10 @@ export function SalaryProfileFields({
 				</div>
 
 				<div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
-					<div className="rounded-lg border border-amber-200 bg-amber-50/60 p-3">
+					<div className="min-w-0 border-t border-border pt-4">
 						<label
 							htmlFor="salary-loan-active"
-							className="flex min-h-10 items-center gap-2 text-sm font-medium text-amber-900"
+							className="flex min-h-10 items-center gap-2 text-sm font-medium text-foreground"
 						>
 							<input
 								id="salary-loan-active"
@@ -496,17 +548,20 @@ export function SalaryProfileFields({
 										type="number"
 										value={draft.loan_total_amount}
 										readOnly
-										className={cn(INPUT_CLASS, 'bg-gray-50')}
+										className={cn(
+											INPUT_CLASS,
+											'bg-muted text-muted-foreground'
+										)}
 									/>
 								</FieldShell>
 							</div>
 						)}
 					</div>
 
-					<div className="rounded-lg border border-green-200 bg-green-50/60 p-3">
+					<div className="min-w-0 border-t border-border pt-4">
 						<label
 							htmlFor="salary-advance-active"
-							className="flex min-h-10 items-center gap-2 text-sm font-medium text-green-900"
+							className="flex min-h-10 items-center gap-2 text-sm font-medium text-foreground"
 						>
 							<input
 								id="salary-advance-active"
@@ -547,8 +602,8 @@ export function SalaryProfileFields({
 			</fieldset>
 
 			{isContract && (
-				<fieldset className="rounded-xl border border-gray-200 bg-white p-4">
-					<legend className="px-1 text-sm font-semibold text-gray-900">
+				<fieldset className="min-w-0 border-t border-border pt-4 first:border-t-0 first:pt-0">
+					<legend className="mb-3 text-sm font-semibold text-foreground">
 						Contract terms
 					</legend>
 					<div className="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -590,22 +645,20 @@ export function SalaryProfileFields({
 							/>
 						</FieldShell>
 					</div>
-					<p className="mt-3 text-xs text-gray-500">
-						Contract pay still uses the agreed monthly CTC ÷ Basis Hours ×
-						Logged Hours. A stored Contract amount is a reference only and is
-						never an alternative pay base.
+					<p className="mt-3 text-xs text-muted-foreground">
+						Stored Contract amounts are reference only.
 					</p>
 				</fieldset>
 			)}
 
-			<fieldset className="rounded-xl border border-gray-200 bg-white p-4">
-				<legend className="px-1 text-sm font-semibold text-gray-900">
+			<fieldset className="min-w-0 border-t border-border pt-4 first:border-t-0 first:pt-0">
+				<legend className="mb-3 text-sm font-semibold text-foreground">
 					Remarks
 				</legend>
 				<div>
 					<label
 						htmlFor="salary-remarks"
-						className="mb-1 block text-sm font-medium text-gray-700"
+						className="mb-1 block text-sm font-medium text-foreground"
 					>
 						Remarks
 					</label>
@@ -625,7 +678,7 @@ export function SalaryProfileFields({
 					{errors.remarks && (
 						<p
 							id="salary-remarks-error"
-							className="mt-1 text-xs font-medium text-red-700"
+							className="mt-1 text-xs font-medium text-destructive"
 						>
 							{errors.remarks}
 						</p>
