@@ -19,6 +19,7 @@ import {
 	applyDrizzleMigrations,
 	readDrizzleMigrationStatus,
 } from '../db-migrations.ts';
+import { spawnWithAppLog } from '../testing/ci-app-log.ts';
 import {
 	buildRunTag,
 	createRunId,
@@ -262,7 +263,8 @@ function appChildEnv(target: ResolvedSafety, port: number): NodeJS.ProcessEnv {
 function startAppServer(
 	target: ResolvedSafety,
 	projectRoot: string,
-	port: number
+	port: number,
+	appLogFile: string | undefined
 ): ChildProcess {
 	const nextBin = path.join(
 		projectRoot,
@@ -275,15 +277,14 @@ function startAppServer(
 	if (!existsSync(nextBin)) {
 		fail(`Next CLI not found at ${nextBin}; run npm ci first.`);
 	}
-	const child = spawn(
+	const child = spawnWithAppLog(
 		process.execPath,
 		[nextBin, 'dev', '--port', String(port), '--hostname', '127.0.0.1'],
 		{
 			env: appChildEnv(target, port),
 			cwd: projectRoot,
-			stdio: 'inherit',
-			shell: false,
-		}
+		},
+		appLogFile
 	);
 	child.on('error', (error) => {
 		log(`server process error: ${error.message}`);
@@ -394,6 +395,7 @@ export interface StartE2EHarnessOptions {
 	runId?: string;
 	/** E2E_PORT; when omitted the OS supplies a free loopback port. */
 	port?: string;
+	appLogFile?: string;
 }
 
 export interface E2EHarness {
@@ -524,7 +526,7 @@ export async function startE2EHarness(
 			await loadedHooks.hooks.seed(hookContext());
 		}
 
-		server = startAppServer(target, projectRoot, port);
+		server = startAppServer(target, projectRoot, port, options.appLogFile);
 		serverPid = server.pid;
 		log(`waiting for the owned app at http://127.0.0.1:${port}`);
 		await waitForHealth(`http://127.0.0.1:${port}`, server, HEALTH_TIMEOUT_MS);

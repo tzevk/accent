@@ -475,3 +475,29 @@ export function planFullSuiteGroups(
 	assertGroupCoverage(groups, discoveredSpecs);
 	return groups;
 }
+
+/** Split only between owned groups. Alternate direction to spread early groups. */
+export function selectGroupShard(
+	groups: readonly E2EGroupDefinition[],
+	shard: string
+): readonly E2EGroupDefinition[] {
+	const [, indexText, totalText] = /^([1-9]\d*)\/([1-9]\d*)$/.exec(shard) ?? [];
+	const index = Number(indexText);
+	const total = Number(totalText);
+	if (
+		!Number.isSafeInteger(index) ||
+		!Number.isSafeInteger(total) ||
+		index > total ||
+		total > groups.length
+	) {
+		fail(
+			`E2E_GROUP_SHARD must be index/total (1 <= index <= total <= ${groups.length}).`
+		);
+	}
+
+	return groups.filter((_, position) => {
+		const column = position % total;
+		const row = Math.floor(position / total);
+		return (row % 2 === 0 ? column + 1 : total - column) === index;
+	});
+}

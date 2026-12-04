@@ -1,5 +1,9 @@
 import path from 'node:path';
-import { defineConfig, devices } from '@playwright/test';
+import {
+	defineConfig,
+	devices,
+	type ReporterDescription,
+} from '@playwright/test';
 
 const baseURL = process.env.E2E_BASE_URL;
 if (!baseURL) {
@@ -12,6 +16,20 @@ if (!baseURL) {
 // full-suite group run points it at that group's directory; focused local
 // invocations keep the historical shared e2e/artifacts locations.
 const artifactsDir = process.env.E2E_ARTIFACTS_DIR ?? './e2e/artifacts';
+const summaryFile = process.env.E2E_SUMMARY_FILE;
+const reporters: ReporterDescription[] = [
+	['list'],
+	[
+		'html',
+		{ outputFolder: path.join(artifactsDir, 'html-report'), open: 'never' },
+	],
+];
+if (summaryFile) {
+	reporters.push([
+		'./scripts/e2e/summary-reporter.ts',
+		{ outputFile: summaryFile, groupName: path.basename(artifactsDir) },
+	]);
+}
 
 export default defineConfig({
 	testDir: './e2e/specs',
@@ -21,13 +39,7 @@ export default defineConfig({
 	fullyParallel: true,
 	forbidOnly: Boolean(process.env.CI),
 	retries: process.env.CI ? 1 : 0,
-	reporter: [
-		['list'],
-		[
-			'html',
-			{ outputFolder: path.join(artifactsDir, 'html-report'), open: 'never' },
-		],
-	],
+	reporter: reporters,
 	use: {
 		baseURL,
 		trace: 'retain-on-failure',
