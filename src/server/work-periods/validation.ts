@@ -194,7 +194,50 @@ export const updateWorkPeriodSchema = workPeriodFieldsSchema
 	.passthrough()
 	.refine((data) => data.manager || Boolean(data.remarks), requiredDescription);
 
-export const deleteWorkPeriodSchema = workPeriodMutationScopeSchema;
+const legacyEntryIndexSchema = z
+	.number({ error: 'entryIndex must be a non-negative integer.' })
+	.refine((value) => Number.isSafeInteger(value) && value >= 0, {
+		error: 'entryIndex must be a non-negative integer.',
+	});
+
+const legacyRevisionSchema = z
+	.string({ error: 'revision must be a SHA256 hex digest.' })
+	.regex(/^[a-f0-9]{64}$/, {
+		error: 'revision must be a SHA256 hex digest.',
+	});
+
+const legacyDeleteWorkPeriodSchema = z
+	.object({
+		kind: z.literal('legacy'),
+		manager: z
+			.literal(false, {
+				error: 'Legacy entries can only be deleted from your own dashboard.',
+			})
+			.default(false),
+		projectId: projectIdSchema,
+		assignmentId: requiredIdentifier('Assignment'),
+		entryIndex: legacyEntryIndexSchema,
+		revision: legacyRevisionSchema,
+	})
+	.passthrough();
+
+const periodDeleteWorkPeriodSchema = workPeriodMutationScopeSchema.extend({
+	kind: z.literal('period'),
+});
+
+function deleteWorkPeriodKind(value: unknown): unknown {
+	if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+	const body = value as Record<string, unknown>;
+	return 'kind' in body ? body : { ...body, kind: 'period' };
+}
+
+export const deleteWorkPeriodSchema = z.preprocess(
+	deleteWorkPeriodKind,
+	z.discriminatedUnion('kind', [
+		legacyDeleteWorkPeriodSchema,
+		periodDeleteWorkPeriodSchema,
+	])
+);
 
 const IST_RANGE_DATE_ERROR =
 	'from and to must be valid inclusive IST dates in YYYY-MM-DD format.';

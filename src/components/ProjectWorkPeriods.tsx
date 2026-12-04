@@ -592,8 +592,8 @@ export default function ProjectWorkPeriods({ projectId }: { projectId: Id }) {
 												className="mt-3 rounded-lg border border-red-200 bg-red-50 p-3"
 											>
 												<p className="text-sm text-red-900">
-													Delete this work period permanently? The Project
-													Activity and its other periods are kept.
+													Delete this Work Period? It will no longer count
+													toward Logged Hours. The other Work Periods are kept.
 												</p>
 												<div className="mt-3 flex flex-wrap gap-2">
 													<button

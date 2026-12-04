@@ -69,11 +69,11 @@ The share of a Lead Intake Cohort with an evidenced Proposal handoff by the stat
 _Avoid_: Sales win rate, Period conversion ratio
 
 **Employee**:
-A person employed by the company, represented by an employment record. An Employee may have a User Account, but employment and system access are separate.
+A current or former employee of the company, represented by an employment record. An Employee may have a User Account, but does not need one.
 _Avoid_: User, Staff, Resource
 
 **User Account**:
-An identity that can access Accent. It is distinct from an Employee: an Employee may have no account, and disabling an account does not end employment or remove its ownership of work and history.
+The identity a person uses to access and work in Accent. Disabling a User Account does not end employment or change ownership of recorded work.
 _Avoid_: Employee, Login (when meaning the identity)
 
 **Employee Type**:

@@ -300,7 +300,7 @@ describe('ProjectWorkPeriods', () => {
 			screen.getByRole('button', { name: /^delete work period/i })
 		);
 		expect(
-			screen.getByText(/delete this work period permanently/i)
+			screen.getByText(/it will no longer count toward logged hours/i)
 		).toBeInTheDocument();
 		fireEvent.click(screen.getByRole('button', { name: 'Confirm delete' }));
 

@@ -106,6 +106,7 @@ const OVERNIGHT_PERIOD = {
 	weekSeconds: 14400,
 	weekQuantity: 3,
 	editable: false,
+	deletable: false,
 };
 
 const BOUNDARY_PERIOD = {
@@ -141,6 +142,7 @@ const EDITABLE_PERIOD = {
 	weekSeconds: 7200,
 	weekQuantity: 1.5,
 	editable: true,
+	deletable: true,
 };
 
 function periodPayload(
@@ -633,7 +635,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 
 	it('shows monitored Work Periods without logging controls or a link warning', async () => {
 		const payload = periodPayload(CURRENT_WEEK, [
-			{ ...OVERNIGHT_PERIOD, editable: false },
+			{ ...OVERNIGHT_PERIOD, editable: false, deletable: true },
 		]);
 		apiGet.mockResolvedValue({
 			...payload,
@@ -649,6 +651,11 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		expect(
 			within(row).getByRole('button', { name: 'Read only for Foundation Work' })
 		).toBeDisabled();
+		expect(
+			within(row).queryByRole('button', {
+				name: 'Delete Work Period for Foundation Work',
+			})
+		).not.toBeInTheDocument();
 		expect(
 			screen.queryByText(/link your User Account/)
 		).not.toBeInTheDocument();
@@ -707,6 +714,166 @@ describe('ProjectActivityAssignments Work Periods', () => {
 			'In Progress'
 		);
 		expect(within(table).getByText('Foundation Work')).toBeInTheDocument();
+	});
+
+	it('deletes a raw Daily Activity Entry with its original index and revision', async () => {
+		const revision = 'a'.repeat(64);
+		const legacyEntries = [
+			{ date: '2026-11-20', hours: 3, remarks: 'Out of range duration' },
+			{
+				date: TODAY,
+				hours: 2.5,
+				qty_done: 4,
+				remarks: 'Deletable duration',
+			},
+			{ date: '2026-11-21', hours: 2, remarks: 'Also out of range' },
+			{ date: TODAY, hours: 1.5, remarks: 'Remaining duration' },
+		];
+		const legacyPayload = {
+			...PRELOADED_DATA,
+			assignments: [
+				{
+					...PRELOADED_DATA.assignments[0],
+					daily_entries: legacyEntries,
+					legacy_daily_entries: legacyEntries,
+					legacy_delete_revision: revision,
+				},
+			],
+		};
+		const freshEntries = [
+			legacyEntries[0],
+			legacyEntries[2],
+			{ ...legacyEntries[3], remarks: 'Remaining duration refreshed' },
+		];
+		const freshPayload = {
+			...legacyPayload,
+			assignments: [
+				{
+					...legacyPayload.assignments[0],
+					daily_entries: freshEntries,
+					legacy_daily_entries: freshEntries,
+					legacy_delete_revision: 'b'.repeat(64),
+				},
+			],
+		};
+		let legacyFetchCount = 0;
+		let resolveLegacy;
+		apiGet.mockImplementation(async (url) => {
+			if (url === '/api/work-periods') return periodPayload(CURRENT_WEEK, []);
+			if (url === '/api/users/42/activity-assignments') {
+				legacyFetchCount += 1;
+				if (legacyFetchCount === 1) {
+					return new Promise((resolve) => {
+						resolveLegacy = () =>
+							resolve({ success: true, data: freshPayload });
+					});
+				}
+				return { success: true, data: freshPayload };
+			}
+			if (url === '/api/activity-master/options') {
+				return { success: true, data: DISCIPLINE_OPTIONS };
+			}
+			throw new Error(`Unexpected request: ${url}`);
+		});
+		const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+		const onSaved = vi.fn();
+		window.addEventListener('activity-log-saved', onSaved);
+		const user = userEvent.setup();
+		renderAssignments({ preloadedData: legacyPayload });
+
+		const row = await rowContaining('Deletable duration');
+		const edit = within(row).getByRole('button', {
+			name: 'Edit Daily Activity Entry for Foundation Work',
+		});
+		expect(edit).toHaveAttribute('aria-disabled', 'true');
+		expect(edit).not.toBeDisabled();
+		await user.hover(edit);
+		expect(await screen.findByRole('tooltip')).toHaveTextContent(
+			'Duration-only Daily Activity Entries cannot be edited.'
+		);
+		const remove = within(row).getByRole('button', {
+			name: 'Delete Daily Activity Entry for Foundation Work',
+		});
+		expect(remove).toBeEnabled();
+
+		await user.click(remove);
+		await waitFor(() => {
+			expect(apiDelete).toHaveBeenCalledWith('/api/work-periods', {
+				kind: 'legacy',
+				projectId: 1,
+				assignmentId: 'assignment-1',
+				entryIndex: 1,
+				revision,
+			});
+		});
+		expect(confirm).toHaveBeenCalledWith(
+			'Delete this Daily Activity Entry? It will be removed from Logged Hours; only a database copy is retained for administrators. The Project Activity and its other entries will not be deleted.'
+		);
+		await waitFor(() => {
+			expect(
+				within(activityTable()).queryByText('Deletable duration')
+			).not.toBeInTheDocument();
+		});
+		await waitFor(() => expect(typeof resolveLegacy).toBe('function'));
+		resolveLegacy();
+		const refreshedRow = await rowContaining('Remaining duration refreshed');
+		expect(refreshedRow).toHaveTextContent('Remaining duration refreshed');
+		expect(
+			within(activityTable()).queryByText('Deletable duration')
+		).not.toBeInTheDocument();
+
+		await user.click(
+			await within(refreshedRow).findByRole('button', {
+				name: 'Delete Daily Activity Entry for Foundation Work',
+			})
+		);
+		await waitFor(() => {
+			expect(apiDelete).toHaveBeenNthCalledWith(2, '/api/work-periods', {
+				kind: 'legacy',
+				projectId: 1,
+				assignmentId: 'assignment-1',
+				entryIndex: 2,
+				revision: 'b'.repeat(64),
+			});
+		});
+		expect(onSaved).not.toHaveBeenCalled();
+		window.removeEventListener('activity-log-saved', onSaved);
+	});
+
+	it('never offers Delete on a read-only Daily Activity Entry', async () => {
+		const payload = periodPayload(CURRENT_WEEK, []);
+		apiGet.mockResolvedValue({
+			...payload,
+			data: { ...payload.data, canLog: false, readOnly: true },
+		});
+		renderAssignments({
+			preloadedData: {
+				...PRELOADED_DATA,
+				assignments: [
+					{
+						...PRELOADED_DATA.assignments[0],
+						legacy_delete_revision: 'a'.repeat(64),
+					},
+				],
+			},
+		});
+
+		const row = await rowContaining('Recorded duration');
+		expect(
+			within(row).queryByRole('button', {
+				name: 'Delete Daily Activity Entry for Foundation Work',
+			})
+		).not.toBeInTheDocument();
+		expect(
+			within(row).queryByRole('button', {
+				name: 'Edit Daily Activity Entry for Foundation Work',
+			})
+		).not.toBeInTheDocument();
+		expect(
+			within(row).getByRole('button', {
+				name: 'Historical duration-only log for Foundation Work',
+			})
+		).toBeDisabled();
 	});
 
 	it('falls back to daily_entries only when the legacy projection is absent', async () => {
@@ -1258,17 +1425,88 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		window.removeEventListener('activity-log-saved', onSaved);
 	});
 
-	it('makes older Work Periods visibly read-only', async () => {
+	it('explains grey Edit for older Work Periods without delete access', async () => {
 		renderAssignments();
 
 		const row = await rowContaining('Overnight work');
-		const lock = within(row).getByRole('button', {
-			name: 'Locked for Foundation Work',
+		const edit = within(row).getByRole('button', {
+			name: 'Edit Work Period for Foundation Work',
 		});
-		expect(lock).toBeDisabled();
-		expect(lock).toHaveAccessibleDescription(
-			'Only work logged for today (IST) can be edited.'
+		expect(edit).toHaveAttribute('aria-disabled', 'true');
+		expect(edit).not.toBeDisabled();
+		edit.focus();
+		expect(edit).toHaveFocus();
+		expect(
+			within(row).queryByRole('button', {
+				name: 'Delete Work Period for Foundation Work',
+			})
+		).not.toBeInTheDocument();
+
+		const user = userEvent.setup();
+		await user.hover(edit);
+		expect(await screen.findByRole('tooltip')).toHaveTextContent(
+			'Ask a senior with Project edit access to edit this Work Period.'
 		);
+	});
+
+	it('deletes an older Work Period when it is deletable, after confirmation', async () => {
+		const olderPeriod = {
+			...OVERNIGHT_PERIOD,
+			id: 'wp-older-deletable',
+			remarks: 'Older deletable work',
+			deletable: true,
+		};
+		apiGet.mockImplementation(async (url) => {
+			if (url === '/api/work-periods') {
+				return periodPayload(CURRENT_WEEK, [olderPeriod]);
+			}
+			if (url === '/api/activity-master/options') {
+				return { success: true, data: DISCIPLINE_OPTIONS };
+			}
+			throw new Error(`Unexpected request: ${url}`);
+		});
+		const confirm = vi
+			.spyOn(window, 'confirm')
+			.mockReturnValueOnce(false)
+			.mockReturnValueOnce(true);
+		const onSaved = vi.fn();
+		window.addEventListener('activity-log-saved', onSaved);
+		const user = userEvent.setup();
+		renderAssignments();
+
+		const row = await rowContaining('Older deletable work');
+		const edit = within(row).getByRole('button', {
+			name: 'Edit Work Period for Foundation Work',
+		});
+		expect(edit).toHaveAttribute('aria-disabled', 'true');
+		expect(edit).not.toBeDisabled();
+		const remove = within(row).getByRole('button', {
+			name: 'Delete Work Period for Foundation Work',
+		});
+		expect(remove).toBeEnabled();
+
+		await user.click(remove);
+		expect(apiDelete).not.toHaveBeenCalled();
+		expect(within(row).getByText('Older deletable work')).toBeInTheDocument();
+
+		await user.click(remove);
+		await waitFor(() => {
+			expect(apiDelete).toHaveBeenCalledWith('/api/work-periods', {
+				id: olderPeriod.id,
+				projectId: 1,
+			});
+		});
+		expect(confirm).toHaveBeenNthCalledWith(
+			1,
+			'Delete this Work Period? It will be removed from Logged Hours; only a database copy is retained for administrators. The Project Activity and its other Work Periods will not be deleted.'
+		);
+		await waitFor(() => {
+			expect(
+				apiGet.mock.calls.filter(([url]) => url === '/api/work-periods')
+			).toHaveLength(2);
+		});
+		expect(onSaved).not.toHaveBeenCalled();
+		window.removeEventListener('activity-log-saved', onSaved);
 	});
 
 	it('deletes only the selected Work Period after confirmation', async () => {

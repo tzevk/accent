@@ -136,6 +136,11 @@ export interface WorkPeriodActivity {
 	project: FixtureProject;
 }
 
+export interface WorkPeriodSubActivity {
+	id: string;
+	name: string;
+}
+
 export interface EmployeeWorkPeriodFixture {
 	namespace: string;
 	login: TimeLogin;
@@ -143,6 +148,8 @@ export interface EmployeeWorkPeriodFixture {
 	employee: FixtureEmployee;
 	discipline: { id: string; name: string };
 	primary: WorkPeriodActivity;
+	/** The primary Activity's catalog Sub Activity, when one was requested. */
+	primarySubActivity: WorkPeriodSubActivity | null;
 	secondary: WorkPeriodActivity;
 	legacy: ExpectedTimeEntry;
 	self: {
@@ -170,6 +177,20 @@ export interface PersistedWorkPeriod {
 	quantity: number;
 	dateCompleted: string;
 	remarks: string;
+}
+
+export interface PersistedDeletedActivityEntry {
+	id: string;
+	kind: 'work_period' | 'legacy_daily_entry';
+	assignmentId: string;
+	projectId: number;
+	userId: number;
+	employeeId: number | null;
+	deletedBy: number;
+	activityName: string;
+	subActivityName: string | null;
+	/** The retained original: a Work Period record or a Legacy entry object. */
+	entry: unknown;
 }
 
 export interface PersistedDailyEntry {
@@ -203,6 +224,7 @@ interface OwnedRows {
 	assignmentIds: string[];
 	disciplineIds: string[];
 	activityIds: string[];
+	subActivityIds: string[];
 	identities: JourneyUser[];
 }
 
@@ -222,6 +244,7 @@ export async function seedEmployeeSelfTimesheetFixture(
 		assignmentIds: [],
 		disciplineIds: [],
 		activityIds: [],
+		subActivityIds: [],
 		identities: [],
 	};
 	const { currentMonth, targetMonth } = relativeMonths();
@@ -331,6 +354,7 @@ export async function seedTimesheetReportFixture(
 		assignmentIds: [],
 		disciplineIds: [],
 		activityIds: [],
+		subActivityIds: [],
 		identities: [],
 	};
 	const { currentMonth, targetMonth } = relativeMonths();
@@ -406,11 +430,19 @@ export async function seedTimesheetReportFixture(
  * Seed the Work Period browser and contention actors: one linked Employee, one
  * Project Lead, two Projects and two catalog Activities without children. The
  * secondary assignment owns exactly one historical duration-only row.
+ *
+ * Options are additive: omitting them keeps the original fixture unchanged.
  */
+export interface EmployeeWorkPeriodSeedOptions {
+	/** Seed one catalog Sub Activity on the primary Activity. */
+	primarySubActivity?: boolean;
+}
+
 export async function seedEmployeeWorkPeriodFixture(
 	db: Connection,
 	namespace: string,
-	legacyWeek: 'fixed' | 'previous' = 'fixed'
+	legacyWeek: 'fixed' | 'previous' = 'fixed',
+	options: EmployeeWorkPeriodSeedOptions = {}
 ): Promise<EmployeeWorkPeriodFixture> {
 	const owned: OwnedRows = {
 		userIds: [],
@@ -419,6 +451,7 @@ export async function seedEmployeeWorkPeriodFixture(
 		assignmentIds: [],
 		disciplineIds: [],
 		activityIds: [],
+		subActivityIds: [],
 		identities: [],
 	};
 	// A finished minute cannot exist before 00:01 IST.
@@ -512,6 +545,9 @@ export async function seedEmployeeWorkPeriodFixture(
 			disciplineId,
 			disciplineName,
 			entries: [],
+			subActivityName: options.primarySubActivity
+				? fitIdentifier(`${namespace} Work Period Sub Activity`, 255)
+				: undefined,
 		});
 		const legacyDate =
 			legacyWeek === 'previous'
@@ -547,6 +583,7 @@ export async function seedEmployeeWorkPeriodFixture(
 			employee,
 			discipline: { id: disciplineId, name: disciplineName },
 			primary,
+			primarySubActivity: primary.subActivity,
 			secondary,
 			legacy,
 			self: {
@@ -624,6 +661,67 @@ export async function readWorkPeriods(
 		dateCompleted: dateOnly(row.date_completed),
 		remarks: String(row.remarks ?? ''),
 	}));
+}
+
+interface DeletedActivityEntryRow extends RowDataPacket {
+	id: string;
+	kind: string;
+	assignment_id: string;
+	project_id: number | string;
+	user_id: number | string;
+	employee_id: number | string | null;
+	deleted_by: number | string;
+	payload: unknown;
+}
+
+/**
+ * Read the retained copies written by the delete command, selected straight
+ * from MariaDB. The browser assertions never derive these expectations.
+ */
+export async function readDeletedActivityEntries(
+	db: Connection,
+	input: { assignmentIds: readonly string[] }
+): Promise<PersistedDeletedActivityEntry[]> {
+	const assignmentIds = [...new Set(input.assignmentIds)];
+	if (assignmentIds.length === 0) return [];
+	const slots = assignmentIds.map(() => '?').join(', ');
+	const [rows] = await db.execute<DeletedActivityEntryRow[]>(
+		`SELECT id, kind, assignment_id, project_id, user_id, employee_id,
+		        deleted_by, payload
+		   FROM deleted_project_activity_entries
+		  WHERE assignment_id IN (${slots})
+		  ORDER BY id`,
+		assignmentIds
+	);
+	return rows.map((row) => {
+		const kind = String(row.kind);
+		if (kind !== 'work_period' && kind !== 'legacy_daily_entry') {
+			throw new Error(`[employee-time] unknown retained entry kind ${kind}`);
+		}
+		const payload = parseJsonValue(row.payload);
+		if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+			throw new Error(
+				`[employee-time] retained entry ${row.id} has no payload`
+			);
+		}
+		const record = payload as Record<string, unknown>;
+		return {
+			id: String(row.id),
+			kind,
+			assignmentId: String(row.assignment_id),
+			projectId: Number(row.project_id),
+			userId: Number(row.user_id),
+			employeeId: nullableNumber(row.employee_id),
+			deletedBy: Number(row.deleted_by),
+			activityName:
+				typeof record.activityName === 'string' ? record.activityName : '',
+			subActivityName:
+				typeof record.subActivityName === 'string'
+					? record.subActivityName
+					: null,
+			entry: record.entry,
+		};
+	});
 }
 
 /** Read the assignment projection so a stale Project save cannot erase it. */
@@ -841,6 +939,7 @@ async function seedAssignment(
 		activityId?: string;
 		catalogActivityId?: string;
 		catalogSubActivityId?: string | null;
+		subActivityName?: string;
 	}
 ): Promise<string> {
 	const assignmentId = randomUUID();
@@ -854,10 +953,10 @@ async function seedAssignment(
 		`INSERT INTO user_activity_assignments (
         id, user_id, employee_id, project_id, activity_id, activity_name,
         discipline_id, catalog_activity_id, catalog_sub_activity_id,
-        discipline_name, assigned_by, status, estimated_hours,
-        actual_hours, qty_assigned, qty_completed, start_date, daily_entries,
-        description
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'In Progress', 10, ?,
+        sub_activity_name, discipline_name, assigned_by, status,
+        estimated_hours, actual_hours, qty_assigned, qty_completed, start_date,
+        daily_entries, description
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'In Progress', 10, ?,
                 10, 4, ?, ?, ?)`,
 		[
 			assignmentId,
@@ -869,6 +968,7 @@ async function seedAssignment(
 			input.disciplineId ?? null,
 			input.catalogActivityId ?? null,
 			input.catalogSubActivityId ?? null,
+			input.subActivityName ?? null,
 			input.disciplineName ?? 'E2E Time',
 			input.employee.linkedUserId,
 			totalHours,
@@ -890,8 +990,9 @@ async function seedWorkPeriodActivity(
 		disciplineId: string;
 		disciplineName: string;
 		entries: readonly ExpectedTimeEntry[];
+		subActivityName?: string;
 	}
-): Promise<WorkPeriodActivity> {
+): Promise<WorkPeriodActivity & { subActivity: WorkPeriodSubActivity | null }> {
 	const catalogActivityId = randomUUID();
 	await db.execute(
 		`INSERT INTO activities_master (
@@ -900,6 +1001,18 @@ async function seedWorkPeriodActivity(
 		[catalogActivityId, input.disciplineId, input.project.activityName]
 	);
 	owned.activityIds.push(catalogActivityId);
+	let subActivity: WorkPeriodSubActivity | null = null;
+	if (input.subActivityName) {
+		const subActivityId = randomUUID();
+		await db.execute(
+			`INSERT INTO sub_activities (
+        id, activity_id, name, default_manhours
+      ) VALUES (?, ?, ?, 0)`,
+			[subActivityId, catalogActivityId, input.subActivityName]
+		);
+		owned.subActivityIds.push(subActivityId);
+		subActivity = { id: subActivityId, name: input.subActivityName };
+	}
 	const projectActivityId = randomUUID();
 	const assignmentId = await seedAssignment(db, owned, {
 		employee: input.employee,
@@ -909,12 +1022,15 @@ async function seedWorkPeriodActivity(
 		disciplineName: input.disciplineName,
 		activityId: projectActivityId,
 		catalogActivityId,
+		catalogSubActivityId: subActivity?.id ?? null,
+		subActivityName: subActivity?.name,
 	});
 	return {
 		id: catalogActivityId,
 		name: input.project.activityName,
 		assignmentId,
 		project: input.project,
+		subActivity,
 	};
 }
 
@@ -946,13 +1062,33 @@ async function cleanupOwned(db: Connection, owned: OwnedRows): Promise<void> {
 		'assignment_id',
 		owned.assignmentIds
 	);
+	await deleteByValues(db, 'work_periods', 'employee_id', owned.employeeIds);
+	await deleteByValues(
+		db,
+		'deleted_project_activity_entries',
+		'assignment_id',
+		owned.assignmentIds
+	);
+	await deleteByValues(
+		db,
+		'deleted_project_activity_entries',
+		'employee_id',
+		owned.employeeIds
+	);
 	await deleteByValues(
 		db,
 		'user_activity_assignments',
 		'id',
 		owned.assignmentIds
 	);
+	await deleteByValues(
+		db,
+		'user_activity_assignments',
+		'employee_id',
+		owned.employeeIds
+	);
 	await deleteByValues(db, 'projects', 'project_id', owned.projectIds);
+	await deleteByValues(db, 'sub_activities', 'id', owned.subActivityIds);
 	await deleteByValues(db, 'activities_master', 'id', owned.activityIds);
 	await deleteByValues(db, 'functions_master', 'id', owned.disciplineIds);
 

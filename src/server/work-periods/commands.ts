@@ -24,6 +24,10 @@ import {
 	type WorkPeriodCommandErrorCode,
 	type WorkPeriodRequestFields,
 } from '@/server/work-periods/validation';
+import {
+	archiveDeletedActivityEntry,
+	legacyEntriesRevision,
+} from '@/server/work-periods/deleted-entries';
 
 export { WorkPeriodCommandError };
 export type { WorkPeriodCommandErrorCode };
@@ -322,11 +326,58 @@ async function loadValidAssignment(
 	return (rowsOf(result)[0] as AssignmentRow | undefined) ?? null;
 }
 
+const managerAssignmentSource = sql`
+	FROM user_activity_assignments uaa
+	JOIN users u ON u.id = uaa.user_id AND u.isDelete = 0
+	JOIN employees e ON e.id = u.employee_id AND e.isDelete = 0`;
+
+const managerAssignmentEligible = sql`
+	uaa.activity_id IS NOT NULL AND uaa.activity_id != ''
+	AND (uaa.employee_id IS NULL OR uaa.employee_id = e.id)`;
+
+const activeManagerAssignee = sql`
+	(u.is_active = 1 OR u.is_active IS NULL)
+	AND (u.status = 'active' OR u.status IS NULL)
+	AND e.status = 'active'`;
+
+type ManagerCreateAssignment = {
+	id: string;
+	user_id: number;
+	linked_user_email: string | null;
+	linked_employee_id: number;
+	employee_id: number | null;
+};
+
+async function loadManagerCreateAssignment(
+	ddb: WorkPeriodDrizzleDb,
+	assignmentId: string,
+	projectId: number,
+	forUpdate = false
+): Promise<ManagerCreateAssignment> {
+	const result = await ddb.execute(sql`
+		SELECT uaa.id, uaa.user_id, u.email AS linked_user_email,
+		       e.id AS linked_employee_id, uaa.employee_id
+		${managerAssignmentSource}
+		WHERE uaa.project_id = ${projectId}
+		  AND uaa.id = ${assignmentId}
+		  AND ${managerAssignmentEligible}
+		  AND ${activeManagerAssignee}
+		LIMIT 1
+		${forUpdate ? sql`FOR UPDATE` : sql``}
+	`);
+	const assignment = rowsOf(result)[0] as ManagerCreateAssignment | undefined;
+	if (!assignment) throw managerAssignmentUnavailable();
+	return assignment;
+}
+
 export async function listManagerAssignments(
 	db: Db,
 	projectId: number,
 	projectTeam: unknown
-): Promise<ManagerAssignment[]> {
+): Promise<{
+	assignments: ManagerAssignment[];
+	correctionEmployeeIds: Map<string, number>;
+}> {
 	const ddb = drizzle({ client: db });
 	const result = await ddb.execute(sql`
 		SELECT uaa.id,
@@ -336,31 +387,39 @@ export async function listManagerAssignments(
 		       u.email AS linked_user_email,
 		       e.first_name,
 		       e.last_name,
-		       u.full_name
-		FROM user_activity_assignments uaa
-		JOIN users u ON u.id = uaa.user_id AND u.isDelete = 0
-		JOIN employees e ON e.id = uaa.employee_id AND e.isDelete = 0
+		       u.full_name,
+		       uaa.employee_id,
+		       (${activeManagerAssignee}) AS can_create
+		${managerAssignmentSource}
 		WHERE uaa.project_id = ${projectId}
-		  AND u.employee_id = uaa.employee_id
-		  AND uaa.employee_id IS NOT NULL
-		  AND uaa.activity_id IS NOT NULL
-		  AND uaa.activity_id != ''
+		  AND ${managerAssignmentEligible}
 		ORDER BY u.full_name, uaa.activity_name, uaa.id
 	`);
-	return rowsOf(result)
-		.filter((row) =>
-			isUserInProjectTeam(
+	const assignments: ManagerAssignment[] = [];
+	const correctionEmployeeIds = new Map<string, number>();
+	for (const row of rowsOf(result)) {
+		if (
+			!isUserInProjectTeam(
 				projectTeam,
 				Number(row.user_id),
 				text(row.linked_user_email)
 			)
-		)
-		.map((row) => ({
-			id: text(row.id),
-			employeeName: employeeName(row),
-			activityName: text(row.activity_name),
-			subActivityName: text(row.sub_activity_name),
-		}));
+		) {
+			continue;
+		}
+		const id = text(row.id);
+		if (row.employee_id !== null)
+			correctionEmployeeIds.set(id, Number(row.employee_id));
+		if (row.can_create) {
+			assignments.push({
+				id,
+				employeeName: employeeName(row),
+				activityName: text(row.activity_name),
+				subActivityName: text(row.sub_activity_name),
+			});
+		}
+	}
+	return { assignments, correctionEmployeeIds };
 }
 
 async function lockProject(
@@ -965,34 +1024,23 @@ export async function createWorkPeriod(
 	const managerAssignmentId = manager
 		? requireIdentifier(options.assignmentId, 'Assignment')
 		: null;
-	const prelookupDb = drizzle({ client: db });
-	const managerPrelookup = managerAssignmentId
-		? await loadValidAssignment(prelookupDb, managerAssignmentId, projectId)
-		: null;
-	let employeeId: number;
-	if (manager) {
-		if (!managerPrelookup) {
-			throw commandError(
-				404,
-				'ASSIGNMENT_NOT_AVAILABLE',
-				'The selected Project Activity assignment is no longer available.'
-			);
-		}
-		employeeId = managerPrelookup.employee_id;
-	} else {
-		employeeId = requireSelfEmployee(options.employeeId);
-	}
+	const employeeId =
+		managerAssignmentId === null
+			? requireSelfEmployee(options.employeeId)
+			: (
+					await loadManagerCreateAssignment(
+						drizzle({ client: db }),
+						managerAssignmentId,
+						projectId
+					)
+				).linked_employee_id;
 
 	return transaction(db, async () => {
 		const ddb = drizzle({ client: db });
 		const locked = await lockWorkPeriodEmployee(ddb, employeeId);
 		if (!locked) {
 			throw manager
-				? commandError(
-						404,
-						'ASSIGNMENT_NOT_AVAILABLE',
-						'The selected Project Activity assignment is no longer available.'
-					)
+				? managerAssignmentUnavailable()
 				: commandError(
 						403,
 						'EMPLOYEE_LINK_REQUIRED',
@@ -1009,22 +1057,26 @@ export async function createWorkPeriod(
 			);
 		}
 
-		let assignment: AssignmentRow;
+		let assignmentId: string;
+		let needsEmployeeLink = false;
 		let projectBlob: string;
-		if (manager) {
-			assignment = await requireManagerAssignment(
+		if (managerAssignmentId !== null) {
+			const assignment = await loadManagerCreateAssignment(
 				ddb,
-				managerAssignmentId as string,
+				managerAssignmentId,
 				projectId,
-				lockedProject
+				true
 			);
-			if (assignment.employee_id !== employeeId) {
+			requireAssignmentTeam(lockedProject, assignment);
+			if (assignment.linked_employee_id !== employeeId) {
 				throw commandError(
 					409,
 					'WORK_PERIOD_WRITE_FAILED',
 					'The Project Activity assignment changed. Retry the save.'
 				);
 			}
+			assignmentId = assignment.id;
+			needsEmployeeLink = assignment.employee_id === null;
 			projectBlob = JSON.stringify(
 				parseJsonArray(lockedProject.project_activities_list)
 			);
@@ -1054,7 +1106,7 @@ export async function createWorkPeriod(
 				lockedProject,
 				catalog
 			);
-			assignment = resolved.assignment;
+			assignmentId = resolved.assignment.id;
 			projectBlob = resolved.projectBlob;
 		}
 
@@ -1070,11 +1122,20 @@ export async function createWorkPeriod(
 				'This Work Period overlaps another Work Period. Adjust the Start or End.'
 			);
 		}
+		// Logged Hours readers still use the assignment Employee. Fill a blank
+		// only on a successful manager save, after locking and checking the link.
+		if (needsEmployeeLink) {
+			await ddb.execute(sql`
+				UPDATE user_activity_assignments
+				SET employee_id = ${employeeId}
+				WHERE id = ${assignmentId}
+			`);
+		}
 
 		const id = createWorkPeriodId();
 		const saved = await insertWorkPeriod(ddb, {
 			id,
-			assignmentId: assignment.id,
+			assignmentId,
 			employeeId,
 			startMs: input.startMs,
 			endMs: input.endMs,
@@ -1086,7 +1147,7 @@ export async function createWorkPeriod(
 			ddb,
 			projectId,
 			projectBlob,
-			assignment.id,
+			assignmentId,
 			manager ? undefined : options.activityStatus
 		);
 		if (!manager) {
@@ -1149,13 +1210,23 @@ async function requireManagerAssignment(
 		projectId,
 		true
 	);
-	if (!assignment) {
-		throw commandError(
-			404,
-			'ASSIGNMENT_NOT_AVAILABLE',
-			'The selected Project Activity assignment is no longer available.'
-		);
-	}
+	if (!assignment) throw managerAssignmentUnavailable();
+	requireAssignmentTeam(lockedProject, assignment);
+	return assignment;
+}
+
+function managerAssignmentUnavailable(): WorkPeriodCommandError {
+	return commandError(
+		404,
+		'ASSIGNMENT_NOT_AVAILABLE',
+		'The selected Project Activity assignment is no longer available.'
+	);
+}
+
+function requireAssignmentTeam(
+	lockedProject: LockedProject,
+	assignment: { user_id: number; linked_user_email?: unknown }
+): void {
 	requireTeam(
 		lockedProject,
 		{ id: 0 },
@@ -1164,7 +1235,6 @@ async function requireManagerAssignment(
 			email: text(assignment.linked_user_email),
 		}
 	);
-	return assignment;
 }
 
 async function locateExistingPeriod(
@@ -1219,15 +1289,6 @@ function requireSelfDay(
 	}
 }
 
-function requireSelfWindow(
-	period: WorkPeriodRecord,
-	input: WorkPeriodInput | undefined,
-	nowMs: number
-): void {
-	requireSelfDay(period, nowMs);
-	if (input) requireSelfDay(input, nowMs);
-}
-
 export async function updateWorkPeriodCommand(
 	options: ExistingMutationOptions
 ): Promise<{ id: string }> {
@@ -1255,7 +1316,8 @@ export async function updateWorkPeriodCommand(
 		const current = await locateExistingPeriod(ddb, options, true);
 		if (!manager) {
 			requireTeam(lockedProject, actor);
-			requireSelfWindow(current.period, input, nowMs);
+			requireSelfDay(current.period, nowMs);
+			requireSelfDay(input, nowMs);
 		} else {
 			await requireManagerAssignment(
 				ddb,
@@ -1315,7 +1377,7 @@ export async function updateWorkPeriodCommand(
 export async function deleteWorkPeriodCommand(
 	options: ExistingMutationOptions
 ): Promise<{ id: string }> {
-	const { db, actor, project, nowMs, manager } = options;
+	const { db, actor, project, manager } = options;
 	const projectId = projectIdOf(project);
 	const prelookupDb = drizzle({ client: db });
 	const located = await locateExistingPeriod(prelookupDb, options);
@@ -1338,7 +1400,6 @@ export async function deleteWorkPeriodCommand(
 		const current = await locateExistingPeriod(ddb, options, true);
 		if (!manager) {
 			requireTeam(lockedProject, actor);
-			requireSelfWindow(current.period, undefined, nowMs);
 		} else {
 			await requireManagerAssignment(
 				ddb,
@@ -1347,6 +1408,19 @@ export async function deleteWorkPeriodCommand(
 				lockedProject
 			);
 		}
+
+		await archiveDeletedActivityEntry(ddb, {
+			id: current.period.id,
+			kind: 'work_period',
+			assignmentId: current.assignment.id,
+			projectId,
+			userId: current.assignment.user_id,
+			employeeId: current.period.employeeId,
+			deletedBy: actor.id,
+			activityName: current.assignment.activity_name,
+			subActivityName: current.assignment.sub_activity_name,
+			entry: current.period,
+		});
 
 		const deleted = await deleteWorkPeriod(ddb, options.id);
 		if (!deleted) throw workPeriodNotFound();
@@ -1357,5 +1431,95 @@ export async function deleteWorkPeriodCommand(
 			current.assignment.id
 		);
 		return { id: options.id };
+	});
+}
+
+export async function deleteLegacyDailyEntry({
+	db,
+	actor,
+	project,
+	assignmentId,
+	entryIndex,
+	revision,
+}: {
+	db: Db;
+	actor: WorkPeriodActor;
+	project: Project;
+	assignmentId: string;
+	entryIndex: number;
+	revision: string;
+}): Promise<{ id: string }> {
+	const projectId = projectIdOf(project);
+	return transaction(db, async () => {
+		const ddb = drizzle({ client: db });
+		const lockedProject = await lockProject(ddb, projectId);
+		if (!lockedProject)
+			throw commandError(
+				403,
+				'PROJECT_ACCESS_DENIED',
+				'Project access denied.'
+			);
+		requireTeam(lockedProject, actor);
+
+		const result = await ddb.execute(sql`
+			SELECT uaa.activity_name, uaa.sub_activity_name,
+			       COALESCE(uaa.employee_id, u.employee_id) AS employee_id,
+			       CASE WHEN JSON_VALID(uaa.daily_entries) THEN uaa.daily_entries END AS daily_entries
+			FROM user_activity_assignments uaa
+			JOIN users u ON u.id = uaa.user_id AND u.isDelete = 0
+			WHERE uaa.id = ${assignmentId}
+			  AND uaa.project_id = ${projectId}
+			  AND uaa.user_id = ${actor.id}
+			FOR UPDATE
+		`);
+		const assignment = rowsOf(result)[0];
+		if (!assignment) throw managerAssignmentUnavailable();
+		const entries: unknown = assignment.daily_entries
+			? JSON.parse(String(assignment.daily_entries))
+			: [];
+		const entry = Array.isArray(entries) ? entries[entryIndex] : undefined;
+		if (
+			!Array.isArray(entries) ||
+			!entry ||
+			typeof entry !== 'object' ||
+			!text(entry.date) ||
+			legacyEntriesRevision(entries) !== revision
+		) {
+			throw commandError(
+				409,
+				'WORK_PERIOD_WRITE_FAILED',
+				'The Daily Activity Entry changed. Refresh the list and try again.'
+			);
+		}
+
+		const id = randomUUID();
+		const employeeId = assignment.employee_id;
+		await archiveDeletedActivityEntry(ddb, {
+			id,
+			kind: 'legacy_daily_entry',
+			assignmentId,
+			projectId,
+			userId: actor.id,
+			employeeId: employeeId == null ? null : Number(employeeId),
+			deletedBy: actor.id,
+			activityName: text(assignment.activity_name),
+			subActivityName: text(assignment.sub_activity_name) || null,
+			entry,
+		});
+		entries.splice(entryIndex, 1);
+		await ddb.execute(sql`
+			UPDATE user_activity_assignments
+			SET daily_entries = ${JSON.stringify(entries)},
+			    actual_hours = GREATEST(0, COALESCE(actual_hours, 0) - ${numberValue(entry.hours)}),
+			    qty_completed = GREATEST(0, COALESCE(qty_completed, 0) - ${numberValue(entry.qty_done)})
+			WHERE id = ${assignmentId}
+		`);
+		await syncAssignmentAfterMutation(
+			ddb,
+			projectId,
+			JSON.stringify(parseJsonArray(lockedProject.project_activities_list)),
+			assignmentId
+		);
+		return { id };
 	});
 }
