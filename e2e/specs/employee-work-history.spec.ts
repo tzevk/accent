@@ -142,10 +142,21 @@ test('previous week shows historical Daily Activity Entries and Work Periods', a
 		name: `Edit Daily Activity Entry for ${seeded.secondary.name}`,
 		exact: true,
 	});
+	const workPeriodDelete = recorded.getByRole('button', {
+		name: `Delete Work Period for ${seeded.primary.name}`,
+		exact: true,
+	});
+	const legacyDelete = legacy.getByRole('button', {
+		name: `Delete Daily Activity Entry for ${seeded.secondary.name}`,
+		exact: true,
+	});
 	for (const edit of [workPeriodEdit, legacyEdit]) {
 		await expect(edit).toBeDisabled();
 	}
-	await workPeriodEdit.focus();
+	// Tab to each Edit button so Chromium applies keyboard focus visibility.
+	await expect(workPeriodDelete).toBeEnabled();
+	await workPeriodDelete.focus();
+	await page.keyboard.press('Shift+Tab');
 	await expect(workPeriodEdit).toBeFocused();
 	await expect(
 		page.getByRole('tooltip').filter({
@@ -153,7 +164,9 @@ test('previous week shows historical Daily Activity Entries and Work Periods', a
 				'Ask a senior with Project edit access to edit this Work Period.',
 		})
 	).toBeVisible();
-	await legacyEdit.focus();
+	await expect(legacyDelete).toBeEnabled();
+	await legacyDelete.focus();
+	await page.keyboard.press('Shift+Tab');
 	await expect(legacyEdit).toBeFocused();
 	await expect(
 		page.getByRole('tooltip').filter({
@@ -161,11 +174,6 @@ test('previous week shows historical Daily Activity Entries and Work Periods', a
 		})
 	).toBeVisible();
 
-	const workPeriodDelete = recorded.getByRole('button', {
-		name: `Delete Work Period for ${seeded.primary.name}`,
-		exact: true,
-	});
-	await expect(workPeriodDelete).toBeEnabled();
 	const workPeriodDialog = page.waitForEvent('dialog');
 	const workPeriodResponse = page.waitForResponse(
 		(response) =>
@@ -183,11 +191,6 @@ test('previous week shows historical Daily Activity Entries and Work Periods', a
 	expect(await expectMutation(await workPeriodResponse)).toBe(workPeriodId);
 	await expect(recorded).toHaveCount(0);
 
-	const legacyDelete = legacy.getByRole('button', {
-		name: `Delete Daily Activity Entry for ${seeded.secondary.name}`,
-		exact: true,
-	});
-	await expect(legacyDelete).toBeEnabled();
 	const legacyDialog = page.waitForEvent('dialog');
 	const legacyResponse = page.waitForResponse(
 		(response) =>
