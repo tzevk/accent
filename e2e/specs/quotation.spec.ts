@@ -570,7 +570,10 @@ test('proposal quotation saves a draft, publishes immutable revisions and serves
 			.getByRole('button', { name: 'Save revision', exact: true })
 			.click();
 
-		const invalidAlert = page.getByRole('alert');
+		const invalidAlert = page.getByRole('alert', {
+			name: 'Revision not saved',
+			exact: true,
+		});
 		await expect(invalidAlert).toBeVisible();
 		await expect(
 			invalidAlert.getByRole('heading', {
