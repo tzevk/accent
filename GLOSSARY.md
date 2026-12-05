@@ -495,6 +495,18 @@ _Avoid_: Self-approval, Proposal acceptance, Client approval
 One version of a Proposal's scope, estimated effort, cost assumptions, price, currency, and validity. Its reviews and approvals apply only to that version, not to later pricing-relevant changes.
 _Avoid_: Current proposal (unqualified), Approval carried forward, Historical actuals
 
+**Quotation**:
+The client-facing document attached to a Proposal that sets out scope, deliverables, fees, and payment terms.
+_Avoid_: Proposal Pricing Revision, Proposal Cost Estimate
+
+**Quotation Draft**:
+The editable working copy of a Proposal's Quotation. Saving a draft does not create a numbered revision.
+_Avoid_: Quotation Revision, Issued Quotation
+
+**Quotation Revision**:
+A numbered, read-only version of a Quotation. It remains available to reprint after another revision is saved.
+_Avoid_: Draft, Proposal Pricing Revision
+
 **Stored-Value Inventory**:
 The record of what legacy Leads actually stored before mapping: every distinct stage label and owner name, how many Leads carry it, and whether it was auto-resolved, ambiguous, or unresolved. It exists so no value is classified without evidence (ADR-0031).
 _Avoid_: Migration log, Import report

@@ -1,7 +1,7 @@
 'use client';
 
-import { useEffect } from 'react';
-import { useEditor, EditorContent } from '@tiptap/react';
+import { useEffect, useRef, useState } from 'react';
+import { useEditor, EditorContent, useEditorState } from '@tiptap/react';
 import { BubbleMenu } from '@tiptap/react/menus';
 import StarterKit from '@tiptap/starter-kit';
 import {
@@ -82,33 +82,155 @@ const TOOLBAR_BUTTONS = [
 		icon: Undo,
 		command: (editor) => editor.chain().focus().undo().run(),
 		isActive: () => false,
+		isDisabled: (editor) => !editor.can().undo(),
+		toggle: false,
 		title: 'Undo',
 	},
 	{
 		icon: Redo,
 		command: (editor) => editor.chain().focus().redo().run(),
 		isActive: () => false,
+		isDisabled: (editor) => !editor.can().redo(),
+		toggle: false,
 		title: 'Redo',
 	},
 ];
 
-function FormatButton({ button, editor, size = 'h-4 w-4' }) {
+const TOOLBAR_BUTTON_INDEX = new Map(
+	TOOLBAR_BUTTONS.filter((button) => !button.separator).map((button, index) => [
+		button.title,
+		index,
+	])
+);
+
+function FormatButton({
+	button,
+	editor,
+	size = 'h-4 w-4',
+	combined = false,
+	tabIndex,
+	onFocus,
+	active: activeProp,
+	disabled: disabledProp,
+}) {
+	const active = activeProp ?? button.isActive(editor);
+	const disabled = disabledProp ?? button.isDisabled?.(editor) ?? false;
+
 	return (
 		<button
 			type="button"
-			onMouseDown={(e) => {
-				e.preventDefault();
-				button.command(editor);
+			tabIndex={tabIndex}
+			aria-label={button.title}
+			aria-pressed={button.toggle === false ? undefined : active}
+			disabled={disabled}
+			onFocus={onFocus}
+			onMouseDown={(event) => {
+				// Preserve the selection before running a pointer command. The
+				// combined toolbar runs the command from the native click so
+				// keyboard activation also formats text.
+				event.preventDefault();
+				if (!combined) button.command(editor);
 			}}
+			onClick={combined ? () => button.command(editor) : undefined}
 			title={button.title}
-			className={`p-1.5 rounded transition-colors ${
-				button.isActive(editor)
+			className={`p-1.5 rounded transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+				active
 					? 'bg-purple-100 text-purple-700'
 					: 'text-gray-600 hover:bg-gray-200'
 			}`}
 		>
-			<button.icon className={size} />
+			<button.icon className={size} aria-hidden="true" />
 		</button>
+	);
+}
+
+/**
+ * Combined variant toolbar. The toolbar is one tab stop; arrow keys, Home and
+ * End move focus between its native buttons. This is the fallback for browsers
+ * without the native toolbar keyboard behaviour.
+ */
+function FormattingBar({
+	editor,
+	label,
+	className,
+	size = 'h-4 w-4',
+	combined = true,
+}) {
+	const barRef = useRef(null);
+	const [focusIndex, setFocusIndex] = useState(0);
+	const editorState = useEditorState({
+		editor,
+		selector: ({ editor: currentEditor }) => {
+			const active = {};
+			const disabled = {};
+
+			for (const button of TOOLBAR_BUTTONS) {
+				if (button.separator) continue;
+				active[button.title] = button.isActive(currentEditor);
+				disabled[button.title] = button.isDisabled?.(currentEditor) ?? false;
+			}
+
+			return { active, disabled };
+		},
+	});
+
+	const handleKeyDown = (event) => {
+		const buttons = Array.from(
+			barRef.current?.querySelectorAll('button:not([disabled])') ?? []
+		);
+		if (buttons.length === 0) return;
+
+		const current = buttons.indexOf(document.activeElement);
+		let next = current;
+
+		if (event.key === 'ArrowRight') {
+			next = (current + 1) % buttons.length;
+		} else if (event.key === 'ArrowLeft') {
+			next = (current - 1 + buttons.length) % buttons.length;
+		} else if (event.key === 'Home') {
+			next = 0;
+		} else if (event.key === 'End') {
+			next = buttons.length - 1;
+		} else {
+			return;
+		}
+
+		event.preventDefault();
+		setFocusIndex(next);
+		buttons[next]?.focus();
+	};
+
+	return (
+		<div
+			ref={barRef}
+			role="toolbar"
+			aria-label={label}
+			aria-orientation="horizontal"
+			onKeyDown={handleKeyDown}
+			className={className}
+		>
+			{TOOLBAR_BUTTONS.map((button, index) => {
+				if (button.separator) {
+					return <Separator key={`separator-${index}`} />;
+				}
+
+				const indexInToolbar = TOOLBAR_BUTTON_INDEX.get(button.title) ?? 0;
+
+				return (
+					<FormatButton
+						key={button.title}
+						button={button}
+						editor={editor}
+						size={size}
+						combined={combined}
+						tabIndex={focusIndex === indexInToolbar ? 0 : -1}
+						onFocus={() => setFocusIndex(indexInToolbar)}
+						active={editorState.active[button.title]}
+						disabled={editorState.disabled[button.title]}
+					/>
+				);
+			})}
+		</div>
 	);
 }
 
@@ -194,6 +316,36 @@ export default function RichTextEditor({
 					>
 						{renderButtons(editor, 'h-4 w-4')}
 					</BubbleMenu>
+				)}
+
+				{/* Combined: persistent toolbar plus a selection-only menu. */}
+				{variant === 'combined' && (
+					<BubbleMenu
+						editor={editor}
+						updateDelay={100}
+						shouldShow={({ editor: currentEditor, from, to }) =>
+							currentEditor.isEditable && from !== to
+						}
+						options={{
+							placement: 'top',
+							offset: 8,
+							flip: true,
+							shift: true,
+						}}
+					>
+						<FormattingBar
+							editor={editor}
+							label="Format selected text"
+							className="flex max-w-[calc(100vw-1rem)] flex-wrap items-center gap-0.5 rounded-lg border border-gray-200 bg-white p-1 shadow-lg"
+						/>
+					</BubbleMenu>
+				)}
+				{variant === 'combined' && (
+					<FormattingBar
+						editor={editor}
+						label="Formatting"
+						className="flex flex-wrap items-center gap-1 px-3 py-2 bg-gray-50 border-b border-gray-200"
+					/>
 				)}
 
 				{/* Static toolbar (default) */}

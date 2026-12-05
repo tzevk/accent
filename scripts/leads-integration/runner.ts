@@ -99,6 +99,7 @@ import {
 	type LegacyReviewSeeds,
 } from './scenarios/legacy-review.ts';
 import { proposalCanonicalDifferentialScenario } from './scenarios/proposal-canonical-differential.ts';
+import { proposalQuotationHistoryScenario } from './scenarios/proposal-quotation.ts';
 import {
 	activityCorrectionScenario,
 	deniedCorrectionScenario,
@@ -2475,6 +2476,11 @@ export async function runLeadsIntegration(
 		await runScenario(
 			'proposal-canonical-differential',
 			proposalCanonicalDifferentialScenario,
+			context
+		);
+		await runScenario(
+			'proposal-quotation-history',
+			proposalQuotationHistoryScenario,
 			context
 		);
 		log(IBAND);

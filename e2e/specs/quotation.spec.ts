@@ -11,6 +11,13 @@ import {
 	type QuotationFixture,
 	type StoredQuotationRow,
 } from '../fixtures/quotation.ts';
+import {
+	readProposalQuotationState,
+	seedProposalQuotationFixture,
+	SEEDED_BASIS,
+	SEEDED_SCOPE_COORDINATION,
+	SEEDED_SCOPE_PROCESS,
+} from '../fixtures/proposal-quotation.ts';
 
 /**
  * `proposals:read` lists/reopens quotations, `proposals:create` saves a new
@@ -360,4 +367,406 @@ test('standalone quotation saves and reopens with the authored client, scope and
 		[quote.quotationNumber]
 	);
 	expect(Number(activeCounts[0].count)).toBe(1);
+});
+
+/**
+ * Actor: an ordinary signed-in user granted exactly `proposals:read` and
+ * `proposals:update`; no administrator role.
+ *
+ * Starting state: a namespaced DRAFT Proposal and its complete editable
+ * Quotation draft. Optional sections are Not applicable; Sections 1, 17 and 18
+ * are complete, and no revision exists yet.
+ *
+ * Action: open the new Quotation tab, confirm the title and Rev-00, edit a
+ * Tiptap scope narrative, format it through the selection-only toolbar, add
+ * and remove a commercial table row, Save draft, reload, attempt an incomplete
+ * Save revision, fix it, publish Rev-00, reopen the read-only revision and its
+ * PDF, then start Rev-01 from the saved content and publish it.
+ *
+ * Proof: the persistent formatting bar is visible without a selection while
+ * the floating bar appears only for selected prose; invoking Bold produces a
+ * semantic <strong> that survives the draft reload, the published revision and
+ * the reopened view. The first invalid Save revision shows the
+ * consumer-visible "Revision not saved" alert and creates no revision; the
+ * published revisions are read-only, copy forward, and the earlier Rev-00
+ * keeps its original narrative after Rev-01 is saved. The PDF link serves
+ * `application/pdf` starting with `%PDF-`, and independent database rows hold
+ * exactly two immutable revisions with no draft. The legacy "Quotation
+ * details" tab remains present throughout.
+ */
+test('proposal quotation saves a draft, publishes immutable revisions and serves a revision PDF', async ({
+	page,
+	db,
+	namespace,
+}) => {
+	// The route, print pipeline and PDF browser compile on first use.
+	test.setTimeout(300_000);
+	const fixture = await seedProposalQuotationFixture(
+		db,
+		`${namespace}-proposal-quotation`
+	);
+	try {
+		page.setDefaultNavigationTimeout(60_000);
+		await page.setViewportSize({ width: 1440, height: 1000 });
+		await signInThroughUi(page, {
+			username: fixture.username,
+			password: fixture.password,
+		});
+
+		await page.goto(`/proposals/${fixture.proposalId}/edit`);
+		await expect(
+			page.getByRole('heading', { name: 'Edit Proposal', exact: true })
+		).toBeVisible();
+
+		// The pre-existing quotation tab must survive the new tab.
+		const legacyTab = page.getByRole('button', {
+			name: 'Quotation details',
+			exact: true,
+		});
+		await expect(legacyTab).toBeVisible();
+
+		await page.getByRole('button', { name: 'Quotation', exact: true }).click();
+		await expect(
+			page.getByRole('heading', { name: 'Scope of Work', exact: true })
+		).toBeVisible();
+
+		await expect(page.getByLabel('Project', { exact: true })).toHaveValue(
+			fixture.proposalTitle
+		);
+		await expect(page.getByLabel('Basis', { exact: true })).toHaveValue(
+			SEEDED_BASIS
+		);
+		await expect(
+			page.getByText('Rev-00', { exact: true }).first()
+		).toBeVisible();
+		await expect(page.getByText('Draft saved', { exact: true })).toBeVisible();
+
+		const sectionNav = page.getByRole('navigation', {
+			name: 'Quotation sections',
+			exact: true,
+		});
+		const scopeNavButton = sectionNav.getByRole('button', {
+			name: 'Section 1: Scope of Work',
+			exact: true,
+		});
+		const scopeEditor = page.getByRole('textbox', {
+			name: 'A. Project Coordination & Site Data Collection',
+			exact: true,
+		});
+		const proseGroup = page.getByRole('group', {
+			name: 'A. Project Coordination & Site Data Collection',
+			exact: true,
+		});
+		const persistentToolbar = proseGroup.getByRole('toolbar', {
+			name: 'Formatting',
+			exact: true,
+		});
+		const selectionToolbar = proseGroup.getByRole('toolbar', {
+			name: 'Format selected text',
+			exact: true,
+		});
+		await expect(scopeEditor).toContainText(SEEDED_SCOPE_COORDINATION);
+		await expect(persistentToolbar).toBeVisible();
+		await expect(selectionToolbar).toBeHidden();
+
+		const authoredScope = `${namespace} authored coordination scope`;
+		const boldAuthoredScope = async () => {
+			await expect(persistentToolbar).toBeVisible();
+			await scopeEditor.press('Control+A');
+			await expect(selectionToolbar).toBeVisible();
+			await selectionToolbar
+				.getByRole('button', { name: 'Bold', exact: true })
+				.click();
+			await expect(scopeEditor.locator('strong')).toContainText(authoredScope);
+			await persistentToolbar
+				.getByRole('button', { name: 'Italic', exact: true })
+				.click();
+			await expect(scopeEditor.locator('em')).toContainText(authoredScope);
+			await scopeEditor.press('ArrowRight');
+			await expect(selectionToolbar).toBeHidden();
+			await expect(persistentToolbar).toBeVisible();
+		};
+
+		await scopeEditor.fill(authoredScope);
+		await expect(scopeEditor).toContainText(authoredScope);
+		await boldAuthoredScope();
+
+		// Add a row to Section 17, then remove it. The seeded complete row stays,
+		// so the draft remains publishable.
+		await page
+			.getByRole('button', {
+				name: 'Section 17: Commercial Cost Breakup',
+				exact: true,
+			})
+			.click();
+		await expect(
+			page.getByRole('heading', {
+				name: 'Commercial Cost Breakup',
+				exact: true,
+			})
+		).toBeVisible();
+		await expect(page.getByText('1 row', { exact: true })).toBeVisible();
+		await page
+			.getByRole('button', {
+				name: 'Add row to Quotation table',
+				exact: true,
+			})
+			.click();
+		await expect(page.getByText('2 rows', { exact: true })).toBeVisible();
+		await page
+			.getByRole('button', {
+				name: 'Remove row 2 from Quotation table',
+				exact: true,
+			})
+			.click();
+		await expect(page.getByText('1 row', { exact: true })).toBeVisible();
+
+		const draftSaveResponse = page.waitForResponse(
+			(response) =>
+				response.request().method() === 'PUT' &&
+				new URL(response.url()).pathname ===
+					`/api/proposals/${fixture.proposalId}/quotation`
+		);
+		await page.getByRole('button', { name: 'Save draft', exact: true }).click();
+		const draftSaved = await draftSaveResponse;
+		expect(draftSaved.status()).toBe(200);
+		const draftSavedBody = (await draftSaved.json()) as {
+			success: boolean;
+			draft?: { version: number };
+		};
+		expect(draftSavedBody.success).toBe(true);
+		expect(draftSavedBody.draft?.version).toBe(fixture.draftVersion + 1);
+		await expect(
+			page.getByText(
+				'Draft saved. The parent proposal Save does not affect it.',
+				{ exact: true }
+			)
+		).toBeVisible();
+
+		// Reload so the narrative below is loaded from the server draft.
+		await page.reload();
+		await expect(
+			page.getByRole('heading', { name: 'Edit Proposal', exact: true })
+		).toBeVisible();
+		await page.getByRole('button', { name: 'Quotation', exact: true }).click();
+		await expect(
+			page.getByRole('heading', { name: 'Scope of Work', exact: true })
+		).toBeVisible();
+		await expect(scopeEditor).toContainText(authoredScope);
+		await expect(scopeEditor.locator('strong')).toContainText(authoredScope);
+		await expect(page.getByText('Draft saved', { exact: true })).toBeVisible();
+
+		// A draft has preview but no clean-print revision link.
+		await expect(
+			page.locator('[aria-label="Open PDF for Rev-00"]')
+		).toHaveCount(0);
+
+		// First Save revision is deliberately incomplete. The editor preflights
+		// it and must surface the failure where the author is looking.
+		await scopeEditor.fill('');
+		await expect(scopeEditor).not.toContainText(authoredScope);
+		await expect(scopeNavButton).toHaveAccessibleDescription('1 issue');
+		await page
+			.getByRole('button', { name: 'Save revision', exact: true })
+			.click();
+
+		const invalidAlert = page.getByRole('alert', {
+			name: 'Revision not saved',
+			exact: true,
+		});
+		await expect(invalidAlert).toBeVisible();
+		await expect(
+			invalidAlert.getByRole('heading', {
+				name: 'Revision not saved',
+				exact: true,
+			})
+		).toBeVisible();
+		await expect(invalidAlert).toContainText(
+			'Fix the highlighted sections before saving a revision.'
+		);
+		await invalidAlert
+			.getByRole('button', {
+				name: 'Section 1: Scope of Work',
+				exact: true,
+			})
+			.click();
+		const beforeFirstRevision = await readProposalQuotationState(
+			db,
+			fixture.proposalId
+		);
+		expect(beforeFirstRevision.revisions).toHaveLength(0);
+
+		await expect(scopeEditor).toBeVisible();
+		await scopeEditor.fill(authoredScope);
+		await expect(scopeEditor).toContainText(authoredScope);
+		await expect(scopeNavButton).toHaveAccessibleDescription('Ready');
+		await boldAuthoredScope();
+
+		const firstRevisionResponse = page.waitForResponse(
+			(response) =>
+				response.request().method() === 'POST' &&
+				new URL(response.url()).pathname ===
+					`/api/proposals/${fixture.proposalId}/quotation`
+		);
+		await page
+			.getByRole('button', { name: 'Save revision', exact: true })
+			.click();
+		const firstSaved = await firstRevisionResponse;
+		expect(firstSaved.status()).toBe(201);
+		const firstSavedBody = (await firstSaved.json()) as {
+			success: boolean;
+			revision?: { number: number; savedAt: string };
+		};
+		expect(firstSavedBody.success).toBe(true);
+		expect(firstSavedBody.revision?.number).toBe(0);
+		expect(firstSavedBody.revision?.savedAt).toBeTruthy();
+
+		// Publishing shows the saved revision and makes the history panel
+		// available. Reopen the revision explicitly from that history.
+		await expect(
+			page.getByRole('heading', { name: 'Saved revisions', exact: true })
+		).toBeVisible();
+		await expect(
+			page.getByText('Viewing Rev-00', { exact: true })
+		).toBeVisible();
+		await page
+			.getByRole('button', { name: 'View Rev-00', exact: true })
+			.click();
+		await expect(
+			page.getByText('Viewing Rev-00', { exact: true })
+		).toBeVisible();
+		await expect(
+			page.getByText('Read-only saved revision', { exact: true })
+		).toBeVisible();
+		await expect(
+			page.getByRole('textbox', {
+				name: 'A. Project Coordination & Site Data Collection',
+				exact: true,
+			})
+		).toHaveCount(0);
+		await expect(
+			page.getByText(authoredScope, { exact: true }).first()
+		).toBeVisible();
+		await expect(
+			page.locator('strong').filter({ hasText: authoredScope }).first()
+		).toBeVisible();
+
+		const pdfControl = page.locator('[aria-label="Open PDF for Rev-00"]');
+		await expect(pdfControl).toBeVisible();
+		const pdfHref = await pdfControl.getAttribute('href');
+		expect(pdfHref).toBe(
+			`/api/proposals/${fixture.proposalId}/quotation/print?revision=0`
+		);
+		const pdfResponse = await page.request.get(
+			new URL(pdfHref ?? '', page.url()).href,
+			{ timeout: 90_000 }
+		);
+		expect(pdfResponse.status()).toBe(200);
+		expect(pdfResponse.headers()['content-type']).toContain('application/pdf');
+		const pdfBytes = await pdfResponse.body();
+		expect(pdfBytes.subarray(0, 5).toString()).toBe('%PDF-');
+
+		// New revision copies the saved content; changing and publishing it must
+		// not rewrite Rev-00.
+		await page
+			.getByRole('button', { name: 'New revision', exact: true })
+			.first()
+			.click();
+		const copiedEditor = page.getByRole('textbox', {
+			name: 'A. Project Coordination & Site Data Collection',
+			exact: true,
+		});
+		await expect(copiedEditor).toContainText(authoredScope);
+		await expect(copiedEditor.locator('strong')).toContainText(authoredScope);
+		await expect(
+			page.getByRole('textbox', {
+				name: 'B. Process & Mechanical Engineering',
+				exact: true,
+			})
+		).toContainText(SEEDED_SCOPE_PROCESS);
+		await expect(
+			page.getByText('Rev-01', { exact: true }).first()
+		).toBeVisible();
+
+		const secondScope = `${namespace} revised coordination scope`;
+		await copiedEditor.fill(secondScope);
+		await expect(copiedEditor).toContainText(secondScope);
+		const secondRevisionResponse = page.waitForResponse(
+			(response) =>
+				response.request().method() === 'POST' &&
+				new URL(response.url()).pathname ===
+					`/api/proposals/${fixture.proposalId}/quotation`
+		);
+		await page
+			.getByRole('button', { name: 'Save revision', exact: true })
+			.click();
+		const secondSaved = await secondRevisionResponse;
+		expect(secondSaved.status()).toBe(201);
+		const secondSavedBody = (await secondSaved.json()) as {
+			success: boolean;
+			revision?: { number: number };
+		};
+		expect(secondSavedBody.success).toBe(true);
+		expect(secondSavedBody.revision?.number).toBe(1);
+		await expect(
+			page.getByText('Viewing Rev-01', { exact: true })
+		).toBeVisible();
+
+		await page
+			.getByRole('button', { name: 'View Rev-00', exact: true })
+			.click();
+		await expect(
+			page.getByText('Viewing Rev-00', { exact: true })
+		).toBeVisible();
+		await expect(
+			page.getByText(authoredScope, { exact: true }).first()
+		).toBeVisible();
+		await expect(page.getByText(secondScope, { exact: true })).toHaveCount(0);
+
+		await page
+			.getByRole('button', { name: 'View Rev-01', exact: true })
+			.click();
+		await expect(
+			page.getByText('Viewing Rev-01', { exact: true })
+		).toBeVisible();
+		await expect(
+			page.getByText(secondScope, { exact: true }).first()
+		).toBeVisible();
+
+		await expect(legacyTab).toBeVisible();
+
+		// Independent persistence evidence: two immutable revisions, no draft.
+		const stored = await readProposalQuotationState(db, fixture.proposalId);
+		expect(stored.draft).toBeNull();
+		expect(
+			stored.revisions.map((revision) => revision.revision_number)
+		).toEqual([0, 1]);
+		expect(stored.revisions.map((revision) => revision.created_by)).toEqual([
+			fixture.userId,
+			fixture.userId,
+		]);
+		const firstStored = JSON.parse(stored.revisions[0].content) as {
+			projectTitle: string;
+			sections: Record<string, { fields: Record<string, string> }>;
+		};
+		const secondStored = JSON.parse(stored.revisions[1].content) as {
+			projectTitle: string;
+			sections: Record<string, { fields: Record<string, string> }>;
+		};
+		expect(firstStored.projectTitle).toBe(fixture.proposalTitle);
+		expect(firstStored.sections['1'].fields.projectCoordination).toContain(
+			authoredScope
+		);
+		expect(firstStored.sections['1'].fields.projectCoordination).toContain(
+			'<strong>'
+		);
+		expect(secondStored.sections['1'].fields.projectCoordination).toContain(
+			secondScope
+		);
+		expect(firstStored.sections['1'].fields.projectCoordination).not.toContain(
+			secondScope
+		);
+	} finally {
+		await fixture.dispose();
+	}
 });

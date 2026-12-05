@@ -82,13 +82,12 @@ export const FULL_SUITE_GROUPS: readonly E2EGroupDefinition[] = [
 			{ file: 'e2e/specs/salary-contention.spec.ts', plannedLogins: 0 },
 		],
 	},
-	// These four journeys seed separate rows, use separate actors and write to
+	// These three journeys seed separate rows, use separate actors and write to
 	// different numbering stores, so one owned runtime keeps them independent.
 	{
-		name: 'payroll-quotation-voucher-lead',
+		name: 'payroll-voucher-lead',
 		specs: [
 			{ file: 'e2e/specs/payroll-review.spec.ts', plannedLogins: 1 },
-			{ file: 'e2e/specs/quotation.spec.ts', plannedLogins: 1 },
 			{ file: 'e2e/specs/cash-voucher.spec.ts', plannedLogins: 1 },
 			{
 				file: 'e2e/specs/lead-conversion.spec.ts',
@@ -181,10 +180,14 @@ export const FULL_SUITE_GROUPS: readonly E2EGroupDefinition[] = [
 		name: 'account-access',
 		specs: [{ file: 'e2e/specs/account-access.spec.ts', plannedLogins: 3 }],
 	},
+	// Both journeys seed separate rows and actors: the policy spec edits a
+	// project policy, while the quotation spec owns a Proposal, its quotation
+	// draft and its revisions. Four planned logins stay within the bucket.
 	{
-		name: 'project-lead-policy',
+		name: 'project-lead-policy-and-quotation',
 		specs: [
 			{ file: 'e2e/specs/project-lead-policy.spec.ts', plannedLogins: 2 },
+			{ file: 'e2e/specs/quotation.spec.ts', plannedLogins: 2 },
 		],
 	},
 	{
