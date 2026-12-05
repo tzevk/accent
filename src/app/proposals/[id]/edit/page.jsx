@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState, useCallback } from 'react';
 import { useRouter, useParams, useSearchParams } from 'next/navigation';
 import Navbar from '@/components/Navbar';
 import RichTextEditor from '@/components/RichTextEditor';
+import ProposalQuotationTab from './ProposalQuotationTab';
 import { sanitizeHtml } from '@/lib/sanitize';
 import {
 	DocumentTextIcon,
@@ -489,12 +490,14 @@ Dispute Resolution
 								<PlusIcon className="h-4 w-4" />
 								Add Follow-up
 							</button>
-							<button
-								onClick={handleSave}
-								className="inline-flex items-center px-4 py-2 bg-green-600 text-white text-sm font-medium rounded-lg hover:bg-green-700"
-							>
-								Save Changes
-							</button>
+							{activeTab !== 'quotation_workflow' && (
+								<button
+									onClick={handleSave}
+									className="inline-flex items-center px-4 py-2 bg-green-600 text-white text-sm font-medium rounded-lg hover:bg-green-700"
+								>
+									Save Changes
+								</button>
+							)}
 						</div>
 					</div>
 				</div>
@@ -591,6 +594,13 @@ Dispute Resolution
 							activeTab={activeTab}
 							setActiveTab={setActiveTab}
 							icon={ChartBarIcon}
+						/>
+						<Tab
+							label="Quotation"
+							id="quotation_workflow"
+							activeTab={activeTab}
+							setActiveTab={setActiveTab}
+							icon={DocumentDuplicateIcon}
 						/>
 						<Tab
 							label="Follow-ups"
@@ -695,6 +705,13 @@ Dispute Resolution
 								proposalId={proposalId}
 							/>
 						)}
+						<div hidden={activeTab !== 'quotation_workflow'}>
+							<ProposalQuotationTab
+								key={proposalId}
+								proposalId={proposalId}
+								proposalTitle={proposalData.proposal_title}
+							/>
+						</div>
 						{activeTab === 'meetings' && (
 							<MeetingsForm
 								proposalData={proposalData}
