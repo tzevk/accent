@@ -279,16 +279,14 @@ export default function LeadDetails({
 								</p>
 							) : null}
 
-							{/* One Lead Stage control, high in the workspace. The
-							    details editor asks the operator to save or cancel
-							    before changing the stage. */}
+							{/* One Lead Stage control, high in the workspace. Stage
+							    changes save independently of any open details editor. */}
 							<div id="lead-stage" className="scroll-mt-6">
 								<LeadLifecycleActions
 									lead={lead}
 									owners={ownersQuery.data?.data ?? []}
 									canDecide={canEdit}
 									canAssign={canAssign}
-									disabled={editingDetails}
 								/>
 							</div>
 

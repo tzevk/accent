@@ -1,4 +1,10 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import {
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+	within,
+} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act } from 'react';
@@ -52,6 +58,7 @@ import LeadDetails from '@/app/leads/[id]/page';
 
 const fetchMock = vi.fn();
 let queryClient: QueryClient;
+let serverLead: LeadDetail;
 
 const lead: LeadDetail = {
 	id: 7,
@@ -143,16 +150,35 @@ function methodOf(call: unknown[]): string {
 
 beforeEach(() => {
 	navStore.reset();
+	serverLead = { ...lead };
 	fetchMock.mockReset();
 	queryClient = new QueryClient({
 		defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
 	});
 	fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
-		if (init?.method === 'PUT' && url === '/api/leads/7') {
+		if (init?.method === 'POST' && url === '/api/leads/7/stage') {
 			const body = JSON.parse(String(init.body)) as Record<string, unknown>;
-			return ok({ ...lead, ...body });
+			if (body.action === 'Disqualify') {
+				serverLead = {
+					...serverLead,
+					enquiry_status: 'Disqualified',
+					follow_up_date: null,
+					next_action_date: null,
+					next_action_type: null,
+				};
+			}
+			return ok({
+				stage: serverLead.enquiry_status,
+				next_action_date: serverLead.next_action_date,
+				owner_user_id: serverLead.owner_user_id,
+			});
 		}
-		if (url === '/api/leads/7') return ok(lead);
+		if (init?.method === 'PUT' && url === '/api/leads/7') {
+			const body = JSON.parse(String(init.body)) as Partial<LeadDetail>;
+			serverLead = { ...serverLead, ...body };
+			return ok(serverLead);
+		}
+		if (url === '/api/leads/7') return ok(serverLead);
 		if (url === '/api/leads/7/timeline') return ok({ entries: [] });
 		if (url === '/api/leads/owners') {
 			return ok([{ id: 3, full_name: 'Ada Owner' }]);
@@ -186,16 +212,12 @@ describe('Lead detail workspace', () => {
 		expect(
 			screen.getAllByRole('combobox', { name: 'Lead Stage' })
 		).toHaveLength(1);
-		expect(screen.getByRole('combobox', { name: 'Lead Stage' })).toBeDisabled();
+		expect(screen.getByRole('combobox', { name: 'Lead Stage' })).toBeEnabled();
 		expect(
-			screen.getByRole('button', { name: 'Save Lead Stage' })
-		).toBeDisabled();
-		expect(
-			screen.getByText(
-				'Save or cancel your details changes before changing the Lead Stage.',
-				{ exact: true }
+			screen.queryByText(
+				'Save or cancel your details changes before changing the Lead Stage.'
 			)
-		).toBeVisible();
+		).not.toBeInTheDocument();
 		expect(
 			screen.queryByRole('button', { name: 'Edit details' })
 		).not.toBeInTheDocument();
@@ -210,7 +232,77 @@ describe('Lead detail workspace', () => {
 		expect(
 			screen.getAllByRole('combobox', { name: 'Lead Stage' })
 		).toHaveLength(1);
+		expect(screen.getByRole('combobox', { name: 'Lead Stage' })).toBeEnabled();
 		expect(screen.getByRole('button', { name: 'Save details' })).toBeVisible();
+	});
+
+	it('changes the Lead Stage while a dirty details draft stays open', async () => {
+		const user = userEvent.setup();
+		await renderWorkspace('/leads/7?edit=details');
+
+		await screen.findByRole('heading', { name: 'Edit details' });
+		const editor = screen.getByRole('form', { name: 'Edit details' });
+		const notes = within(editor).getByLabelText(/^Notes/);
+		const draftNote = 'Draft note kept while the Lead is disqualified';
+		await user.clear(notes);
+		await user.type(notes, draftNote);
+		fireEvent.change(within(editor).getByLabelText(/^Next follow-up date/), {
+			target: { value: '2026-12-20' },
+		});
+
+		const stage = screen.getByRole('combobox', { name: 'Lead Stage' });
+		expect(stage).toBeEnabled();
+		await user.selectOptions(stage, 'Disqualified');
+		expect(
+			await screen.findByText(
+				'Outstanding Lead Next Actions will be cancelled.'
+			)
+		).toBeVisible();
+		await user.type(
+			screen.getByLabelText('Reason'),
+			'Budget deferred to the next financial year'
+		);
+		await user.click(screen.getByRole('button', { name: 'Save Lead Stage' }));
+
+		await waitFor(() => expect(stage).toHaveValue('Disqualified'));
+		expect(stage).toBeEnabled();
+		expect(
+			screen.getByRole('option', { name: 'Attempting Contact' })
+		).toBeInTheDocument();
+		await waitFor(() =>
+			expect(
+				within(editor).queryByLabelText(/^Next follow-up date/)
+			).not.toBeInTheDocument()
+		);
+		expect(notes).toBeInTheDocument();
+		expect(notes).toHaveValue(draftNote);
+		expect(within(editor).getByLabelText(/^Contact Name/)).toHaveValue(
+			'Cleo Client'
+		);
+
+		const stagePost = fetchMock.mock.calls.find(
+			(call) => methodOf(call) === 'POST'
+		) as [string, RequestInit];
+		expect(stagePost[0]).toBe('/api/leads/7/stage');
+		expect(JSON.parse(String(stagePost[1].body))).toEqual({
+			action: 'Disqualify',
+			reason: 'Budget deferred to the next financial year',
+		});
+
+		await user.click(screen.getByRole('button', { name: 'Save details' }));
+		await waitFor(() => expect(navStore.get()).toBe('/leads/7'));
+		expect(await screen.findByText('Lead details saved.')).toBeVisible();
+
+		const puts = fetchMock.mock.calls.filter(
+			(call) => methodOf(call) === 'PUT'
+		) as Array<[string, RequestInit]>;
+		expect(puts).toHaveLength(1);
+		expect(puts[0][0]).toBe('/api/leads/7');
+		const body = JSON.parse(String(puts[0][1].body)) as Record<string, unknown>;
+		expect(body).toEqual({ notes: draftNote });
+		expect(body).not.toHaveProperty('enquiry_status');
+		expect(body).not.toHaveProperty('owner_user_id');
+		expect(body).not.toHaveProperty('follow_up_date');
 	});
 
 	it('cancels without a write, removes the query, and returns focus', async () => {

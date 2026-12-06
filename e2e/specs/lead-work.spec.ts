@@ -11,6 +11,9 @@ import {
 const disqualificationReason =
 	'The plant has postponed the maintenance programme for this financial year.';
 
+/** A still-valid date drafted while the Lead is active, never saved. */
+const editedFollowUpDate = '2027-01-15';
+
 // The owned Next dev server compiles routes on first visit; every assertion
 // still waits for its observable result. This only bounds compilation time.
 test.setTimeout(120_000);
@@ -183,16 +186,19 @@ test('creating a lead through the form saves the creator as owner at New', async
 // contact, project and owner stored and no prior activity or stage history.
 // Action: open the Lead, record a Connected call with its notes, and schedule
 // a Call next action by date and description in the same form. On the same
-// workspace, open inline Edit details: Cancel a draft, then Save a note. Use
-// the one Lead Stage control to Nurture with the existing owner and dated
-// action, then select Disqualified, read its cancellation warning and reason,
-// inspect it at 390px, and submit the reasoned decision.
+// workspace, open inline Edit details and cancel a draft, then open the old
+// /edit bookmark and author a note plus a follow-up date draft. Keep that
+// editor open while the one Lead Stage control moves the Lead to Nurture, then
+// to Disqualified with its reason and cancellation warning, inspected at
+// 390px. Save the surviving note after the Lead is Disqualified.
 // Proof: the timeline shows the Completed call, the scheduled work, and the
 // stage changes. Cancel leaves the stored note untouched and returns focus to
-// Edit details; Save stores the note and returns focus; Nurture keeps the
-// owner, date, and scheduled call; Disqualified cancels that scheduled call,
-// clears the mirrored date, and records the reason and actor. An independent
-// database read proves each step by the owned Lead id.
+// Edit details; the bookmark opens the canonical query editor; Nurture keeps
+// the owner, date, scheduled call, and the open draft; Disqualified cancels
+// that scheduled call, clears the mirrored date, hides the date draft, and
+// keeps the note; Save stores the note and returns focus. An independent
+// database read proves the note, the Disqualified stage, the null follow-up
+// date, the canceled work, and only the intended stage history.
 test('recording a connected call keeps its completed activity and dated next step', async ({
 	page,
 	db,
@@ -366,7 +372,8 @@ test('recording a connected call keeps its completed activity and dated next ste
 		expect(afterCancel?.enquiryStatus).toBe('Connected');
 
 		// An old /edit bookmark redirects to the canonical workspace query and
-		// opens the same inline editor, so the Save proof also covers it.
+		// opens the same inline editor. Author the note and a follow-up date
+		// draft, then keep the editor open through both stage decisions.
 		await page.goto(`/leads/${fixture.leadId}/edit`);
 		await page.waitForURL(
 			(url) =>
@@ -375,32 +382,16 @@ test('recording a connected call keeps its completed activity and dated next ste
 		);
 		await expect(detailsEditor).toBeVisible();
 		const savedNote = `${fixture.companyName} prefers the Tuesday maintenance window.`;
-		await detailsEditor.getByLabel('Notes', { exact: true }).fill(savedNote);
-		const saveDetailsResponse = page.waitForResponse(
-			(response) =>
-				response.request().method() === 'PUT' &&
-				new URL(response.url()).pathname === `/api/leads/${fixture.leadId}` &&
-				response.ok()
-		);
-		await detailsEditor
-			.getByRole('button', { name: 'Save details', exact: true })
-			.click();
-		await saveDetailsResponse;
-		await expect(
-			page.getByRole('button', { name: 'Edit details', exact: true })
-		).toBeFocused();
-		await expect(
-			page.getByText('Lead details saved.', { exact: true })
-		).toBeVisible();
-
-		const afterSave = await readCreatedLead(db, fixture.companyName);
-		expect(afterSave?.notes).toBe(savedNote);
-		expect(afterSave?.enquiryStatus).toBe('Connected');
-		expect(afterSave?.ownerUserId).toBe(fixture.userId);
-		expect(afterSave?.followUpDate).toBe(fixture.scheduledFor);
+		const notesField = detailsEditor.getByLabel('Notes', { exact: true });
+		const followUpField = detailsEditor.getByLabel(/^Next follow-up date/);
+		await notesField.fill(savedNote);
+		await followUpField.fill(editedFollowUpDate);
+		await expect(notesField).toHaveValue(savedNote);
 
 		// One stage control: Nurture uses the owner and dated work already on
-		// the Lead, so the update right alone can take the decision.
+		// the Lead, so the update right alone can take the decision. The open
+		// editor keeps its unsaved note and its still-valid date draft.
+		await expect(detailsEditor).toBeVisible();
 		await expect(stageSelect).toHaveValue('Connected');
 		await stageSelect.selectOption('Nurture');
 		const nurtureResponse = page.waitForResponse(
@@ -415,6 +406,9 @@ test('recording a connected call keeps its completed activity and dated next ste
 			.click();
 		await nurtureResponse;
 		await expect(stageSelect).toHaveValue('Nurture');
+		await expect(detailsEditor).toBeVisible();
+		await expect(notesField).toHaveValue(savedNote);
+		await expect(followUpField).toHaveValue(editedFollowUpDate);
 
 		const afterNurture = await readLeadWorkState(db, fixture.leadId);
 		expect(afterNurture.lead?.enquiryStatus).toBe('Nurture');
@@ -438,8 +432,10 @@ test('recording a connected call keeps its completed activity and dated next ste
 		});
 
 		// A Disqualified choice discloses the reason and the cancellation
-		// warning before any request. The narrow pass proves the same
-		// confirmation fits without horizontal overflow.
+		// warning before any request, with the dirty editor still open. The
+		// narrow pass proves the same confirmation fits without horizontal
+		// overflow.
+		await expect(detailsEditor).toBeVisible();
 		await stageSelect.selectOption('Disqualified');
 		const cancellationWarning = page.getByText(
 			'Outstanding Lead Next Actions will be cancelled.',
@@ -449,12 +445,14 @@ test('recording a connected call keeps its completed activity and dated next ste
 		const reasonField = page.getByLabel('Reason', { exact: true });
 		await expect(reasonField).toBeVisible();
 		await reasonField.fill(disqualificationReason);
+		await expect(detailsEditor).toBeVisible();
 		await reasonField.scrollIntoViewIfNeeded();
 		await page.screenshot({
 			path: testInfo.outputPath('lead-disqualify-confirmation-desktop.png'),
 		});
 
 		await page.setViewportSize({ width: 390, height: 844 });
+		await expect(detailsEditor).toBeVisible();
 		await expect(cancellationWarning).toBeVisible();
 		await expect(reasonField).toBeVisible();
 		await cancellationWarning.scrollIntoViewIfNeeded();
@@ -480,6 +478,41 @@ test('recording a connected call keeps its completed activity and dated next ste
 			.click();
 		await disqualifyResponse;
 		await expect(stageSelect).toHaveValue('Disqualified');
+		await expect(stageSelect).toBeEnabled();
+		await expect(detailsEditor).toBeVisible();
+		await expect(notesField).toHaveValue(savedNote);
+		await expect(detailsEditor.getByLabel(/^Next follow-up date/)).toHaveCount(
+			0
+		);
+		await expect(
+			detailsEditor.getByText(/This Lead is disqualified/)
+		).toBeVisible();
+
+		// The draft survived both decisions. Saving it now must carry the note
+		// only: the cleared date is no longer editable or sent.
+		const saveDetailsResponse = page.waitForResponse(
+			(response) =>
+				response.request().method() === 'PUT' &&
+				new URL(response.url()).pathname === `/api/leads/${fixture.leadId}` &&
+				response.ok()
+		);
+		await detailsEditor
+			.getByRole('button', { name: 'Save details', exact: true })
+			.click();
+		await saveDetailsResponse;
+		await expect(
+			page.getByRole('button', { name: 'Edit details', exact: true })
+		).toBeFocused();
+		await expect(
+			page.getByText('Lead details saved.', { exact: true })
+		).toBeVisible();
+		await expect(detailsEditor).toBeHidden();
+
+		const saved = await readCreatedLead(db, fixture.companyName);
+		expect(saved?.notes).toBe(savedNote);
+		expect(saved?.enquiryStatus).toBe('Disqualified');
+		expect(saved?.ownerUserId).toBe(fixture.userId);
+		expect(saved?.followUpDate).toBeNull();
 
 		const afterDisqualification = await readLeadWorkState(db, fixture.leadId);
 		expect(afterDisqualification.lead).toMatchObject({
@@ -505,6 +538,11 @@ test('recording a connected call keeps its completed activity and dated next ste
 				(activity) => activity.status === 'Completed'
 			)
 		).toHaveLength(1);
+		expect(
+			afterDisqualification.activities.filter(
+				(activity) => activity.status === 'Scheduled'
+			)
+		).toHaveLength(0);
 		expect(
 			afterDisqualification.stageHistory.map((row) => [
 				row.fromStage,

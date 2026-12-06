@@ -112,7 +112,9 @@ export default function LeadDetailsEditor({
 	onSaved,
 }: LeadDetailsEditorProps) {
 	const queryClient = useQueryClient();
-	const [initialFields] = useState<DetailsFormFields>(() => leadToFields(lead));
+	const [initialFields, setInitialFields] = useState<DetailsFormFields>(() =>
+		leadToFields(lead)
+	);
 	const [fields, setFields] = useState<DetailsFormFields>(initialFields);
 	const [saveError, setSaveError] = useState<string | null>(null);
 	const [showCompanyDirectory, setShowCompanyDirectory] = useState(false);
@@ -121,9 +123,46 @@ export default function LeadDetailsEditor({
 	const companiesQuery = useCompanyDirectory(canEdit);
 	const companies = companiesQuery.data?.data ?? [];
 	const converted = lead.enquiry_status === 'Converted';
-	const dateEditable = !converted;
+	const disqualified = lead.enquiry_status === 'Disqualified';
+	const closed = converted || disqualified;
+	const dateEditable = !closed;
 	const followUpRequired =
 		dateEditable && isActiveLeadStage(lead.enquiry_status);
+	const serverFollowUpDate = formatDateInput(lead.follow_up_date);
+	const [previousFollowUp, setPreviousFollowUp] = useState(() => ({
+		followUpDate: serverFollowUpDate,
+		closed,
+	}));
+
+	// A stage decision elsewhere in the workspace can cancel or schedule this
+	// Lead's work while the editor holds unsaved details. When the
+	// authoritative date changes, or the Lead closes, refresh only the
+	// follow-up date draft and its comparison baseline; every other draft
+	// value stays put. Active-to-active changes that keep the date leave a
+	// manually edited date alone.
+	if (
+		previousFollowUp.followUpDate !== serverFollowUpDate ||
+		previousFollowUp.closed !== closed
+	) {
+		const dateChanged = previousFollowUp.followUpDate !== serverFollowUpDate;
+		const justClosed = !previousFollowUp.closed && closed;
+		setPreviousFollowUp({
+			followUpDate: serverFollowUpDate,
+			closed,
+		});
+		if (dateChanged || justClosed) {
+			setFields((previous) =>
+				previous.follow_up_date === serverFollowUpDate
+					? previous
+					: { ...previous, follow_up_date: serverFollowUpDate }
+			);
+			setInitialFields((previous) =>
+				previous.follow_up_date === serverFollowUpDate
+					? previous
+					: { ...previous, follow_up_date: serverFollowUpDate }
+			);
+		}
+	}
 
 	const saveMutation = useMutation<
 		{ success: boolean },
@@ -147,6 +186,8 @@ export default function LeadDetailsEditor({
 	const changedFields = (): Record<string, string> => {
 		const payload: Record<string, string> = {};
 		for (const key of FIELD_ORDER) {
+			// A closed Lead schedules no new work, even if its date draft was
+			// edited before the stage changed.
 			if (key === 'follow_up_date' && !dateEditable) continue;
 			if (fields[key] !== initialFields[key]) payload[key] = fields[key];
 		}
@@ -606,6 +647,17 @@ export default function LeadDetailsEditor({
 										>
 											This lead is converted. The work continues on the linked
 											proposal, so no new next action is scheduled here.
+										</p>
+									</>
+								) : disqualified ? (
+									<>
+										<span className={labelClass}>Next follow-up date</span>
+										<p
+											id="lead-details-follow-up-help"
+											className="text-sm text-muted-foreground"
+										>
+											This Lead is disqualified. No new Lead Next Action is
+											scheduled while it is closed; reopen it first.
 										</p>
 									</>
 								) : (

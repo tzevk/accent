@@ -12,7 +12,9 @@ Use **Existing company** to retain the company reference. You can also enter a c
 
 Open a Lead from **Leads**. `/leads/[id]` is the one Lead workspace: it holds the details, the owner, the stage, the timeline, the legacy review, and the Proposal progress. Select **Edit details** to change the company, contact, project, enquiry, notes, priority, or Lead number fields inline, then select **Save details** or **Cancel**. Only the fields you changed are saved, and cancelling writes nothing.
 
-The details editor does not include the owner or the stage. Change the owner under **Lead Owner** and the stage under **Lead Stage**. Details edits require `leads:update`; owner changes require `leads:assign`. The editor can also update the next follow-up date, except for a Converted Lead. While details are being edited, **Lead Stage** is unavailable; save or cancel the details first.
+The details editor does not include the owner or the stage. Change the owner under **Lead Owner** and the stage under **Lead Stage**. Both controls remain available while details are being edited. A Lead Stage change keeps unsaved details in the editor.
+
+Details edits require `leads:update`; owner changes require `leads:assign`. The editor can update the next follow-up date, except for Converted and Disqualified Leads. This date follows the stored Lead Next Action when a stage change schedules or cancels work.
 
 A Converted or Disqualified Lead still accepts ordinary details edits. Its stage does not change through the details editor.
 

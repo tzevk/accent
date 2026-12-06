@@ -249,6 +249,138 @@ describe('LeadDetailsEditor', () => {
 		});
 	});
 
+	it.each(['Disqualified', 'Converted'] as const)(
+		'closes the follow-up date of a %s Lead without losing a dirty draft',
+		async (stage) => {
+			const { onSaved, rerenderWith } = renderEditor();
+			const note = `Draft note kept while the Lead is ${stage}`;
+			fireEvent.change(screen.getByLabelText(/^Notes/), {
+				target: { value: note },
+			});
+			fireEvent.change(screen.getByLabelText(/^Next follow-up date/), {
+				target: { value: '2026-12-20' },
+			});
+
+			rerenderWith({
+				enquiry_status: stage,
+				follow_up_date: null,
+				next_action_date: null,
+			});
+
+			expect(
+				screen.queryByLabelText(/^Next follow-up date/)
+			).not.toBeInTheDocument();
+			expect(
+				screen.getByText(
+					stage === 'Disqualified'
+						? /This Lead is disqualified\. No new Lead Next Action is scheduled while it is closed; reopen it first\./
+						: /This lead is converted\. The work continues on the linked proposal, so no new next action is scheduled here\./
+				)
+			).toBeVisible();
+			expect(screen.getByLabelText(/^Notes/)).toHaveValue(note);
+
+			fireEvent.click(screen.getByRole('button', { name: 'Save details' }));
+
+			await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+			const calls = putCalls();
+			expect(calls).toHaveLength(1);
+			const body = JSON.parse(String(calls[0][1].body)) as Record<
+				string,
+				unknown
+			>;
+			expect(body).toEqual({ notes: note });
+			expect(body).not.toHaveProperty('follow_up_date');
+			expect(body).not.toHaveProperty('enquiry_status');
+			expect(body).not.toHaveProperty('owner_user_id');
+		}
+	);
+
+	it('refreshes an edited follow-up date when the authoritative date changes', async () => {
+		const { onSaved, rerenderWith } = renderEditor();
+		const note = 'Draft note preserved while the next action changes';
+		fireEvent.change(screen.getByLabelText(/^Notes/), {
+			target: { value: note },
+		});
+		fireEvent.change(screen.getByLabelText(/^Next follow-up date/), {
+			target: { value: '2026-12-20' },
+		});
+
+		rerenderWith({
+			follow_up_date: '2026-12-05',
+			next_action_date: '2026-12-05',
+			updated_at: '2026-11-21T09:00:00',
+		});
+
+		expect(screen.getByLabelText(/^Next follow-up date/)).toHaveValue(
+			'2026-12-05'
+		);
+		expect(screen.getByLabelText(/^Notes/)).toHaveValue(note);
+
+		fireEvent.click(screen.getByRole('button', { name: 'Save details' }));
+
+		await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+		const calls = putCalls();
+		expect(calls).toHaveLength(1);
+		expect(JSON.parse(String(calls[0][1].body))).toEqual({ notes: note });
+	});
+
+	it('keeps an edited follow-up date while the authoritative date is unchanged', async () => {
+		const { onSaved, rerenderWith } = renderEditor();
+		const note = 'Draft note kept through the refetch';
+		fireEvent.change(screen.getByLabelText(/^Notes/), {
+			target: { value: note },
+		});
+		fireEvent.change(screen.getByLabelText(/^Next follow-up date/), {
+			target: { value: '2026-12-20' },
+		});
+
+		rerenderWith({
+			notes: 'Server refreshed note',
+			contact_name: 'Server Refreshed Contact',
+			updated_at: '2026-11-21T09:00:00',
+		});
+
+		expect(screen.getByLabelText(/^Next follow-up date/)).toHaveValue(
+			'2026-12-20'
+		);
+		expect(screen.getByLabelText(/^Notes/)).toHaveValue(note);
+
+		fireEvent.click(screen.getByRole('button', { name: 'Save details' }));
+
+		await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+		const calls = putCalls();
+		expect(calls).toHaveLength(1);
+		expect(JSON.parse(String(calls[0][1].body))).toEqual({
+			follow_up_date: '2026-12-20',
+			notes: note,
+		});
+	});
+
+	it('shows the latest scheduled date after a reopen, not the cancelled draft', () => {
+		const { rerenderWith } = renderEditor();
+		fireEvent.change(screen.getByLabelText(/^Next follow-up date/), {
+			target: { value: '2026-12-20' },
+		});
+
+		rerenderWith({
+			enquiry_status: 'Disqualified',
+			follow_up_date: null,
+			next_action_date: null,
+		});
+		expect(
+			screen.queryByLabelText(/^Next follow-up date/)
+		).not.toBeInTheDocument();
+
+		rerenderWith({
+			enquiry_status: 'Attempting Contact',
+			follow_up_date: '2026-12-06',
+			next_action_date: '2026-12-06',
+		});
+		expect(screen.getByLabelText(/^Next follow-up date/)).toHaveValue(
+			'2026-12-06'
+		);
+	});
+
 	it.each(['Converted', 'Disqualified'] as const)(
 		'still edits ordinary details of a %s Lead',
 		async (stage) => {

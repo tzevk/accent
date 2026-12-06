@@ -69,8 +69,7 @@ function renderPanel(
 	{
 		canDecide = true,
 		canAssign = false,
-		disabled = false,
-	}: { canDecide?: boolean; canAssign?: boolean; disabled?: boolean } = {}
+	}: { canDecide?: boolean; canAssign?: boolean } = {}
 ): void {
 	const client = new QueryClient({
 		defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -82,7 +81,6 @@ function renderPanel(
 				owners={owners}
 				canDecide={canDecide}
 				canAssign={canAssign}
-				disabled={disabled}
 			/>
 		</QueryClientProvider>
 	);
@@ -477,19 +475,6 @@ describe('LeadLifecycleActions', () => {
 				screen.getByText('The Lead stage could not be saved.')
 			).toBeInTheDocument();
 		});
-	});
-
-	it('makes the stage form read-only while details are being edited', () => {
-		renderPanel({}, { disabled: true });
-
-		expect(stageSelect()).toBeDisabled();
-		expect(saveStage()).toBeDisabled();
-		expect(
-			screen.getByText(
-				'Save or cancel your details changes before changing the Lead Stage.',
-				{ exact: true }
-			)
-		).toBeInTheDocument();
 	});
 
 	it('keeps a converted Lead on its Proposal handoff', () => {

@@ -52,7 +52,6 @@ interface LeadLifecycleActionsProps {
 	owners: Array<{ id: number; full_name: string }>;
 	canDecide: boolean;
 	canAssign: boolean;
-	disabled?: boolean;
 }
 
 type FieldErrors = Partial<Record<LeadLifecycleField, string>>;
@@ -141,7 +140,6 @@ export default function LeadLifecycleActions({
 	owners,
 	canDecide,
 	canAssign,
-	disabled = false,
 }: LeadLifecycleActionsProps) {
 	const queryClient = useQueryClient();
 	const [choice, setChoice] = useState<LeadStage | null>(null);
@@ -171,8 +169,7 @@ export default function LeadLifecycleActions({
 			: 'Unresolved';
 	const stageValue =
 		stage ?? (currentStageLabel === 'Unresolved' ? '' : currentStageLabel);
-	const canChangeStage =
-		canDecide && !disabled && stage !== null && stage !== 'Converted';
+	const canChangeStage = canDecide && stage !== null && stage !== 'Converted';
 	const selectValue =
 		canChangeStage && stage !== null ? (choice ?? stage) : stageValue;
 	const stageOptions =
@@ -430,9 +427,6 @@ export default function LeadLifecycleActions({
 				not edited here.
 			</>
 		);
-	} else if (disabled) {
-		helper =
-			'Save or cancel your details changes before changing the Lead Stage.';
 	} else if (!canDecide) {
 		helper =
 			'Your account can read the Lead Stage but not change it. Changing it needs the Lead update right.';
@@ -523,7 +517,7 @@ export default function LeadLifecycleActions({
 				<span className="font-medium text-foreground">{currentStageLabel}</span>
 			</p>
 
-			{canChangeStage || disabled ? (
+			{canChangeStage ? (
 				<form
 					name="lead-stage"
 					noValidate
@@ -852,14 +846,6 @@ export default function LeadLifecycleActions({
 								</button>
 							</div>
 						</>
-					) : null}
-
-					{!canChangeStage ? (
-						<div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-							<button type="submit" disabled className={buttonPrimaryClasses}>
-								Save Lead Stage
-							</button>
-						</div>
 					) : null}
 				</form>
 			) : (
