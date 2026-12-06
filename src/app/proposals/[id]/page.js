@@ -923,7 +923,7 @@ export default function ProposalPage() {
 									{linkedLead && (
 										<div className="text-sm mt-1">
 											<a
-												href={`/leads/${linkedLead.id}/edit`}
+												href={`/leads/${linkedLead.id}?edit=details`}
 												className="text-indigo-600 hover:underline"
 											>
 												Linked Lead: {linkedLead.company_name}

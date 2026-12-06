@@ -1,7 +1,7 @@
 'use client';
 
 import Navbar from '@/components/Navbar';
-import { use } from 'react';
+import { use, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSessionRBAC } from '@/utils/client-rbac';
@@ -12,7 +12,6 @@ import {
 import { apiDelete } from '@/lib/api-client';
 import { formatDate, formatDateTime } from '@/lib/format';
 import { cn } from '@/lib/cn';
-import LeadStageBadge from '@/components/leads/LeadStageBadge';
 import LegacyReviewPanel from '@/components/leads/LegacyReviewPanel';
 import DuplicateReview from '@/components/leads/DuplicateReview';
 import OwnershipHistory from '@/components/leads/OwnershipHistory';
@@ -21,6 +20,7 @@ import LeadActivityForm from '@/components/leads/LeadActivityForm';
 import LeadLifecycleActions from '@/components/leads/LeadLifecycleActions';
 import LeadConversionAction from '@/components/leads/LeadConversionAction';
 import LeadProposalProgressPanel from '@/components/leads/LeadProposalProgress';
+import LeadDetailsEditor from '@/components/leads/LeadDetailsEditor';
 import LeadTimeline from '@/components/leads/LeadTimeline';
 import {
 	leadKeys,
@@ -43,7 +43,12 @@ import {
 
 interface LeadDetailsProps {
 	params: Promise<{ id: string }>;
+	searchParams: Promise<Record<string, string | string[] | undefined>>;
 }
+
+const CARD = 'bg-card text-card-foreground rounded-lg border border-border p-6';
+const FIELD_LABEL = 'text-sm font-medium text-foreground mb-1';
+const FIELD_VALUE = 'text-sm text-foreground';
 
 const PRIORITY_TONES: Record<string, string> = {
 	high: 'text-red-600',
@@ -51,14 +56,31 @@ const PRIORITY_TONES: Record<string, string> = {
 	low: 'text-green-600',
 };
 
+/** The canonical details editor is opt-in through the canonical URL. */
+function requestsDetailsEdit(value: string | string[] | undefined): boolean {
+	if (Array.isArray(value)) return value.includes('details');
+	return value === 'details';
+}
+
 /**
- * Lead detail workspace. The client performs no proposal creation here, and
- * stage authority stays with the server workflow.
+ * Lead detail workspace. This is the canonical Lead screen: details are
+ * edited inline here, and the Lead Stage control and the Lead Owner panel
+ * remain the one authority for their decisions.
  */
-export default function LeadDetails({ params }: LeadDetailsProps) {
+export default function LeadDetails({
+	params,
+	searchParams,
+}: LeadDetailsProps) {
 	const { id } = use(params);
+	const query = use(searchParams);
 	const router = useRouter();
 	const queryClient = useQueryClient();
+	const editDetailsButtonRef = useRef<HTMLButtonElement>(null);
+	const wasEditingDetails = useRef(false);
+	const [detailsNotice, setDetailsNotice] = useState<{
+		leadId: string;
+		message: string;
+	} | null>(null);
 	const { loading: rbacLoading, can } = useSessionRBAC();
 	const canView =
 		!rbacLoading && can(RBAC_RESOURCES.LEADS, RBAC_PERMISSIONS.READ);
@@ -101,6 +123,42 @@ export default function LeadDetails({ params }: LeadDetailsProps) {
 		ownerNames[row.id] = row.full_name;
 	}
 
+	const queryWantsDetails = requestsDetailsEdit(query.edit) && canEdit;
+	const [editingDetails, setEditingDetails] = useState(queryWantsDetails);
+	const lastQueryWantsDetails = useRef(queryWantsDetails);
+
+	// A direct link or a same-route query navigation opens or closes the
+	// editor, while the local state makes Save and Cancel immediate.
+	useEffect(() => {
+		if (queryWantsDetails === lastQueryWantsDetails.current) return;
+		lastQueryWantsDetails.current = queryWantsDetails;
+		setEditingDetails(queryWantsDetails);
+	}, [queryWantsDetails]);
+
+	// Save and Cancel restore focus to the button that opened the editor.
+	useEffect(() => {
+		if (wasEditingDetails.current && !editingDetails) {
+			editDetailsButtonRef.current?.focus();
+		}
+		wasEditingDetails.current = editingDetails;
+	}, [editingDetails]);
+
+	const openDetailsEditor = (): void => {
+		setDetailsNotice(null);
+		setEditingDetails(true);
+		router.replace(`/leads/${lead?.id ?? id}?edit=details`, {
+			scroll: false,
+		});
+	};
+
+	const closeDetailsEditor = (notice: string | null): void => {
+		setDetailsNotice(
+			notice ? { leadId: String(lead?.id ?? id), message: notice } : null
+		);
+		setEditingDetails(false);
+		router.replace(`/leads/${lead?.id ?? id}`, { scroll: false });
+	};
+
 	const handleDelete = (): void => {
 		if (!lead) return;
 		if (
@@ -114,12 +172,14 @@ export default function LeadDetails({ params }: LeadDetailsProps) {
 
 	if (loading) {
 		return (
-			<div className="h-[calc(100vh-4rem)] bg-gray-50 flex flex-col overflow-hidden">
+			<div className="h-[calc(100vh-4rem)] bg-background flex flex-col overflow-hidden">
 				<Navbar />
 				<div className="flex-1 flex items-center justify-center">
 					<div className="text-center" role="status">
 						<div className="animate-spin rounded-full h-12 w-12 border-b-2 border-accent-primary mx-auto"></div>
-						<p className="mt-4 text-gray-600">Loading lead details...</p>
+						<p className="mt-4 text-muted-foreground">
+							Loading lead details...
+						</p>
 					</div>
 				</div>
 			</div>
@@ -128,16 +188,16 @@ export default function LeadDetails({ params }: LeadDetailsProps) {
 
 	if (!lead || loadError) {
 		return (
-			<div className="h-[calc(100vh-4rem)] bg-gray-50 flex flex-col overflow-hidden">
+			<div className="h-[calc(100vh-4rem)] bg-background flex flex-col overflow-hidden">
 				<Navbar />
 				<div className="flex-1 flex items-center justify-center">
 					<div className="text-center">
-						<h2 className="text-xl font-semibold text-gray-900">
+						<h1 className="text-xl font-semibold text-foreground">
 							{loadError
 								? 'Lead details could not be loaded'
 								: 'Lead not found'}
-						</h2>
-						<p className="mt-2 text-gray-600" role="alert">
+						</h1>
+						<p className="mt-2 text-muted-foreground" role="alert">
 							{loadError ?? "The lead you're looking for doesn't exist."}
 						</p>
 						<button
@@ -154,7 +214,7 @@ export default function LeadDetails({ params }: LeadDetailsProps) {
 	}
 
 	return (
-		<div className="h-[calc(100vh-4rem)] bg-gray-50 flex flex-col overflow-hidden">
+		<div className="h-[calc(100vh-4rem)] bg-background flex flex-col overflow-hidden">
 			<Navbar />
 			<div className="flex-1 overflow-hidden">
 				{/* The container is a column: the header keeps its own height
@@ -166,31 +226,32 @@ export default function LeadDetails({ params }: LeadDetailsProps) {
 					{/* The header wraps: on a phone the actions move under the
 					    title instead of running past the edge of the page. */}
 					<div className="mb-6 flex shrink-0 flex-wrap items-start justify-between gap-3">
-						<div className="flex items-center space-x-4">
+						<div className="flex min-w-0 items-center space-x-4">
 							<button
 								type="button"
 								onClick={() => router.back()}
 								aria-label="Go back to leads"
-								className="p-2 hover:bg-gray-100 rounded-full transition-colors"
+								className="p-2 hover:bg-muted rounded-full transition-colors"
 							>
-								<ArrowLeftIcon className="h-5 w-5 text-gray-600" />
+								<ArrowLeftIcon className="h-5 w-5 text-muted-foreground" />
 							</button>
-							<div>
-								<h1 className="text-2xl font-bold text-gray-900">
-									{lead.company_name}
+							<div className="min-w-0">
+								<h1 className="text-2xl font-bold text-foreground break-words">
+									{lead.company_name ?? 'Lead'}
 								</h1>
-								<p className="text-gray-600">Lead Details</p>
+								<p className="text-muted-foreground">Lead Details</p>
 							</div>
 						</div>
-						<div className="flex shrink-0 space-x-3">
-							{canEdit ? (
+						<div className="flex shrink-0 flex-wrap gap-3">
+							{canEdit && !editingDetails ? (
 								<button
+									ref={editDetailsButtonRef}
 									type="button"
-									onClick={() => router.push(`/leads/${lead.id}/edit`)}
-									className="bg-[#64126D] text-white px-4 py-2 rounded-md hover:bg-[#52105a] flex items-center space-x-2"
+									onClick={openDetailsEditor}
+									className="bg-[#64126D] text-white px-4 py-2 rounded-md hover:bg-[#52105a] flex items-center space-x-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
 								>
-									<PencilIcon className="h-4 w-4" />
-									<span>Edit</span>
+									<PencilIcon className="h-4 w-4" aria-hidden="true" />
+									<span>Edit details</span>
 								</button>
 							) : null}
 							{canDelete ? (
@@ -200,7 +261,7 @@ export default function LeadDetails({ params }: LeadDetailsProps) {
 									disabled={deleteMutation.isPending}
 									className="bg-red-600 text-white px-4 py-2 rounded-md hover:bg-red-700 disabled:opacity-50 flex items-center space-x-2"
 								>
-									<TrashIcon className="h-4 w-4" />
+									<TrashIcon className="h-4 w-4" aria-hidden="true" />
 									<span>Delete</span>
 								</button>
 							) : null}
@@ -208,321 +269,397 @@ export default function LeadDetails({ params }: LeadDetailsProps) {
 					</div>
 
 					<div className="flex-1 min-h-0 overflow-y-auto pb-8">
-						<div className="grid grid-cols-1 xl:grid-cols-3 gap-6 max-w-7xl">
-							<div className="xl:col-span-2 space-y-6">
-								<LegacyReviewPanel
-									lead={lead}
-									owners={ownersQuery.data?.data ?? []}
-									canReviewStage={canEdit}
-									canReviewOwner={canAssign}
-									canReviewProposal={canReviewProposal}
-								/>
-								<div className="bg-white rounded-lg border border-gray-200 p-6">
-									<h3 className="text-lg font-medium text-gray-900 mb-4 flex items-center">
-										<BuildingOfficeIcon className="h-5 w-5 mr-2 text-gray-500" />
-										Company & Contact Information
-									</h3>
-									<div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-4">
-										<div>
-											<p className="text-sm font-medium text-gray-700 mb-1">
-												Company Name
-											</p>
-											<p className="text-sm text-gray-900">
-												{lead.company_name || 'N/A'}
-											</p>
-										</div>
-										<div>
-											<p className="text-sm font-medium text-gray-700 mb-1">
-												Contact Person
-											</p>
-											<p className="text-sm text-gray-900 flex items-center">
-												<UserIcon className="h-4 w-4 mr-1 text-gray-400" />
-												{lead.contact_name || 'N/A'}
-											</p>
-										</div>
-										<div>
-											<p className="text-sm font-medium text-gray-700 mb-1">
-												Contact Email
-											</p>
-											<p className="text-sm text-gray-900 flex items-center">
-												<EnvelopeIcon className="h-4 w-4 mr-1 text-gray-400" />
-												{lead.contact_email || 'N/A'}
-											</p>
-										</div>
-										<div>
-											<p className="text-sm font-medium text-gray-700 mb-1">
-												Phone
-											</p>
-											<p className="text-sm text-gray-900 flex items-center">
-												<PhoneIcon className="h-4 w-4 mr-1 text-gray-400" />
-												{lead.phone || 'N/A'}
-											</p>
-										</div>
-										<div>
-											<p className="text-sm font-medium text-gray-700 mb-1">
-												Location
-											</p>
-											<p className="text-sm text-gray-900 flex items-center">
-												<MapPinIcon className="h-4 w-4 mr-1 text-gray-400" />
-												{lead.city || 'N/A'}
-											</p>
-										</div>
-										<div className="lg:col-span-2 xl:col-span-3">
-											<p className="text-sm font-medium text-gray-700 mb-1">
-												Inquiry Email
-											</p>
-											<p className="text-sm text-gray-900 flex items-center">
-												<EnvelopeIcon className="h-4 w-4 mr-1 text-gray-400" />
-												{lead.inquiry_email || 'N/A'}
-											</p>
-											<p className="text-xs text-gray-500 mt-0.5">
-												Email ID of person from whom inquiry was received
-											</p>
-										</div>
-										<div className="lg:col-span-2 xl:col-span-3">
-											<p className="text-sm font-medium text-gray-700 mb-1">
-												CC Emails
-											</p>
-											<p className="text-sm text-gray-900 flex items-start">
-												<EnvelopeIcon className="h-4 w-4 mr-1 mt-0.5 text-gray-400 flex-shrink-0" />
-												<span className="break-all">
-													{lead.cc_emails || 'N/A'}
-												</span>
-											</p>
-											<p className="text-xs text-gray-500 mt-0.5">
-												Additional email IDs (comma-separated)
-											</p>
-										</div>
-									</div>
-								</div>
+						<div className="space-y-6 max-w-7xl">
+							{detailsNotice?.leadId === String(lead.id) ? (
+								<p
+									role="status"
+									className="rounded-md border border-primary/30 bg-primary/10 px-4 py-3 text-sm text-foreground"
+								>
+									{detailsNotice.message}
+								</p>
+							) : null}
 
-								<div className="bg-white rounded-lg border border-gray-200 p-6">
-									<h3 className="text-lg font-medium text-gray-900 mb-4 flex items-center">
-										<DocumentTextIcon className="h-5 w-5 mr-2 text-gray-500" />
-										Project Details
-									</h3>
-									<div className="space-y-4">
-										<div>
-											<p className="text-sm font-medium text-gray-700 mb-1">
-												Project Description
-											</p>
-											<p className="text-sm text-gray-900 bg-gray-50 p-3 rounded-md">
-												{lead.project_description || 'No description provided'}
-											</p>
-										</div>
-										<div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-											<div>
-												<p className="text-sm font-medium text-gray-700 mb-1">
-													Enquiry Type
-												</p>
-												<p className="text-sm text-gray-900">
-													{lead.enquiry_type || 'N/A'}
-												</p>
-											</div>
-											<div>
-												<p className="text-sm font-medium text-gray-700 mb-1">
-													Lead Source
-												</p>
-												<p className="text-sm text-gray-900">
-													{lead.lead_source || 'N/A'}
-												</p>
-											</div>
-										</div>
-										{lead.notes ? (
-											<div>
-												<p className="text-sm font-medium text-gray-700 mb-1">
-													Notes
-												</p>
-												<p className="text-sm text-gray-900 bg-gray-50 p-3 rounded-md">
-													{lead.notes}
-												</p>
-											</div>
-										) : null}
-									</div>
-								</div>
-
-								<DuplicateReview lead={lead} />
-								<OwnershipHistory
-									history={lead.ownership_history ?? []}
-									ownerNameById={ownerNames}
-								/>
-								<div className="bg-white rounded-lg border border-gray-200 p-6">
-									<h3 className="text-lg font-medium text-gray-900 mb-4">
-										Log activity
-									</h3>
-									{/* A converted Lead takes no Lead-side work: the form is
-									    not offered, so nobody fills it in only to be
-									    refused by the server. */}
-									{lead.enquiry_status === 'Converted' ? (
-										<p className="text-sm text-gray-600">
-											This lead is converted, so no new activity is recorded
-											here. The sales work continues on the linked proposal.
-										</p>
-									) : (
-										<LeadActivityForm
-											leadId={String(lead.id)}
-											canRecord={canEdit}
-										/>
-									)}
-								</div>
-								<LeadTimeline leadId={String(lead.id)} enabled={canView} />
-							</div>
-
-							<div className="space-y-6">
-								<div className="bg-white rounded-lg border border-gray-200 p-6">
-									<h3 className="text-lg font-medium text-gray-900 mb-4">
-										Stage & Priority
-									</h3>
-									<div className="space-y-4">
-										<div>
-											<p className="text-sm font-medium text-gray-700 mb-1">
-												Lead Stage
-											</p>
-											<LeadStageBadge stage={lead.enquiry_status} />
-											{lead.enquiry_status === 'Converted' ? (
-												<p className="mt-2 text-xs text-gray-500">
-													Converted is recorded by the Proposal handoff, not a
-													manual stage edit.
-												</p>
-											) : null}
-										</div>
-										<div>
-											<p className="text-sm font-medium text-gray-700 mb-1">
-												Priority
-											</p>
-											<p
-												className={cn(
-													'text-sm font-medium flex items-center',
-													PRIORITY_TONES[lead.priority?.toLowerCase() ?? ''] ??
-														'text-gray-600'
-												)}
-											>
-												<FlagIcon className="h-4 w-4 mr-1" />
-												{lead.priority?.toUpperCase() || 'N/A'}
-											</p>
-										</div>
-										<div>
-											<p className="text-sm font-medium text-gray-700 mb-1">
-												Enquiry Date
-											</p>
-											<p className="text-sm text-gray-900 flex items-center">
-												<CalendarIcon className="h-4 w-4 mr-1 text-gray-400" />
-												{formatDate(lead.enquiry_date)}
-											</p>
-										</div>
-										<div>
-											<p className="text-sm font-medium text-gray-700 mb-1">
-												Next follow-up
-											</p>
-											<p className="text-sm text-gray-900">
-												{formatDate(
-													lead.next_action_date ?? lead.follow_up_date
-												)}
-											</p>
-											<p className="text-xs text-gray-500 mt-0.5">
-												{lead.enquiry_status === 'Converted'
-													? 'The next action is on the Proposal'
-													: lead.next_action_type
-														? `Next action: ${lead.next_action_type}`
-														: 'No next action scheduled'}
-											</p>
-										</div>
-										<div>
-											<p className="text-sm font-medium text-gray-700 mb-1">
-												Last successful contact
-											</p>
-											<p className="text-sm text-gray-900">
-												{formatDateTime(lead.last_contact_at)}
-											</p>
-										</div>
-										<div>
-											<p className="text-sm font-medium text-gray-700 mb-1">
-												Latest activity
-											</p>
-											<p className="text-sm text-gray-900">
-												{formatDateTime(lead.latest_activity_at)}
-											</p>
-											<p className="text-xs text-gray-500 mt-0.5">
-												{lead.latest_activity_outcome
-													? `Latest outcome: ${lead.latest_activity_outcome}`
-													: 'No outcome recorded yet'}
-											</p>
-										</div>
-										<div>
-											<p className="text-sm font-medium text-gray-700 mb-1">
-												Completed activities
-											</p>
-											<p className="text-sm text-gray-900">
-												{lead.activity_count}
-											</p>
-										</div>
-									</div>
-								</div>
-
-								<LeadProposalProgressPanel
-									progress={lead.proposal_progress ?? null}
-								/>
-
+							{/* One Lead Stage control, high in the workspace. The
+							    details editor asks the operator to save or cancel
+							    before changing the stage. */}
+							<div id="lead-stage" className="scroll-mt-6">
 								<LeadLifecycleActions
 									lead={lead}
 									owners={ownersQuery.data?.data ?? []}
 									canDecide={canEdit}
+									canAssign={canAssign}
+									disabled={editingDetails}
 								/>
+							</div>
 
-								<LeadConversionAction lead={lead} canConvert={canConvert} />
+							<div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
+								<div className="xl:col-span-2 space-y-6 min-w-0">
+									{editingDetails ? (
+										<LeadDetailsEditor
+											key={String(lead.id)}
+											lead={lead}
+											canEdit={canEdit}
+											onCancel={() => closeDetailsEditor(null)}
+											onSaved={() => closeDetailsEditor('Lead details saved.')}
+										/>
+									) : null}
 
-								<div className="bg-white rounded-lg border border-gray-200 p-6">
-									<h3 className="text-lg font-medium text-gray-900 mb-4">
-										Lead Owner
-									</h3>
-									<p className="text-sm text-gray-900 mb-3">
-										{lead.owner_name ?? 'Unassigned intake'}
-									</p>
-									<LeadAssignForm lead={lead} canAssign={canAssign} />
+									<div id="lead-legacy-review" className="scroll-mt-6">
+										<LegacyReviewPanel
+											lead={lead}
+											owners={ownersQuery.data?.data ?? []}
+											canReviewStage={canEdit}
+											canReviewOwner={canAssign}
+											canReviewProposal={canReviewProposal}
+										/>
+									</div>
+
+									{!editingDetails ? (
+										<>
+											<section
+												aria-labelledby="lead-company-heading"
+												className={CARD}
+											>
+												<h2
+													id="lead-company-heading"
+													className="text-lg font-medium text-foreground mb-4 flex items-center"
+												>
+													<BuildingOfficeIcon
+														className="h-5 w-5 mr-2 text-muted-foreground"
+														aria-hidden="true"
+													/>
+													Company &amp; Contact Information
+												</h2>
+												<div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-4">
+													<div>
+														<p className={FIELD_LABEL}>Company Name</p>
+														<p className={FIELD_VALUE}>
+															{lead.company_name || 'N/A'}
+														</p>
+													</div>
+													<div>
+														<p className={FIELD_LABEL}>Contact Person</p>
+														<p className={cn(FIELD_VALUE, 'flex items-center')}>
+															<UserIcon
+																className="h-4 w-4 mr-1 text-muted-foreground"
+																aria-hidden="true"
+															/>
+															{lead.contact_name || 'N/A'}
+														</p>
+													</div>
+													<div>
+														<p className={FIELD_LABEL}>Designation</p>
+														<p className={FIELD_VALUE}>
+															{lead.designation || 'N/A'}
+														</p>
+													</div>
+													<div>
+														<p className={FIELD_LABEL}>Contact Email</p>
+														<p className={cn(FIELD_VALUE, 'flex items-center')}>
+															<EnvelopeIcon
+																className="h-4 w-4 mr-1 text-muted-foreground"
+																aria-hidden="true"
+															/>
+															<span className="break-all">
+																{lead.contact_email || 'N/A'}
+															</span>
+														</p>
+													</div>
+													<div>
+														<p className={FIELD_LABEL}>Phone</p>
+														<p className={cn(FIELD_VALUE, 'flex items-center')}>
+															<PhoneIcon
+																className="h-4 w-4 mr-1 text-muted-foreground"
+																aria-hidden="true"
+															/>
+															{lead.phone || 'N/A'}
+														</p>
+													</div>
+													<div>
+														<p className={FIELD_LABEL}>Location</p>
+														<p className={cn(FIELD_VALUE, 'flex items-center')}>
+															<MapPinIcon
+																className="h-4 w-4 mr-1 text-muted-foreground"
+																aria-hidden="true"
+															/>
+															{lead.city || 'N/A'}
+														</p>
+													</div>
+													<div className="lg:col-span-2 xl:col-span-3">
+														<p className={FIELD_LABEL}>Inquiry Email</p>
+														<p className={cn(FIELD_VALUE, 'flex items-center')}>
+															<EnvelopeIcon
+																className="h-4 w-4 mr-1 text-muted-foreground"
+																aria-hidden="true"
+															/>
+															<span className="break-all">
+																{lead.inquiry_email || 'N/A'}
+															</span>
+														</p>
+														<p className="text-xs text-muted-foreground mt-0.5">
+															Email ID of person from whom inquiry was received
+														</p>
+													</div>
+													<div className="lg:col-span-2 xl:col-span-3">
+														<p className={FIELD_LABEL}>CC Emails</p>
+														<p className={cn(FIELD_VALUE, 'flex items-start')}>
+															<EnvelopeIcon
+																className="h-4 w-4 mr-1 mt-0.5 text-muted-foreground flex-shrink-0"
+																aria-hidden="true"
+															/>
+															<span className="break-all">
+																{lead.cc_emails || 'N/A'}
+															</span>
+														</p>
+														<p className="text-xs text-muted-foreground mt-0.5">
+															Additional email IDs (comma-separated)
+														</p>
+													</div>
+												</div>
+											</section>
+
+											<section
+												aria-labelledby="lead-project-heading"
+												className={CARD}
+											>
+												<h2
+													id="lead-project-heading"
+													className="text-lg font-medium text-foreground mb-4 flex items-center"
+												>
+													<DocumentTextIcon
+														className="h-5 w-5 mr-2 text-muted-foreground"
+														aria-hidden="true"
+													/>
+													Project Details
+												</h2>
+												<div className="space-y-4">
+													<div>
+														<p className={FIELD_LABEL}>Project Description</p>
+														<p
+															className={cn(
+																FIELD_VALUE,
+																'bg-muted p-3 rounded-md break-words'
+															)}
+														>
+															{lead.project_description ||
+																'No description provided'}
+														</p>
+													</div>
+													<div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+														<div>
+															<p className={FIELD_LABEL}>Enquiry Type</p>
+															<p className={FIELD_VALUE}>
+																{lead.enquiry_type || 'N/A'}
+															</p>
+														</div>
+														<div>
+															<p className={FIELD_LABEL}>Lead Source</p>
+															<p className={FIELD_VALUE}>
+																{lead.lead_source || 'N/A'}
+															</p>
+														</div>
+													</div>
+													{lead.notes ? (
+														<div>
+															<p className={FIELD_LABEL}>Notes</p>
+															<p
+																className={cn(
+																	FIELD_VALUE,
+																	'bg-muted p-3 rounded-md break-words'
+																)}
+															>
+																{lead.notes}
+															</p>
+														</div>
+													) : null}
+												</div>
+											</section>
+										</>
+									) : null}
+
+									<DuplicateReview lead={lead} />
+									<OwnershipHistory
+										history={lead.ownership_history ?? []}
+										ownerNameById={ownerNames}
+									/>
+									<div className={CARD}>
+										<h2 className="text-lg font-medium text-foreground mb-4">
+											Log activity
+										</h2>
+										{/* A converted Lead takes no Lead-side work: the form is
+										    not offered, so nobody fills it in only to be
+										    refused by the server. */}
+										{lead.enquiry_status === 'Converted' ? (
+											<p className="text-sm text-muted-foreground">
+												This lead is converted, so no new activity is recorded
+												here. The sales work continues on the linked proposal.
+											</p>
+										) : (
+											<LeadActivityForm
+												leadId={String(lead.id)}
+												canRecord={canEdit}
+											/>
+										)}
+									</div>
+									<LeadTimeline leadId={String(lead.id)} enabled={canView} />
 								</div>
 
-								<div className="bg-white rounded-lg border border-gray-200 p-6">
-									<h3 className="text-lg font-medium text-gray-900 mb-4">
-										Timeline
-									</h3>
-									<div className="space-y-3">
-										<div className="flex justify-between items-center text-sm">
-											<span className="text-gray-600">Created:</span>
-											<span className="text-gray-900">
-												{formatDate(lead.created_at)}
-											</span>
-										</div>
-										{lead.updated_at && lead.updated_at !== lead.created_at ? (
-											<div className="flex justify-between items-center text-sm">
-												<span className="text-gray-600">Last Updated:</span>
-												<span className="text-gray-900">
-													{formatDate(lead.updated_at)}
-												</span>
+								<div className="space-y-6 min-w-0">
+									<section
+										aria-labelledby="lead-summary-heading"
+										className={CARD}
+									>
+										<h2
+											id="lead-summary-heading"
+											className="text-lg font-medium text-foreground mb-4"
+										>
+											Priority &amp; activity
+										</h2>
+										<div className="space-y-4">
+											<div>
+												<p className={FIELD_LABEL}>Priority</p>
+												<p
+													className={cn(
+														'text-sm font-medium flex items-center',
+														PRIORITY_TONES[
+															lead.priority?.toLowerCase() ?? ''
+														] ?? 'text-muted-foreground'
+													)}
+												>
+													<FlagIcon
+														className="h-4 w-4 mr-1"
+														aria-hidden="true"
+													/>
+													{lead.priority?.toUpperCase() || 'N/A'}
+												</p>
 											</div>
-										) : null}
-									</div>
-								</div>
+											<div>
+												<p className={FIELD_LABEL}>Enquiry Date</p>
+												<p className={cn(FIELD_VALUE, 'flex items-center')}>
+													<CalendarIcon
+														className="h-4 w-4 mr-1 text-muted-foreground"
+														aria-hidden="true"
+													/>
+													{formatDate(lead.enquiry_date)}
+												</p>
+											</div>
+											<div>
+												<p className={FIELD_LABEL}>Next follow-up</p>
+												<p className={FIELD_VALUE}>
+													{formatDate(
+														lead.next_action_date ?? lead.follow_up_date
+													)}
+												</p>
+												<p className="text-xs text-muted-foreground mt-0.5">
+													{lead.enquiry_status === 'Converted'
+														? 'The next action is on the Proposal'
+														: lead.next_action_type
+															? `Next action: ${lead.next_action_type}`
+															: 'No next action scheduled'}
+												</p>
+											</div>
+											<div>
+												<p className={FIELD_LABEL}>Last successful contact</p>
+												<p className={FIELD_VALUE}>
+													{formatDateTime(lead.last_contact_at)}
+												</p>
+											</div>
+											<div>
+												<p className={FIELD_LABEL}>Latest activity</p>
+												<p className={FIELD_VALUE}>
+													{formatDateTime(lead.latest_activity_at)}
+												</p>
+												<p className="text-xs text-muted-foreground mt-0.5">
+													{lead.latest_activity_outcome
+														? `Latest outcome: ${lead.latest_activity_outcome}`
+														: 'No outcome recorded yet'}
+												</p>
+											</div>
+											<div>
+												<p className={FIELD_LABEL}>Completed activities</p>
+												<p className={FIELD_VALUE}>{lead.activity_count}</p>
+											</div>
+										</div>
+									</section>
 
-								<div className="bg-white rounded-lg border border-gray-200 p-6">
-									<h3 className="text-lg font-medium text-gray-900 mb-4">
-										Lead Information
-									</h3>
-									<div className="space-y-3">
-										<div className="flex justify-between items-center text-sm">
-											<span className="text-gray-600">Lead ID:</span>
-											<span className="text-gray-900 font-mono">
-												#{lead.id}
-											</span>
-										</div>
-										{lead.lead_id ? (
-											<div className="flex justify-between items-center text-sm">
-												<span className="text-gray-600">Lead number:</span>
-												<span className="text-gray-900 font-mono">
-													{lead.lead_id}
+									<LeadProposalProgressPanel
+										progress={lead.proposal_progress ?? null}
+									/>
+
+									<div id="lead-proposal" className="scroll-mt-6">
+										<LeadConversionAction lead={lead} canConvert={canConvert} />
+									</div>
+
+									<div id="lead-owner" className={cn(CARD, 'scroll-mt-6')}>
+										<h2 className="text-lg font-medium text-foreground mb-4">
+											Lead Owner
+										</h2>
+										<p className="text-sm text-foreground mb-3">
+											{lead.owner_name ?? 'Unassigned intake'}
+										</p>
+										<LeadAssignForm lead={lead} canAssign={canAssign} />
+									</div>
+
+									<section
+										aria-labelledby="lead-timeline-heading"
+										className={CARD}
+									>
+										<h2
+											id="lead-timeline-heading"
+											className="text-lg font-medium text-foreground mb-4"
+										>
+											Timeline
+										</h2>
+										<div className="space-y-3">
+											<div className="flex justify-between items-center gap-3 text-sm">
+												<span className="text-muted-foreground">Created:</span>
+												<span className="text-foreground text-right">
+													{formatDate(lead.created_at)}
 												</span>
 											</div>
-										) : null}
-									</div>
+											{lead.updated_at &&
+											lead.updated_at !== lead.created_at ? (
+												<div className="flex justify-between items-center gap-3 text-sm">
+													<span className="text-muted-foreground">
+														Last Updated:
+													</span>
+													<span className="text-foreground text-right">
+														{formatDate(lead.updated_at)}
+													</span>
+												</div>
+											) : null}
+										</div>
+									</section>
+
+									<section
+										aria-labelledby="lead-information-heading"
+										className={CARD}
+									>
+										<h2
+											id="lead-information-heading"
+											className="text-lg font-medium text-foreground mb-4"
+										>
+											Lead Information
+										</h2>
+										<div className="space-y-3">
+											<div className="flex justify-between items-center gap-3 text-sm">
+												<span className="text-muted-foreground">Lead ID:</span>
+												<span className="text-foreground font-mono">
+													#{lead.id}
+												</span>
+											</div>
+											{lead.lead_id ? (
+												<div className="flex justify-between items-center gap-3 text-sm">
+													<span className="text-muted-foreground">
+														Lead number:
+													</span>
+													<span className="text-foreground font-mono break-all text-right">
+														{lead.lead_id}
+													</span>
+												</div>
+											) : null}
+										</div>
+									</section>
 								</div>
 							</div>
 						</div>

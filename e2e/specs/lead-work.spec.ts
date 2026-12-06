@@ -7,6 +7,10 @@ import {
 	seedLeadWorkFixture,
 } from '../fixtures/lead-work.ts';
 
+/** A reason authored by the test, never read back from the UI. */
+const disqualificationReason =
+	'The plant has postponed the maintenance programme for this financial year.';
+
 // The owned Next dev server compiles routes on first visit; every assertion
 // still waits for its observable result. This only bounds compilation time.
 test.setTimeout(120_000);
@@ -125,7 +129,9 @@ test('creating a lead through the form saves the creator as owner at New', async
 		await expect(field('Priority')).toContainText(
 			fixture.priority.toUpperCase()
 		);
-		await expect(field('Lead Stage')).toContainText('New');
+		await expect(
+			page.getByRole('combobox', { name: 'Lead Stage', exact: true })
+		).toHaveValue('New');
 		await expect(
 			page
 				.getByRole('heading', { name: 'Lead Owner', exact: true })
@@ -176,18 +182,22 @@ test('creating a lead through the form saves the creator as owner at New', async
 // Starting state: a New-stage Lead owned by that user, with only its company,
 // contact, project and owner stored and no prior activity or stage history.
 // Action: open the Lead, record a Connected call with its notes, and schedule
-// a Call next action by date and description in the same form.
-// Proof: after reloading the detail page the timeline shows the Completed call
-// with its outcome, notes and author, plus the Scheduled next action dated and
-// described; the stage is Connected and the next follow-up is that date. An
-// independent database read by the owned Lead id shows exactly one completed
-// call, one scheduled call, the mirrored follow-up date and one automatic
-// New → Connected history row attributed to the actor.
+// a Call next action by date and description in the same form. On the same
+// workspace, open inline Edit details: Cancel a draft, then Save a note. Use
+// the one Lead Stage control to Nurture with the existing owner and dated
+// action, then select Disqualified, read its cancellation warning and reason,
+// inspect it at 390px, and submit the reasoned decision.
+// Proof: the timeline shows the Completed call, the scheduled work, and the
+// stage changes. Cancel leaves the stored note untouched and returns focus to
+// Edit details; Save stores the note and returns focus; Nurture keeps the
+// owner, date, and scheduled call; Disqualified cancels that scheduled call,
+// clears the mirrored date, and records the reason and actor. An independent
+// database read proves each step by the owned Lead id.
 test('recording a connected call keeps its completed activity and dated next step', async ({
 	page,
 	db,
 	namespace,
-}) => {
+}, testInfo) => {
 	const fixture = await seedLeadWorkFixture(db, namespace);
 	try {
 		const before = await readLeadWorkState(db, fixture.leadId);
@@ -264,9 +274,11 @@ test('recording a connected call keeps its completed activity and dated next ste
 		await expect(scheduledCall).toContainText(`by ${fixture.username}`);
 
 		await expect(timeline).toContainText('Stage: New → Connected');
-		await expect(
-			page.getByText('Lead Stage', { exact: true }).locator('..')
-		).toContainText('Connected');
+		const stageSelect = page.getByRole('combobox', {
+			name: 'Lead Stage',
+			exact: true,
+		});
+		await expect(stageSelect).toHaveValue('Connected');
 		const followUp = page
 			.getByText('Next follow-up', { exact: true })
 			.locator('..');
@@ -320,6 +332,194 @@ test('recording a connected call keeps its completed activity and dated next ste
 				row.actorUserId,
 			])
 		).toEqual([['New', 'Connected', 'automatic', fixture.userId]]);
+
+		// The same workspace owns the ordinary details. Cancel is proven by
+		// the stored note staying empty, not by the form's disappearance.
+		await page.setViewportSize({ width: 1440, height: 900 });
+		const editDetailsButton = page.getByRole('button', {
+			name: 'Edit details',
+			exact: true,
+		});
+		await editDetailsButton.click();
+		const detailsEditor = page.getByRole('form', {
+			name: 'Edit details',
+			exact: true,
+		});
+		await expect(detailsEditor).toBeVisible();
+		await detailsEditor.scrollIntoViewIfNeeded();
+		await page.screenshot({
+			path: testInfo.outputPath('lead-inline-edit-desktop.png'),
+		});
+		await detailsEditor
+			.getByLabel('Notes', { exact: true })
+			.fill(`${fixture.companyName} draft note that must not be saved.`);
+		await detailsEditor
+			.getByRole('button', { name: 'Cancel', exact: true })
+			.click();
+		await expect(
+			page.getByRole('button', { name: 'Edit details', exact: true })
+		).toBeFocused();
+		await expect(detailsEditor).toBeHidden();
+
+		const afterCancel = await readCreatedLead(db, fixture.companyName);
+		expect(afterCancel?.notes ?? null).toBeNull();
+		expect(afterCancel?.enquiryStatus).toBe('Connected');
+
+		// An old /edit bookmark redirects to the canonical workspace query and
+		// opens the same inline editor, so the Save proof also covers it.
+		await page.goto(`/leads/${fixture.leadId}/edit`);
+		await page.waitForURL(
+			(url) =>
+				url.pathname === `/leads/${fixture.leadId}` &&
+				url.searchParams.get('edit') === 'details'
+		);
+		await expect(detailsEditor).toBeVisible();
+		const savedNote = `${fixture.companyName} prefers the Tuesday maintenance window.`;
+		await detailsEditor.getByLabel('Notes', { exact: true }).fill(savedNote);
+		const saveDetailsResponse = page.waitForResponse(
+			(response) =>
+				response.request().method() === 'PUT' &&
+				new URL(response.url()).pathname === `/api/leads/${fixture.leadId}` &&
+				response.ok()
+		);
+		await detailsEditor
+			.getByRole('button', { name: 'Save details', exact: true })
+			.click();
+		await saveDetailsResponse;
+		await expect(
+			page.getByRole('button', { name: 'Edit details', exact: true })
+		).toBeFocused();
+		await expect(
+			page.getByText('Lead details saved.', { exact: true })
+		).toBeVisible();
+
+		const afterSave = await readCreatedLead(db, fixture.companyName);
+		expect(afterSave?.notes).toBe(savedNote);
+		expect(afterSave?.enquiryStatus).toBe('Connected');
+		expect(afterSave?.ownerUserId).toBe(fixture.userId);
+		expect(afterSave?.followUpDate).toBe(fixture.scheduledFor);
+
+		// One stage control: Nurture uses the owner and dated work already on
+		// the Lead, so the update right alone can take the decision.
+		await expect(stageSelect).toHaveValue('Connected');
+		await stageSelect.selectOption('Nurture');
+		const nurtureResponse = page.waitForResponse(
+			(response) =>
+				response.request().method() === 'POST' &&
+				new URL(response.url()).pathname ===
+					`/api/leads/${fixture.leadId}/stage` &&
+				response.ok()
+		);
+		await page
+			.getByRole('button', { name: 'Save Lead Stage', exact: true })
+			.click();
+		await nurtureResponse;
+		await expect(stageSelect).toHaveValue('Nurture');
+
+		const afterNurture = await readLeadWorkState(db, fixture.leadId);
+		expect(afterNurture.lead?.enquiryStatus).toBe('Nurture');
+		expect(afterNurture.lead?.ownerUserId).toBe(fixture.userId);
+		expect(afterNurture.lead?.followUpDate).toBe(fixture.scheduledFor);
+		expect(
+			afterNurture.activities.filter(
+				(activity) => activity.status === 'Scheduled'
+			)
+		).toHaveLength(1);
+		expect(afterNurture.stageHistory.map((row) => row.toStage)).toEqual([
+			'Connected',
+			'Nurture',
+		]);
+		expect(afterNurture.stageHistory[1]).toMatchObject({
+			fromStage: 'Connected',
+			toStage: 'Nurture',
+			changeSource: 'explicit',
+			reason: null,
+			actorUserId: fixture.userId,
+		});
+
+		// A Disqualified choice discloses the reason and the cancellation
+		// warning before any request. The narrow pass proves the same
+		// confirmation fits without horizontal overflow.
+		await stageSelect.selectOption('Disqualified');
+		const cancellationWarning = page.getByText(
+			'Outstanding Lead Next Actions will be cancelled.',
+			{ exact: true }
+		);
+		await expect(cancellationWarning).toBeVisible();
+		const reasonField = page.getByLabel('Reason', { exact: true });
+		await expect(reasonField).toBeVisible();
+		await reasonField.fill(disqualificationReason);
+		await reasonField.scrollIntoViewIfNeeded();
+		await page.screenshot({
+			path: testInfo.outputPath('lead-disqualify-confirmation-desktop.png'),
+		});
+
+		await page.setViewportSize({ width: 390, height: 844 });
+		await expect(cancellationWarning).toBeVisible();
+		await expect(reasonField).toBeVisible();
+		await cancellationWarning.scrollIntoViewIfNeeded();
+		const horizontalOverflow = await page.evaluate(() => {
+			const root = document.documentElement;
+			return root.scrollWidth - root.clientWidth;
+		});
+		expect(horizontalOverflow).toBeLessThanOrEqual(0);
+		await page.screenshot({
+			path: testInfo.outputPath('lead-disqualify-confirmation-mobile.png'),
+		});
+		await page.setViewportSize({ width: 1440, height: 900 });
+
+		const disqualifyResponse = page.waitForResponse(
+			(response) =>
+				response.request().method() === 'POST' &&
+				new URL(response.url()).pathname ===
+					`/api/leads/${fixture.leadId}/stage` &&
+				response.ok()
+		);
+		await page
+			.getByRole('button', { name: 'Save Lead Stage', exact: true })
+			.click();
+		await disqualifyResponse;
+		await expect(stageSelect).toHaveValue('Disqualified');
+
+		const afterDisqualification = await readLeadWorkState(db, fixture.leadId);
+		expect(afterDisqualification.lead).toMatchObject({
+			enquiryStatus: 'Disqualified',
+			ownerUserId: fixture.userId,
+			followUpDate: null,
+			isDelete: 0,
+		});
+		const cancelled = afterDisqualification.activities.filter(
+			(activity) => activity.status === 'Cancelled'
+		);
+		expect(cancelled).toHaveLength(1);
+		expect(cancelled[0]).toMatchObject({
+			activityType: 'Call',
+			scheduledFor: fixture.scheduledFor,
+			nextAction: fixture.nextActionText,
+			createdBy: fixture.userId,
+			isDelete: 0,
+		});
+		expect(cancelled[0]?.completedAt).not.toBeNull();
+		expect(
+			afterDisqualification.activities.filter(
+				(activity) => activity.status === 'Completed'
+			)
+		).toHaveLength(1);
+		expect(
+			afterDisqualification.stageHistory.map((row) => [
+				row.fromStage,
+				row.toStage,
+				row.changeSource,
+				row.actorUserId,
+			])
+		).toEqual([
+			['New', 'Connected', 'automatic', fixture.userId],
+			['Connected', 'Nurture', 'explicit', fixture.userId],
+			['Nurture', 'Disqualified', 'explicit', fixture.userId],
+		]);
+		expect(afterDisqualification.stageHistory[2]?.reason).toBe(
+			disqualificationReason
+		);
 	} finally {
 		await fixture.dispose();
 	}
