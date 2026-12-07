@@ -8,11 +8,23 @@ Open **Leads → Add Lead**, or `/leads/new`. Enter the company and the availabl
 
 Use **Existing company** to retain the company reference. You can also enter a company name manually. Users with `leads:assign` can select another owner. Leaving the manual creation owner at its default keeps the creator as owner.
 
+## Edit details in the Lead workspace
+
+Open a Lead from **Leads**. `/leads/[id]` is the one Lead workspace: it holds the details, the owner, the stage, the timeline, the legacy review, and the Proposal progress. Select **Edit details** to change the company, contact, project, enquiry, notes, priority, or Lead number fields inline, then select **Save details** or **Cancel**. Only the fields you changed are saved, and cancelling writes nothing.
+
+The details editor does not include the owner or the stage. Change the owner under **Lead Owner** and the stage under **Lead Stage**. Both controls remain available while details are being edited. A Lead Stage change keeps unsaved details in the editor.
+
+Details edits require `leads:update`; owner changes require `leads:assign`. The editor can update the next follow-up date, except for Converted and Disqualified Leads. This date follows the stored Lead Next Action when a stage change schedules or cancels work.
+
+A Converted or Disqualified Lead still accepts ordinary details edits. Its stage does not change through the details editor.
+
+The old `/leads/[id]/edit` address redirects to `/leads/[id]?edit=details`, which opens the same inline editor. There is no separate Lead edit screen.
+
 ## Assign responsibility
 
-Open the Lead detail. Select **Lead Owner**, then **Save owner**. Select **Unassigned intake** to remove the owner from a New Lead. Active stages require an owner and a dated next action.
+In the Lead workspace, select **Lead Owner**, then **Save owner**. Select **Unassigned intake** to remove the owner from a New Lead. Active stages require an owner and a dated next action.
 
-Assignment requires `leads:assign`. Contact and enquiry edits require `leads:update`. A combined edit and owner change requires both permissions. Ownership does not prevent other permitted users from editing the Lead.
+Assignment requires `leads:assign`. Contact and enquiry edits require `leads:update`. Changing details and the owner needs both permissions. Ownership does not prevent other permitted users from editing the Lead.
 
 **Ownership history** retains the previous owner, new owner, actor, and recording time. Legacy owner mappings do not invent historical actors or assignment times. A numeric user reference remains the ownership authority when a display name changes.
 
@@ -42,7 +54,9 @@ For an active stage, select an owner and include a **Next follow-up date** CSV c
 
 Create, edit, import, detail, and list filters share these labels. Proposal negotiation, Proposal approval, and sale outcomes are not Lead Stages.
 
-Attempting Contact, Connected, Qualified, and Nurture require an owner and **Next follow-up date**. Generic edits cannot record conversion, disqualification, or reopening. These decisions need their accountable workflow actions. Existing Converted and Disqualified stages remain read-only during ordinary detail edits.
+Attempting Contact, Connected, Qualified, and Nurture require an owner and **Next follow-up date**. The details editor has no stage field. Except for a legacy stage settled in **Legacy review**, every stage change on the Lead workspace uses the **Lead Stage** control, and a conversion arrives only through the Proposal handoff.
+
+Generic edits and CSV imports cannot record conversion, disqualification, or reopening. Existing Converted and Disqualified Leads still accept ordinary details edits; their stage does not change through the details editor.
 
 ## Review legacy values and potential duplicates
 
@@ -171,46 +185,36 @@ update right.
   author or its call outcome. The correction itself names the person who
   made it.
 
-## Decide the Lead stage explicitly
+## Change the Lead Stage
 
-Open the Lead detail and use **Lifecycle decisions**. The panel offers the
-decisions the current stage allows: **Qualify**, **Nurture**,
-**Disqualify**, and **Reopen**. Every decision needs `leads:update`, is
-recorded with its reason, its author, and the time, and appears in the Lead
-timeline.
+Open the Lead detail and use **Lead Stage** on the same workspace. Select a stage and select **Save Lead Stage**. The selection changes nothing until you save. The control offers the stages the current stage permits and never offers **Converted**, which arrives only through the Proposal handoff.
 
-| Decision   | What it means                             | What it needs                                                                                                    |
-| ---------- | ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| Qualify    | the enquiry is suitable and ready         | a named contact, a usable phone number or email address, a clear project need, an owner, and a dated next action |
-| Nurture    | the enquiry is suitable but not ready now | an owner and a dated next action                                                                                 |
-| Disqualify | the enquiry will not proceed              | a reason                                                                                                         |
-| Reopen     | a disqualified enquiry comes back         | a reason, an owner, and a dated next action                                                                      |
+A stage change needs `leads:update`. Changing the owner in the same save also needs `leads:assign`. Every stage change made here is recorded on the Lead timeline with its author and the time. A reason, where the decision asks for one, stays in the stage history. A reason is limited to 2000 characters.
 
-Budget and project timing are not Lead fields, so they never block a
-qualification.
+| Stage move                                | What it needs                                                                                                    |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| Qualified                                 | a named contact, a usable phone number or email address, a clear project need, an owner, and a dated next action |
+| Nurture                                   | an owner and a dated next action                                                                                 |
+| Disqualified                              | a reason and confirmation that the outstanding Lead Next Actions will be cancelled                               |
+| Attempting Contact on a Disqualified Lead | a reason, an owner, and a dated next action; this reopens the Lead                                               |
 
-A refusal names the field that is missing: a missing contact name, missing
-contact details, a missing project need, a missing owner, a missing dated
-next action, or a missing reason. Fill the field in and decide again.
+**Disqualified** is offered from New, Attempting Contact, Connected, Qualified, and Nurture. A Converted Lead is never disqualified here; it already completed its handoff.
 
-**Disqualify** closes the Lead. Its outstanding scheduled work is cancelled,
-never deleted, and the Lead leaves the active work queue. Every recorded
-call, email, meeting, and note stays, and the reason of the decision stays in
-the stage history.
+New, Attempting Contact, and Connected move through the same control under the ordinary stage rules. An active stage needs an owner and a dated next action.
 
-**Reopen** applies to a disqualified Lead only. The reopened Lead returns to
-**Attempting Contact** with its owner and its dated next action. The earlier
-disqualification stays visible in the timeline.
+Budget and project timing are not Lead fields, so they never block a qualification.
 
-A **Converted** Lead takes no lifecycle decision. Routine sales work belongs
-to the linked Proposal. Generic edits and CSV imports cannot express these
-decisions either: a conversion or a disqualification arrives through its
-audited action only, and an import row that asks for one is refused without
-saving a Lead.
+A refusal names the field that is missing: a missing contact name, missing contact details, a missing project need, a missing owner, a missing dated next action, or a missing reason. Fill the field in and save again.
 
-Automatic activity updates never override a decision. A recorded call, email,
-or meeting never moves a Lead out of **Qualified**, **Nurture**, or
-**Disqualified**.
+Selecting **Disqualified** reveals the reason field and a warning that the outstanding Lead Next Actions will be cancelled before you save. The decision closes the Lead. Its outstanding scheduled work is cancelled, never deleted, and the Lead leaves the active work queue. Every recorded call, email, meeting, and note stays, and the reason of the decision stays in the stage history.
+
+**Attempting Contact** on a disqualified Lead reopens it. The reopened Lead returns to Attempting Contact with its owner and its dated next action. The earlier disqualification stays visible in the timeline.
+
+A stage that remains unresolved from the cutover is not chosen here. Open the **Legacy review** panel in the same workspace and resolve the stage there; the original value, the decision, the reviewer, and the time stay recorded.
+
+A **Converted** Lead takes no stage change. Routine sales work belongs to the linked Proposal. Generic edits and CSV imports cannot express these decisions either: a conversion arrives through its audited Proposal handoff, and a disqualification through **Lead Stage** with its reason. An import row that asks for a conversion or a disqualification is refused without saving a Lead.
+
+Automatic activity updates never override a decision. A recorded call, email, or meeting never moves a Lead out of **Qualified**, **Nurture**, or **Disqualified**.
 
 ## Work Leads through the queues
 
@@ -335,8 +339,8 @@ has no price change and offers no second conversion.
 
 ## Change notes — issue #368 review fixes
 
-- A generic edit never bypasses the explicit decisions. Reaching **Qualified**
-  or **Nurture** through the edit screen or a CSV import needs the same
+- A stage change never bypasses the stage rules. Reaching **Qualified** or
+  **Nurture** through **Lead Stage** or a CSV import needs the same
   evidence a qualification needs: a named contact, a usable phone number or
   email address, and a clear project need. A row without it is a row error,
   not a saved Lead.
@@ -346,10 +350,9 @@ has no price change and offers no second conversion.
 - A stage or owner change on a Lead whose legacy value is still in review is
   refused. The review panel is the only way to settle a legacy value, and
   it keeps the original, the decision, the reviewer, and the time.
-- A **Converted** Lead takes no new Lead-side work. The edit screen no longer
-  offers a next action for it, and the server refuses one.
-- An owner change through the lifecycle action needs `leads:assign`, like
-  every other owner write.
+- A **Converted** Lead takes no new Lead-side work. The server refuses one.
+- An owner change through **Lead Stage** needs `leads:assign`, like every
+  other owner write.
 - The Proposal of a handoff carries the Lead's plain-text description through
   the shared write-path sanitiser.
 - The transferred work names its source as well as its destination, so the

@@ -874,7 +874,7 @@ export default function Leads() {
 														<button
 															type="button"
 															onClick={() =>
-																router.push(`/leads/${lead.id}/edit`)
+																router.push(`/leads/${lead.id}?edit=details`)
 															}
 															className="p-2 text-gray-600 hover:text-gray-800 hover:bg-gray-50 rounded-full transition-colors"
 															title="Edit Lead"
