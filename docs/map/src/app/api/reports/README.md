@@ -1,0 +1,80 @@
+# src/app/api/reports/
+
+**Scope:** the read-only report HTTP surface for attendance, client balance, employees, utilization, manhours billing, project activities, project status, sales register, and timesheets.
+
+Two report families have their own guides because their gates and command surfaces differ: [Lead Audit](lead-audit/README.md) and [Company Monthly Cost](company-monthly-cost/README.md). The routes here share the legacy `reports:read`-or-field-grant gate.
+
+## Entry points
+
+| Route                                                                                                                            | View                                                                  |
+| -------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| [`attendance-report/route.ts`](../../../../../../src/app/api/reports/attendance-report/route.ts)                                 | Month matrix; no params returns month-picker meta.                    |
+| [`client-balance/route.ts`](../../../../../../src/app/api/reports/client-balance/route.ts)                                       | Client balance sheet; optional date range.                            |
+| [`client-balance/detail/route.ts`](../../../../../../src/app/api/reports/client-balance/detail/route.ts)                         | One client's invoices, receipts, issues, quotations, and receivables. |
+| [`employee-report/route.ts`](../../../../../../src/app/api/reports/employee-report/route.ts)                                     | Every roster person and their daily work rows.                        |
+| [`employee-utilization/route.ts`](../../../../../../src/app/api/reports/employee-utilization/route.ts)                           | Monthly utilization rows and totals.                                  |
+| [`employee-utilization/projects/route.ts`](../../../../../../src/app/api/reports/employee-utilization/projects/route.ts)         | One employee's project breakdown.                                     |
+| [`employee-utilization/download/route.ts`](../../../../../../src/app/api/reports/employee-utilization/download/route.ts)         | Utilization Excel.                                                    |
+| [`manhours-billing/route.ts`](../../../../../../src/app/api/reports/manhours-billing/route.ts)                                   | Monthly or annual billing rows.                                       |
+| [`manhours-billing/download/route.ts`](../../../../../../src/app/api/reports/manhours-billing/download/route.ts)                 | Billing Excel.                                                        |
+| [`project-activities/route.js`](../../../../../../src/app/api/reports/project-activities/route.js)                               | Project → discipline → activity → member tree.                        |
+| [`project-activities/download/route.ts`](../../../../../../src/app/api/reports/project-activities/download/route.ts)             | PDF through Chromium.                                                 |
+| [`project-activities/download/excel/route.ts`](../../../../../../src/app/api/reports/project-activities/download/excel/route.ts) | Excel through `exceljs`.                                              |
+| [`project-status/route.ts`](../../../../../../src/app/api/reports/project-status/route.ts)                                       | One row per non-deleted Project.                                      |
+| [`project-status/[projectId]/route.ts`](../../../../../../src/app/api/reports/project-status/%5BprojectId%5D/route.ts)           | Project header plus roster, or a person × day matrix.                 |
+| [`sales-register/route.ts`](../../../../../../src/app/api/reports/sales-register/route.ts)                                       | Invoice register with tax, receipts, and receivables.                 |
+| [`timesheet-report/route.ts`](../../../../../../src/app/api/reports/timesheet-report/route.ts)                                   | One employee's monthly timesheet.                                     |
+| [`timesheet-report/download/route.ts`](../../../../../../src/app/api/reports/timesheet-report/download/route.ts)                 | Timesheet Excel.                                                      |
+
+## Access gate
+
+- These routes call `getCurrentUser` and accept a super admin, a user with `reports:read`, or a user holding the report field grant.
+- The field grant is `field_permissions.modules.reports.sections.report_access.fields.project_activities.permission` equal to `view` or `edit`. The legacy `project_reports` key counts too. [`src/utils/report-permissions.ts`](../../../../../../src/utils/report-permissions.ts) owns that rule.
+- The field grant is a report permission, not Project membership. It opens these report payloads; it does not open a Project workspace.
+- Project Activities PDF and Excel reimplement the field-permission parser locally instead of calling the helper. They accept the same two keys and `view`/`edit`.
+- Every route returns 401 without a session and 403 when no gate matches. There is no per-client or per-project scoping inside these reports.
+
+## Projection boundary
+
+- Routes validate query shape and select a view. The projection lives in `src/app/reports/<report>/data-source.ts`, shared with the page or export where the report uses one.
+- Most reads use `query()` from [`src/utils/database.js`](../../../../../../src/utils/database.js), which acquires and releases a pooled connection per call. No report holds a connection.
+- Report pages under `src/app/reports/` call these routes and often import the same `data-source` module; `src/app/api/admin/dashboard-summary/route.ts` reuses report data sources rather than these HTTP routes.
+- [`attendance-report/data-source.ts`](../../../../../../src/app/reports/attendance-report/data-source.ts) reuses the canonical Logged Hours module and the payroll roster; Punch spans come from `src/lib/time-present`. It pads the Punch fetch one day on each side, then ships only month-scoped data.
+- [`employee-report/route.ts`](../../../../../../src/app/api/reports/employee-report/route.ts) unions `users` and `employees` into one roster, then explodes `logged_activity_assignments.daily_entries` into one row per dated entry. A malformed JSON blob yields one skeleton row with zero hours.
+- [`client-balance/route.ts`](../../../../../../src/app/api/reports/client-balance/route.ts) merges invoices, payment entries, quotations, receivables, and payment issues. It canonicalizes names through `companies` and `vendors`, so every master entity appears even with no transactions. Period and opening/closing balances exist only when both dates are supplied.
+- [`sales-register/route.ts`](../../../../../../src/app/api/reports/sales-register/route.ts) joins invoices to a name-matched company and to aggregated receipts. It recomputes GST with `src/lib/money` and skips an invoice whose gross amount is `NULL`, not one that is zero.
+- [`project-status/[projectId]/route.ts`](../../../../../../src/app/api/reports/project-status/%5BprojectId%5D/route.ts) returns a roster when either date is missing. With both dates it sums every activity into one cell per person-day; roster users with no work still get zero rows.
+- [`project-activities/route.js`](../../../../../../src/app/api/reports/project-activities/route.js) labels `total_in_db` and `total_returned` with the same array length. The value is the returned row count, not a database count.
+
+## Exports
+
+- Excel routes use `exceljs`, listed in `next.config.ts` as a server external. They return `.xlsx` bytes with `Content-Disposition` and `Cache-Control: no-store`; filenames come from the report's `excel-template` module.
+- Project Activities PDF launches `puppeteer` with `@sparticuz/chromium` on Vercel and a local browser elsewhere. It pre-renders HTML, blocks non-local requests, sets `maxDuration = 60`, and closes the browser in `finally`.
+- The Lead Audit workbook is a separate route with `reports:export`; see the [Lead Audit guide](lead-audit/README.md).
+- Exports and JSON routes duplicate their gate code. A permission change must land in every handler, not only the shared helper.
+
+## Traps
+
+- Attendance, utilization, manhours, and timesheet return meta when their required filters are absent. Client balance and sales register instead run with no date bound. A supplied malformed month or id is normally 400; client-balance and sales-register date strings pass to SQL without format validation.
+- A lone `from` or `to` in project status is treated as no range; the other value is ignored.
+- An invalid `projectId` in project status returns 404, although its helper is named `notFound` and the code comment calls the shape invalid.
+- `attendance-report` returns `{ meta, data: null }` without a month; with a month it returns `{ data }` and no meta. Clients must branch on the presence of the month, not on a status field.
+- `employee-report` includes every user and employee row, including people with no assignments. That roster contains names and emails; treat the payload as personal data.
+- The utilization and attendance reports share payroll's roster and hours rules. Their figures must agree with payroll; see [ADR-0003](../../../../../../docs/adr/0003-employee-utilization-formula-and-source.md), [ADR-0010](../../../../../../docs/adr/0010-hours-logged-pay-basis.md), and [ADR-0029](../../../../../../docs/adr/0029-attendance-report-in-out-first-last-punch.md).
+- Several routes answer 500 with the raw database message. Do not surface those messages to end users.
+- The timesheet download builds a workbook even when the employee or month has no data; it does not 404.
+- Report pages live under `src/app/reports/`; the API route and the page often share one data-source module. Change the projection there, not in a second SQL copy.
+
+## Test evidence
+
+- [`employee-report/route.test.ts`](../../../../../../src/app/api/reports/employee-report/route.test.ts) covers auth, the roster union, daily-entry explosion, malformed JSON, and meta counts.
+- [`project-status/[projectId]/route.test.ts`](../../../../../../src/app/api/reports/project-status/%5BprojectId%5D/route.test.ts) covers the roster/matrix split, cross-activity day sums, employee narrowing, date validation, and permission fallback.
+- Data-source tests sit under `src/app/reports/<report>/`; page tests cover the client views. See the [verification map](../../../../../../docs/agents/verification-map.md).
+
+## Related context
+
+- [Lead Audit guide](lead-audit/README.md) — strict report plus Lead read gate, section routes, export.
+- [Company Monthly Cost guide](company-monthly-cost/README.md) — financial source gates and payroll commands.
+- [Lead Audit design](../../../../../../docs/app/reports/lead-audit-design.md) and the operator guides under `docs/app/reports/`.
+- [ADR index](../../../../docs/adr/README.md) for report, payroll, and accounting decisions.
+- [API map](../README.md) links the sibling route areas.

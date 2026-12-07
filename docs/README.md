@@ -3,6 +3,13 @@
 Start with the guide for the task. Use decision records to understand the rules behind it.
 Audit findings and plans describe a recorded state, not proof of current behavior.
 
+## Repository map
+
+Use the [repository map](map/README.md) before inspecting or changing repository files.
+Its folders mirror the repository root, including `src/app/`, `e2e/`, scripts, and migrations.
+Guides explain responsibilities, architectural boundaries, and workarounds, then link the owning rules and decisions.
+Follow [map maintenance](../CODING_STANDARDS.md#architecture-map) when that context changes.
+
 ## Application guides
 
 | Task                                                         | Guide                                                                                           |

@@ -18,6 +18,7 @@ Ask only when blocked on a safe or correct choice. Otherwise proceed with a stat
 
 ## Task references
 
+- **Inspect, change, or delegate repository files:** read the [repository map](docs/map/README.md) and nearest mirrored folder guide first. Follow [map maintenance](CODING_STANDARDS.md#architecture-map) in the same change.
 - **Implement, fix, refactor, or delegate code:** read [new files and implementation](CODING_STANDARDS.md#new-files-and-implementation) and the [development loop](CODING_STANDARDS.md#development-loop).
 - **Format values, style UI, fetch client data, or build forms:** read [formatting and presentation](CODING_STANDARDS.md#formatting-and-presentation) and [client data and forms](CODING_STANDARDS.md#client-data-and-forms).
 - **Change API handlers, authorization, or the route-auth lint rule:** follow [authentication and security](CODING_STANDARDS.md#authentication-and-security).

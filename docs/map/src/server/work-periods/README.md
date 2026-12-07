@@ -1,0 +1,79 @@
+# src/server/work-periods
+
+**Scope:** Work Period commands, persistence, request validation, and deletion archive. All five files in this folder are covered here.
+
+A Work Period records one Project Activity interval with start and end epoch milliseconds. `work_periods` is authoritative. `user_activity_assignments.work_period_entries` is a derived projection. Historical `daily_entries` remain separate legacy records.
+
+## Entry points
+
+| File                                                                            | Responsibility                                                                         |
+| ------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| [commands.ts](../../../../../src/server/work-periods/commands.ts)               | Create, update, delete, and legacy-entry delete commands; assignment and project rules |
+| [store.ts](../../../../../src/server/work-periods/store.ts)                     | Caller-owned persistence, Employee lock, overlap check, projections                    |
+| [validation.ts](../../../../../src/server/work-periods/validation.ts)           | Zod schemas and `WorkPeriodCommandError` codes                                         |
+| [deleted-entries.ts](../../../../../src/server/work-periods/deleted-entries.ts) | Retains a deleted entry in `deleted_project_activity_entries`                          |
+| [commands.test.ts](../../../../../src/server/work-periods/commands.test.ts)     | Unit proof of date policy, manager attribution, and archive behavior                   |
+
+The HTTP caller is `src/app/api/work-periods/route.ts`. It authenticates, checks Project access and edit policy, prepares parsed request fields, then calls a command. The route opens the connection; the command opens the transaction.
+
+## Transaction ownership
+
+- `commands.ts` owns the command transaction. It sets `READ COMMITTED` on the connection, begins, commits once, and rolls back on failure.
+- `store.ts` is caller-owned. It never begins, commits, or rolls back.
+- `lockWorkPeriodEmployee` locks `employees.id ... FOR UPDATE`. That row is the per-Employee mutex across all Projects.
+- `assertNoWorkPeriodOverlap` calls the same lock, then checks the half-open interval `[startMs, endMs)` with `start_ms < endMs AND end_ms > startMs`.
+- Locking one Employee row serializes writes. READ COMMITTED then sees the last committed save without locking the Work Period index range.
+- `refreshWorkPeriodEntries` locks the assignment row and rebuilds the derived JSON in the same transaction.
+- A failed rollback is ignored so it cannot mask the original command failure.
+
+## Command workflow
+
+Create validates the actor's Employee link, Project access, and assignment. A self save must be today in IST. A manager save may record older work and uses the assignment's linked active Employee.
+
+Update and delete locate the period before the transaction, then re-read it under the Employee lock. Corrections keep the period's recorded Employee and assignment. A manager correction cannot adopt a different Employee from a changed assignment.
+
+Every create, update, and delete rebuilds the assignment projection. A self save also writes `user_activity_logs` evidence. A manager save does not.
+
+Delete first archives the original entry, then deletes the canonical period, then rebuilds the projection.
+
+## Date and quantity policy
+
+- IST (`Asia/Kolkata`) decides the current date and the self-service day.
+- A self save needs Start, End, and Date Completed all on today. The saved and replacement periods both qualify.
+- End must be after Start and must not be in the future.
+- Date Completed defaults to the period end date. It cannot be in the future.
+- Quantity defaults to 0 and must be a non-negative finite number.
+- Overnight periods stay one row. `workPeriodDailyEntries` credits elapsed time to each covered date.
+- A week read includes quantity-only rows whose Date Completed is in that IST week.
+- Self service cannot edit older work. It can delete an older period, and the archive preserves it.
+
+These rules follow [ADR-0038](../../../../../docs/adr/0038-timesheets-use-recorded-work-periods.md).
+
+## Assignment and Project rules
+
+- Self service selects Discipline, Activity, and optional Sub-activity from the catalog. Sub-activity is required when the Activity has children.
+- Matching prefers stable `catalog_activity_id` identity. Legacy label matching is accepted only when exactly one candidate matches.
+- Missing catalog identity is backfilled on the assignment row.
+- A self save reuses or creates a `user_activity_assignments` row and mirrors the selected activity into the Project's `project_activities_list` JSON.
+- A manager save uses an existing assignment. A blank assignment Employee is filled only after the save passes lock and link checks.
+- Project Team membership gates access. Manager rights are checked by the route before the command.
+
+## Projection and archive
+
+`refreshWorkPeriodEntries` reads every period for the assignment and rebuilds date buckets. It rounds hours to six decimals and quantity to two. No rows produces a `NULL` projection. Legacy `daily_entries` is untouched.
+
+Deleted entries go to `deleted_project_activity_entries` with kind `work_period` or `legacy_daily_entry`, original identifiers, actor, and JSON payload. Legacy daily-entry deletes use a SHA-256 revision of the full entries array as the concurrency token.
+
+## Schema boundary
+
+This folder has no Drizzle schema file. It queries `work_periods`, `user_activity_assignments`, `projects`, and `employees` with raw SQL through Drizzle's `execute`. The migration-authored schema is canonical.
+
+## Related context and proof
+
+- [Timesheets use recorded Work Periods](../../../../../docs/adr/0038-timesheets-use-recorded-work-periods.md)
+- [Work Period command tests](../../../../../src/server/work-periods/commands.test.ts) prove self-service date rejection, manager attribution, and archive writes.
+- `e2e/specs/manager-work-periods.spec.ts` is the browser journey for manager backfill and correction.
+- `e2e/specs/work-period-contention.spec.ts` uses authenticated HTTP requests and observes MariaDB lock waits directly; it is not a browser journey.
+- `e2e/specs/work-period-independent-save.spec.ts` exercises the save path and reads committed Work Period and projection rows from MariaDB; it is a concurrency and persistence proof, not a browser journey.
+- `src/app/api/work-periods/route.test.ts` is an API contract test with mocked store and command modules; it does not prove MariaDB locking.
+- Proof layers are described in the [e2e guide](../../../e2e/README.md) and [spec routing](../../../e2e/specs/README.md).
