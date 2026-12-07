@@ -1,18 +1,19 @@
 # src/server/work-periods
 
-**Scope:** Work Period commands, persistence, request validation, and deletion archive. All five files in this folder are covered here.
+**Scope:** Work Period commands, persistence, dashboard history, request validation, and deletion archive.
 
 A Work Period records one Project Activity interval with start and end epoch milliseconds. `work_periods` is authoritative. `user_activity_assignments.work_period_entries` is a derived projection. Historical `daily_entries` remain separate legacy records.
 
 ## Entry points
 
-| File                                                                            | Responsibility                                                                         |
-| ------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| [commands.ts](../../../../../src/server/work-periods/commands.ts)               | Create, update, delete, and legacy-entry delete commands; assignment and project rules |
-| [store.ts](../../../../../src/server/work-periods/store.ts)                     | Caller-owned persistence, Employee lock, overlap check, projections                    |
-| [validation.ts](../../../../../src/server/work-periods/validation.ts)           | Zod schemas and `WorkPeriodCommandError` codes                                         |
-| [deleted-entries.ts](../../../../../src/server/work-periods/deleted-entries.ts) | Retains a deleted entry in `deleted_project_activity_entries`                          |
-| [commands.test.ts](../../../../../src/server/work-periods/commands.test.ts)     | Unit proof of date policy, manager attribution, and archive behavior                   |
+| File                                                                            | Responsibility                                                                                   |
+| ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| [commands.ts](../../../../../src/server/work-periods/commands.ts)               | Create, update, delete, and legacy-entry delete commands; assignment and project rules           |
+| [store.ts](../../../../../src/server/work-periods/store.ts)                     | Caller-owned persistence, Employee lock, overlap check, projections                              |
+| [history.ts](../../../../../src/server/work-periods/history.ts)                 | Bounded dashboard pages and full-selection totals across Work Periods and Daily Activity Entries |
+| [validation.ts](../../../../../src/server/work-periods/validation.ts)           | Zod schemas and `WorkPeriodCommandError` codes                                                   |
+| [deleted-entries.ts](../../../../../src/server/work-periods/deleted-entries.ts) | Retains a deleted entry in `deleted_project_activity_entries`                                    |
+| [commands.test.ts](../../../../../src/server/work-periods/commands.test.ts)     | Unit proof of date policy, manager attribution, and archive behavior                             |
 
 The HTTP caller is `src/app/api/work-periods/route.ts`. It authenticates, checks Project access and edit policy, prepares parsed request fields, then calls a command. The route opens the connection; the command opens the transaction.
 

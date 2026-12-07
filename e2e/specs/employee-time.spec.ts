@@ -152,24 +152,13 @@ async function expectMutation(
 	return id;
 }
 
-function weekStartForDate(date: string): string {
-	const anchor = new Date(`${date}T00:00:00Z`);
-	const weekday = anchor.getUTCDay();
-	anchor.setUTCDate(anchor.getUTCDate() + (weekday === 0 ? -6 : 1 - weekday));
-	return anchor.toISOString().slice(0, 10);
-}
-
-async function showWorkWeek(page: Page, weekStart: string): Promise<void> {
-	const response = await page.context().request.get('/api/work-periods');
-	expect(response.status()).toBe(200);
-	const body = await response.json();
-	expect(body.success).toBe(true);
-	if (body.data.weekStart !== weekStart) {
-		await page
-			.getByRole('button', { name: 'Previous week', exact: true })
-			.click();
-	}
-	await expect(page.getByLabel('From', { exact: true })).toHaveValue(weekStart);
+function monthBounds(month: string): { from: string; to: string } {
+	const [year, monthNumber] = month.split('-').map(Number);
+	const lastDay = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
+	return {
+		from: `${month}-01`,
+		to: `${month}-${String(lastDay).padStart(2, '0')}`,
+	};
 }
 
 function projectRow(page: Page, project: FixtureProject, activityName: string) {
@@ -315,22 +304,20 @@ test('work period reaches My Timesheet across IST midnight', async ({
 		catalogSubActivityId: null,
 	});
 
-	// Reopen the saved week even if midnight passed after the save.
+	// Reopen the saved history on all time even if midnight passed.
 	await page.reload();
 	await expect(
 		page.getByRole('heading', { name: 'My Project Activities', exact: true })
 	).toBeVisible();
-	const currentWeekResponse = await page
-		.context()
-		.request.get('/api/work-periods');
-	expect(currentWeekResponse.status()).toBe(200);
-	const currentWeek = await currentWeekResponse.json();
-	expect(currentWeek.success).toBe(true);
-	if (currentWeek.data.weekStart !== seeded.self.weekStart) {
-		await page
-			.getByRole('button', { name: 'Previous week', exact: true })
-			.click();
-	}
+	const from = page.getByLabel('From', { exact: true });
+	const to = page.getByLabel('To', { exact: true });
+	const monthControl = page.getByLabel('Month', { exact: true });
+	await expect(from).toHaveValue('');
+	await expect(to).toHaveValue('');
+	await expect(monthControl).toHaveValue('');
+	await expect(
+		page.getByRole('button', { name: 'Previous week', exact: true })
+	).toHaveCount(0);
 	const reopened = activityTable
 		.getByRole('row')
 		.filter({ hasText: seeded.self.remarks });
@@ -340,6 +327,31 @@ test('work period reaches My Timesheet across IST midnight', async ({
 	await expect(
 		reopened.getByRole('cell', { name: 'Completed', exact: true })
 	).toBeVisible();
+	const historical = activityTable
+		.getByRole('row')
+		.filter({ hasText: seeded.secondary.project.code })
+		.filter({ hasText: seeded.secondary.name });
+	await expect(historical).toHaveCount(1);
+
+	const bounds = monthBounds(seeded.self.month);
+	await monthControl.fill(seeded.self.month);
+	await expect(from).toHaveValue(bounds.from);
+	await expect(to).toHaveValue(bounds.to);
+	await expect(reopened).toHaveCount(1);
+	await expect(historical).toHaveCount(0);
+
+	await from.fill(seeded.self.date);
+	await to.fill(seeded.self.date);
+	await expect(monthControl).toHaveValue('');
+	await expect(reopened).toHaveCount(1);
+	await expect(historical).toHaveCount(0);
+
+	await page.getByRole('button', { name: 'Clear', exact: true }).click();
+	await expect(from).toHaveValue('');
+	await expect(to).toHaveValue('');
+	await expect(monthControl).toHaveValue('');
+	await expect(reopened).toHaveCount(1);
+	await expect(historical).toHaveCount(1);
 
 	for (const [weekStart, weekSeconds, weekQuantity] of [
 		['2024-06-24', 1_800, 0],
@@ -608,12 +620,39 @@ test('employee records, corrects and deletes a sub-activity Work Period', async 
 		page.getByRole('heading', { name: 'My Project Activities', exact: true })
 	).toBeVisible();
 	await expect(activityTable).toBeVisible();
-	await showWorkWeek(page, weekStartForDate(dateTime));
+	const from = page.getByLabel('From', { exact: true });
+	const to = page.getByLabel('To', { exact: true });
+	const monthControl = page.getByLabel('Month', { exact: true });
+	const month = dateTime.slice(0, 7);
+	await expect(from).toHaveValue('');
+	await expect(to).toHaveValue('');
+	await expect(monthControl).toHaveValue('');
+	await expect(
+		page.getByRole('button', { name: 'Previous week', exact: true })
+	).toHaveCount(0);
 	const reopened = activityTable
 		.getByRole('row')
 		.filter({ hasText: correctedRemarks });
 	await expect(reopened).toHaveCount(1);
 	await expect(reopened.getByRole('cell').nth(7)).toHaveText('4.5');
+	const legacy = activityTable
+		.getByRole('row')
+		.filter({ hasText: seeded.secondary.project.code })
+		.filter({ hasText: seeded.secondary.name });
+	await expect(legacy).toHaveCount(1);
+
+	const bounds = monthBounds(month);
+	await monthControl.fill(month);
+	await expect(from).toHaveValue(bounds.from);
+	await expect(to).toHaveValue(bounds.to);
+	await expect(reopened).toHaveCount(1);
+	await expect(legacy).toHaveCount(0);
+
+	await from.fill(dateTime);
+	await to.fill(dateTime);
+	await expect(monthControl).toHaveValue('');
+	await expect(reopened).toHaveCount(1);
+	await expect(legacy).toHaveCount(0);
 
 	const deleteButton = reopened.getByRole('button', {
 		name: `Delete Work Period for ${seeded.primary.name}`,
@@ -647,15 +686,17 @@ test('employee records, corrects and deletes a sub-activity Work Period', async 
 		page.getByRole('heading', { name: 'My Project Activities', exact: true })
 	).toBeVisible();
 	await expect(activityTable).toBeVisible();
-	await showWorkWeek(page, weekStartForDate(dateTime));
+	await expect(from).toHaveValue('');
+	await expect(to).toHaveValue('');
+	await expect(monthControl).toHaveValue('');
 	await expect(
-		activityTable.getByText('No work recorded this week.')
-	).toBeVisible();
+		page.getByRole('button', { name: 'Previous week', exact: true })
+	).toHaveCount(0);
 	await expect(
 		activityTable.getByRole('row').filter({ hasText: correctedRemarks })
 	).toHaveCount(0);
+	await expect(legacy).toHaveCount(1);
 
-	const month = dateTime.slice(0, 7);
 	await page.goto(`/user/timesheet?month=${month}`);
 	await expect(
 		page.getByRole('heading', { name: 'My Timesheet', exact: true })
