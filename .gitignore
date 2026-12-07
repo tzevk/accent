@@ -12,6 +12,7 @@
 
 # testing
 /coverage
+/.vitest/
 
 # Playwright reports, traces, screenshots (never source-controlled)
 /e2e/artifacts/

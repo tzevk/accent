@@ -39,6 +39,10 @@ vi.mock('@/utils/api-permissions', async (importOriginal) => {
 	};
 });
 
+// Preload after mocks initialize, keeping cold compilation outside test timers.
+// A static import would run before the mock variables initialize.
+const { PUT } = await import('@/app/api/users/route');
+
 type JsonObject = Record<string, unknown>;
 
 function managerUser(): Record<string, unknown> {
@@ -111,9 +115,6 @@ function editorBody({
 }
 
 async function putUsers(body: unknown) {
-	// The route module must load after the hoisted vi.mock factories have
-	// initialized their database mocks.
-	const { PUT } = await import('@/app/api/users/route');
 	const req = new Request('http://localhost/api/users', {
 		method: 'PUT',
 		headers: { 'Content-Type': 'application/json' },

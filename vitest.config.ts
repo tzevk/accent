@@ -1,11 +1,16 @@
 import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 import path from 'path';
+import { availableParallelism } from 'node:os';
 
 export default defineConfig({
 	plugins: [react()],
 	test: {
-		environment: 'jsdom',
+		environment: 'node',
+		// Bound parallel DOM contention; retain the run-mode budget on small hosts.
+		maxWorkers: Math.min(4, Math.max(1, availableParallelism() - 1)),
+		// Vitest 5 clears mocks by default; keep the previous behavior.
+		clearMocks: false,
 		globals: true,
 		setupFiles: './vitest.setup.ts',
 		include: [

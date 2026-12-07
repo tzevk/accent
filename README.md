@@ -37,13 +37,20 @@ The generator creates a migration folder with an empty SQL file and a snapshot. 
 
 ## Verify changes
 
+Husky runs `lint-staged` before committing. It fixes staged code with Oxlint, then formats it with Oxfmt. Staged JSON, CSS, and Markdown run Oxfmt only. The commit hook runs no tests or build.
+
+Lint and formatting use the standalone Oxlint and Oxfmt CLIs. A global Vite+ install is optional for development and is not required in CI.
+
 | Check                                                     | Command or guide                                                  |
 | --------------------------------------------------------- | ----------------------------------------------------------------- |
-| Lint, unit tests, and production build                    | `npm run verify`                                                  |
+| Local pre-push: lint, affected tests, production build    | `npm run verify`                                                  |
+| Full local diagnostic: full lint, all unit tests, build   | `npm run verify:full`                                             |
 | Authenticated HTTP integration against disposable MariaDB | [`npm run test:integration` setup](docs/app/leads/integration.md) |
 | Browser journeys against disposable MariaDB               | [Playwright suite and CI workflow](e2e/README.md)                 |
 
-GitHub Actions runs the full browser suite. Each test group creates, migrates, seeds, and drops its own database. The suite does not use operational data.
+Husky automatically runs `npm run verify` before each push. Run the same command manually for earlier feedback. It runs Oxlint, affected Vitest tests, then the production build. The build checks TypeScript, not Oxlint. See [local push gate](CODING_STANDARDS.md#local-push-gate) for dependency, config, and environment fallbacks.
+
+GitHub Actions runs full lint, all unit tests, the production build, MariaDB HTTP integration, and the full browser suite. Each test group creates, migrates, seeds, and drops its own database. The suite does not use operational data.
 
 ## Find the right guide
 

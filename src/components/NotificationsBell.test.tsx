@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import {
 	act,
 	cleanup,
@@ -81,14 +82,13 @@ it('keeps the unread badge when the server rejects the acknowledgement', async (
 			created_at: '2026-12-01 12:00:00',
 			is_read: 0,
 		};
-		const fetchNotifications = vi.fn(
-			async (_url: string, init?: RequestInit) =>
-				init?.method === 'POST'
-					? Response.json({ success: false }, { status: 503 })
-					: Response.json({
-							success: true,
-							data: { notifications: [item], unread_count: 1 },
-						})
+		const fetchNotifications = vi.fn(async (_url: string, init?: RequestInit) =>
+			init?.method === 'POST'
+				? Response.json({ success: false }, { status: 503 })
+				: Response.json({
+						success: true,
+						data: { notifications: [item], unread_count: 1 },
+					})
 		);
 		vi.stubGlobal('fetch', fetchNotifications);
 		render(<NotificationsBell />);

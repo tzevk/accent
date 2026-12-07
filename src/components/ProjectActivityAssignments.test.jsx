@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
 	fireEvent,
@@ -183,10 +184,12 @@ function renderAssignments({ preloadedData = PRELOADED_DATA, ...props } = {}) {
 async function openAddForm() {
 	const user = userEvent.setup();
 	await user.click(await screen.findByRole('button', { name: 'Add' }));
-	const table = await screen.findByRole('table', {
+	const editor = await screen.findByRole('form', {
+		name: 'Work Period editor',
+	});
+	const table = await within(editor).findByRole('table', {
 		name: 'Project activity table',
 	});
-	const editor = screen.getByRole('form', { name: 'Work Period editor' });
 	expect(editor).toContainElement(table);
 	const addRow = within(table).getByLabelText('Project').closest('tr');
 	expect(addRow).not.toBeNull();
@@ -214,7 +217,7 @@ async function openAddForm() {
 	expect(within(addRow).queryByLabelText('Start Period Date')).toBeNull();
 	expect(within(addRow).queryByLabelText('End Period Date')).toBeNull();
 	await waitFor(() =>
-		expect(screen.getByLabelText('Discipline')).not.toBeDisabled()
+		expect(within(table).getByLabelText('Discipline')).not.toBeDisabled()
 	);
 	return user;
 }

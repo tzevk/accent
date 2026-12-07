@@ -87,8 +87,12 @@ const evidence = {
 	generatedAt: new Date().toISOString(),
 	baseUrl: BASE_URL,
 	staticCheck: run(process.execPath, [
-		path.join(ROOT, 'node_modules', 'eslint', 'bin', 'eslint.js'),
+		path.join(ROOT, 'node_modules', 'oxlint', 'bin', 'oxlint'),
 		'src/app/api',
+	]),
+	routeSuppressionCheck: run(process.execPath, [
+		'--experimental-strip-types',
+		path.join(ROOT, 'scripts', 'testing', 'check-route-suppressions.ts'),
 	]),
 	c1: null,
 	c2: null,
@@ -158,7 +162,10 @@ try {
 			evidence.h1.stdout ?? ''
 		);
 		evidence.summary = {
-			staticCheckExit: evidence.staticCheck.status,
+			staticCheckExit:
+				evidence.staticCheck.status === 0
+					? evidence.routeSuppressionCheck.status
+					: evidence.staticCheck.status,
 			c1Exit: evidence.c1.status,
 			c1No2xxBypass: !c1Statuses.some((entry) => / 2\d\d$/.test(entry)),
 			c2Exit: evidence.c2.status,
