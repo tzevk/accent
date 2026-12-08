@@ -181,15 +181,22 @@ export async function readProjectWorkReviewRoster(
 	}
 
 	const reviews = latestByProject(rowsOf(reviewResult));
+	const reviewByEmployee = new Map<number, ProjectWorkReviewSummary>();
+	for (const review of reviews.values()) {
+		reviewByEmployee.set(review.employee_id, review);
+	}
 	return [...employees.values()]
 		.map((employee) => ({
 			employee_id: employee.employee_id,
 			employee_code: employee.employee_code,
 			name: employee.name || `Employee ${employee.employee_id}`,
 			hours: sumLoggedHoursForMonth(employee.payloads, normalized),
-			review: reviews.get(employee.employee_id) ?? null,
+			review: reviewByEmployee.get(employee.employee_id) ?? null,
 		}))
-		.filter((employee) => employee.hours > 0)
+		.filter(
+			(employee) =>
+				employee.hours > 0 || reviewByEmployee.has(employee.employee_id)
+		)
 		.sort((a, b) => a.name.localeCompare(b.name));
 }
 

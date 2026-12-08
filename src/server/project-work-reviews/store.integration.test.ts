@@ -263,6 +263,27 @@ describeDb('Project Lead review persistence (#499)', () => {
 		expect(await countVersions()).toBe(3);
 	});
 
+	it('keeps a current review visible and withdrawable after the source work changes', async () => {
+		await run(
+			`UPDATE user_activity_assignments SET daily_entries = '[]' WHERE id = ?`,
+			[ASSIGNMENT_ID]
+		);
+		const roster = await withDb((db) =>
+			readProjectWorkReviewRoster(db, projectId, '2026-05')
+		);
+		expect(roster).toEqual([
+			expect.objectContaining({
+				employee_id: employeeId,
+				hours: 0,
+				review: expect.objectContaining({ status: 'withdrawn' }),
+			}),
+		]);
+		await run(
+			`UPDATE user_activity_assignments SET daily_entries = ? WHERE id = ?`,
+			[JSON.stringify([{ date: '2026-05-04', hours: '8.5' }]), ASSIGNMENT_ID]
+		);
+	});
+
 	it('keeps each Project review separate for the same Employee and month', async () => {
 		await recordProjectWorkReview({
 			projectId: otherProjectId,
