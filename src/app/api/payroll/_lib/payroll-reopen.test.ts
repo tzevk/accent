@@ -328,6 +328,21 @@ describe('reopenPayrollRun — cancel-and-redo an unpaid run (#497)', () => {
 		expect(db.calls).toHaveLength(0);
 	});
 
+	it('takes the month run row lock before reading slips', async () => {
+		const db = fakeDb();
+
+		await reopenPayrollRun({
+			db,
+			month: '2026-08',
+			actorId: 5,
+			reason: REASON,
+		});
+
+		expect(db.calls[0].sql).toContain('FROM payroll_runs');
+		expect(db.calls[0].sql).toContain('FOR UPDATE');
+		expect(db.calls[1].sql).toContain('FROM payroll_slips');
+	});
+
 	it('accepts a processing run and a finalized run, and the legacy stored paid status', async () => {
 		for (const status of ['processing', 'finalized', 'paid']) {
 			const db = fakeDb({ run: { ...RUN, status } });
