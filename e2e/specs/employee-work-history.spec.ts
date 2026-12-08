@@ -172,9 +172,10 @@ async function readHistoryPage(
 // dashboard, reload, then delete both through the dashboard.
 // Proof: the API pages are stable and globally totalled, search finds the
 // older legacy row, the filters select the recorded month, the edited legacy
-// entry and its aggregate persist without double counting, the empty all-time
-// table says no work is recorded, and MariaDB retains each original in
-// deleted_project_activity_entries with the edited legacy values.
+// entry and its aggregate persist without double counting, the empty month
+// shows no recorded rows or totals while day-off markers remain, and MariaDB
+// retains each original in deleted_project_activity_entries with the edited
+// legacy values.
 test('history edits and deletes historical Daily Activity Entries and Work Periods', async ({
 	page,
 	request,
@@ -417,7 +418,10 @@ test('history edits and deletes historical Daily Activity Entries and Work Perio
 	await expect(to).toHaveValue(earlierBounds.to);
 	await expect(recorded).toHaveCount(0);
 	await expect(legacy).toHaveCount(0);
-	await expect(table.getByText(/^No work recorded/)).toBeVisible();
+	await expect(total).toHaveCount(0);
+	await expect(
+		table.getByRole('row', { name: 'Sunday', exact: true }).first()
+	).toBeVisible();
 
 	await monthControl.fill(month);
 	await expect(from).toHaveValue(bounds.from);
@@ -686,7 +690,7 @@ test('history edits and deletes historical Daily Activity Entries and Work Perio
 	await expect(
 		page.getByRole('button', { name: 'Previous week', exact: true })
 	).toHaveCount(0);
-	await expect(table.getByText(/^No work recorded/)).toBeVisible();
+	await expect(total).toHaveCount(0);
 	await expect(recorded).toHaveCount(0);
 	await expect(legacy).toHaveCount(0);
 	const emptyPage = await readHistoryPage(historyClient, seeded.login, {
