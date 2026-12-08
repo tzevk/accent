@@ -12,13 +12,15 @@ started, locked and paid, and what to check when a number looks wrong.
 The money follows the agreement's **Pay Basis**
 ([ADR-0039](../../adr/0039-payroll-uses-agreed-pay-bases.md)). A **Monthly
 salary** agreement pays its **Agreed Monthly Gross**, prorated only for the
-employment window and confirmed unpaid leave. A legacy agreement (no Pay
-Basis) still uses the hours-based rule
-([ADR-0010](../../adr/0010-hours-logged-pay-basis.md)); hourly agreements also
-keep that rule until hourly agreed-wage pricing ships.
+employment window and confirmed unpaid leave. An **Hourly wage** agreement pays
+its **Agreed Hourly Wage** times the **Payable Hours** of the latest
+`submitted` Timesheet version; a missing submission creates a genuine zero-wage
+draft and consumes nothing. A legacy agreement (no Pay Basis) still uses the
+hours-based rule ([ADR-0010](../../adr/0010-hours-logged-pay-basis.md)).
 
 ```
 Monthly salary: Gross (base) = Agreed Monthly Gross × paid working days ÷ month working days
+Hourly wage:    Gross (base) = Agreed Hourly Wage × submitted Payable Hours (4dp, rounded once at money)
 Legacy formula: Gross (base) = Hourly Rate × Logged Hours
                 Hourly Rate  = CTC ÷ Basis Hours
                 Basis Hours  = month's working days × std_hours_per_day (legacy default 8)
@@ -186,11 +188,15 @@ more-than-two-decimal amounts are refused. Only the selected amount is stored;
 the inactive amount reads **Not applicable** and is never inferred from CTC.
 An agreement saved without a Pay Basis stays legacy: the directory and history
 show **Legacy pay terms**, and earlier months are never silently converted or
-repriced. Monthly agreements now price from the agreed gross for the months
-they cover; an hourly agreement keeps the legacy formula until hourly
-agreed-wage pricing ships. A Payroll Slip records the Pay Basis, agreed amount
-and proration evidence it was priced with, so the run, document, PDF and Excel
-show the same basis and a later agreement change never reprices it.
+repriced. Monthly agreements price from the agreed gross and hourly agreements
+from the agreed wage for the months they cover. An hourly draft records the
+Timesheet submission version and its Payable Hours it priced, and shows a
+genuine zero when no current submission exists. A Timesheet version already
+`payrolled` is reported and refused rather than paid twice; a draft does not
+mark it payrolled. A Payroll Slip records the Pay Basis, agreed amount and
+proration/hours evidence it was priced with, so the run, document, PDF and
+Excel show the same basis and a later agreement or Timesheet change never
+reprices it.
 
 **Monthly CTC and pay settings.** The explicit **Monthly CTC** is the required
 main input and maps to `employee_salary_profile.employer_cost`. Zero is a valid

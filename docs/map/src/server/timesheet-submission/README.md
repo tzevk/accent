@@ -18,7 +18,7 @@ Callers:
 
 - `POST /api/me/timesheet` derives the Employee from the session and calls `submitTimesheet`.
 - `GET /api/me/timesheet` and `GET /api/reports/timesheet-report` call `loadLatestTimesheetSubmission` beside the live report read.
-- Payroll (#492) should call `loadMonthTimesheetSubmissions` for a month and `markTimesheetPayrolled` in the same transaction that submits the Payroll Slip.
+- Payroll (#492) reads `loadMonthTimesheetSubmissions(month, { db })` on the generation transaction for hourly members and prices only a `submitted` version. Draft creation never calls `markTimesheetPayrolled`; #494 calls it in the same savepoint that submits the Payroll Slip.
 
 ## Boundaries and decisions
 
@@ -26,15 +26,15 @@ Callers:
 - **Status.** `submitted` is current and eligible for payroll. `superseded` was replaced before a slip used it. `payrolled` was consumed by a submitted Payroll Slip and is never updated by a later submission.
 - **Strict evidence read.** `readTimesheetWorkEvidence` reads the same effective `logged_activity_assignments.daily_entries` as the Timesheet report, including historical Daily Activity Entries and Work Period slices. A query failure is `work_read_failed`; an unreadable payload is `work_evidence_invalid`. Neither becomes zero. No attendance-derived hours are ever included.
 - **Employee lock.** Submission locks the `employees` row, the same lock Work Period writes take, then reads work and inserts the version. Concurrent submissions therefore version in order.
-- **No pay calculation here.** This module stores hours and evidence. Hourly pricing and Payroll Slip submission remain #492's job.
+- **No pay calculation here.** This module stores hours and evidence. Hourly pricing lives in `payroll-calculation.js` (#492); the payrolled transition belongs to per-slip submission (#494).
 - **Payrolled transition.** `markTimesheetPayrolled` locks the submission row, accepts only `submitted`, is idempotent for the same Payroll Slip, and refuses a different slip or a superseded row. The Payroll Slip foreign key is `RESTRICT`: a slip that recorded a version cannot be silently deleted.
 
 ## Consumer contract for #492
 
-- `loadMonthTimesheetSubmissions(month)` returns the highest version per Employee. Filter on `status === 'submitted'` to price a draft; `payrolled` means a slip already recorded it and must not be paid again.
+- `loadMonthTimesheetSubmissions(month, { db })` returns the highest version per Employee. Filter on `status === 'submitted'` to price a draft; `payrolled` means a slip already recorded it and must not be paid again. Pass the caller's transaction connection so the read shares its snapshot.
 - `payable_hours` is the canonical 4-decimal string. Price it as recorded; never re-read the live Timesheet for a version already selected.
 - `evidence` is `null` only when stored JSON cannot be decoded; do not price that record.
-- Call `markTimesheetPayrolled({ submissionId, payrollSlipId })` inside the slip-submission transaction. A `false` result names `not_found`, `already_payrolled`, or `superseded`.
+- Call `markTimesheetPayrolled({ submissionId, payrollSlipId })` inside the slip-submission transaction (#494), never during draft creation. A `false` result names `not_found`, `already_payrolled`, or `superseded`; the transition itself still opens its own transaction until #494 adds a connection-scoped variant.
 
 ## Verification
 

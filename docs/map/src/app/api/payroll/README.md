@@ -79,7 +79,7 @@ There is no payroll import route in this subtree. The PDF and Excel downloads ar
 
 [export-sheet/route.js](../../../../../../src/app/api/payroll/export-sheet/route.js) requires `payroll:read` and `month`.
 
-- It supports a payroll sheet and a contract sheet. The payroll table has 41 columns (36 money/attendance columns plus recorded Pay Basis, agreed amount and proration evidence); the contract table has 5.
+- It supports a payroll sheet and a contract sheet. The payroll table has 42 columns (36 money/attendance columns plus recorded Pay Basis, agreed amount, Payable Hours and proration evidence); the contract table has 5.
 - Basic/DA come from `slipFigures`; other earnings and deductions come from the slip's stored columns. The sheet does not re-prorate pay for absences ([ADR-0010](../../../../../../docs/adr/0010-hours-logged-pay-basis.md)).
 - Loan and advance come from the period-effective canonical agreement in the slip's salary context. A later profile does not supply an earlier month's deduction; when the context is not canonical, the slip's stored columns stand.
 - Live daily LWP comes from `employee_attendance`. An HD row contributes `leave_days` (for example 0.5). If an employee has no daily rows, the slip's `lop_days` stands.

@@ -151,38 +151,50 @@ function renderSlip(doc, slip, yStart) {
 
 	// The slip's recorded Pay Basis and its proration evidence. A legacy slip
 	// (no recorded basis) keeps the CTC × Logged Hours arithmetic; an hourly
-	// slip records its agreed wage while #492 keeps the legacy formula.
+	// slip prints its agreed wage and the submitted Payable Hours that priced it.
 	const payBasis = slipPayBasis(slip);
 	if (payBasis) {
-		infoRows.push([
-			{ label: 'PAY BASIS', value: payBasis.label },
-			{
-				label:
-					payBasis.basis === 'monthly'
-						? 'AGREED MONTHLY GROSS'
-						: 'AGREED HOURLY WAGE',
-				value: pdfAmount(payBasis.amount),
-			},
-			{
-				label: 'MONTH WORKING DAYS',
-				value: safeStr(payBasis.monthWorkingDays),
-			},
-			{ label: 'PAID WORKING DAYS', value: safeStr(payBasis.paidWorkingDays) },
-		]);
 		if (payBasis.basis === 'monthly') {
+			infoRows.push([
+				{ label: 'PAY BASIS', value: payBasis.label },
+				{ label: 'AGREED MONTHLY GROSS', value: pdfAmount(payBasis.amount) },
+				{
+					label: 'MONTH WORKING DAYS',
+					value: safeStr(payBasis.monthWorkingDays),
+				},
+				{
+					label: 'PAID WORKING DAYS',
+					value: safeStr(payBasis.paidWorkingDays),
+				},
+			]);
 			infoRows.push([
 				{
 					label: 'EMPLOYMENT WORKING DAYS',
 					value: safeStr(payBasis.employmentWorkingDays),
 				},
-				{ label: 'UNPAID LEAVE DAYS', value: safeStr(payBasis.unpaidLeaveDays) },
+				{
+					label: 'UNPAID LEAVE DAYS',
+					value: safeStr(payBasis.unpaidLeaveDays),
+				},
 				{ label: '', value: '' },
 				{ label: '', value: '' },
 			]);
+		} else {
+			infoRows.push([
+				{ label: 'PAY BASIS', value: payBasis.label },
+				{ label: 'AGREED HOURLY WAGE', value: pdfAmount(payBasis.amount) },
+				{ label: 'PAYABLE HOURS', value: safeStr(payBasis.payableHours) },
+				{
+					label: 'TIMESHEET VERSION',
+					value: payBasis.timesheetSubmissionVersion
+						? `v${payBasis.timesheetSubmissionVersion}`
+						: '',
+				},
+			]);
 		}
 	}
-	if (payBasis?.basis !== 'monthly') {
-		// The hours basis: month CTC ÷ month hours = rate, paid at the hours logged.
+	if (!payBasis) {
+		// Legacy pricing: month CTC ÷ month hours = rate, paid at the hours logged.
 		infoRows.push([
 			{ label: 'CTC', value: safeStr(slip.ctc_used) },
 			{ label: 'BASIS HOURS', value: safeStr(slip.basis_hours) },

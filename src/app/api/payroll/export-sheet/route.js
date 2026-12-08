@@ -236,7 +236,7 @@ export async function GET(request) {
 		const isContractExport = salaryType === 'contract';
 
 		// Total columns: contract is simple, payroll has full breakdown
-		const totalCols = isContractExport ? 5 : 41;
+		const totalCols = isContractExport ? 5 : 42;
 		// For columns > 26, use AA, AB, etc.
 		const getColLetter = (n) => {
 			let s = '';
@@ -498,9 +498,11 @@ export async function GET(request) {
 				'TOTAL DEDUCTION',
 				// Net (36)
 				'NET PAY',
-				// Recorded Pay Basis and proration evidence (#490)
+				// Recorded Pay Basis, agreed amount and the hours/proration
+				// evidence that priced the slip (#490, #492)
 				'PAY BASIS',
 				'AGREED AMOUNT',
+				'PAYABLE HOURS',
 				'MONTH WORKING DAYS',
 				'PAID WORKING DAYS',
 				'UNPAID LEAVE DAYS',
@@ -666,6 +668,8 @@ export async function GET(request) {
 					netPay,
 					payBasisLabel(slip),
 					payBasisAmount(slip),
+					// Blank for legacy/monthly slips; a genuine hourly zero stays 0.
+					slip.payable_hours == null ? '' : safeNum(slip.payable_hours),
 					safeNum(slip.month_working_days),
 					safeNum(slip.paid_working_days),
 					safeNum(slip.unpaid_leave_days),

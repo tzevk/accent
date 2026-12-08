@@ -19,6 +19,11 @@ import {
 } from './payroll-calculation';
 import { sumLoggedHoursForMonth } from '@/lib/logged-hours';
 import { resolveLoggedHoursEmployeeId } from '@/lib/logged-hours-source';
+import { payTermsOf } from '@/lib/salary-pay-terms';
+import {
+	loadLatestTimesheetSubmission,
+	loadMonthTimesheetSubmissions,
+} from '@/server/timesheet-submission/store';
 import { loadPayrollRunRoster } from '@/lib/payroll-run-roster';
 import {
 	lockSalaryEmployees,
@@ -397,7 +402,8 @@ function unpaidLeaveOf(records) {
 		const status = String(record.status || '').toUpperCase();
 		let days = 0;
 		if (status === 'UL' || status === 'LWP') days = leaveDays ?? 1;
-		else if (status === 'HD') days = leaveDays && leaveDays > 0 ? leaveDays : 0.5;
+		else if (status === 'HD')
+			days = leaveDays && leaveDays > 0 ? leaveDays : 0.5;
 		if (days > 0) evidence.push({ date, days });
 	}
 	return evidence;
@@ -649,8 +655,13 @@ export function payrollGenerationRefusal(member, employeeId, month) {
 	}
 
 	if (salaryIssue === SALARY_ISSUE.AGREED_AMOUNT_MISSING) {
+		const hourly = payTermsOf(member.salary_profile).pay_basis === 'hourly';
 		return new PayrollGenerationError(
-			`${who} cannot be paid for ${month}: the monthly agreement has no Agreed Monthly Gross. Enter the agreed amount before generating payroll.`,
+			`${who} cannot be paid for ${month}: the ${
+				hourly ? 'hourly' : 'monthly'
+			} agreement has no ${
+				hourly ? 'Agreed Hourly Wage' : 'Agreed Monthly Gross'
+			}. Enter the agreed amount before generating payroll.`,
 			{
 				status: 422,
 				code: 'payroll_agreed_amount_missing',
@@ -681,6 +692,41 @@ export function payrollGenerationRefusal(member, employeeId, month) {
 	}
 
 	return null;
+}
+
+/**
+ * A currently payrolled Timesheet version must never price a second Payroll
+ * Slip. The stored row means a submitted slip already recorded those hours;
+ * `payroll_slips.timesheet_submission_id` and the one-slip-per-month unique key
+ * are the duplicate guards, and this is the named refusal when they disagree.
+ */
+function payrolledTimesheetRefusal(
+	member,
+	profile,
+	submission,
+	employeeId,
+	month
+) {
+	if (submission?.status !== 'payrolled') return null;
+	if (payTermsOf(profile || member?.salary_profile).pay_basis !== 'hourly') {
+		return null;
+	}
+	const who = member?.name
+		? `${member.name} (${member.employee_code})`
+		: `Employee ${employeeId}`;
+	const slip =
+		submission.payroll_slip_id !== null &&
+		submission.payroll_slip_id !== undefined
+			? ` to Payroll Slip #${submission.payroll_slip_id}`
+			: '';
+	return new PayrollGenerationError(
+		`${who} cannot be paid for ${month}: Timesheet version ${submission.version} is already payrolled${slip}. A Timesheet backs only one Payroll Slip.`,
+		{
+			status: 422,
+			code: 'payroll_timesheet_payrolled',
+			employeeId: Number(employeeId),
+		}
+	);
 }
 
 /**
@@ -726,19 +772,41 @@ export async function calculateEmployeePayroll(
 
 		if (!profile) return null;
 
-		const [payrollSchedule, attendance, loggedHours] = await Promise.all([
-			options.payrollSchedule ||
-				options.schedule ||
-				getEffectivePayrollSchedule(month, db),
-			options.attendance || getEmployeeAttendance(employeeId, month, db),
-			options.loggedHours !== undefined
-				? options.loggedHours
-				: getEmployeeLoggedHours(employeeId, month, db),
-		]);
+		const terms = payTermsOf(profile);
+		const hourly = terms.pay_basis === 'hourly';
+		const [payrollSchedule, attendance, loggedHours, submission] =
+			await Promise.all([
+				options.payrollSchedule ||
+					options.schedule ||
+					getEffectivePayrollSchedule(month, db),
+				options.attendance || getEmployeeAttendance(employeeId, month, db),
+				// An hourly wage never reads live logged hours; the submitted
+				// Timesheet is the only hours evidence (ADR-0039).
+				hourly
+					? 0
+					: options.loggedHours !== undefined
+						? options.loggedHours
+						: getEmployeeLoggedHours(employeeId, month, db),
+				hourly
+					? options.timesheetSubmission !== undefined
+						? options.timesheetSubmission
+						: loadLatestTimesheetSubmission(employeeId, month, { db })
+					: null,
+			]);
+
+		const refusal = payrolledTimesheetRefusal(
+			member,
+			profile,
+			submission,
+			employeeId,
+			month
+		);
+		if (refusal) throw refusal;
 
 		const snapshot = attendanceWithProration(member, month, {
 			...attendance,
 			loggedHours: Number(loggedHours) || 0,
+			timesheet: submission,
 		});
 
 		return computePayroll(
@@ -839,6 +907,12 @@ const SLIP_INSERT_COLUMNS = [
 	'employment_working_days',
 	'unpaid_leave_days',
 	'paid_working_days',
+	// The submitted Timesheet version an hourly slip priced (#492). The id and
+	// version are the stale-detection contract #493 compares; `payable_hours`
+	// keeps the 4dp figure exactly as submitted, never a 2dp display value.
+	'payable_hours',
+	'timesheet_submission_id',
+	'timesheet_submission_version',
 ];
 
 const SLIP_PLACEHOLDER = `(${SLIP_INSERT_COLUMNS.map(() => '?').join(', ')})`;
@@ -910,6 +984,9 @@ function payrollToParams(payroll, member = null) {
 		n(payroll.proration?.employment_working_days),
 		n(payroll.proration?.unpaid_leave_days),
 		n(payroll.proration?.paid_working_days),
+		n(payroll.payable_hours),
+		n(payroll.timesheet_submission_id),
+		n(payroll.timesheet_submission_version),
 	];
 }
 
@@ -983,6 +1060,37 @@ async function loadLockedEmployeeRoster(db, month, employeeIds) {
 		employeeIds: scope,
 		forUpdate: true,
 	});
+}
+
+/**
+ * The current Timesheet submission per hourly Employee, read once for a batch
+ * on the caller's connection. Non-hourly members never read it: the legacy and
+ * monthly formulas do not consume submitted work (ADR-0039).
+ */
+async function loadHourlyTimesheetSubmissions(
+	db,
+	month,
+	memberMap,
+	employeeIds
+) {
+	const wanted = new Set(
+		employeeIds
+			.filter(
+				(employeeId) =>
+					payTermsOf(memberMap.get(Number(employeeId))?.salary_profile)
+						.pay_basis === 'hourly'
+			)
+			.map(Number)
+	);
+	if (wanted.size === 0) return new Map();
+	const rows = await loadMonthTimesheetSubmissions(month, { db });
+	const current = new Map();
+	for (const row of rows) {
+		if (wanted.has(Number(row.employee_id))) {
+			current.set(Number(row.employee_id), row);
+		}
+	}
+	return current;
 }
 
 /**
@@ -1435,10 +1543,17 @@ export async function generateMonthlyPayroll(
 		};
 	}
 
-	// ── 3. Batch-fetch effective schedules, attendance and logged hours ──
+	// ── 3. Batch-fetch effective schedules, attendance, hours and the current
+	// Timesheet submission of each hourly member ──
 	const payrollSchedule = await getEffectivePayrollSchedule(roster.month, db);
 	const attendanceMap = await batchGetAttendance(db, newIds, roster.month);
 	const hoursMap = await batchGetLoggedHours(db, newIds, roster.month);
+	const submissions = await loadHourlyTimesheetSubmissions(
+		db,
+		roster.month,
+		memberMap,
+		newIds
+	);
 
 	// ── 4. Compute all payrolls in memory and batch-insert ──
 	const BATCH_SIZE = 50;
@@ -1453,6 +1568,26 @@ export async function generateMonthlyPayroll(
 				employee_id: empId,
 				name: employeeNameMap.get(empId),
 				error: `No active salary profile found for employee ${empId}`,
+			});
+			continue;
+		}
+
+		const submission = submissions.get(Number(empId)) ?? null;
+		const timesheetRefusal = payrolledTimesheetRefusal(
+			member,
+			profile,
+			submission,
+			empId,
+			roster.month
+		);
+		if (timesheetRefusal) {
+			results.failed++;
+			results.errors.push({
+				employee_id: empId,
+				name: employeeNameMap.get(empId),
+				employee_code: member.employee_code,
+				reason: timesheetRefusal.code,
+				error: timesheetRefusal.message,
 			});
 			continue;
 		}
@@ -1473,6 +1608,7 @@ export async function generateMonthlyPayroll(
 		const attendance = attendanceWithProration(member, roster.month, {
 			...(attendanceMap.get(empId) || defaultAtt),
 			loggedHours: hoursMap.get(empId) || 0,
+			timesheet: submission,
 		});
 
 		try {
@@ -1709,11 +1845,18 @@ export async function generatePayrollSlipsBatch(
 	// evidence in that same order.
 	pendingIds.sort((left, right) => left - right);
 
-	// Batch-fetch effective schedules, attendance, and hours from the same
-	// locked transaction snapshot.
+	// Batch-fetch effective schedules, attendance, hours and the current
+	// Timesheet submission of each hourly member from the same locked
+	// transaction snapshot.
 	const payrollSchedule = await getEffectivePayrollSchedule(rosterMonth, db);
 	const attendanceMap = await batchGetAttendance(db, pendingIds, rosterMonth);
 	const hoursMap = await batchGetLoggedHours(db, pendingIds, rosterMonth);
+	const submissions = await loadHourlyTimesheetSubmissions(
+		db,
+		rosterMonth,
+		memberMap,
+		pendingIds
+	);
 
 	for (const empId of pendingIds) {
 		const member = memberMap.get(empId);
@@ -1727,6 +1870,27 @@ export async function generatePayrollSlipsBatch(
 			});
 			continue;
 		}
+
+		const submission = submissions.get(Number(empId)) ?? null;
+		const timesheetRefusal = payrolledTimesheetRefusal(
+			member,
+			profile,
+			submission,
+			empId,
+			rosterMonth
+		);
+		if (timesheetRefusal) {
+			results.failed++;
+			results.errors.push({
+				employee_id: empId,
+				name: member.name,
+				employee_code: member.employee_code,
+				reason: timesheetRefusal.code,
+				error: timesheetRefusal.message,
+			});
+			continue;
+		}
+
 		const defaultAtt = {
 			standardWorkingDays: PAYROLL_CONFIG.STANDARD_WORKING_DAYS || 26,
 			daysPresent: PAYROLL_CONFIG.STANDARD_WORKING_DAYS || 26,
@@ -1743,6 +1907,7 @@ export async function generatePayrollSlipsBatch(
 		const attendance = attendanceWithProration(member, rosterMonth, {
 			...(attendanceMap.get(empId) || defaultAtt),
 			loggedHours: hoursMap.get(empId) || 0,
+			timesheet: submission,
 		});
 
 		let payroll;

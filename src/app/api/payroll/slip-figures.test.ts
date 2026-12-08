@@ -448,6 +448,9 @@ describe('Payroll Slip recorded Pay Basis (#490)', () => {
 			employmentWorkingDays: 12,
 			unpaidLeaveDays: 0.5,
 			paidWorkingDays: 11.5,
+			payableHours: null,
+			timesheetSubmissionId: null,
+			timesheetSubmissionVersion: null,
 		});
 	});
 
@@ -455,12 +458,38 @@ describe('Payroll Slip recorded Pay Basis (#490)', () => {
 		expect(slipPayBasis({ pay_basis: null, gross: '1000.00' })).toBeNull();
 	});
 
-	it('shows the agreed wage for an hourly agreement without repricing it', () => {
+	it('shows the agreed wage and submitted Payable Hours for an hourly slip', () => {
 		expect(
 			slipPayBasis({
 				pay_basis: 'hourly',
 				agreed_hourly_wage: '275.50',
+				payable_hours: '104.3333',
+				timesheet_submission_id: 51,
+				timesheet_submission_version: 2,
 			})
-		).toMatchObject({ basis: 'hourly', label: 'Hourly wage', amount: 275.5 });
+		).toMatchObject({
+			basis: 'hourly',
+			label: 'Hourly wage',
+			amount: 275.5,
+			payableHours: 104.3333,
+			timesheetSubmissionId: 51,
+			timesheetSubmissionVersion: 2,
+		});
+	});
+
+	it('keeps a zero-wage hourly draft distinct from a legacy slip', () => {
+		expect(
+			slipPayBasis({
+				pay_basis: 'hourly',
+				agreed_hourly_wage: '300.00',
+				payable_hours: '0.0000',
+				timesheet_submission_id: null,
+			})
+		).toMatchObject({
+			basis: 'hourly',
+			amount: 300,
+			payableHours: 0,
+			timesheetSubmissionId: null,
+		});
 	});
 });

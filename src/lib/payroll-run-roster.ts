@@ -545,21 +545,26 @@ function selectedProfile(
 		source === 'salary_structures' ? row : legacyFallback
 	) as Record<string, unknown>;
 	const ctc = resolveSalaryCtc(normalized);
-	// An explicit monthly Pay Basis earns its Agreed Monthly Gross, so the CTC
-	// is not its price (ADR-0039); a monthly agreement without that agreed
-	// amount is the named gap. Every other agreement stays CTC-based, including
-	// hourly terms until #492 prices them from the agreed wage.
+	// An explicit Pay Basis earns its agreed amount, so the CTC is not its
+	// price (ADR-0039): a monthly agreement needs its Agreed Monthly Gross and
+	// an hourly agreement its Agreed Hourly Wage. An agreement without that
+	// agreed amount is the named gap. A legacy agreement (no Pay Basis) stays
+	// CTC-based.
 	const terms = payTermsOf(normalized);
 	const salaryIssue =
 		terms.pay_basis === 'monthly'
 			? terms.agreed_monthly_gross === null
 				? 'salary_agreed_amount_missing'
 				: null
-			: ctc.status === 'missing'
-				? 'salary_ctc_missing'
-				: ctc.status === 'invalid'
-					? 'salary_ctc_invalid'
-					: null;
+			: terms.pay_basis === 'hourly'
+				? terms.agreed_hourly_wage === null
+					? 'salary_agreed_amount_missing'
+					: null
+				: ctc.status === 'missing'
+					? 'salary_ctc_missing'
+					: ctc.status === 'invalid'
+						? 'salary_ctc_invalid'
+						: null;
 	return {
 		salary_profile: normalized,
 		profile_source: source,
