@@ -483,3 +483,99 @@ export async function markTimesheetPayrolled(input: {
 	};
 	return input.db ? transition(input.db) : withTransaction(transition);
 }
+
+export type UnpayrollForSlipResult =
+	| {
+			ok: true;
+			previous: TimesheetSubmissionRecord;
+			submission: TimesheetSubmissionRecord;
+	  }
+	| {
+			ok: false;
+			reason: 'not_found' | 'slip_mismatch' | 'not_payrolled';
+	  };
+
+/**
+ * Withdraw a Payroll Slip's consumption of a Timesheet version (#497).
+ *
+ * Reopen deletes the month's Payroll Slips. `employee_timesheet_submissions.
+ * payroll_slip_id` is `ON DELETE RESTRICT`, so the linked version must return
+ * to `submitted` with no slip on the caller's connection first. The transition
+ * is idempotent for an already-withdrawn row and refuses another slip's link.
+ *
+ * Payroll must call this inside the reopen transaction and audit the
+ * transition there; with no `db` it opens its own transaction, which is only
+ * safe when nothing else is in flight.
+ */
+export async function unpayrollForSlip(input: {
+	submissionId: number;
+	payrollSlipId: number;
+	db?: PoolConnection;
+}): Promise<UnpayrollForSlipResult> {
+	if (
+		!Number.isSafeInteger(input.submissionId) ||
+		input.submissionId <= 0 ||
+		!Number.isSafeInteger(input.payrollSlipId) ||
+		input.payrollSlipId <= 0
+	) {
+		return { ok: false, reason: 'not_found' };
+	}
+	const transition = async (
+		db: PoolConnection
+	): Promise<UnpayrollForSlipResult> => {
+		const ddb = drizzle({ client: db });
+		const rows = await ddb
+			.select()
+			.from(employeeTimesheetSubmissions)
+			.where(eq(employeeTimesheetSubmissions.id, input.submissionId))
+			.limit(1)
+			.for('update');
+		const row = rows[0];
+		if (!row) return { ok: false, reason: 'not_found' };
+		const existing = mapTimesheetSubmissionRow({
+			id: row.id,
+			employee_id: row.employeeId,
+			month: row.month,
+			version: row.version,
+			status: row.status,
+			payable_hours: row.payableHours,
+			evidence: row.evidence,
+			submitted_by: row.submittedBy,
+			submitted_at: row.submittedAt,
+			payroll_slip_id: row.payrollSlipId,
+			payrolled_at: row.payrolledAt,
+		});
+		if (!existing) return { ok: false, reason: 'not_found' };
+		if (row.status === 'superseded') {
+			return { ok: false, reason: 'not_payrolled' };
+		}
+		if (
+			row.payrollSlipId !== null &&
+			Number(row.payrollSlipId) !== input.payrollSlipId
+		) {
+			return { ok: false, reason: 'slip_mismatch' };
+		}
+		if (row.status === 'submitted' && row.payrollSlipId === null) {
+			return { ok: true, previous: existing, submission: existing };
+		}
+		await ddb
+			.update(employeeTimesheetSubmissions)
+			.set({
+				status: 'submitted',
+				payrollSlipId: null,
+				payrolledAt: null,
+			})
+			.where(eq(employeeTimesheetSubmissions.id, input.submissionId));
+		return {
+			ok: true,
+			previous: existing,
+			submission: {
+				...existing,
+				status: 'submitted',
+				payroll_slip_id: null,
+				payrolled_at: null,
+			},
+		};
+	};
+	return input.db ? transition(input.db) : withTransaction(transition);
+}
