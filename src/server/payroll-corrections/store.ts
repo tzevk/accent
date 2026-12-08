@@ -264,7 +264,7 @@ export async function listPayrollCorrections(
 ): Promise<CorrectionRecord[]> {
 	const status = options.status ?? 'pending';
 	const where: string[] = [];
-	const params: unknown[] = [];
+	const params: string[] = [];
 	if (status !== 'all') {
 		where.push('c.status = ?');
 		params.push(status);
