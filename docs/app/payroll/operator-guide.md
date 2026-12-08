@@ -361,6 +361,14 @@ every payroll API additionally checks `RESOURCES.PAYROLL` (generate needs
    Net Pay / Status` table, totals and Payment tile. Click a Full Name or
    Employee name for the slip document. This is where a ₹0 or short month must
    be caught — after Finalize it is frozen.
+   The **Draft review** section opens one draft at a time and shows its Pay
+   Basis, Payable Hours, recorded Timesheet work, priced lines and totals. A
+   **stale** draft names the source that moved (agreement, Timesheet version,
+   employment, or confirmed unpaid leave) and refuses a line edit until it is
+   recalculated. Recalculate re-derives the draft from current agreed terms and
+   the submitted Timesheet. Both actions require a reason and are audited with
+   before/after amounts, the signed-in user and the time; neither changes the
+   Timesheet, attendance, or Salary Profile.
 4. **Finalize Payroll Run** — review the **Payroll completeness** section before confirming.
    It names every expected Employee across both pay streams as **Ready** or **Excluded**, with the one reason and a link to the input that fixes it:
    employment dates (`/employees`), the covering Salary Profile (`/admin/payroll/salary-profiles/<id>`), or a missing Payroll Slip (the Generate action on this page).

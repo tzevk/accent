@@ -20,6 +20,7 @@ import {
 import { sumLoggedHoursForMonth } from '@/lib/logged-hours';
 import { resolveLoggedHoursEmployeeId } from '@/lib/logged-hours-source';
 import { payTermsOf } from '@/lib/salary-pay-terms';
+import { pricedFromOf } from '@/lib/payroll-slip-provenance';
 import {
 	loadLatestTimesheetSubmission,
 	loadMonthTimesheetSubmissions,
@@ -740,7 +741,7 @@ function payrolledTimesheetRefusal(
  * connection (and may pass the already-loaded roster) so reads see the roster
  * that will be frozen. No profile argument means the roster is loaded here.
  * @param {number} employeeId - Employee ID
- * @param {Date} month - Payroll month (YYYY-MM-01 format)
+ * @param {Date|string} month - Payroll month (YYYY-MM-01 format)
  * @param {object} options - Optional settings
  * @param {object} options.db - Existing connection (owned by the caller)
  * @param {object} options.roster - Already-loaded PayrollRunRoster
@@ -913,6 +914,12 @@ const SLIP_INSERT_COLUMNS = [
 	'payable_hours',
 	'timesheet_submission_id',
 	'timesheet_submission_version',
+	// The sources this draft was priced from (#493). A JSON snapshot of the
+	// selected agreement, Timesheet version, employment window, and the
+	// attendance/proration evidence used, so a later pay-relevant source change
+	// can flag only this Employee's draft as stale. NULL on slips generated
+	// before provenance was recorded.
+	'priced_from',
 ];
 
 const SLIP_PLACEHOLDER = `(${SLIP_INSERT_COLUMNS.map(() => '?').join(', ')})`;
@@ -987,7 +994,32 @@ function payrollToParams(payroll, member = null) {
 		n(payroll.payable_hours),
 		n(payroll.timesheet_submission_id),
 		n(payroll.timesheet_submission_version),
+		JSON.stringify(pricedFromOf(payroll, member)),
 	];
+}
+
+/**
+ * The columns a recalculation writes over an existing draft slip (#493).
+ *
+ * Derived from SLIP_INSERT_COLUMNS so a new pricing column can never be added
+ * to generation and forgotten by recalculation. Month, Employee, payment state
+ * and remarks are the row's identity and lifecycle, not its price: a
+ * recalculation updates this slip in place and never inserts a second one.
+ */
+const SLIP_PRICING_COLUMNS = SLIP_INSERT_COLUMNS.filter(
+	(column) =>
+		!['month', 'employee_id', 'payment_status', 'remarks'].includes(column)
+);
+
+export function buildSlipPricingUpdate(payroll, member = null) {
+	const all = payrollToParams(payroll, member);
+	const byColumn = new Map(
+		SLIP_INSERT_COLUMNS.map((column, index) => [column, all[index]])
+	);
+	return {
+		columns: SLIP_PRICING_COLUMNS,
+		params: SLIP_PRICING_COLUMNS.map((column) => byColumn.get(column)),
+	};
 }
 
 /**
@@ -1123,7 +1155,7 @@ async function recordGenerationUse(db, member, month, options = {}) {
  * Callers inside a transaction pass `options.db` so the insert and the roster
  * read share the run row lock.
  * @param {number} employeeId - Employee ID
- * @param {Date} month - Payroll month (YYYY-MM-01 format)
+ * @param {Date|string} month - Payroll month (YYYY-MM-01 format)
  * @param {object} options - Existing connection / bonus options; `payrollRunId`
  *   and `actorId` are recorded on the durable use evidence
  * @returns {Promise<object>} Generated payroll slip
@@ -1221,7 +1253,7 @@ export async function generatePayrollSlip(employeeId, month, options = {}) {
  * in a single query. Returns Map<employee_id, attendanceSummary>.
  * Integrates with holiday_master for accurate working days calculation.
  */
-async function batchGetAttendance(db, employeeIds, month) {
+export async function batchGetAttendance(db, employeeIds, month) {
 	// Get actual working days from holiday_master
 	const workingDaysInfo = await getWorkingDaysForMonth(month, db);
 	const standardWorkingDays = workingDaysInfo.workingDays;
@@ -1307,7 +1339,7 @@ async function batchGetAttendance(db, employeeIds, month) {
  * identifiers never establish attribution. A month with no logged rows yields
  * 0 for that employee: hours alone decide pay.
  */
-async function batchGetLoggedHours(db, employeeIds, month) {
+export async function batchGetLoggedHours(db, employeeIds, month) {
 	const wanted = new Set(
 		employeeIds.map((id) => Number(id)).filter((id) => Number.isFinite(id))
 	);
@@ -1604,6 +1636,8 @@ export async function generateMonthlyPayroll(
 			hasAttendanceData: false,
 			payableDays: PAYROLL_CONFIG.STANDARD_WORKING_DAYS || 26,
 			lopDays: 0,
+			unpaidLeave: [],
+			holidayList: [],
 		};
 		const attendance = attendanceWithProration(member, roster.month, {
 			...(attendanceMap.get(empId) || defaultAtt),

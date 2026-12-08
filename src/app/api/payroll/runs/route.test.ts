@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
 	mockExecute: vi.fn(),
 	mockLoadPayrollRunRoster: vi.fn(),
 	mockLoadFrozenPayrollRunRoster: vi.fn(),
+	mockLoadDraftReview: vi.fn(),
 }));
 
 vi.mock('@/utils/database', () => ({
@@ -26,6 +27,9 @@ vi.mock('@/utils/api-permissions', () => ({
 vi.mock('@/lib/payroll-run-roster', () => ({
 	loadPayrollRunRoster: mocks.mockLoadPayrollRunRoster,
 	loadFrozenPayrollRunRoster: mocks.mockLoadFrozenPayrollRunRoster,
+}));
+vi.mock('@/lib/payroll-draft-review', () => ({
+	loadDraftReview: mocks.mockLoadDraftReview,
 }));
 
 const { GET } = await import('@/app/api/payroll/runs/route');
@@ -139,6 +143,11 @@ describe('payroll runs API — month status, totals and derived paid indicator (
 		});
 		mocks.mockLoadPayrollRunRoster.mockResolvedValue(roster());
 		mocks.mockLoadFrozenPayrollRunRoster.mockResolvedValue(null);
+		mocks.mockLoadDraftReview.mockResolvedValue({
+			slip_count: 0,
+			stale_count: 0,
+			slips: [],
+		});
 	});
 
 	it('denies a caller without payroll:read', async () => {
@@ -355,6 +364,56 @@ describe('payroll runs API — month status, totals and derived paid indicator (
 				fix: null,
 			}),
 		]);
+	});
+
+	it('flags only the Employee whose draft sources moved stale', async () => {
+		grant('payroll:read');
+		state = { run: DRAFT_RUN, slips: monthSlips([11, 12]) };
+		mocks.mockLoadDraftReview.mockResolvedValue({
+			slip_count: 2,
+			stale_count: 1,
+			slips: [
+				{
+					slip_id: 1,
+					employee_id: 11,
+					stale: true,
+					reasons: [
+						{
+							code: 'timesheet_resubmitted',
+							label: 'The Timesheet was resubmitted at a new version',
+						},
+					],
+				},
+				{ slip_id: 2, employee_id: 12, stale: false, reasons: [] },
+			],
+		});
+
+		const res = await GET(runRequest('2026-08-01'));
+
+		const body = await res.json();
+		expect(body.data.draft_review).toEqual({
+			slip_count: 2,
+			stale_count: 1,
+		});
+		expect(body.data.readiness.stale_count).toBe(1);
+		expect(
+			body.data.readiness.people.map(
+				(person: {
+					employee_id: number;
+					stale: boolean;
+					stale_reasons: { code: string }[];
+				}) => [
+					person.employee_id,
+					person.stale,
+					person.stale_reasons.map((reason) => reason.code),
+				]
+			)
+		).toEqual([
+			[11, true, ['timesheet_resubmitted']],
+			[12, false, []],
+		]);
+		// One roster snapshot answers both the completeness panel and staleness.
+		expect(mocks.mockLoadPayrollRunRoster).toHaveBeenCalledTimes(1);
 	});
 
 	it('counts every live gap and refuses readiness while any remains', async () => {

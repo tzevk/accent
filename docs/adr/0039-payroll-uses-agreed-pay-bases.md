@@ -56,3 +56,32 @@ Excel show the agreed wage and Payable Hours instead of the legacy CTC row.
 Hourly readiness requires the agreed wage (not CTC); a legacy agreement keeps
 CTC. Draft creation never marks a submission payrolled — the transition belongs
 to per-slip submission (#494).
+
+
+## Implementation (2026-12-08, #493)
+
+Draft review is implemented on `ticket/493-draft-review`. Generation writes a
+`priced_from` JSON snapshot on every slip: the selected agreement (id, source,
+effective date, agreed terms), an hourly slip's Timesheet submission id/version
+and 4dp Payable Hours, the employment window, and — for a monthly agreement —
+the working-day proration plus the dated confirmed unpaid leave and holiday
+dates it used. A legacy slip also records its Logged Hours.
+
+The run read re-reads the month's current roster, Timesheet submissions, and
+attendance once and compares each draft against its snapshot; only the affected
+Employee's draft is marked stale, with reason codes shown in the run UI. A
+stale draft refuses a line edit; recalculation is the action that replaces the
+snapshot and clears it, and #494 must refuse submission while it stays stale.
+
+The review API is `GET /api/payroll/slips/draft?id=` (payroll:read) and
+`POST /api/payroll/slips/draft` (payroll:update) with `action: 'edit'` or
+`'recalculate'` and a required reason. An edit moves exactly one stored earning
+or deduction column and recomputes `total_earnings`, `total_deductions`,
+`net_pay`, and `employer_cost` with `src/lib/money`; `total_employer_contributions`
+stays as recorded. Recalculation updates the existing slip in place, never
+inserts a second one, and records current agreement use. Both write a required
+`payroll_audit_logs` row (`edit_component` / `recalculate`) with the reason and
+before/after amounts. Neither writes to `employee_timesheet_submissions`,
+`employee_attendance`, or `employee_salary_profile`. The #493 migration adds
+`payroll_slips.priced_from` and widens the audit enums for the actions and
+entities #493–#497 share.

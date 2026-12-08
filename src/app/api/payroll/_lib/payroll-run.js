@@ -159,7 +159,15 @@ export function reviewPayrollRoster(roster, slips) {
 			member.issue ??
 			salaryIssue ??
 			(hasSlip ? null : REVIEW_REASON.MISSING_SLIP);
-		people.push(reviewPerson(member, { reason, detail, fix, hasSlip }));
+		people.push(
+			reviewPerson(member, {
+				reason,
+				detail,
+				fix,
+				hasSlip,
+				slip: slipsById.get(Number(member.employee_id)) ?? null,
+			})
+		);
 	}
 
 	for (const member of roster?.excluded ?? []) {
@@ -173,6 +181,13 @@ export function reviewPayrollRoster(roster, slips) {
 			employment_end: null,
 			profile_date: null,
 			has_slip: slipsById.has(Number(member.employee_id)),
+			slip_id: slipsById.get(Number(member.employee_id))?.id ?? null,
+			slip_payment_status:
+				slipsById.get(Number(member.employee_id))?.payment_status ?? null,
+			pay_basis:
+				slipsById.get(Number(member.employee_id))?.pay_basis ?? null,
+			stale: false,
+			stale_reasons: [],
 			state: 'excluded',
 			reason: REVIEW_REASON.NOT_EMPLOYED,
 			reason_label: member.reason,
@@ -214,7 +229,7 @@ function comparePeople(left, right) {
 	);
 }
 
-function reviewPerson(member, { reason, detail, fix, hasSlip }) {
+function reviewPerson(member, { reason, detail, fix, hasSlip, slip = null }) {
 	return {
 		employee_id: member.employee_id,
 		employee_code: member.employee_code,
@@ -225,6 +240,13 @@ function reviewPerson(member, { reason, detail, fix, hasSlip }) {
 		employment_end: member.employment_end ?? null,
 		profile_date: member.profile_date ?? null,
 		has_slip: hasSlip,
+		slip_id: slip?.id ?? null,
+		slip_payment_status: slip?.payment_status ?? null,
+		pay_basis: slip?.pay_basis ?? null,
+		// Draft staleness is merged by the run read (it needs the month's
+		// current sources). A frozen roster has no reviewable drafts.
+		stale: false,
+		stale_reasons: [],
 		state: reason ? 'excluded' : 'ready',
 		reason: reason ?? null,
 		reason_label: reason ? reviewReasonLabel(reason) : null,
@@ -262,6 +284,7 @@ function frozenReviewPeople(frozen, slips) {
 				detail: null,
 				fix: hasSlip ? null : GENERATE_FIX,
 				hasSlip,
+				slip: slipsById.get(Number(member.employee_id)) ?? null,
 			});
 		})
 		.sort(comparePeople);
@@ -456,7 +479,7 @@ export async function findMonthSlips(db, month) {
 		`SELECT ps.id, ps.employee_id, ps.payment_status, ps.payment_date,
               ps.payment_reference, ps.gross, ps.total_earnings,
               ps.total_deductions, ps.net_pay, ps.pt,
-              ps.total_employer_contributions,
+              ps.total_employer_contributions, ps.pay_basis, ps.priced_from,
               e.employee_id AS employee_code,
               CONCAT(e.first_name, ' ', e.last_name) AS name
        FROM payroll_slips ps
@@ -552,7 +575,13 @@ export async function summarizeMonthSlips(db, month) {
  * calls `reviewPayrollRoster` — the same partition — so the advisory review and
  * the write command cannot name different people.
  */
-export async function loadPayrollRunReadiness(db, period, run, slips) {
+export async function loadPayrollRunReadiness(
+	db,
+	period,
+	run,
+	slips,
+	options = {}
+) {
 	const slipEmployeeIds = new Set(
 		slips.map((slip) => Number(slip.employee_id))
 	);
@@ -607,7 +636,10 @@ export async function loadPayrollRunReadiness(db, period, run, slips) {
 		};
 	}
 
-	const roster = await loadPayrollRunRoster(db, period.month);
+	// A live draft review already loaded the roster for its staleness pass; the
+	// caller can pass it so the panel and that pass cannot read two snapshots.
+	const roster =
+		options.roster ?? (await loadPayrollRunRoster(db, period.month));
 	const monthReview = reviewPayrollRoster(roster, slips);
 	const missingSlipCount = monthReview.missing.length;
 
