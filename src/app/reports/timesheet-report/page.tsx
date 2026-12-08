@@ -12,6 +12,7 @@ import Navbar from '@/components/Navbar';
 import SearchableSelect from '@/components/ui/searchable-select';
 import { useSessionRBAC } from '@/utils/client-rbac';
 import { apiGet } from '@/lib/api-client';
+import { formatDateTime, formatNumber } from '@/lib/format.js';
 import { hasProjectActivitiesFieldPermission } from '@/utils/report-permissions';
 import TimesheetGrid, {
 	monthLabel,
@@ -125,6 +126,7 @@ function TimesheetReportPageInner() {
 	});
 
 	const data = dataQuery.data?.data ?? null;
+	const submission = data?.submission ?? null;
 	const selectedEmployee =
 		employees.find((employee) => String(employee.id) === employeeId) ??
 		data?.employee;
@@ -281,6 +283,45 @@ function TimesheetReportPageInner() {
 								aria-label="Monthly timesheet grid"
 								tabIndex={0}
 							>
+								<div
+									className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-sm"
+									data-testid="timesheet-submission-state"
+								>
+									<span className="text-xs font-semibold tracking-wide text-gray-500 uppercase">
+										Payroll Timesheet
+									</span>
+									<span className="font-medium text-gray-900">
+										{selectedEmployee?.name ??
+											data.employee?.name ??
+											'Employee'}
+									</span>
+									{submission ? (
+										<>
+											<span
+												className={
+													submission.status === 'payrolled'
+														? 'rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-800'
+														: 'rounded-full bg-[#64126D]/10 px-2 py-0.5 text-xs font-semibold text-[#64126D]'
+												}
+											>
+												{submission.status === 'payrolled'
+													? 'Payrolled'
+													: 'Submitted'}
+											</span>
+											<span className="font-medium text-gray-900 tabular-nums">
+												{formatNumber(submission.payable_hours)} h submitted
+											</span>
+											<span className="text-gray-500">
+												Version {submission.version} ·{' '}
+												{formatDateTime(submission.submitted_at)}
+											</span>
+										</>
+									) : (
+										<span className="font-medium text-amber-700">
+											Not submitted for payroll
+										</span>
+									)}
+								</div>
 								<TimesheetGrid data={data} employee={selectedEmployee} />
 							</div>
 						)}

@@ -6,6 +6,7 @@ import {
 	hasApplicationLeave,
 	leaveDaysForStatus,
 } from '@/lib/leave-classification';
+import type { TimesheetSubmissionSummary } from '@/lib/timesheet-submission';
 
 /**
  * The Timesheet grid's own row and cell rendering, shared by both readers of
@@ -99,6 +100,12 @@ export interface TimesheetGridData {
 	summary: TsSummary;
 	hours: TsMonthlyHours;
 	settings: { standard_working_hours: number; half_day_hours: number };
+	/**
+	 * The current submitted version for payroll, if any. The grid itself does
+	 * not render it; My Timesheet and the admin report show it beside the
+	 * Employee so live hours and submitted hours stay distinguishable.
+	 */
+	submission?: TimesheetSubmissionSummary | null;
 }
 
 export interface TimesheetGridProps {

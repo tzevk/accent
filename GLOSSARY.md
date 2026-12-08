@@ -448,6 +448,16 @@ Punches feed Time Present and the Attendance Record's times instead.
 _Avoid_: Attendance Record (the daily cell), Logged Hours (the Project effort it
 includes), Payable OT (the paid variant)
 
+**Timesheet Submission**:
+An Employee's explicit monthly record that their Payable Hours and the
+Project-logged evidence behind them are ready for payroll. It freezes the
+recorded hours, evidence, actor, and time for one Employee and month. A genuine
+zero needs the same submit action; a failed or ambiguous work read blocks it. A
+later correction appends a new version and never changes a version already
+recorded on a Payroll Slip.
+_Avoid_: Timesheet Approval (a payroll reviewer's sign-off), Saved Timesheet,
+Payroll Run finalization
+
 **Project Team Member**:
 A person explicitly included in a Project's team. Assignment to a Project Activity alone does not establish team membership.
 _Avoid_: Activity assignee, Project Lead (when meaning every team member)

@@ -7,6 +7,8 @@ import {
 	fetchTimesheetMeta,
 	fetchTimesheetData,
 } from '@/app/reports/timesheet-report/data-source';
+import { toSubmissionSummary } from '@/lib/timesheet-submission';
+import { loadLatestTimesheetSubmission } from '@/server/timesheet-submission/store';
 
 /**
  * GET /api/reports/timesheet-report
@@ -83,7 +85,16 @@ export async function GET(request: Request) {
 		}
 
 		const data = await fetchTimesheetData(employeeId, month);
-		return NextResponse.json({ success: true, data });
+		// Submitted state and the frozen hours beside the Employee's row. The
+		// grid's live hours stay separate so a source correction is visible.
+		const submission = await loadLatestTimesheetSubmission(employeeId, month);
+		return NextResponse.json({
+			success: true,
+			data: {
+				...data,
+				submission: submission ? toSubmissionSummary(submission) : null,
+			},
+		});
 	} catch (error: unknown) {
 		console.error('Timesheet report error:', error);
 		return NextResponse.json(

@@ -15,7 +15,8 @@ The browser authenticates with one opaque cookie. These handlers turn that cooki
 | `POST /api/settings/password`   | [settings/password/route.js](../../../../../src/app/api/settings/password/route.js) | Verifies the current password, enforces six characters, stores a bcrypt hash, and revokes every session.                                                                             |
 | `GET /api/me/payslips`          | [me/payslips/route.js](../../../../../src/app/api/me/payslips/route.js)             | The signed-in Employee's Payroll Slips, filtered by the shared publish rule. No payroll permission is required.                                                                      |
 | `GET /api/me/payslips/pdf`      | [me/payslips/pdf/route.js](../../../../../src/app/api/me/payslips/pdf/route.js)     | One month's own Payroll Slip as PDF, using the slip's recorded salary context.                                                                                                       |
-| `GET /api/me/timesheet`         | [me/timesheet/route.ts](../../../../../src/app/api/me/timesheet/route.ts)           | The signed-in Employee's Timesheet through the admin report data source.                                                                                                             |
+| `GET /api/me/timesheet`         | [me/timesheet/route.ts](../../../../../src/app/api/me/timesheet/route.ts)           | The signed-in Employee's Timesheet through the admin report data source, with the current submitted version.                                                                         |
+| `POST /api/me/timesheet`        | [me/timesheet/route.ts](../../../../../src/app/api/me/timesheet/route.ts)           | Submits the session Employee's month for payroll. The server reads the recorded work and freezes Payable Hours and evidence; another Employee's id is refused.                       |
 
 `me/_lib/session-employee.js` re-reads `users.employee_id` from the database for self-service routes, so authorization does not depend on the cached session copy. It never accepts an Employee id from the request.
 
@@ -23,7 +24,7 @@ The browser authenticates with one opaque cookie. These handlers turn that cooki
 
 Session identity lives in [src/utils/session.ts](../../../../../src/utils/session.ts) and [src/utils/api-permissions.js](../../../../../src/utils/api-permissions.js). A raw 32-byte token is stored only as a SHA-256 hash. The user cache holds the token hash for 60 seconds, so logout and permission changes invalidate it explicitly.
 
-The `me/*` routes deliberately skip `ensurePermission`: ordinary employees hold no payroll or report grants. Identity comes from the session, and a caller-supplied `employee_id` is ignored. Missing links produce empty state, not another employee's data.
+The `me/*` routes deliberately skip `ensurePermission`: ordinary employees hold no payroll or report grants. Identity comes from the session, and a caller-supplied `employee_id` is ignored on reads. A submission that names another Employee is refused, not ignored. Missing links produce empty state, not another employee's data.
 
 Payroll Slip visibility comes from `SLIP_VISIBILITY` in [payroll/_lib/payroll-run.js](../../../../../src/app/api/payroll/_lib/payroll-run.js): a month is visible when no first run exists, or when that run is finalized or paid. [ADR-0008](../../../../../docs/adr/0008-payroll-run-lock-and-route-tree.md) owns the run lock, [ADR-0009](../../../../../docs/adr/0009-payroll-slip-figures-are-the-snapshot.md) owns snapshot figures, and [ADR-0036](../../../../../docs/adr/0036-effective-dated-salary-revisions.md) owns dated revisions.
 
@@ -39,7 +40,7 @@ Payroll Slip visibility comes from `SLIP_VISIBILITY` in [payroll/_lib/payroll-ru
 
 `logout` resolves the user id from `revokeSession`, so an unknown or already-deleted token invalidates nothing. `me/payslips/pdf` returns the same 404 for an unlinked Employee, a missing slip, and a draft run, so the reason is not disclosed.
 
-The [identity tests](../../../../../src/app/api/login/route.test.ts) prove cookie issuance and deactivation. The [payslip tests](../../../../../src/app/api/me/payslips/route.test.ts), [PDF tests](../../../../../src/app/api/me/payslips/pdf/route.test.ts), [salary-context tests](../../../../../src/app/api/me/payslips/pdf/salary-context.test.ts), and [timesheet tests](../../../../../src/app/api/me/timesheet/route.test.ts) prove session-scoped identity. Tests mock the database; treat them as contract evidence, not SQL proof.
+The [identity tests](../../../../../src/app/api/login/route.test.ts) prove cookie issuance and deactivation. The [payslip tests](../../../../../src/app/api/me/payslips/route.test.ts), [PDF tests](../../../../../src/app/api/me/payslips/pdf/route.test.ts), [salary-context tests](../../../../../src/app/api/me/payslips/pdf/salary-context.test.ts), and [timesheet tests](../../../../../src/app/api/me/timesheet/route.test.ts) prove session-scoped identity and that a submission cannot name another Employee. Tests mock the database; treat them as contract evidence, not SQL proof. The submission store's MariaDB test is opt-in against the owned disposable database.
 
 ## Related context
 

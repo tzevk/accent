@@ -1,6 +1,6 @@
 # Payroll uses agreed Pay Bases and a Frappe-shaped monthly lifecycle
 
-**Status: accepted design decisions; not implemented.**
+**Status: accepted design decisions; Timesheet submission implemented (#491); the remaining lifecycle is not implemented.**
 
 Accent remains the only writer of Salary Profiles, Work Periods, Payroll Runs, and Payroll Slips. The monthly lifecycle follows Frappe HR: build a roster, create draft Payroll Slips, review and edit the drafts, submit them, then pay. Keep Accent's sources of truth: dated Salary Profiles supply the terms, and Timesheets supply Payable Hours. Do not add a second payroll system or copy Frappe's source.
 
@@ -41,3 +41,7 @@ Accent remains the only writer of Salary Profiles, Work Periods, Payroll Runs, a
 - Frappe validates a Salary Slip against an active Employee, so a former Employee's correction is not paid through a later payroll slip. It stays a pending finance-settled correction until Accent has a decided path for it.
 
 This decision replaces ADR-0010's universal formula for months using these rules, and supersedes ADR-0008's rule that only a complete roster may finalize: submission is per slip with named unsubmitted failures, and the month is complete only when every eligible slip is submitted. It retains Accent's [recorded slip figures](0009-payroll-slip-figures-are-the-snapshot.md), [salary-use protection](0036-effective-dated-salary-revisions.md), [Work Period attribution](0038-timesheets-use-recorded-work-periods.md), and [frozen Project cost allocation](0016-project-employee-cost-from-recorded-payroll.md).
+
+## Implementation (2026-12-08)
+
+#491 ships the Employee's monthly Timesheet submission, the eligibility record the hourly stream will consume. `employee_timesheet_submissions` stores one append-only row per Employee, month, and version. Each row freezes the exact Payable Hours, the contributing assignments and entries, the submitting User Account, and the time. `submitted` is current; `superseded` was replaced before payroll used it; `payrolled` was recorded by a submitted Payroll Slip and is never changed by a later correction. A submission locks the Employee row and reads only effective Daily Entries; an unreadable payload or failed query is a named blocker, not zero. My Timesheet submits through `POST /api/me/timesheet`, and the admin Timesheet report shows the current version beside the Employee. Payroll (#492) consumes `loadMonthTimesheetSubmissions` and records use with `markTimesheetPayrolled`; pricing and slip submission are unchanged here.
