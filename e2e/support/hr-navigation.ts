@@ -33,13 +33,33 @@ export async function openDesktopHrMenu(page: Page): Promise<Locator> {
 	return popup;
 }
 
-/** Choose one HR link by its visible destination name. */
+/**
+ * Dismiss the desktop HR popup by moving the pointer off the trigger, the way
+ * a person leaves a hover menu. The popup is portalled to the body and stays
+ * mounted after a link press, so without this the overlaid panel would absorb
+ * the next click target — or a viewport change to the mobile sheet.
+ */
+export async function closeDesktopHrMenu(
+	page: Page,
+	popup: Locator
+): Promise<void> {
+	await page.mouse.move(0, 0);
+	const trigger = primaryNavigation(page).getByRole('button', {
+		name: 'HR',
+		exact: true,
+	});
+	await expect(trigger).toHaveAttribute('aria-expanded', 'false');
+	await expect(popup).toBeHidden();
+}
+
+/** Choose one HR link by its visible destination name, then close the menu. */
 export async function openHrDestination(
 	page: Page,
 	name: string
 ): Promise<void> {
 	const popup = await openDesktopHrMenu(page);
 	await popup.getByRole('link', { name, exact: true }).click();
+	await closeDesktopHrMenu(page, popup);
 }
 
 /**

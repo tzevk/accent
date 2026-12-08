@@ -114,7 +114,9 @@ test('linked employee selects a different month and sees only their logged hours
 	await submissionStrip
 		.getByRole('button', { name: 'Submit for payroll', exact: true })
 		.click();
-	expect((await submitResponse).status()).toBe(200);
+	// A first submission creates the month's recorded version (201), not a
+	// replacement of an existing one.
+	expect((await submitResponse).status()).toBe(201);
 	await expect(
 		submissionStrip.getByText('Submitted', { exact: true })
 	).toBeVisible();

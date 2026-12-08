@@ -4,6 +4,7 @@ import { test, expect } from '../support/test.ts';
 import type { Dialog, Locator, Page } from '@playwright/test';
 import { signInThroughUi } from '../support/auth.ts';
 import {
+	closeDesktopHrMenu,
 	openDesktopHrMenu,
 	openHrDestination,
 	openMobileHrMenu,
@@ -81,22 +82,25 @@ async function openPayrollMonth(page: Page, monthSlug: string): Promise<void> {
 	await expect(
 		page.getByRole('heading', { name: /^Payroll Run/ })
 	).toBeVisible();
-	const runRead = page.waitForResponse(
-		(response) =>
-			new URL(response.url()).pathname === '/api/payroll/runs' &&
-			new URL(response.url()).searchParams.get('month') === monthSlug
-	);
-	const slipsRead = page.waitForResponse(
-		(response) =>
-			new URL(response.url()).pathname === '/api/payroll/slips' &&
-			new URL(response.url()).searchParams.get('month') === monthSlug
-	);
-	await page.getByLabel('Month:', { exact: true }).fill(monthSlug);
-	await expect(page.getByLabel('Month:', { exact: true })).toHaveValue(
-		monthSlug
-	);
-	expect((await runRead).ok()).toBe(true);
-	expect((await slipsRead).ok()).toBe(true);
+	// The heading paints before the first slips read settles, so the picker is
+	// only safe to drive once that read replaced its loading line with the
+	// month it actually loaded.
+	const slipsStatus = page
+		.getByRole('status')
+		.filter({ hasText: /Showing \d+ payroll employees? for / });
+	await expect(slipsStatus).toBeVisible();
+	const monthInput = page.getByLabel('Month:', { exact: true });
+	await monthInput.fill(monthSlug);
+	await expect(monthInput).toHaveValue(monthSlug);
+	// The dashboard keys both reads by month and TanStack Query answers a month
+	// it already holds from cache, so the switch is proven by the status line
+	// the page renders for the chosen month, never by a GET that may not run.
+	await expect(
+		page
+			.getByRole('status')
+			.filter({ hasText: 'Showing' })
+			.filter({ hasText: `for ${monthLabel(monthSlug)}` })
+	).toBeVisible();
 }
 
 /** Accept the next native confirmation and expose its exact text. */
@@ -261,6 +265,9 @@ test('HR payroll completes only after the named employee blocker is fixed', asyn
 		hrPopup.getByRole('link', { name: 'User Master', exact: true })
 	).toHaveCount(0);
 
+	// The portalled desktop popup would otherwise stay over the small layout
+	// and intercept the mobile trigger's clicks.
+	await closeDesktopHrMenu(page, hrPopup);
 	await page.setViewportSize({ width: 390, height: 844 });
 	const mobileSheet = await openMobileHrMenu(page);
 	await expect(
