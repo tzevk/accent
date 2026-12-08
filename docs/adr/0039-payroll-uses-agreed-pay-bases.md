@@ -98,9 +98,12 @@ connection (`markTimesheetPayrolled({ ..., db })`), and writes a required
 `submit` audit row. Any postcondition failure rolls that savepoint back and
 names the slip; other slips still submit.
 
-The run is `processing` while any eligible slip is unsubmitted and `finalized`
-only when every eligible roster member has a submitted slip and no draft slip
-is left in the month; completion saves the validated roster. Publication is
+The run is `processing` while any expected slip is unsubmitted and `finalized`
+only when every expected roster member has a submitted slip and no draft slip
+is left in the month; completion saves the validated roster. An expected
+Employee whose employment dates or pay agreement still need review is named in
+the unsubmitted list with that reason, so omission cannot complete the month
+(#486). Publication is
 per slip (`submitted_at IS NOT NULL OR no run row`), so drafts stay private and
 historical no-run slips stay visible. Per-slip payment requires submission and
 a finalized run; bulk payment requires every slip submitted. Reopen still
@@ -141,3 +144,19 @@ a draft slip is refused, and the source month is never reopened or repriced.
 `payroll_slip_adjustments`, set `status = 'applied'` with `applied_slip_id`
 (non-unique: one destination slip may carry several corrections), update the
 correction to `applied`, and audit `apply_additional_salary` atomically.
+
+## Implementation (2026-12-08, #486 partial recovery)
+
+Submission now builds its complete flag from the expected roster, not only the
+priceable subset. `payrollSubmissionState` and `submitPayrollRun` iterate every
+roster member; one without a submitted slip and outside the eligible set is
+named with its readiness reason (`salary_profile_missing`,
+`employment_dates_missing`, and so on) and fix link. A roster member the
+employment rule placed in `excluded` was never expected and does not block.
+
+A `processing` run stays closed to slip deletion but open to Generate. The
+month's run row is still the only lock, and every generator refuses or skips an
+existing slip, so Generate can add the Employee's missing draft after their
+agreement is fixed without repricing the slips already submitted. Draft review
+also stays open on a `processing` run and lists only unsubmitted drafts.
+`draft`, `finalized`, and `paid` behavior is unchanged.

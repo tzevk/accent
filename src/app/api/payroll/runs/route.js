@@ -36,6 +36,11 @@ import { loadDraftReview } from '@/lib/payroll-draft-review';
  * truth. It drops the moment one slip leaves `paid`, and a month with no slips
  * is not paid. `summary.paid_slips` is the count behind it.
  *
+ * `submission` is `payrollSubmissionState`: submitted slips plus every expected
+ * roster member who is not submitted. An expected Employee still blocked on an
+ * employment date or pay agreement is named with that reason, so the run cannot
+ * read complete by omitting them (#486).
+ *
  * `readiness` is the admin completeness panel's contract:
  *  - `basis: 'live'`   — draft/no run; counts come from current employment
  *                        dates and pay agreements.
@@ -83,11 +88,8 @@ export async function GET(request) {
 		// drafts and never consults today's salary or Timesheet sources. One
 		// roster snapshot answers both the completeness panel and the staleness
 		// pass; a submitted slip is already recorded and is not reviewed again.
-		const live =
-			!run || run.status === 'draft' || run.status === 'processing';
-		const roster = live
-			? await loadPayrollRunRoster(db, period.month)
-			: null;
+		const live = !run || run.status === 'draft' || run.status === 'processing';
+		const roster = live ? await loadPayrollRunRoster(db, period.month) : null;
 		const readiness = await loadPayrollRunReadiness(
 			db,
 			period,
@@ -103,9 +105,7 @@ export async function GET(request) {
 			draftReview.slips.map((entry) => [entry.slip_id, entry])
 		);
 		const people = (readiness.people ?? []).map((person) => {
-			const review = person.slip_id
-				? staleBySlip.get(person.slip_id)
-				: null;
+			const review = person.slip_id ? staleBySlip.get(person.slip_id) : null;
 			return {
 				...person,
 				stale: review?.stale ?? false,
@@ -121,9 +121,7 @@ export async function GET(request) {
 		// cannot rewrite who the run expected; a legacy run with no saved roster
 		// derives the lists from its slips and reports an unknown eligible count.
 		const frozen =
-			!live && run
-				? await loadFrozenPayrollRunRoster(db, period.month)
-				: null;
+			!live && run ? await loadFrozenPayrollRunRoster(db, period.month) : null;
 		const submission = payrollSubmissionState(
 			roster ?? (frozen ? { members: frozen.members, excluded: [] } : null),
 			slips,

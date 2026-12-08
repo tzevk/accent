@@ -685,9 +685,7 @@ describe('payroll generation — the shared roster is the only population', () =
 
 		expect(inserted).toHaveLength(1);
 		// `priced_from` is the last SLIP_INSERT_COLUMNS binding.
-		const priced = JSON.parse(
-			String(inserted[0][inserted[0].length - 1])
-		);
+		const priced = JSON.parse(String(inserted[0][inserted[0].length - 1]));
 		expect(priced).toMatchObject({
 			version: 1,
 			pay_basis: 'monthly',
@@ -761,6 +759,60 @@ describe('payroll generation — the shared roster is the only population', () =
 			status: 422,
 		});
 		expect(inserted).toHaveLength(0);
+	});
+
+	it('allows a processing run to generate only missing drafts when called without a caller transaction', async () => {
+		const inserted: unknown[][] = [];
+		const db = {
+			execute: vi.fn(async (sql: string, params: unknown[] = []) => {
+				const text = String(sql);
+				if (text.includes('FROM payroll_runs')) {
+					return [
+						[
+							{
+								id: 7,
+								month: 8,
+								year: 2026,
+								run_number: 1,
+								status: 'processing',
+							},
+						],
+						undefined,
+					];
+				}
+				if (text.includes('INSERT INTO payroll_slips')) {
+					inserted.push(params);
+					return [{ insertId: 1, affectedRows: 1 }, undefined];
+				}
+				return [[], undefined];
+			}),
+			query: vi.fn(async (sql: string, params: unknown[] = []) => {
+				if (String(sql).includes('INSERT INTO payroll_slips')) {
+					inserted.push(params);
+				}
+				return [{ affectedRows: 1 }, undefined];
+			}),
+			release: vi.fn(),
+		};
+		vi.mocked(withTransaction).mockImplementation(async (fn) =>
+			fn(db as never)
+		);
+		vi.mocked(loadPayrollRunRoster).mockResolvedValue({
+			month: '2026-08-01',
+			members: [member(11)],
+			excluded: [],
+		} as never);
+
+		const results = await generateMonthlyPayroll('2026-08-01');
+
+		expect(results).toMatchObject({ success: 1, skipped: 0 });
+		expect(inserted).toHaveLength(1);
+		// The run row was locked before the generator read the roster.
+		const statements = db.execute.mock.calls.map(([sql]) => String(sql));
+		expect(statements[0]).toContain('FOR UPDATE');
+		expect(
+			statements.some((sql) => sql.includes('INSERT INTO payroll_runs'))
+		).toBe(false);
 	});
 
 	it('takes the run row lock when called without a caller transaction', async () => {

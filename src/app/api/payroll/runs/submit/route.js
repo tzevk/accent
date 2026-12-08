@@ -20,10 +20,13 @@ import { submitPayrollRun } from '@/app/api/payroll/_lib/payroll-submit';
  * the same savepoint. A failed slip stays a draft with a named reason while the
  * others submit.
  *
- * The run becomes `finalized` only when every eligible roster member has a
- * submitted slip and no draft slip is left in the month; a partial attempt is
- * `processing`. Generate and Draft Review refuse a locked month, while another
- * submit may still finish the remaining drafts. The caller must hold
+ * The run becomes `finalized` only when every expected roster member has a
+ * submitted slip and no draft slip is left in the month; an expected member
+ * whose employment dates or pay agreement still need review is named as an
+ * unsubmitted blocker instead of being omitted. A partial attempt is
+ * `processing`. Draft Review stays open on a processing month, and Generate may
+ * add only the drafts that are still missing, so a resolved agreement can be
+ * priced without touching a submitted slip. The caller must hold
  * `payroll:update`; the transaction takes the run row lock, then the sorted
  * Employee locks, so Generate, payment, and reopen serialise on the same month.
  */

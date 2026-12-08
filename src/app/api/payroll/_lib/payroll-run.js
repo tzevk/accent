@@ -18,11 +18,14 @@ import {
 } from '@/lib/payroll-run-roster';
 
 /**
- * Run statuses that lock the month against regenerating its Payroll Slips.
+ * Run statuses that lock the month against slip deletion and other
+ * non-submission month writes.
  *
- * `processing` is a partial submission (#494): some slips are recorded and
- * published, so regenerating would silently replace a submitted figure. It
- * still accepts another submit for the slips that are left.
+ * `processing` is a partial submission (#494): submitted slips are recorded
+ * and published, so deleting any slip would strip a recorded figure from the
+ * month. It still accepts missing-draft generation, draft review, and another
+ * submit for the slips that are left; only `finalized`/`paid` are closed to new
+ * slips (`isRunClosed`).
  */
 const LOCKED_STATUSES = ['processing', 'finalized', 'paid'];
 
@@ -229,6 +232,8 @@ export function reviewPayrollRoster(roster, slips) {
 			slip_id: slipsById.get(Number(member.employee_id))?.id ?? null,
 			slip_payment_status:
 				slipsById.get(Number(member.employee_id))?.payment_status ?? null,
+			submitted_at:
+				slipsById.get(Number(member.employee_id))?.submitted_at ?? null,
 			pay_basis: slipsById.get(Number(member.employee_id))?.pay_basis ?? null,
 			stale: false,
 			stale_reasons: [],
@@ -286,6 +291,7 @@ function reviewPerson(member, { reason, detail, fix, hasSlip, slip = null }) {
 		has_slip: hasSlip,
 		slip_id: slip?.id ?? null,
 		slip_payment_status: slip?.payment_status ?? null,
+		submitted_at: slip?.submitted_at ?? null,
 		pay_basis: slip?.pay_basis ?? null,
 		// Draft staleness is merged by the run read (it needs the month's
 		// current sources). A frozen roster has no reviewable drafts.
@@ -386,6 +392,18 @@ export function isRunLocked(run) {
 }
 
 /**
+ * True when the run's slip set is final and no Payroll Slip may be added.
+ *
+ * `processing` is deliberately not closed: a partial submission may still be
+ * missing an Employee's draft after their agreement or employment input is
+ * fixed. Generation is always "missing only" (existing slips are skipped or
+ * refused), so allowing it cannot reprice a recorded slip.
+ */
+export function isRunClosed(run) {
+	return !!run && CLOSED_STATUSES.includes(run.status);
+}
+
+/**
  * SQL for the self-service publish rule (ADR-0008, #494): a Payroll Slip is
  * visible to its Employee when the slip itself is submitted, or when its month
  * has no Payroll Run row at all — the grandfathered historical slips, which
@@ -472,12 +490,14 @@ export async function createDraftPayrollRun(db, period) {
  * In that case it must not simply open a connection and insert: the route-only
  * check would be stale before the INSERT. This wrapper starts the write
  * transaction, takes `SELECT ... FOR UPDATE` on the run (creating the draft on
- * a month's first write), refuses a finalized/paid month, and hands the locked
- * connection to the writer. Callers that already own that transaction pass
- * their connection instead and call the generator directly.
+ * a month's first write), refuses a closed (finalized/paid) month, and hands
+ * the locked connection to the writer. A `processing` month stays open to a
+ * generator because every generator skips or refuses an existing slip; it can
+ * only add the drafts that are still missing. Callers that already own that
+ * transaction pass their connection instead and call the generator directly.
  *
- * A locked run throws a retryable 409-shaped error rather than writing slips
- * behind Finalize's back.
+ * A closed run throws a retryable 409-shaped error rather than writing slips
+ * behind the recorded run's back.
  */
 export async function withPayrollRunWriteLock(month, fn) {
 	const period = payrollPeriod(month);
@@ -488,10 +508,10 @@ export async function withPayrollRunWriteLock(month, fn) {
 	return withTransaction(
 		async (db) => {
 			let run = await findPayrollRun(db, period, { forUpdate: true });
-			if (isRunLocked(run)) {
+			if (isRunClosed(run)) {
 				throw Object.assign(
 					new Error(
-						`The Payroll Run for ${period.month} is locked — at least one Payroll Slip has been submitted, so Payroll Slips cannot be regenerated.`
+						`The Payroll Run for ${period.month} is ${run.status} — its Payroll Slips are recorded and cannot be generated again.`
 					),
 					{ code: 'payroll_run_locked', status: 409 }
 				);
@@ -500,10 +520,10 @@ export async function withPayrollRunWriteLock(month, fn) {
 			if (!run) {
 				await createDraftPayrollRun(db, period);
 				run = await findPayrollRun(db, period, { forUpdate: true });
-				if (isRunLocked(run)) {
+				if (isRunClosed(run)) {
 					throw Object.assign(
 						new Error(
-							`The Payroll Run for ${period.month} is locked — at least one Payroll Slip has been submitted, so Payroll Slips cannot be regenerated.`
+							`The Payroll Run for ${period.month} is ${run.status} — its Payroll Slips are recorded and cannot be generated again.`
 						),
 						{ code: 'payroll_run_locked', status: 409 }
 					);
@@ -627,15 +647,43 @@ function submissionEntry(slip, member, outcome = {}) {
 }
 
 /**
- * The per-slip submission state of a month (#494).
+ * The named unresolved input that keeps an expected roster member out of a
+ * Payroll Slip, or null when the roster can price them.
+ *
+ * The completeness review's own `reason`, `reason_label`, `detail` and `fix`
+ * are reused, so the submission lists and the panel cannot name one Employee
+ * with two different reasons. `missing_slip` is not a roster-input blocker;
+ * submission handles it separately so an eligible Employee without a draft is
+ * directed to Generate rather than to a source screen.
+ */
+export function submissionBlocker(member, person = null) {
+	const reason =
+		person?.reason ?? member.issue ?? salaryIssueOf(member) ?? null;
+	if (!reason || reason === REVIEW_REASON.MISSING_SLIP) return null;
+	return {
+		reason,
+		reason_label: person?.reason_label ?? reviewReasonLabel(reason),
+		detail: person?.detail ?? null,
+		fix:
+			person?.fix ?? (member.issue ? EMPLOYEE_FIX : salaryProfileFix(member)),
+	};
+}
+
+/**
+ * The per-slip submission state of a month (#494, #486).
  *
  * `submitted` lists the recorded slips — every slip already submitted, whether
- * earlier or in this attempt — and `unsubmitted` names every eligible member
- * who was not submitted, with one reason. A draft that has not been attempted
- * yet is `not_submitted`; a stale, negative, paid, held, or Timesheet-blocked
- * draft keeps its precise reason. A slip outside the roster is named too: the
- * run is complete only when the eligible roster is submitted and no hidden
- * draft slip is left in the month.
+ * earlier or in this attempt — and `unsubmitted` names every expected roster
+ * member who was not submitted, with one reason. An eligible member without a
+ * draft is `missing_slip`; a member whose employment dates or pay agreement
+ * still need review is named with that roster reason (for example
+ * `salary_profile_missing`) until the input is fixed, so the month cannot read
+ * complete by omission. A draft that has not been attempted yet is
+ * `not_submitted`; a stale, negative, paid, held, or Timesheet-blocked draft
+ * keeps its precise reason. A slip outside the roster is named too: the run is
+ * complete only when every expected member is submitted and no hidden draft
+ * slip is left in the month. People the roster proved are not employed in the
+ * month are not expected and never block completion.
  *
  * `roster` is null for a legacy run with no saved roster; then the state is
  * derived from the slips alone and `eligible_count` is null because the
@@ -685,12 +733,44 @@ export function payrollSubmissionState(roster, slips, options = {}) {
 				),
 			}
 		: reviewPayrollRoster(roster, slips);
+	const expected = eligibleById ? partition.eligible : (roster?.members ?? []);
+	const eligibleIds = new Set(
+		partition.eligible.map((member) => Number(member.employee_id))
+	);
+	const peopleById = new Map(
+		(partition.people ?? []).map((person) => [
+			Number(person.employee_id),
+			person,
+		])
+	);
 	const byEmployee = new Map(
 		slips.map((slip) => [Number(slip.employee_id), slip])
 	);
 
-	for (const member of partition.eligible) {
-		const slip = byEmployee.get(Number(member.employee_id)) ?? null;
+	for (const member of expected) {
+		const employeeId = Number(member.employee_id);
+		const slip = byEmployee.get(employeeId) ?? null;
+		if (isSlipSubmitted(slip)) {
+			submitted.push(submissionEntry(slip, member));
+			continue;
+		}
+
+		// An expected Employee whose input is still unresolved cannot be
+		// submitted, but must be named. Ignoring them let a run report complete
+		// with an Employee who was never going to be paid (#486).
+		if (!eligibleIds.has(employeeId)) {
+			const blocked = submissionBlocker(member, peopleById.get(employeeId));
+			unsubmitted.push(
+				submissionEntry(slip, member, {
+					reason: blocked.reason,
+					reason_label: blocked.reason_label,
+					detail: blocked.detail,
+					fix: blocked.fix,
+				})
+			);
+			continue;
+		}
+
 		if (!slip) {
 			unsubmitted.push(
 				submissionEntry(null, member, {
@@ -698,10 +778,6 @@ export function payrollSubmissionState(roster, slips, options = {}) {
 					reason_label: 'No Payroll Slip for the month',
 				})
 			);
-			continue;
-		}
-		if (isSlipSubmitted(slip)) {
-			submitted.push(submissionEntry(slip, member));
 			continue;
 		}
 
@@ -825,8 +901,8 @@ export async function loadPayrollRunReadiness(
 	);
 	const slipCount = slips.length;
 
-	// A `processing` run is locked against regeneration but is still an open
-	// submission: its membership comes from the live roster, not a saved one.
+	// A `processing` run is still an open submission: its membership comes from
+	// the live roster, not a saved one, so a resolved input can be priced.
 	if (run && CLOSED_STATUSES.includes(run.status)) {
 		const frozen = await loadFrozenPayrollRunRoster(db, period.month);
 		if (frozen) {

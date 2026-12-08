@@ -28,8 +28,8 @@ The submit implementation lives in [_lib/payroll-submit.js](../../../../../../..
 - `submission` is the #494 contract:
   - `{ complete, eligible_count, submitted_count, unsubmitted_count, submitted[], unsubmitted[] }`.
   - `submitted` lists every recorded slip, with `slip_id`, `employee_id`, `employee_code`, `name`, `net_pay`, and `submitted_at`.
-  - `unsubmitted` names every eligible member without a submitted slip, with one `reason` / `reason_label` (`missing_slip`, `stale_draft`, `negative_net_pay`, `slip_already_paid`, `slip_on_hold`, `not_submitted`, `slip_outside_roster`).
-  - `complete` is true only when the eligible roster is non-empty, every eligible member has a submitted slip, and no draft slip is left in the month.
+  - `unsubmitted` names every expected roster member without a submitted slip, with one `reason` / `reason_label`. Eligible drafts keep their precise reason (`stale_draft`, `negative_net_pay`, `slip_already_paid`, `slip_on_hold`, `not_submitted`); an eligible member with no draft is `missing_slip`; an expected member whose employment dates or pay agreement still need review is named with that roster reason (for example `salary_profile_missing`) and its `fix` link. A slip outside the roster is `slip_outside_roster`.
+  - `complete` is true only when the eligible roster is non-empty, every expected member has a submitted slip, and no draft slip is left in the month. An unresolved expected member keeps `complete` false; a roster `excluded` member (not employed in the month) does not.
   - A finalized/paid run reads its saved roster; a legacy run with no saved roster derives the lists from its slips and reports `eligible_count: null`.
 - `readiness.basis` is `live`, `frozen`, or `legacy`:
   - `live`: draft, processing, or no run; counts come from current employment dates and agreements.
@@ -48,10 +48,11 @@ Order of operations, all in one transaction:
 
 1. `findPayrollRun(..., { forUpdate: true })`. No run → `404`; `finalized`/`paid` → `409`; `draft` or `processing` is accepted.
 2. `loadPayrollRunRoster(..., { forUpdate: true })` takes the sorted Employee locks and re-reads current terms.
-3. Read the month's slips and partition the roster with `reviewPayrollRoster`; only fully eligible members are attempted.
+3. Read the month's slips and partition the roster with `reviewPayrollRoster`; only fully eligible members are attempted. Every expected member outside that set is named as an unsubmitted blocker with the roster reason and fix link.
 4. Load `loadDraftReview` once for the unsubmitted slips, so a stale draft is refused by the source that moved. Submitted slips are never re-reviewed.
 5. Load the per-slip allocation sources once (`loadAllocationFreezeSources`), so each slip freezes only itself without re-reading the month.
-6. For each eligible member, in Employee order:
+6. For each expected member, in Employee order:
+   - Not currently eligible (employment dates or agreement gap) → name it as an unsubmitted blocker and continue; do not open a savepoint.
    - Already submitted → count it as submitted, no savepoint.
    - No slip → `missing_slip`, no savepoint.
    - Otherwise open `SAVEPOINT payroll_slip_<id>` and:
@@ -64,7 +65,7 @@ Order of operations, all in one transaction:
      7. `recordPayrollAudit(..., action: 'submit', required: true)`.
    - Release the savepoint on success; on any failure `ROLLBACK TO SAVEPOINT`, then `RELEASE SAVEPOINT`, and name the slip under `unsubmitted`.
 7. A draft slip outside the roster is named as `slip_outside_roster` and keeps the month partial; it cannot be submitted because no eligible member owns it.
-8. `complete = eligible.length > 0 && unsubmitted.length === 0`.
+8. `complete = eligible.length > 0 && unsubmitted.length === 0`, where `unsubmitted` includes the named unresolved expected members from step 3.
 9. Guarded `UPDATE payroll_runs ... WHERE id = ? AND status IN ('draft','processing')`:
    - partial → `processing`, `processed_by/at`, totals 0;
    - complete → `finalized`, `processed_by/at`, `finalized_by/at`, and the month totals from `summarizeSlipRows`.
@@ -103,7 +104,7 @@ Permission: `payroll:update` **and** `session.user.is_super_admin`.
 ## Workarounds and traps
 
 - Submission refuses an empty eligible roster: it cannot create a completed run with an empty snapshot.
-- A `processing` run is locked for Generate and slip deletion, but draft review and another Submit are still allowed so a failed draft can be fixed and retried.
+- A `processing` run is locked for slip deletion, but Draft Review, Generate of missing drafts, and another Submit are still allowed so a failed or blocked Employee can be fixed and completed. Submitted rows are skipped or refused, never repriced.
 - A locked legacy run has no saved roster. Readiness and submission disclose that; it is not backfilled.
 - The run-level submit audit is best effort. Each slip's `submit` row is required, because without attribution the recorded slip is not defensible.
 - Mark-paid does not use one transaction around the read and update. It relies on the guarded `UPDATE ... EXISTS`; audits happen after the write and are best effort.

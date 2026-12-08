@@ -2,6 +2,11 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { withDb, withTransaction } from '@/utils/database';
 import { submitPayrollRun } from '@/app/api/payroll/_lib/payroll-submit';
+import {
+	findPayrollRun,
+	payrollPeriod,
+} from '@/app/api/payroll/_lib/payroll-run';
+import { generateMonthlyPayroll } from '@/utils/payroll-calculator';
 
 /**
  * Real MariaDB proof for #494's per-slip savepoints: one slip's required audit
@@ -83,16 +88,7 @@ async function insertSlip(
         payment_status, pay_basis)
      VALUES (?, ?, ?, ?, '0.00', '0.00', '0.00', ?, ?, ?, ?,
              'pending', 'monthly')`,
-		[
-			MONTH,
-			employeeId,
-			gross,
-			gross,
-			gross,
-			deductions,
-			netPay,
-			gross,
-		]
+		[MONTH, employeeId, gross, gross, gross, deductions, netPay, gross]
 	);
 	const [row] = await run(
 		'SELECT id FROM payroll_slips WHERE month = ? AND employee_id = ? LIMIT 1',
@@ -228,9 +224,11 @@ describeDb('Payroll per-slip submission transaction (#494)', () => {
 			complete: false,
 			eligible_count: 2,
 		});
-		expect(outcome.body.data.submitted.map((entry: { slip_id: number }) => entry.slip_id)).toEqual([
-			slipA,
-		]);
+		expect(
+			outcome.body.data.submitted.map(
+				(entry: { slip_id: number }) => entry.slip_id
+			)
+		).toEqual([slipA]);
 		expect(outcome.body.data.unsubmitted).toEqual([
 			expect.objectContaining({
 				slip_id: slipB,
@@ -356,5 +354,233 @@ describeDb('Payroll per-slip submission transaction (#494)', () => {
 				? JSON.parse(rosterRows[0].members)
 				: rosterRows[0].members;
 		expect(savedMembers).toHaveLength(2);
+	});
+
+	it('recovers a partial run when a missing agreement is fixed and only the missing draft is generated (#486)', async () => {
+		const recoveryMonth = '2031-10-01';
+		const [year, monthNumber] = recoveryMonth.split('-').map(Number);
+		let employeeE = 0;
+		let employeeF = 0;
+		let recoveryRunId = 0;
+		let slipF = 0;
+
+		try {
+			// The other fixtures are active Employees with profiles from 2020, so
+			// they would otherwise join this month's expected roster. End their
+			// employment before the recovery month and restore it after.
+			await run(
+				`UPDATE employees SET exit_date = '2031-09-30' WHERE id IN (?, ?)`,
+				[employeeA, employeeB]
+			);
+			employeeE = await insertEmployee(`T486E${suffix}`, 'Meera');
+			employeeF = await insertEmployee(`T486F${suffix}`, 'Vikram');
+			await insertMonthlyProfile(employeeF, '200.00');
+
+			await run(
+				`INSERT INTO payroll_runs (month, year, run_number, status)
+         VALUES (?, ?, 1, 'draft')`,
+				[monthNumber, year]
+			);
+			const [recoveryRun] = await run(
+				`SELECT id FROM payroll_runs
+          WHERE month = ? AND year = ? AND run_number = 1 LIMIT 1`,
+				[monthNumber, year]
+			);
+			recoveryRunId = Number(recoveryRun.id);
+
+			await run(
+				`INSERT INTO payroll_slips
+           (month, employee_id, gross, basic, hra, conveyance, call_allowance,
+            total_earnings, total_deductions, net_pay, employer_cost,
+            payment_status, pay_basis)
+         VALUES (?, ?, '200.00', '200.00', '0.00', '0.00', '0.00', '200.00',
+                 '0.00', '200.00', '200.00', 'pending', 'monthly')`,
+				[recoveryMonth, employeeF]
+			);
+			const [slipRow] = await run(
+				`SELECT id FROM payroll_slips
+          WHERE month = ? AND employee_id = ? LIMIT 1`,
+				[recoveryMonth, employeeF]
+			);
+			slipF = Number(slipRow.id);
+
+			// Employee E has no covering agreement yet, so this attempt can
+			// record only F. The run must stay partial and name E.
+			const partial = await withTransaction((db) =>
+				submitPayrollRun({
+					db,
+					month: recoveryMonth,
+					actorId: userId,
+					now: new Date('2031-11-01T04:00:00.000Z'),
+				})
+			);
+			expect(partial.body.data).toMatchObject({
+				status: 'processing',
+				complete: false,
+				eligible_count: 1,
+			});
+			expect(partial.body.data.unsubmitted).toEqual([
+				expect.objectContaining({
+					employee_id: employeeE,
+					slip_id: null,
+					reason: 'salary_profile_missing',
+				}),
+			]);
+
+			const [beforeGeneration] = await run(
+				'SELECT submitted_at FROM payroll_slips WHERE id = ?',
+				[slipF]
+			);
+
+			// The operator fixes the agreement, then Generate adds only E's draft.
+			await insertMonthlyProfile(employeeE, '100.00');
+			const generated = await withTransaction(async (db) => {
+				const period = payrollPeriod(recoveryMonth);
+				const lockedRun = await findPayrollRun(db, period, {
+					forUpdate: true,
+				});
+				return generateMonthlyPayroll(recoveryMonth, null, false, null, {
+					db,
+					payrollRunId: Number(lockedRun.id),
+					actorId: userId,
+				});
+			});
+			expect(generated).toMatchObject({ success: 1, skipped: 1 });
+			expect(
+				generated.created.map(
+					(entry: { employee_id: number }) => entry.employee_id
+				)
+			).toEqual([employeeE]);
+
+			const monthRows = await run(
+				`SELECT id, employee_id, submitted_at FROM payroll_slips
+          WHERE month = ? ORDER BY employee_id`,
+				[recoveryMonth]
+			);
+			expect(monthRows).toHaveLength(2);
+			const employeeFRow = monthRows.find(
+				(row) => Number(row.employee_id) === employeeF
+			);
+			const employeeERow = monthRows.find(
+				(row) => Number(row.employee_id) === employeeE
+			);
+			const slipE = Number(employeeERow.id);
+			// The submitted snapshot was skipped, never repriced or re-recorded.
+			expect(employeeFRow.submitted_at).toEqual(beforeGeneration.submitted_at);
+			expect(employeeERow.submitted_at).toBeNull();
+
+			const completed = await withTransaction((db) =>
+				submitPayrollRun({
+					db,
+					month: recoveryMonth,
+					actorId: userId,
+					now: new Date('2031-11-01T05:00:00.000Z'),
+				})
+			);
+			expect(completed.body.data).toMatchObject({
+				status: 'finalized',
+				complete: true,
+				counts: {
+					submitted: 2,
+					unsubmitted: 0,
+					attempted: 1,
+					already_submitted: 1,
+				},
+			});
+			const [afterCompletion] = await run(
+				'SELECT submitted_at FROM payroll_slips WHERE id = ?',
+				[slipF]
+			);
+			expect(afterCompletion.submitted_at).toEqual(
+				beforeGeneration.submitted_at
+			);
+
+			// One frozen allocation and one use row per submitted Employee;
+			// re-submitting F did not allocate or protect it twice.
+			const allocations = await run(
+				`SELECT payroll_slip_id, version FROM payroll_employee_allocations
+          WHERE payroll_slip_id IN (?, ?) ORDER BY payroll_slip_id`,
+				[slipF, slipE]
+			);
+			expect(allocations).toHaveLength(2);
+			const allocationVersions = new Map(
+				allocations.map((row) => [
+					Number(row.payroll_slip_id),
+					Number(row.version),
+				])
+			);
+			expect(allocationVersions.get(slipF)).toBe(1);
+			expect(allocationVersions.get(slipE)).toBe(1);
+
+			const useRows = await run(
+				`SELECT employee_id FROM employee_salary_payroll_use
+          WHERE month = ? AND employee_id IN (?, ?)`,
+				[recoveryMonth, employeeE, employeeF]
+			);
+			expect(useRows).toHaveLength(2);
+			expect(
+				useRows
+					.map((row) => Number(row.employee_id))
+					.sort((left, right) => left - right)
+			).toEqual([employeeE, employeeF].sort((left, right) => left - right));
+		} finally {
+			if (employeeA || employeeB) {
+				await run('UPDATE employees SET exit_date = NULL WHERE id IN (?, ?)', [
+					employeeA,
+					employeeB,
+				]);
+			}
+			if (recoveryRunId) {
+				await run('DELETE FROM payroll_audit_logs WHERE payroll_run_id = ?', [
+					recoveryRunId,
+				]);
+			}
+			if (employeeE || employeeF) {
+				await run(
+					`DELETE s FROM payroll_employee_allocation_shares s
+             JOIN payroll_employee_allocations a ON a.id = s.allocation_id
+            WHERE a.employee_id IN (?, ?)`,
+					[employeeE, employeeF]
+				);
+			}
+			await run(
+				`DELETE FROM payroll_allocation_events
+          WHERE source_id IN (SELECT id FROM payroll_slips WHERE month = ?)`,
+				[recoveryMonth]
+			);
+			if (employeeE || employeeF) {
+				await run(
+					'DELETE FROM payroll_employee_allocations WHERE employee_id IN (?, ?)',
+					[employeeE, employeeF]
+				);
+				await run(
+					'DELETE FROM employee_salary_payroll_use WHERE employee_id IN (?, ?)',
+					[employeeE, employeeF]
+				);
+				await run(
+					'DELETE FROM employee_timesheet_submissions WHERE employee_id IN (?, ?)',
+					[employeeE, employeeF]
+				);
+			}
+			await run('DELETE FROM payroll_slips WHERE month = ?', [recoveryMonth]);
+			if (employeeE || employeeF) {
+				await run(
+					'DELETE FROM employee_salary_profile WHERE employee_id IN (?, ?)',
+					[employeeE, employeeF]
+				);
+			}
+			if (recoveryRunId) {
+				await run('DELETE FROM payroll_run_rosters WHERE run_id = ?', [
+					recoveryRunId,
+				]);
+				await run('DELETE FROM payroll_runs WHERE id = ?', [recoveryRunId]);
+			}
+			if (employeeE || employeeF) {
+				await run('DELETE FROM employees WHERE id IN (?, ?)', [
+					employeeE,
+					employeeF,
+				]);
+			}
+		}
 	});
 });

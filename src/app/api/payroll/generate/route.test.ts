@@ -188,6 +188,50 @@ describe('payroll generate API — roster eligibility and Payroll Run lock (issu
 		expect(mocks.mockGenerateMonthlyPayroll).toHaveBeenCalled();
 	});
 
+	it('creates only the missing drafts on a processing run instead of refusing it', async () => {
+		grant('payroll:create');
+		mocks.mockExecute.mockResolvedValue([
+			[{ ...DRAFT_RUN, status: 'processing' }],
+			undefined,
+		]);
+		mocks.mockGenerateMonthlyPayroll.mockResolvedValue({
+			month: '2026-08-01',
+			total: 2,
+			success: 1,
+			failed: 0,
+			skipped: 1,
+			errors: [],
+			created: [{ employee_id: 12, name: 'Ravi Kumar' }],
+			already_existing: [{ employee_id: 11, name: 'Asha Rao' }],
+			excluded: [],
+		});
+
+		const res = await POST(jsonRequest({ month: '2026-08-01', all: true }));
+
+		expect(res.status).toBe(200);
+		const body = await res.json();
+		expect(body.results).toMatchObject({
+			success: 1,
+			skipped: 1,
+			already_existing: [{ employee_id: 11 }],
+		});
+		// The same month lock is held; a processing run is not recreated.
+		expect(mocks.mockWithTransaction).toHaveBeenCalledTimes(1);
+		expect(runStatements()[0]).toContain('FOR UPDATE');
+		expect(
+			runStatements().some((sql) => sql.includes('INSERT INTO payroll_runs'))
+		).toBe(false);
+		// The generator owns the missing-only decision: it receives the locked
+		// connection and skips the already submitted slip.
+		expect(mocks.mockGenerateMonthlyPayroll).toHaveBeenCalledWith(
+			'2026-08-01',
+			null,
+			false,
+			null,
+			expect.objectContaining({ payrollRunId: 7 })
+		);
+	});
+
 	it('refuses a full-month generate on a finalized month', async () => {
 		grant('payroll:create');
 		mocks.mockExecute.mockResolvedValue([

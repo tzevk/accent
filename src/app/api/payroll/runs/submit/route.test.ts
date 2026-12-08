@@ -122,7 +122,10 @@ const slip = (
 	...overrides,
 });
 
-const roster = (members: readonly unknown[], excluded: readonly unknown[] = []) => ({
+const roster = (
+	members: readonly unknown[],
+	excluded: readonly unknown[] = []
+) => ({
 	month: '2026-08-01',
 	members,
 	excluded,
@@ -171,7 +174,10 @@ describe('payroll submit API — per-slip submission (issue #494)', () => {
 			async (sql: string, params?: unknown[]) => dispatch(sql, params)
 		);
 		mocks.mockLoadPayrollRunRoster.mockResolvedValue(
-			roster([member(11, 'EMP011', 'Asha Rao'), member(12, 'EMP012', 'Ravi Kumar')])
+			roster([
+				member(11, 'EMP011', 'Asha Rao'),
+				member(12, 'EMP012', 'Ravi Kumar'),
+			])
 		);
 		mocks.mockSavePayrollRunRoster.mockResolvedValue({
 			version: 3,
@@ -331,15 +337,17 @@ describe('payroll submit API — per-slip submission (issue #494)', () => {
 		const res = await POST(jsonRequest({ month: '2026-08-01' }));
 
 		const body = await res.json();
-		expect(body.data.submitted.map((entry: { slip_id: number }) => entry.slip_id)).toEqual([
-			1,
-		]);
+		expect(
+			body.data.submitted.map((entry: { slip_id: number }) => entry.slip_id)
+		).toEqual([1]);
 		expect(body.data.unsubmitted[0]).toMatchObject({
 			slip_id: 2,
 			reason: 'stale_draft',
 			stale_reasons: [{ code: 'salary_terms_changed' }],
 		});
-		expect(body.data.unsubmitted[0].reason_label).toMatch(/Salary terms changed/);
+		expect(body.data.unsubmitted[0].reason_label).toMatch(
+			/Salary terms changed/
+		);
 	});
 
 	it('rolls a slip back when its Timesheet version was already payrolled', async () => {
@@ -415,6 +423,114 @@ describe('payroll submit API — per-slip submission (issue #494)', () => {
 				reason: 'missing_slip',
 			}),
 		]);
+	});
+
+	it('names an expected employee whose agreement still needs review and keeps the run partial', async () => {
+		grant('payroll:update');
+		signedInAs(12);
+		state.run = { ...DRAFT_RUN, status: 'processing' };
+		state.slips = [
+			slip(1, 11, {
+				submitted_at: '2026-09-01 10:00:00',
+				submitted_by: 9,
+			}),
+		];
+		mocks.mockLoadPayrollRunRoster.mockResolvedValue(
+			roster([
+				member(11, 'EMP011', 'Asha Rao'),
+				member(12, 'EMP012', 'Ravi Kumar', {
+					salary_profile: null,
+					profile_source: null,
+					profile_id: null,
+					salary_type: null,
+				}),
+			])
+		);
+
+		const res = await POST(jsonRequest({ month: '2026-08-01' }));
+
+		expect(res.status).toBe(200);
+		const body = await res.json();
+		// The old complete check saw only the eligible set (11) and finalized the
+		// run while Employee 12 had no agreement and no slip.
+		expect(body.data).toMatchObject({
+			status: 'processing',
+			complete: false,
+			eligible_count: 1,
+			counts: {
+				eligible: 1,
+				submitted: 1,
+				unsubmitted: 1,
+				attempted: 0,
+			},
+		});
+		expect(body.data.unsubmitted).toEqual([
+			expect.objectContaining({
+				employee_id: 12,
+				slip_id: null,
+				reason: 'salary_profile_missing',
+				reason_label: 'No Salary Profile covers the month',
+				fix: {
+					label: 'Open Salary Profile',
+					href: '/admin/payroll/salary-profiles/12?date=2026-08-01',
+				},
+			}),
+		]);
+		expect(mocks.mockSavePayrollRunRoster).not.toHaveBeenCalled();
+		const runUpdate = mocks.mockExecute.mock.calls.find(([sql]) =>
+			String(sql).includes('UPDATE payroll_runs')
+		);
+		expect((runUpdate![1] as unknown[])[0]).toBe('processing');
+	});
+
+	it('completes after the agreement is fixed and only the missing draft is submitted', async () => {
+		grant('payroll:update');
+		signedInAs(12);
+		state.run = { ...DRAFT_RUN, status: 'processing' };
+		state.slips = [
+			slip(1, 11, {
+				submitted_at: '2026-09-01 10:00:00',
+				submitted_by: 9,
+			}),
+			slip(2, 12),
+		];
+		mocks.mockLoadPayrollRunRoster.mockResolvedValue(
+			roster([
+				member(11, 'EMP011', 'Asha Rao'),
+				member(12, 'EMP012', 'Ravi Kumar'),
+			])
+		);
+
+		const res = await POST(jsonRequest({ month: '2026-08-01' }));
+
+		const body = await res.json();
+		expect(body.data).toMatchObject({
+			status: 'finalized',
+			complete: true,
+			eligible_count: 2,
+			counts: {
+				submitted: 2,
+				unsubmitted: 0,
+				attempted: 1,
+				already_submitted: 1,
+			},
+		});
+		expect(
+			body.data.submitted.map((entry: { slip_id: number }) => entry.slip_id)
+		).toEqual([1, 2]);
+		// The already recorded slip is never allocated or protected a second time.
+		expect(mocks.mockFreezeSlipAllocation).toHaveBeenCalledTimes(1);
+		expect(mocks.mockFreezeSlipAllocation).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({ id: 2, employeeId: 12 }),
+			expect.anything()
+		);
+		expect(mocks.mockRecordSalaryAgreementUse).toHaveBeenCalledTimes(1);
+		expect(mocks.mockRecordSalaryAgreementUse).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({ employeeId: 12, month: '2026-08-01' })
+		);
+		expect(mocks.mockSavePayrollRunRoster).toHaveBeenCalledTimes(1);
 	});
 
 	it('rolls the slip back when the required submit audit cannot be written', async () => {

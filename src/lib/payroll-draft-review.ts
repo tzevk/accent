@@ -85,9 +85,7 @@ const positiveInteger = (value: unknown): number | null => {
 };
 
 const text = (value: unknown): string | null =>
-	value === null || value === undefined || value === ''
-		? null
-		: String(value);
+	value === null || value === undefined || value === '' ? null : String(value);
 
 export type DraftReviewReason = StaleReason;
 
@@ -172,7 +170,10 @@ export async function loadDraftReview(
 		? await loadMonthTimesheetSubmissions(period.month, { db })
 		: [];
 	const submissionByEmployee = new Map(
-		submissions.map((submission) => [Number(submission.employee_id), submission])
+		submissions.map((submission) => [
+			Number(submission.employee_id),
+			submission,
+		])
 	);
 
 	const monthlyEmployeeIds = [
@@ -228,8 +229,7 @@ export async function loadDraftReview(
 							).map((holiday) => holiday.date as string),
 							employmentStart:
 								(member.employment_start as string | null) ?? null,
-							employmentEnd:
-								(member.employment_end as string | null) ?? null,
+							employmentEnd: (member.employment_end as string | null) ?? null,
 							unpaidLeave: (attendance.unpaidLeave as Row[]) ?? [],
 						} as never)
 					: null;
@@ -315,7 +315,8 @@ const recordedWorkOf = (row: Row | null): DraftRecordedWork | null => {
 		submission_id: Number(row.id),
 		version: row.version === null ? null : Number(row.version),
 		status: text(row.status),
-		payable_hours: row.payable_hours === null ? null : String(row.payable_hours),
+		payable_hours:
+			row.payable_hours === null ? null : String(row.payable_hours),
 		submitted_at: text(row.submitted_at),
 		payroll_slip_id:
 			row.payroll_slip_id === null ? null : Number(row.payroll_slip_id),
@@ -346,15 +347,17 @@ export async function readDraftSlipDetail(db: Db, slipId: number) {
 	const period = payrollPeriod(slip.month);
 	const [run, contexts] = await Promise.all([
 		period ? findPayrollRun(db as never, period) : null,
-		readSlipSalaryContexts(db, [{
-			id: slip.id as number,
-			employee_id: slip.employee_id as number,
-			month: slip.month as string,
-			joining_date: slip.joining_date as string | null | undefined,
-			salary_profile_id: slip.salary_profile_id as number | null | undefined,
-			salary_profile_source: slip.salary_profile_source as string | null,
-			salary_type: slip.salary_type as string | null,
-		}]),
+		readSlipSalaryContexts(db, [
+			{
+				id: slip.id as number,
+				employee_id: slip.employee_id as number,
+				month: slip.month as string,
+				joining_date: slip.joining_date as string | null | undefined,
+				salary_profile_id: slip.salary_profile_id as number | null | undefined,
+				salary_profile_source: slip.salary_profile_source as string | null,
+				salary_type: slip.salary_type as string | null,
+			},
+		]),
 	]);
 
 	let recordedWork: DraftRecordedWork | null = null;
@@ -387,9 +390,10 @@ export async function readDraftSlipDetail(db: Db, slipId: number) {
 	return {
 		slip,
 		salary_context: contexts[0] ?? null,
-		pay_basis: slip.pay_basis === 'monthly' || slip.pay_basis === 'hourly'
-			? slip.pay_basis
-			: null,
+		pay_basis:
+			slip.pay_basis === 'monthly' || slip.pay_basis === 'hourly'
+				? slip.pay_basis
+				: null,
 		payable_hours:
 			slip.payable_hours === null || slip.payable_hours === undefined
 				? null
@@ -443,7 +447,10 @@ const readSlip = async (db: Db, slipId: number): Promise<Row | null> => {
 	return rowsOf(result)[0] ?? null;
 };
 
-const readSlipForUpdate = async (db: Db, slipId: number): Promise<Row | null> => {
+const readSlipForUpdate = async (
+	db: Db,
+	slipId: number
+): Promise<Row | null> => {
 	const [result] = await db.execute(
 		`SELECT * FROM payroll_slips WHERE id = ? LIMIT 1 FOR UPDATE`,
 		[slipId]
@@ -485,7 +492,10 @@ function draftSlipRefusal(slip: Row): DraftMutationFailure | null {
 async function lockDraftMonth(
 	db: Db,
 	slip: Row
-): Promise<{ period: ReturnType<typeof payrollPeriod>; refusal: DraftMutationFailure | null }> {
+): Promise<{
+	period: ReturnType<typeof payrollPeriod>;
+	refusal: DraftMutationFailure | null;
+}> {
 	const period = payrollPeriod(slip.month);
 	if (!period) {
 		return {
@@ -499,10 +509,9 @@ async function lockDraftMonth(
 		};
 	}
 	const run = await findPayrollRun(db as never, period, { forUpdate: true });
-	// A `processing` run is locked against regeneration but still has
-	// unsubmitted drafts (#494): refusing review would make a failed slip
-	// impossible to recalculate before the next submit attempt. Only a
-	// finalized/paid run closes draft review.
+	// A `processing` run still has unsubmitted drafts (#494): refusing review
+	// would make a failed or blocked slip impossible to recalculate before the
+	// next submit attempt. Only a finalized/paid run closes draft review.
 	if (run && (run.status === 'finalized' || run.status === 'paid')) {
 		return {
 			period,
@@ -684,9 +693,7 @@ export async function editDraftSlip(
 	const updated: Row = {
 		...slip,
 		[change.component.key]: change.values.amount,
-		...(change.component.key === 'da'
-			? { da_used: change.values.amount }
-			: {}),
+		...(change.component.key === 'da' ? { da_used: change.values.amount } : {}),
 		total_earnings: change.values.total_earnings,
 		total_deductions: change.values.total_deductions,
 		net_pay: change.values.net_pay,

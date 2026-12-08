@@ -75,6 +75,45 @@ describe('PayrollDraftReview — run stale state (#493)', () => {
 		expect(container.querySelectorAll('[role="dialog"]')).toHaveLength(0);
 	});
 
+	it('lists only unsubmitted drafts after a partial submission', () => {
+		const { container } = render(
+			<PayrollDraftReview
+				month="2026-08-01"
+				readiness={readiness({
+					people: [
+						{
+							employee_id: 11,
+							employee_code: 'EMP011',
+							name: 'Asha Rao',
+							has_slip: true,
+							slip_id: 55,
+							slip_payment_status: 'pending',
+							submitted_at: '2026-09-01 10:00:00',
+							state: 'ready',
+						},
+						{
+							employee_id: 12,
+							employee_code: 'EMP012',
+							name: 'Ravi Kumar',
+							has_slip: true,
+							slip_id: 56,
+							slip_payment_status: 'pending',
+							submitted_at: null,
+							state: 'excluded',
+							reason: 'salary_profile_missing',
+							reason_label: 'No Salary Profile covers the month',
+						},
+					],
+				})}
+				onChanged={() => {}}
+			/>
+		);
+
+		const text = container.textContent ?? '';
+		expect(text).toContain('Ravi Kumar');
+		expect(text).not.toContain('Asha Rao');
+	});
+
 	it('renders nothing for a frozen run or a month with no drafts', () => {
 		const frozen = render(
 			<PayrollDraftReview

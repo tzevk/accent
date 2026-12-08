@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { formatNumber } from '@/lib/format';
 
 /**
@@ -24,6 +25,8 @@ export interface PayrollSubmissionEntry {
 	submitted_at?: string | null;
 	reason?: string | null;
 	reason_label?: string | null;
+	detail?: string | null;
+	fix?: { label: string; href: string } | null;
 	stale_reasons?: readonly PayrollSubmissionStaleReason[];
 }
 
@@ -81,9 +84,9 @@ export default function PayrollSubmissionStatus({
 							? 'Complete — every eligible employee has a submitted slip'
 							: `Partial — ${formatNumber(
 									submission.submitted_count
-							  )} of ${formatNumber(
+								)} of ${formatNumber(
 									submission.eligible_count
-							  )} eligible slips submitted`}
+								)} eligible slips submitted`}
 					</p>
 
 					<div className="mt-4 grid gap-4 md:grid-cols-2">
@@ -113,9 +116,7 @@ export default function PayrollSubmissionStatus({
 													{entry.employee_code}
 												</span>
 											)}
-											<span className="text-xs text-green-700">
-												Submitted
-											</span>
+											<span className="text-xs text-green-700">Submitted</span>
 											{entry.net_pay !== null && (
 												<span className="text-xs text-gray-600">
 													Net {formatNumber(entry.net_pay)}
@@ -156,6 +157,14 @@ export default function PayrollSubmissionStatus({
 											<span className="text-sm text-amber-800">
 												{entry.reason_label ?? 'Not submitted'}
 											</span>
+											{entry.fix && (
+												<Link
+													href={entry.fix.href}
+													className="text-xs font-medium text-[#64126D] underline"
+												>
+													{entry.fix.label}
+												</Link>
+											)}
 											{(entry.stale_reasons ?? []).map((staleReason) => (
 												<span
 													key={staleReason.code}
