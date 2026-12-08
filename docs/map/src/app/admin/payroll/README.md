@@ -28,6 +28,7 @@ Queries: `GET /api/payroll/runs?month=` returns run, summary, and readiness; `GE
 - Mark month paid is available only for a finalized, not-yet-paid run. It posts every slip's payment date to `/api/payroll/runs/mark-paid`; each slip change is audit-logged.
 - Reopen is super-admin only, finalized-only, and allowed only while `summary.paid_slips === 0`. It returns the month to draft.
 - Completeness distinguishes live eligibility from a frozen roster. A historical `legacy` run has no saved roster and says coverage cannot be verified.
+- The completeness review names every expected Employee as ready or excluded, gives the one reason (employment dates, missing/ambiguous/unpriced agreement, missing slip) and links to the screen that fixes it. Missing, ambiguous, and unpriced agreement counts are shown, and slips outside the roster are listed with their slip link. `PayrollCompleteness` owns this panel; Finalize re-runs the same server review.
 - Exports use `/api/payroll/export-sheet` and `/api/payroll/bulk-pdf`, scoped by month and stream.
 - February PT is a flat `FEBRUARY_PT`; the column and totals substitute it, while deductions apply `ptAdjustmentFor`.
 - Company-sheet rows must cover every Payroll-stream row. A mismatch raises a visible warning; amounts remain as recorded.

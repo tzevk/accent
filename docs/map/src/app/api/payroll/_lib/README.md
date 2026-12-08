@@ -26,6 +26,7 @@ These are not HTTP routes. Their callers are the payroll handlers and tests.
 - `findMonthSlips` joins employee identity so a leaver or a soft-deleted employee can still be named during finalize or reopen.
 - `summarizeSlipRows` sums the slips' own `slipFigures`, not the contractual `gross` column. It applies the February PT correction. `is_paid` is derived: true only when every slip is paid and at least one slip exists.
 - `loadPayrollRunReadiness` returns `basis: 'live' | 'frozen' | 'legacy'`. `live` reads the current roster; `frozen` reads the saved finalization roster; `legacy` refuses to promise an eligible count. `can_finalize` is a preflight, not the final gate.
+- `reviewPayrollRoster` is the one server-owned review. It partitions members and slips into the finalize buckets and builds `people` (every expected Employee as `ready`/`excluded` with `reason`, `reason_label`, and `fix`) plus `slips_outside_roster`. Finalize destructures the same result, so the panel and the refusal name the same people. A member without a slip is `missing_slip`; `ready_count` is what Finalize would accept as-is.
 
 ## Audit writer
 

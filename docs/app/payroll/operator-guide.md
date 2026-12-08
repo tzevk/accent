@@ -315,6 +315,11 @@ every payroll API additionally checks `RESOURCES.PAYROLL` (generate needs
    Employee name for the slip document. This is where a ₹0 or short month must
    be caught — after Finalize it is frozen.
 4. **Finalize Payroll Run** — review the **Payroll completeness** section before confirming.
+   It names every expected Employee across both pay streams as **Ready** or **Excluded**, with the one reason and a link to the input that fixes it:
+   employment dates (`/employees`), the covering Salary Profile (`/admin/payroll/salary-profiles/<id>`), or a missing Payroll Slip (the Generate action on this page).
+   Missing profiles, ambiguous covering agreements, and agreements without a usable monthly CTC are counted and named separately, so a clean-looking eligible count cannot hide them.
+   Slips that belong to nobody the roster expects are listed with a link to the slip.
+   The panel is advisory; Finalize rechecks the same review and refuses with the same names.
    Eligibility follows employment dates for the selected month, across both pay streams.
    A November joiner is excluded from October, even with a backdated Salary Profile.
    A person entered in November who actually joined in October can still belong to October.
