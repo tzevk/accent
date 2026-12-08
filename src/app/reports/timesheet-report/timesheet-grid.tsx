@@ -7,6 +7,7 @@ import {
 	leaveDaysForStatus,
 } from '@/lib/leave-classification';
 import type { TimesheetSubmissionSummary } from '@/lib/timesheet-submission';
+import type { ProjectWorkReviewSummary } from '@/lib/project-work-reviews';
 
 /**
  * The Timesheet grid's own row and cell rendering, shared by both readers of
@@ -106,6 +107,13 @@ export interface TimesheetGridData {
 	 * Employee so live hours and submitted hours stay distinguishable.
 	 */
 	submission?: TimesheetSubmissionSummary | null;
+	/**
+	 * Current Project Lead review per Project for the month. It is optional
+	 * evidence: absence means not reviewed, and payroll never requires it.
+	 */
+	project_work_reviews?: ProjectWorkReviewSummary[] | null;
+	/** True when the optional review read failed; do not read it as not reviewed. */
+	project_work_reviews_unavailable?: boolean;
 }
 
 export interface TimesheetGridProps {

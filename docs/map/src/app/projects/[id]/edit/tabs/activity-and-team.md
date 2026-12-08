@@ -16,6 +16,8 @@
 
 When the section is editable, [EditProjectForm.jsx](../../../../../../../../src/app/projects/%5Bid%5D/edit/EditProjectForm.jsx) also renders `ProjectWorkPeriods` below this tab. That component is the work-period log with its own API and assignment modal. It is not the same thing as the activity rows in this tab.
 
+A caller the project payload identifies as a Project Lead also gets [ProjectWorkReviews.tsx](../../../../../../../../src/components/ProjectWorkReviews.tsx) below the Work periods. The Lead can mark one Employee + IST month as reviewed, save a corrected review, or withdraw the current one; [the review API](../../../../../../../../src/app/api/projects/%5Bid%5D/work-reviews/route.ts) re-checks the Lead role and the shared policy's editable Project Activity section. A review is optional payroll evidence and shows no pay, Pay Basis, or Payroll Slip data.
+
 ## Schedule
 
 [ProjectScheduleTab.jsx](../../../../../../../../src/app/projects/%5Bid%5D/edit/tabs/ProjectScheduleTab.jsx) edits `project_schedule_list`.

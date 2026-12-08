@@ -19,6 +19,9 @@ import TimesheetGrid, {
 	type TimesheetGridData,
 	type TsEmployee,
 } from './timesheet-grid';
+import TimesheetReviewStrip, {
+	type ProjectReviewRow,
+} from './review-strip';
 
 /**
  * The admin Timesheet report: one employee, one month, behind the report
@@ -130,6 +133,38 @@ function TimesheetReportPageInner() {
 	const selectedEmployee =
 		employees.find((employee) => String(employee.id) === employeeId) ??
 		data?.employee;
+
+	// Each Project's Lead review beside the Employee. A month with no Project
+	// work has nothing to review; the strip still states that plainly.
+	const projectReviewRows = useMemo<ProjectReviewRow[]>(() => {
+		const reviews = data?.project_work_reviews ?? [];
+		const byProject = new Map(
+			reviews.map((review) => [review.project_id, review] as const)
+		);
+		const rows: ProjectReviewRow[] = [];
+		const seen = new Set<number>();
+		for (const project of data?.projects ?? []) {
+			if (project.total_hours <= 0 || project.project_id === null) continue;
+			seen.add(project.project_id);
+			rows.push({
+				project_id: project.project_id,
+				project_code: project.project_code,
+				project_name: project.project_name,
+				review: byProject.get(project.project_id) ?? null,
+			});
+		}
+		for (const review of reviews) {
+			if (seen.has(review.project_id)) continue;
+			rows.push({
+				project_id: review.project_id,
+				project_code: review.project_code ?? '',
+				project_name: review.project_name ?? '',
+				review,
+			});
+		}
+		return rows;
+	}, [data]);
+	const reviewsUnavailable = data?.project_work_reviews_unavailable === true;
 
 	const isSuperAdmin =
 		user?.is_super_admin === true || user?.is_super_admin === 1;
@@ -324,6 +359,10 @@ function TimesheetReportPageInner() {
 										</span>
 									)}
 								</div>
+								<TimesheetReviewStrip
+									rows={projectReviewRows}
+									unavailable={reviewsUnavailable}
+								/>
 								<TimesheetGrid data={data} employee={selectedEmployee} />
 							</div>
 						)}

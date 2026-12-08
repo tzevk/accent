@@ -10,6 +10,7 @@ The server layer holds domain rules, SQL, and transaction boundaries. Routes aut
 | ------------------------------------------------------ | ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
 | [leads](leads/README.md)                               | Lead CRUD, queues, activity log, lifecycle, corrections, conversion, legacy review | `src/app/api/leads/**`, Lead pages                                                  |
 | [leaves](leaves/README.md)                             | Attendance summary, leave balances, manual Sandwich reconciliation                 | `src/app/api/attendance`, `src/app/api/leaves/**`                                   |
+| [project-work-reviews](project-work-reviews/README.md) | Project Lead review versions and Project-scoped work evidence                      | `src/app/api/projects/[id]/work-reviews`, Timesheet report readers                  |
 | [proposals](proposals/README.md)                       | Proposal Quotation draft and revision persistence                                  | `src/app/api/proposals/**`                                                          |
 | [reports](reports/README.md)                           | Lead Audit report sections, evidence, and workbook                                 | `src/app/api/reports/lead-audit/**`, report page                                    |
 | [timesheet-submission](timesheet-submission/README.md) | Monthly Timesheet submission versions, strict work read, and payrolled transition  | `src/app/api/me/timesheet`, `src/app/api/reports/timesheet-report`, payroll readers |
@@ -33,6 +34,7 @@ Most modules issue hand-written SQL. The Drizzle files are partial mappings for 
 | ---------------------------------------------- | -------------------------------------------------- |
 | `src/server/leads/db-schema.ts`                | `leads` and `lead_activities` only                 |
 | `src/server/proposals/db-schema.ts`            | `proposals`, quotation drafts, quotation revisions |
+| `src/server/project-work-reviews/db-schema.ts` | `project_work_reviews`                             |
 | `src/server/timesheet-submission/db-schema.ts` | `employee_timesheet_submissions`                   |
 
 The Proposal comment says forward migrations author the database. The Lead comment says the file is not a full description. Neither file is a schema source. Follow [CODING_STANDARDS.md](../../../../CODING_STANDARDS.md) and [local database operations](../../../../docs/agents/local-database.md#database-authoring-and-migrations).

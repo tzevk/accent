@@ -6,11 +6,14 @@
 
 Render one employee's month as the company's timesheet matrix: every calendar day as a column, attendance status and daily man-hours rows, month-scoped project/activity rows, overtime, totals, and signatures. The admin page and the self-service page render the same grid so private and admin views agree.
 
+The admin page also shows the submitted Timesheet state and each Project's optional Project Lead review beside the Employee. The review read never blocks the report: a failed read is labelled unavailable instead of "not reviewed", and no review, pay amount, Pay Basis, or Payroll Slip data appears in the review strip.
+
 ## Entry points
 
 - [page.tsx](../../../../../../src/app/reports/timesheet-report/page.tsx) is the admin page: employee/month pickers, requested `?employee_id=&month=` defaults, access gate, and Excel download.
 - [timesheet-grid.tsx](../../../../../../src/app/reports/timesheet-report/timesheet-grid.tsx) is presentation-only and also imported by [src/app/user/timesheet/page.tsx](../../../../../../src/app/user/timesheet/page.tsx).
 - [data-source.ts](../../../../../../src/app/reports/timesheet-report/data-source.ts) is server-only. It exports day/summary/project-hour transforms plus `fetchTimesheetMeta` and `fetchTimesheetData`.
+- [route.ts](../../../../../../src/app/api/reports/timesheet-report/route.ts) adds the current submitted Timesheet and the Employee's Project Lead reviews to the month payload. [project-work-reviews/store.ts](../../../../../../src/server/project-work-reviews/store.ts) owns the review read.
 - The report data read adds `submission` from the Timesheet submission store. The page shows submitted state, frozen Payable Hours, version, and time above the grid; the grid's live hours stay separate so a later correction is visible.
 - [excel-template.ts](../../../../../../src/app/reports/timesheet-report/excel-template.ts) builds the server workbook; ExcelJS is a server external package.
 - [data-source.test.ts](../../../../../../src/app/reports/timesheet-report/data-source.test.ts) pins the day rules, IST metadata, month bounds, and project-hour capping.
@@ -49,7 +52,9 @@ Render one employee's month as the company's timesheet matrix: every calendar da
 | [timesheet-grid.tsx](../../../../../../src/app/reports/timesheet-report/timesheet-grid.tsx)   | Shared client grid, per-day clocks, capped project rows, signatures |
 | [excel-template.ts](../../../../../../src/app/reports/timesheet-report/excel-template.ts)     | Company-shaped workbook, totals, summary strip, signatures          |
 | [page.tsx](../../../../../../src/app/reports/timesheet-report/page.tsx)                       | Admin filters, query states, deep links, export                     |
+| [review-strip.tsx](../../../../../../src/app/reports/timesheet-report/review-strip.tsx)         | Project Lead review strip beside the Employee; no pay data          |
 | [data-source.test.ts](../../../../../../src/app/reports/timesheet-report/data-source.test.ts) | Day rules, summary arithmetic, metadata, project-hour edge cases    |
+| [review-strip.test.tsx](../../../../../../src/app/reports/timesheet-report/review-strip.test.tsx) | Reviewed/withdrawn/not-reviewed/unavailable rendering and no pay text |
 
 ## Related context
 
