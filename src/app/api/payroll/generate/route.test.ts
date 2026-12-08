@@ -416,6 +416,57 @@ describe('payroll generate API — roster eligibility and Payroll Run lock (issu
 		).toBe(false);
 	});
 
+	it('previews an hourly Employee’s Payable Hours and Timesheet version', async () => {
+		grant('payroll:create');
+		mocks.mockLoadPayrollRunRoster.mockResolvedValue(
+			roster([
+				{
+					...ELIGIBLE_MEMBER,
+					salary_profile: {
+						pay_basis: 'hourly',
+						agreed_hourly_wage: 300,
+					},
+					salary_issue: null,
+				},
+			])
+		);
+		mocks.mockCalculateEmployeePayroll.mockResolvedValue({
+			employee_id: 7,
+			pay_basis: 'hourly',
+			agreed_monthly_gross: null,
+			agreed_hourly_wage: 300,
+			proration: null,
+			payable_hours: '104.3333',
+			timesheet_submission_id: 51,
+			timesheet_submission_version: 2,
+			gross: 31_299.99,
+			total_earnings: 31_299.99,
+			total_deductions: 0,
+			net_pay: 31_299.99,
+			ctc_used: 0,
+			basis_hours: 0,
+			hourly_rate: 0,
+			logged_hours: 0,
+		});
+
+		const res = await POST(jsonRequest({ month: '2026-08-01', preview: true }));
+
+		expect(res.status).toBe(200);
+		const body = await res.json();
+		expect(body.payrolls[0]).toMatchObject({
+			employee_id: 7,
+			pay_basis: 'hourly',
+			agreed_hourly_wage: 300,
+			payable_hours: '104.3333',
+			timesheet_submission_id: 51,
+			timesheet_submission_version: 2,
+			gross: 31_299.99,
+		});
+		expect(
+			runStatements().some((sql) => sql.includes('INSERT INTO payroll_slips'))
+		).toBe(false);
+	});
+
 	it('refuses draft creation before the month ends in IST but still previews it', async () => {
 		grant('payroll:create');
 		mocks.mockCalculateEmployeePayroll.mockResolvedValue({

@@ -175,15 +175,43 @@ describe('salary-sheet export — recorded salary context (#441)', () => {
 		const header = sheet.getRow(6);
 		expect(header.getCell(37).value).toBe('PAY BASIS');
 		expect(header.getCell(38).value).toBe('AGREED AMOUNT');
-		expect(header.getCell(39).value).toBe('MONTH WORKING DAYS');
-		expect(header.getCell(40).value).toBe('PAID WORKING DAYS');
-		expect(header.getCell(41).value).toBe('UNPAID LEAVE DAYS');
+		expect(header.getCell(39).value).toBe('PAYABLE HOURS');
+		expect(header.getCell(40).value).toBe('MONTH WORKING DAYS');
+		expect(header.getCell(41).value).toBe('PAID WORKING DAYS');
+		expect(header.getCell(42).value).toBe('UNPAID LEAVE DAYS');
 		const row = sheet.getRow(7);
 		expect(row.getCell(37).value).toBe('Monthly salary');
 		expect(row.getCell(38).value).toBe(52000);
-		expect(row.getCell(39).value).toBe(24);
-		expect(row.getCell(40).value).toBe(23.5);
-		expect(row.getCell(41).value).toBe(0.5);
+		expect(row.getCell(39).value).toBe('');
+		expect(row.getCell(40).value).toBe(24);
+		expect(row.getCell(41).value).toBe(23.5);
+		expect(row.getCell(42).value).toBe(0.5);
+	});
+
+	it('shows an hourly slip’s agreed wage and Payable Hours', async () => {
+		grant('payroll:read');
+		mockDb({
+			slips: [
+				{
+					...SLIP,
+					pay_basis: 'hourly',
+					agreed_hourly_wage: '275.50',
+					payable_hours: '104.3333',
+					timesheet_submission_version: 2,
+				},
+			],
+		});
+
+		const res = await get(`?month=${MONTH}`);
+
+		expect(res.status).toBe(200);
+		const sheet = await workbookSheet(res);
+		const row = sheet.getRow(7);
+		expect(row.getCell(37).value).toBe('Hourly wage');
+		expect(row.getCell(38).value).toBe(275.5);
+		expect(row.getCell(39).value).toBe(104.3333);
+		// No legacy CTC/Hourly Rate columns exist in the sheet; the hourly wage
+		// is the agreed amount column above.
 	});
 
 	it('leaves the Pay Basis columns blank on a legacy slip', async () => {
@@ -196,6 +224,7 @@ describe('salary-sheet export — recorded salary context (#441)', () => {
 		const row = sheet.getRow(7);
 		expect(row.getCell(37).value).toBe('');
 		expect(row.getCell(38).value).toBe('');
+		expect(row.getCell(39).value).toBe('');
 	});
 
 	it('keeps a recorded Contract slip out of the Payroll sheet and in the Contract sheet', async () => {

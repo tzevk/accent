@@ -390,10 +390,25 @@ export default function PayrollSlipDocument({ slip }) {
 									: 'AGREED HOURLY WAGE :'}
 							</InfoLabel>
 							<InfoValue>{formatCurrency(payBasis.amount)}</InfoValue>
-							<InfoLabel>MONTH WORKING DAYS :</InfoLabel>
-							<InfoValue>{payBasis.monthWorkingDays || ''}</InfoValue>
-							<InfoLabel>PAID WORKING DAYS :</InfoLabel>
-							<InfoValue>{payBasis.paidWorkingDays || ''}</InfoValue>
+							{payBasis.basis === 'monthly' ? (
+								<>
+									<InfoLabel>MONTH WORKING DAYS :</InfoLabel>
+									<InfoValue>{payBasis.monthWorkingDays || ''}</InfoValue>
+									<InfoLabel>PAID WORKING DAYS :</InfoLabel>
+									<InfoValue>{payBasis.paidWorkingDays || ''}</InfoValue>
+								</>
+							) : (
+								<>
+									<InfoLabel>PAYABLE HOURS :</InfoLabel>
+									<InfoValue>{payBasis.payableHours ?? ''}</InfoValue>
+									<InfoLabel>TIMESHEET VERSION :</InfoLabel>
+									<InfoValue>
+										{payBasis.timesheetSubmissionVersion
+											? `v${payBasis.timesheetSubmissionVersion}`
+											: ''}
+									</InfoValue>
+								</>
+							)}
 						</tr>
 					)}
 					{payBasis?.basis === 'monthly' && (
@@ -408,9 +423,9 @@ export default function PayrollSlipDocument({ slip }) {
 							<InfoValue />
 						</tr>
 					)}
-					{payBasis?.basis !== 'monthly' && (
+					{!payBasis && (
 						<tr>
-							{/* The hours basis: month CTC ÷ month hours = rate, paid at the hours logged. */}
+							{/* Legacy CTC × Logged Hours pricing, kept for historical slips. */}
 							<InfoLabel>CTC :</InfoLabel>
 							<InfoValue>{slip.ctc_used || ''}</InfoValue>
 							<InfoLabel>BASIS HOURS :</InfoLabel>

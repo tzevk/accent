@@ -306,17 +306,16 @@ describe('calculatePayroll — Agreed Monthly Gross (#490)', () => {
 	});
 	const prorated = (overrides = {}) => {
 		const employmentWorkingDays =
-			overrides.employment_working_days ?? overrides.employmentWorkingDays ?? 22;
+			overrides.employment_working_days ??
+			overrides.employmentWorkingDays ??
+			22;
 		const unpaidLeaveDays =
 			overrides.unpaid_leave_days ?? overrides.unpaidLeaveDays ?? 0;
 		return {
 			month_working_days: 22,
 			employment_working_days: employmentWorkingDays,
 			unpaid_leave_days: unpaidLeaveDays,
-			paid_working_days: Math.max(
-				0,
-				employmentWorkingDays - unpaidLeaveDays
-			),
+			paid_working_days: Math.max(0, employmentWorkingDays - unpaidLeaveDays),
 			...overrides,
 		};
 	};
@@ -464,7 +463,46 @@ describe('calculatePayroll — Agreed Monthly Gross (#490)', () => {
 		expect(result.gross).toBe(0);
 	});
 
-	it('keeps an hourly agreement on the legacy formula in this ticket', () => {
+	it('prices an hourly agreement from submitted Payable Hours, never CTC or logged hours', () => {
+		const result = calculatePayroll({
+			month: '2026-06-01',
+			salaryProfile: {
+				pay_basis: 'hourly',
+				agreed_hourly_wage: 300,
+				// The CTC-derived rate would be 26000 / 208 = 125; neither may price.
+				employer_cost: 26_000,
+				pf_applicable: 0,
+				esic_applicable: 0,
+				pt_applicable: 0,
+			},
+			attendance: {
+				...attendance,
+				loggedHours: 104,
+				timesheet: {
+					id: 51,
+					version: 2,
+					status: 'submitted',
+					payable_hours: '104.3333',
+				},
+			},
+		});
+
+		// 300 × 104.3333 = 31299.99; the 4dp hours are not rounded to 104.33 first.
+		expect(result.gross).toBe(31_299.99);
+		expect(result.total_earnings).toBe(31_299.99);
+		expect(result.net_pay).toBe(31_299.99);
+		expect(result.pay_basis).toBe('hourly');
+		expect(result.agreed_hourly_wage).toBe(300);
+		expect(result.payable_hours).toBe('104.3333');
+		expect(result.timesheet_submission_id).toBe(51);
+		expect(result.timesheet_submission_version).toBe(2);
+		expect(result.ctc_used).toBe(0);
+		expect(result.basis_hours).toBe(0);
+		expect(result.hourly_rate).toBe(0);
+		expect(result.logged_hours).toBe(0);
+	});
+
+	it('pays zero for an hourly agreement with no submitted Timesheet', () => {
 		const result = calculatePayroll({
 			month: '2026-06-01',
 			salaryProfile: {
@@ -475,13 +513,107 @@ describe('calculatePayroll — Agreed Monthly Gross (#490)', () => {
 				esic_applicable: 0,
 				pt_applicable: 0,
 			},
+			// Live logged hours and CTC are evidence of the legacy formula only.
 			attendance: { ...attendance, loggedHours: 104 },
 		});
 
-		expect(result.pay_basis).toBe('hourly');
-		expect(result.agreed_hourly_wage).toBe(300);
-		expect(result.hourly_rate).toBe(125);
-		expect(result.gross).toBe(13_000);
+		expect(result.gross).toBe(0);
+		expect(result.total_earnings).toBe(0);
+		expect(result.net_pay).toBe(0);
+		expect(result.payable_hours).toBe('0.0000');
+		expect(result.timesheet_submission_id).toBeNull();
+		expect(result.timesheet_submission_version).toBeNull();
+		expect(result.ctc_used).toBe(0);
+		expect(result.logged_hours).toBe(0);
+	});
+
+	it('never prices a superseded or payrolled Timesheet as payable work', () => {
+		for (const status of ['superseded', 'payrolled']) {
+			const result = calculatePayroll({
+				month: '2026-06-01',
+				salaryProfile: {
+					pay_basis: 'hourly',
+					agreed_hourly_wage: 300,
+					pf_applicable: 0,
+					esic_applicable: 0,
+					pt_applicable: 0,
+				},
+				attendance: {
+					...attendance,
+					timesheet: {
+						id: 52,
+						version: 3,
+						status,
+						payable_hours: '104.3333',
+					},
+				},
+			});
+
+			expect(result.gross).toBe(0);
+			expect(result.payable_hours).toBe('0.0000');
+			expect(result.timesheet_submission_id).toBeNull();
+		}
+	});
+
+	it('prices the submitted snapshot total once, never re-summing its entries', () => {
+		// The snapshot's entries already contain the overnight Work Period split
+		// at IST midnight and historical Daily Activity Entries. Payroll must
+		// consume the stored total exactly; summing the entries (or filtering
+		// their dates a second time) would price different work.
+		const result = calculatePayroll({
+			month: '2026-06-01',
+			salaryProfile: {
+				pay_basis: 'hourly',
+				agreed_hourly_wage: 300,
+				pf_applicable: 0,
+				esic_applicable: 0,
+				pt_applicable: 0,
+			},
+			attendance: {
+				...attendance,
+				timesheet: {
+					id: 54,
+					version: 1,
+					status: 'submitted',
+					payable_hours: '14.7500',
+					evidence: {
+						entries: [
+							// A previous month's historical entry is evidence, not pay.
+							{ date: '2026-04-30', hours: 8.5 },
+							// The overnight split gives each date its own share.
+							{ date: '2026-05-31', hours: 10 },
+							{ date: '2026-06-01', hours: 2.75 },
+							{ date: '2026-05-04', hours: 2 },
+						],
+					},
+				},
+			},
+		});
+
+		expect(result.payable_hours).toBe('14.7500');
+		expect(result.gross).toBe(4_425);
+	});
+
+	it('refuses to invent an hourly wage from CTC when the agreement has none', () => {
+		expect(() =>
+			calculatePayroll({
+				month: '2026-06-01',
+				salaryProfile: {
+					pay_basis: 'hourly',
+					agreed_hourly_wage: null,
+					employer_cost: 26_000,
+				},
+				attendance: {
+					...attendance,
+					timesheet: {
+						id: 53,
+						version: 1,
+						status: 'submitted',
+						payable_hours: '8.0000',
+					},
+				},
+			})
+		).toThrow(/agreed hourly wage/i);
 	});
 });
 

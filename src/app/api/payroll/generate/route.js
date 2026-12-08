@@ -165,6 +165,10 @@ export async function POST(request) {
 								agreed_monthly_gross: payroll.agreed_monthly_gross,
 								agreed_hourly_wage: payroll.agreed_hourly_wage,
 								proration: payroll.proration,
+								payable_hours: payroll.payable_hours,
+								timesheet_submission_id: payroll.timesheet_submission_id,
+								timesheet_submission_version:
+									payroll.timesheet_submission_version,
 								gross: payroll.gross,
 								total_earnings: payroll.total_earnings,
 								total_deductions: payroll.total_deductions,

@@ -13,10 +13,18 @@ vi.mock('@/lib/salary-profile-store', () => ({
 	lockSalaryEmployees: vi.fn(),
 	recordSalaryAgreementUse: vi.fn(),
 }));
+vi.mock('@/server/timesheet-submission/store', () => ({
+	loadLatestTimesheetSubmission: vi.fn(),
+	loadMonthTimesheetSubmissions: vi.fn(),
+}));
 
 // Static imports after mock
 import { dbConnect, withTransaction } from '@/utils/database';
 import { loadPayrollRunRoster } from '@/lib/payroll-run-roster';
+import {
+	loadLatestTimesheetSubmission,
+	loadMonthTimesheetSubmissions,
+} from '@/server/timesheet-submission/store';
 import {
 	lockSalaryEmployees,
 	recordSalaryAgreementUse,
@@ -62,6 +70,15 @@ const stubRecordedUse = () => {
 };
 stubEmployeeLocks();
 stubRecordedUse();
+
+// A month with no hourly members never reads the submission store; these
+// defaults keep that true for the legacy/monthly suites.
+beforeEach(() => {
+	vi.mocked(loadLatestTimesheetSubmission).mockReset();
+	vi.mocked(loadMonthTimesheetSubmissions).mockReset();
+	vi.mocked(loadLatestTimesheetSubmission).mockResolvedValue(null);
+	vi.mocked(loadMonthTimesheetSubmissions).mockResolvedValue([]);
+});
 
 /** Default attendance record matching the expected shape. */
 function defaultAttendance(overrides = {}) {
@@ -870,8 +887,18 @@ describe('payroll generation — locked terms, recorded provenance and durable u
 				// August 2026 has 24 HR working days (five Sundays and the 2nd/4th
 				// Saturdays); from the 17th the employee has 12. This confirmed
 				// unpaid half day leaves 11.5.
-				{ employee_id: 7, status: 'UL', leave_days: '0.50', attendance_date: '2026-08-19' },
-				{ employee_id: 7, status: 'P', leave_days: null, attendance_date: '2026-08-20' },
+				{
+					employee_id: 7,
+					status: 'UL',
+					leave_days: '0.50',
+					attendance_date: '2026-08-19',
+				},
+				{
+					employee_id: 7,
+					status: 'P',
+					leave_days: null,
+					attendance_date: '2026-08-20',
+				},
 			]
 		);
 		vi.mocked(loadPayrollRunRoster).mockResolvedValue({
@@ -912,7 +939,12 @@ describe('payroll generation — locked terms, recorded provenance and durable u
 		const { db, inserted } = generationDb(
 			[],
 			[
-				{ employee_id: 8, status: 'HD', leave_days: '0.50', attendance_date: '2026-08-24' },
+				{
+					employee_id: 8,
+					status: 'HD',
+					leave_days: '0.50',
+					attendance_date: '2026-08-24',
+				},
 			]
 		);
 		vi.mocked(loadPayrollRunRoster).mockResolvedValue({
@@ -945,6 +977,198 @@ describe('payroll generation — locked terms, recorded provenance and durable u
 			paid_working_days: 23.5,
 			gross: 25_458.33,
 		});
+	});
+
+	it('prices an hourly agreement from the submitted Timesheet and records its version on the draft', async () => {
+		const { db, inserted } = generationDb();
+		vi.mocked(loadPayrollRunRoster).mockResolvedValue({
+			month: '2026-08-01',
+			members: [
+				member(7, {
+					salary_profile: {
+						...makeProfile(0),
+						// CTC and live logged hours are never the hourly price.
+						employer_cost: 26_000,
+						pay_basis: 'hourly',
+						agreed_hourly_wage: 300,
+					},
+				}),
+			],
+			excluded: [],
+		} as never);
+		vi.mocked(loadLatestTimesheetSubmission).mockResolvedValue({
+			id: 51,
+			employee_id: 7,
+			month: '2026-08-01',
+			version: 2,
+			status: 'submitted',
+			payable_hours: '104.3333',
+			evidence: null,
+			submitted_by: 3,
+			submitted_at: '2026-09-01 04:00:00',
+			payroll_slip_id: null,
+			payrolled_at: null,
+		});
+
+		await generatePayrollSlip(7, '2026-08-01', { db: db as never });
+
+		expect(loadLatestTimesheetSubmission).toHaveBeenCalledWith(
+			7,
+			'2026-08-01',
+			{
+				db,
+			}
+		);
+		expect(inserted).toHaveLength(1);
+		expect(slipValues(inserted[0])).toMatchObject({
+			pay_basis: 'hourly',
+			agreed_hourly_wage: 300,
+			payable_hours: '104.3333',
+			timesheet_submission_id: 51,
+			timesheet_submission_version: 2,
+			gross: 31_299.99,
+			total_earnings: 31_299.99,
+			ctc_used: 0,
+			basis_hours: 0,
+			hourly_rate: 0,
+			logged_hours: 0,
+		});
+	});
+
+	it('creates a zero-wage hourly draft without a submitted Timesheet and consumes none', async () => {
+		const { db, inserted } = generationDb();
+		vi.mocked(loadPayrollRunRoster).mockResolvedValue({
+			month: '2026-08-01',
+			members: [
+				member(7, {
+					salary_profile: {
+						...makeProfile(0),
+						employer_cost: 26_000,
+						pay_basis: 'hourly',
+						agreed_hourly_wage: 300,
+					},
+				}),
+			],
+			excluded: [],
+		} as never);
+		vi.mocked(loadLatestTimesheetSubmission).mockResolvedValue(null);
+
+		await generatePayrollSlip(7, '2026-08-01', { db: db as never });
+
+		expect(inserted).toHaveLength(1);
+		expect(slipValues(inserted[0])).toMatchObject({
+			pay_basis: 'hourly',
+			agreed_hourly_wage: 300,
+			gross: 0,
+			payable_hours: '0.0000',
+			timesheet_submission_id: null,
+			timesheet_submission_version: null,
+		});
+	});
+
+	it('prices the batch path from the same submitted Timesheet the single path reads', async () => {
+		const { db, inserted } = generationDb();
+		vi.mocked(loadPayrollRunRoster).mockResolvedValue({
+			month: '2026-08-01',
+			members: [
+				member(8, {
+					salary_profile: {
+						...makeProfile(0),
+						pay_basis: 'hourly',
+						agreed_hourly_wage: 275.5,
+					},
+				}),
+			],
+			excluded: [],
+		} as never);
+		vi.mocked(loadMonthTimesheetSubmissions).mockResolvedValue([
+			{
+				id: 61,
+				employee_id: 8,
+				month: '2026-08-01',
+				version: 1,
+				status: 'submitted',
+				payable_hours: '12.7500',
+				evidence: null,
+				submitted_by: 3,
+				submitted_at: '2026-09-01 04:00:00',
+				payroll_slip_id: null,
+				payrolled_at: null,
+			},
+		] as never);
+
+		await generatePayrollSlipsBatch([8], '2026-08-01', false, null, {
+			db: db as never,
+		});
+
+		expect(loadMonthTimesheetSubmissions).toHaveBeenCalledWith('2026-08-01', {
+			db,
+		});
+		expect(inserted).toHaveLength(1);
+		expect(slipValues(inserted[0])).toMatchObject({
+			pay_basis: 'hourly',
+			agreed_hourly_wage: 275.5,
+			payable_hours: '12.7500',
+			timesheet_submission_id: 61,
+			timesheet_submission_version: 1,
+			gross: 3_512.63,
+		});
+	});
+
+	it('refuses an hourly Employee whose current Timesheet is already payrolled', async () => {
+		const { db, inserted } = generationDb();
+		vi.mocked(loadPayrollRunRoster).mockResolvedValue({
+			month: '2026-08-01',
+			members: [
+				member(7, {
+					salary_profile: {
+						...makeProfile(0),
+						pay_basis: 'hourly',
+						agreed_hourly_wage: 300,
+					},
+				}),
+			],
+			excluded: [],
+		} as never);
+		const payrolled = {
+			id: 51,
+			employee_id: 7,
+			month: '2026-08-01',
+			version: 2,
+			status: 'payrolled' as const,
+			payable_hours: '104.3333',
+			evidence: null,
+			submitted_by: 3,
+			submitted_at: '2026-09-01 04:00:00',
+			payroll_slip_id: 88,
+			payrolled_at: '2026-09-02 04:00:00',
+		};
+		vi.mocked(loadLatestTimesheetSubmission).mockResolvedValue(payrolled);
+		vi.mocked(loadMonthTimesheetSubmissions).mockResolvedValue([payrolled]);
+
+		await expect(
+			generatePayrollSlip(7, '2026-08-01', { db: db as never })
+		).rejects.toMatchObject({
+			code: 'payroll_timesheet_payrolled',
+			status: 422,
+		});
+		expect(inserted).toHaveLength(0);
+
+		const results = await generatePayrollSlipsBatch(
+			[7],
+			'2026-08-01',
+			false,
+			null,
+			{
+				db: db as never,
+			}
+		);
+		expect(results.failed).toBe(1);
+		expect(results.errors[0]).toMatchObject({
+			employee_id: 7,
+			reason: 'payroll_timesheet_payrolled',
+		});
+		expect(inserted).toHaveLength(0);
 	});
 
 	it('records application leave fractions on the slip without double-counting an unpaid HD half', async () => {

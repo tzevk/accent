@@ -515,6 +515,48 @@ describe('Salary Profile selection', () => {
 		expect(member.salary_issue).toBe('salary_agreed_amount_missing');
 	});
 
+	it('does not require a CTC for an hourly agreement with an agreed hourly wage', () => {
+		const member = onlyMember(
+			build({
+				employees: [employee()],
+				canonical_profiles: [
+					profile({
+						id: 10,
+						employer_cost: null,
+						gross_salary: null,
+						gross: null,
+						pay_basis: 'hourly',
+						agreed_hourly_wage: '275.50',
+					}),
+				],
+			})
+		);
+
+		expect(member.profile_id).toBe(10);
+		expect(member.salary_issue).toBeNull();
+		expect(member.salary_ctc_source).toBe('none');
+		expect(member.salary_profile?.pay_basis).toBe('hourly');
+		expect(member.salary_profile?.agreed_hourly_wage).toBe('275.50');
+	});
+
+	it('names an hourly agreement whose agreed hourly wage is missing', () => {
+		const member = onlyMember(
+			build({
+				employees: [employee()],
+				canonical_profiles: [
+					profile({
+						id: 10,
+						employer_cost: 30_000,
+						pay_basis: 'hourly',
+						agreed_hourly_wage: null,
+					}),
+				],
+			})
+		);
+
+		expect(member.salary_issue).toBe('salary_agreed_amount_missing');
+	});
+
 	it('reports a covering agreement with no CTC without inventing a gross', () => {
 		const member = onlyMember(
 			build({

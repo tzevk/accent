@@ -157,6 +157,20 @@ export function slipPayBasis(slip) {
 		employmentWorkingDays: safeNum(slip.employment_working_days),
 		unpaidLeaveDays: safeNum(slip.unpaid_leave_days),
 		paidWorkingDays: safeNum(slip.paid_working_days),
+		// The exact submitted 4dp hours and the Timesheet version that priced
+		// them. Null (not zero) when the slip was not priced from a Timesheet.
+		payableHours:
+			basis === 'hourly' && slip.payable_hours != null
+				? safeNum(slip.payable_hours)
+				: null,
+		timesheetSubmissionId:
+			basis === 'hourly' && slip.timesheet_submission_id != null
+				? safeNum(slip.timesheet_submission_id)
+				: null,
+		timesheetSubmissionVersion:
+			basis === 'hourly' && slip.timesheet_submission_version != null
+				? safeNum(slip.timesheet_submission_version)
+				: null,
 	};
 }
 

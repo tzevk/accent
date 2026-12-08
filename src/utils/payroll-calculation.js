@@ -376,7 +376,11 @@ const monthlyAgreedBase = (gross, schedule, recurringAllowances = 0) => {
 			other_allowances: otherAllowances,
 		};
 	}
-	const scheduledDA = scheduleComponent(schedule, ['da', 'da_amount'], splitGross);
+	const scheduledDA = scheduleComponent(
+		schedule,
+		['da', 'da_amount'],
+		splitGross
+	);
 	const da = money2(Math.min(decimal(scheduledDA?.amount ?? 0), splitGross));
 	const basicPlusDa = money2(
 		pctOf(splitGross, PAYROLL_CONFIG.BASIC_DA_PERCENT, 2)
@@ -411,10 +415,7 @@ const monthlyAgreedBase = (gross, schedule, recurringAllowances = 0) => {
 	const rounding = money2(
 		Math.max(
 			0,
-			sub(
-				splitGross,
-				add(basic, da, hra, conveyance, callAllowance)
-			).toNumber()
+			sub(splitGross, add(basic, da, hra, conveyance, callAllowance)).toNumber()
 		)
 	);
 	return {
@@ -518,13 +519,22 @@ export function calculatePayroll(
 	// See GLOSSARY.md (CTC, Logged Hours) and docs/adr/0010.
 	//
 	// An agreement with explicit monthly pay terms (#489) instead earns its
-	// Agreed Monthly Gross for the eligible working days (#490, ADR-0039).
-	// The CTC is not consulted at all: it is neither required nor a fallback.
+	// Agreed Monthly Gross for the eligible working days (#490, ADR-0039), and
+	// an hourly agreement earns Agreed Hourly Wage × submitted Payable Hours
+	// (#492). For both, the CTC is not consulted at all: it is neither
+	// required nor a fallback.
 	const terms = payTermsOf(profile);
 	const monthlyTerms =
 		terms.pay_basis === 'monthly' && terms.agreed_monthly_gross !== null;
+	const hourlyTerms = terms.pay_basis === 'hourly';
+	if (hourlyTerms && terms.agreed_hourly_wage === null) {
+		throw new RangeError(
+			'An hourly agreement has no agreed hourly wage to price. Enter the agreed wage before generating payroll.'
+		);
+	}
+	const agreedTerms = monthlyTerms || hourlyTerms;
 	let ctcUsed = R(0);
-	if (!monthlyTerms) {
+	if (!agreedTerms) {
 		// Presence-based agreed CTC: canonical employer_cost wins even when it is
 		// an explicit zero; the legacy gross fields are a disclosed fallback only
 		// when canonical CTC is absent. Invalid stored values are rejected rather
@@ -535,8 +545,7 @@ export function calculatePayroll(
 				`Invalid monthly CTC in ${ctcResolution.source}: expected a finite amount between 0 and ${SALARY_CTC_MAX} (${ctcResolution.reason}).`
 			);
 		}
-		ctcUsed =
-			ctcResolution.status === 'resolved' ? ctcResolution.amount : R(0);
+		ctcUsed = ctcResolution.status === 'resolved' ? ctcResolution.amount : R(0);
 	}
 	const standardWorkingDays = number(
 		valueFrom(
@@ -572,7 +581,7 @@ export function calculatePayroll(
 	// the two-decimal display rate, since `money()` would round a rate to whole
 	// rupees and print 144 for 144.2308.
 	const rawRate = basisHours > 0 ? div(ctcUsed, R(basisHours)) : R(0);
-	const hourlyRate = monthlyTerms ? 0 : toNumber(rawRate.toDecimalPlaces(2));
+	const hourlyRate = agreedTerms ? 0 : toNumber(rawRate.toDecimalPlaces(2));
 	const loggedHoursInput = valueFrom(snapshot, ['loggedHours', 'logged_hours']);
 	const loggedHours = hasValue(loggedHoursInput)
 		? Math.max(0, number(loggedHoursInput))
@@ -596,11 +605,7 @@ export function calculatePayroll(
 		)
 	);
 	const unpaidLeaveDays = number(
-		valueFrom(
-			prorationInput,
-			['unpaid_leave_days', 'unpaidLeaveDays'],
-			0
-		)
+		valueFrom(prorationInput, ['unpaid_leave_days', 'unpaidLeaveDays'], 0)
 	);
 	const paidWorkingDays = number(
 		valueFrom(
@@ -610,28 +615,56 @@ export function calculatePayroll(
 		)
 	);
 	const prorationFactor =
-		monthWorkingDays > 0
-			? div(R(paidWorkingDays), R(monthWorkingDays))
-			: R(1);
+		monthWorkingDays > 0 ? div(R(paidWorkingDays), R(monthWorkingDays)) : R(1);
 	const prorationSnapshot = {
 		month_working_days: monthWorkingDays,
 		employment_working_days: employmentWorkingDays,
 		unpaid_leave_days: unpaidLeaveDays,
 		paid_working_days: paidWorkingDays,
 	};
-	const fullGross = monthlyTerms
-		? mul(decimal(terms.agreed_monthly_gross), prorationFactor).toDecimalPlaces(2)
-		: decimal(money(mul(rawRate, R(loggedHours))));
+	// Only a currently submitted Timesheet version prices an hourly wage. The
+	// stored 4dp Payable Hours are used as-is: money is rounded once, after the
+	// multiplication, never by rounding hours to 2dp first (#492, ADR-0039).
+	const timesheet = snapshot.timesheet || null;
+	const timesheetStatus = hasValue(timesheet?.status)
+		? String(timesheet.status)
+		: '';
+	const payableHoursValue = valueFrom(timesheet, [
+		'payable_hours',
+		'payableHours',
+	]);
+	const submittedTimesheet =
+		hourlyTerms &&
+		timesheetStatus === 'submitted' &&
+		hasValue(payableHoursValue);
+	const payableHours = submittedTimesheet ? decimal(payableHoursValue) : R(0);
+	const timesheetSubmissionId = submittedTimesheet
+		? Number(valueFrom(timesheet, ['id', 'submission_id'])) || null
+		: null;
+	const timesheetSubmissionVersion = submittedTimesheet
+		? Number(valueFrom(timesheet, ['version'])) || null
+		: null;
+	const fullGross = hourlyTerms
+		? mul(decimal(terms.agreed_hourly_wage), payableHours).toDecimalPlaces(2)
+		: monthlyTerms
+			? mul(
+					decimal(terms.agreed_monthly_gross),
+					prorationFactor
+				).toDecimalPlaces(2)
+			: decimal(money(mul(rawRate, R(loggedHours))));
 	// Recurring allowances are already inside an Agreed Monthly Gross; they are
-	// allocated inside it once, never added on top (#486).
-	const fullOtherAllowances = monthlyTerms
-		? decimal(
-				Math.min(
-					decimal(valueFrom(profile, ['other_allowances'], 0)).toNumber(),
-					decimal(fullGross).toNumber()
+	// allocated inside it once, never added on top (#486). An hourly wage owns
+	// its whole earned amount, so no stored monthly allowance sits on top either.
+	const fullOtherAllowances = hourlyTerms
+		? R(0)
+		: monthlyTerms
+			? decimal(
+					Math.min(
+						decimal(valueFrom(profile, ['other_allowances'], 0)).toNumber(),
+						decimal(fullGross).toNumber()
+					)
 				)
-			)
-		: decimal(valueFrom(profile, ['other_allowances'], 0));
+			: decimal(valueFrom(profile, ['other_allowances'], 0));
 
 	const pfApplicable = enabled(profile.pf_applicable);
 	const esicApplicable = enabled(profile.esic_applicable);
@@ -736,7 +769,7 @@ export function calculatePayroll(
 	);
 	// An Agreed Monthly Gross owns its earning split: the heads are carved out
 	// of the agreed figure, never added on top of it.
-	const base = monthlyTerms
+	const base = agreedTerms
 		? monthlyAgreedBase(fullGross, schedule, fullOtherAllowances)
 		: {
 				basic,
@@ -746,7 +779,7 @@ export function calculatePayroll(
 				call_allowance: callAllowance,
 				other_allowances: otherAllowances,
 			};
-	const basicPlusDaTotal = monthlyTerms
+	const basicPlusDaTotal = agreedTerms
 		? money2(add(base.basic, base.da))
 		: money(add(base.basic, base.da));
 
@@ -796,7 +829,7 @@ export function calculatePayroll(
 		bonus,
 		incentive
 	);
-	const totalEarnings = monthlyTerms
+	const totalEarnings = agreedTerms
 		? money2(earningsTotal)
 		: money(earningsTotal);
 
@@ -1014,7 +1047,7 @@ export function calculatePayroll(
 			lopDeduction
 		)
 	);
-	const netPay = monthlyTerms
+	const netPay = agreedTerms
 		? money2(sub(totalEarnings, totalDeductions))
 		: money(sub(totalEarnings, totalDeductions));
 
@@ -1035,7 +1068,7 @@ export function calculatePayroll(
 			edli
 		)
 	);
-	const employerCost = monthlyTerms
+	const employerCost = agreedTerms
 		? money2(add(totalEarnings, totalEmployerContributions))
 		: money(add(totalEarnings, totalEmployerContributions));
 
@@ -1071,12 +1104,17 @@ export function calculatePayroll(
 		pay_basis: terms.pay_basis,
 		agreed_monthly_gross: terms.agreed_monthly_gross,
 		agreed_hourly_wage: terms.agreed_hourly_wage,
+		// The Timesheet version an hourly slip priced, kept for stale detection
+		// (#493) and for the document to show the recorded work behind the hours.
+		payable_hours: hourlyTerms ? payableHours.toFixed(4) : null,
+		timesheet_submission_id: timesheetSubmissionId,
+		timesheet_submission_version: timesheetSubmissionVersion,
 		proration: monthlyTerms ? prorationSnapshot : null,
 		ctc_used: toNumber(ctcUsed),
-		basis_hours: monthlyTerms ? 0 : basisHours,
+		basis_hours: agreedTerms ? 0 : basisHours,
 		hourly_rate: hourlyRate,
-		logged_hours: loggedHours,
-		da_used: monthlyTerms
+		logged_hours: hourlyTerms ? 0 : loggedHours,
+		da_used: agreedTerms
 			? money2(scheduleDA ?? base.da)
 			: money(scheduleDA ?? base.da),
 		da: base.da,
@@ -1128,10 +1166,13 @@ export function calculatePayroll(
 		},
 		full_month: {
 			// A fully logged month pays exactly the month's CTC; an agreed monthly
-			// agreement pays exactly its Agreed Monthly Gross.
-			gross: monthlyTerms
-				? money2(terms.agreed_monthly_gross)
-				: money(mul(rawRate, R(basisHours))),
+			// agreement pays exactly its Agreed Monthly Gross; an hourly agreement
+			// has no full month beyond the hours the Timesheet submitted.
+			gross: hourlyTerms
+				? money2(fullGross)
+				: monthlyTerms
+					? money2(terms.agreed_monthly_gross)
+					: money(mul(rawRate, R(basisHours))),
 			other_allowances: fullOtherAllowances.toNumber(),
 		},
 		lop_deduction: lopDeduction,

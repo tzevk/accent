@@ -45,3 +45,14 @@ This decision replaces ADR-0010's universal formula for months using these rules
 ## Implementation (2026-12-08)
 
 #491 ships the Employee's monthly Timesheet submission, the eligibility record the hourly stream will consume. `employee_timesheet_submissions` stores one append-only row per Employee, month, and version. Each row freezes the exact Payable Hours, the contributing assignments and entries, the submitting User Account, and the time. `submitted` is current; `superseded` was replaced before payroll used it; `payrolled` was recorded by a submitted Payroll Slip and is never changed by a later correction. A submission locks the Employee row and reads only effective Daily Entries; an unreadable payload or failed query is a named blocker, not zero. My Timesheet submits through `POST /api/me/timesheet`, and the admin Timesheet report shows the current version beside the Employee. Payroll (#492) consumes `loadMonthTimesheetSubmissions` and records use with `markTimesheetPayrolled`; pricing and slip submission are unchanged here.
+
+#492 ships the hourly draft price: **Agreed Hourly Wage × Payable Hours** from
+the latest `submitted` Timesheet version. The stored 4dp hours are used as-is
+and money is rounded once, after the multiplication. A missing submission
+prices a genuine zero without consuming a Timesheet; a `payrolled` version is a
+named refusal, never a second price. The draft records the submission id,
+version and Payable Hours for #493 stale detection, and the document, PDF and
+Excel show the agreed wage and Payable Hours instead of the legacy CTC row.
+Hourly readiness requires the agreed wage (not CTC); a legacy agreement keeps
+CTC. Draft creation never marks a submission payrolled — the transition belongs
+to per-slip submission (#494).

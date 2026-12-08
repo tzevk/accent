@@ -30,7 +30,7 @@ Both components render server-produced payroll facts. Neither calculates pay, an
 - The expanded detail cell uses a sticky `w-[100cqw]` wrapper inside a horizontally scrolling container, so details span the viewport instead of the 51-column table width.
 - `SHEET_TABLE_WIDTH` assumes `COMPANY_SHEET_COLUMNS.length - 2` value columns. Adding a text or frozen column requires revisiting those width tokens.
 - The slip uses absolute colour values and inline table borders to survive printing. It has no print stylesheet of its own; the page hides its controls with Tailwind `print:hidden` and calls `window.print()`. Check the page's print behavior before changing colours.
-- The slip header prints `slip.ctc_used`, `basis_hours`, `logged_hours`, and `hourly_rate` as stored. Do not substitute derived values without checking ADR-0009.
+- The slip header prints `slip.ctc_used`, `basis_hours`, `logged_hours`, and `hourly_rate` as stored only for a legacy slip with no recorded Pay Basis. A monthly slip prints its agreed gross and proration evidence; an hourly slip prints its agreed wage, submitted Payable Hours and Timesheet version. Do not substitute derived values without checking ADR-0009.
 - The grid reads `COMPANY_SHEET_COLUMNS` order for its footer lookup; do not reorder columns locally.
 - `src/lib/money.ts` owns decimal arithmetic for totals. Do not sum formatted strings or use floating-point addition for currency.
 

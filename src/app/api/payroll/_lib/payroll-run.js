@@ -51,7 +51,7 @@ export function salaryIssueLabel(issue) {
 		case SALARY_ISSUE.INVALID_CTC:
 			return 'the Salary Profile monthly CTC is invalid';
 		case SALARY_ISSUE.AGREED_AMOUNT_MISSING:
-			return 'the monthly agreement has no Agreed Monthly Gross';
+			return 'the agreement has no agreed amount for its Pay Basis';
 		default:
 			return 'the Salary Profile cannot price the month';
 	}

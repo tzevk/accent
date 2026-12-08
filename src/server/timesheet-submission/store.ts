@@ -303,13 +303,14 @@ export async function submitTimesheet(input: {
 /** The current (highest-version) submission for one Employee and month. */
 export async function loadLatestTimesheetSubmission(
 	employeeId: number,
-	month: string
+	month: string,
+	options: { db?: PoolConnection } = {}
 ): Promise<TimesheetSubmissionRecord | null> {
 	const normalized = normalizeSubmissionMonth(month);
 	if (!normalized || !Number.isSafeInteger(employeeId) || employeeId <= 0) {
 		return null;
 	}
-	return withDb(async (db) => {
+	const read = async (db: PoolConnection) => {
 		const ddb = drizzle({ client: db });
 		const rows = await ddb
 			.select()
@@ -341,7 +342,8 @@ export async function loadLatestTimesheetSubmission(
 					payrolled_at: row.payrolledAt,
 				})
 			: null;
-	});
+	};
+	return options.db ? read(options.db) : withDb(read);
 }
 
 /**
@@ -351,13 +353,18 @@ export async function loadLatestTimesheetSubmission(
  * version for its Employee; `status: 'submitted'` is eligible for a draft
  * Payroll Slip, `payrolled` means a slip already recorded it, and `superseded`
  * only appears if the stored history is inconsistent.
+ *
+ * Pass the caller's transaction connection as `{ db }` so the read sees the
+ * same snapshot as the Payroll Slip write and never waits on a lock the caller
+ * holds.
  */
 export async function loadMonthTimesheetSubmissions(
-	month: string
+	month: string,
+	options: { db?: PoolConnection } = {}
 ): Promise<TimesheetSubmissionRecord[]> {
 	const normalized = normalizeSubmissionMonth(month);
 	if (!normalized) return [];
-	return withDb(async (db) => {
+	const read = async (db: PoolConnection) => {
 		const ddb = drizzle({ client: db });
 		const rows = await ddb
 			.select()
@@ -388,7 +395,8 @@ export async function loadMonthTimesheetSubmissions(
 			if (record) current.set(row.employeeId, record);
 		}
 		return [...current.values()];
-	});
+	};
+	return options.db ? read(options.db) : withDb(read);
 }
 
 /**
