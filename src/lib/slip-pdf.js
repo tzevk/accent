@@ -14,6 +14,7 @@ import {
 	resolveScheduledDA,
 	safeNum,
 	slipFigures,
+	slipPayBasis,
 } from '@/lib/payroll';
 
 const safeStr = (v) => (v == null ? '' : String(v));
@@ -146,14 +147,49 @@ function renderSlip(doc, slip, yStart) {
 			{ label: 'PAYMENT MODE', value: safeStr(slip.payment_mode || 'NEFT') },
 			{ label: '', value: '' },
 		],
+	];
+
+	// The slip's recorded Pay Basis and its proration evidence. A legacy slip
+	// (no recorded basis) keeps the CTC × Logged Hours arithmetic; an hourly
+	// slip records its agreed wage while #492 keeps the legacy formula.
+	const payBasis = slipPayBasis(slip);
+	if (payBasis) {
+		infoRows.push([
+			{ label: 'PAY BASIS', value: payBasis.label },
+			{
+				label:
+					payBasis.basis === 'monthly'
+						? 'AGREED MONTHLY GROSS'
+						: 'AGREED HOURLY WAGE',
+				value: pdfAmount(payBasis.amount),
+			},
+			{
+				label: 'MONTH WORKING DAYS',
+				value: safeStr(payBasis.monthWorkingDays),
+			},
+			{ label: 'PAID WORKING DAYS', value: safeStr(payBasis.paidWorkingDays) },
+		]);
+		if (payBasis.basis === 'monthly') {
+			infoRows.push([
+				{
+					label: 'EMPLOYMENT WORKING DAYS',
+					value: safeStr(payBasis.employmentWorkingDays),
+				},
+				{ label: 'UNPAID LEAVE DAYS', value: safeStr(payBasis.unpaidLeaveDays) },
+				{ label: '', value: '' },
+				{ label: '', value: '' },
+			]);
+		}
+	}
+	if (payBasis?.basis !== 'monthly') {
 		// The hours basis: month CTC ÷ month hours = rate, paid at the hours logged.
-		[
+		infoRows.push([
 			{ label: 'CTC', value: safeStr(slip.ctc_used) },
 			{ label: 'BASIS HOURS', value: safeStr(slip.basis_hours) },
 			{ label: 'HOURS LOGGED', value: safeStr(slip.logged_hours) },
 			{ label: 'HOURLY RATE', value: safeStr(slip.hourly_rate) },
-		],
-	];
+		]);
+	}
 
 	// 8 equal columns across the full table width
 	const infoPairW = tableW / 4; // each label+value pair

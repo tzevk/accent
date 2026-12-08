@@ -157,10 +157,14 @@ The inflation-linked component of Basic+DA, read from `payroll_schedules` (compo
 \_Avoid*: Allowance without qualifier
 
 **Gross**:
-The month's earnings before deductions — Hourly Rate × Logged Hours, from which
-basic+da+hra+conveyance+call*allowance+other_allowances+bonus+incentive are
-derived. Never the Salary Profile's agreed `gross_salary`, and never CTC itself.
-\_Avoid*: CTC, Basic, Salary (ambiguous)
+The month's earnings before deductions. A monthly Pay Basis agreement's base is
+its **Agreed Monthly Gross** prorated for the employment window and confirmed
+unpaid leave; a legacy agreement's is Hourly Rate × Logged Hours. The slip's
+basic+da+hra+conveyance+call*allowance+other_allowances+bonus+incentive split
+comes out of that base. Never the Salary Profile's agreed `gross_salary`, and
+never CTC itself.
+\_Avoid*: CTC, Basic, Salary (ambiguous), Agreed Monthly Gross (when meaning the
+month's prorated figure)
 
 **CTC**:
 Cost to company — the agreement's explicit monthly

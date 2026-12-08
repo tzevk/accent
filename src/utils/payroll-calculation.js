@@ -4,6 +4,8 @@ import PAYROLL_CONFIG, {
 	calculateProfessionalTax,
 } from './payroll-config';
 import { R, add, div, mul, pctOf, roundR, sub, toNumber } from '@/lib/money';
+import { payTermsOf } from '@/lib/salary-pay-terms';
+import { isWeeklyOff } from '@/utils/weekly-off';
 import {
 	SALARY_CTC_MAX,
 	resolveSalaryCtc,
@@ -25,6 +27,8 @@ const decimal = (value) => {
 
 const isPositive = (value) => hasValue(value) && decimal(value).gt(0);
 const money = (value) => toNumber(roundR(decimal(value)));
+/** Money with paise intact — the Agreed Monthly Gross is a DECIMAL(12,2). */
+const money2 = (value) => toNumber(decimal(value).toDecimalPlaces(2));
 const number = (value) => toNumber(decimal(value));
 
 const firstValue = (source, keys) => {
@@ -252,6 +256,177 @@ export function normalizeSalaryProfile(
 	return result;
 }
 
+/** Normalise a DATE, DATE string or `{ date }` evidence row to YYYY-MM-DD. */
+const dayKey = (value) => {
+	if (value === undefined || value === null || value === '') return null;
+	if (value instanceof Date) {
+		return Number.isNaN(value.getTime())
+			? null
+			: value.toISOString().slice(0, 10);
+	}
+	const match = String(value).match(/^(\d{4})-(\d{2})-(\d{2})/);
+	return match ? `${match[1]}-${match[2]}-${match[3]}` : null;
+};
+
+const evidenceDay = (entry) => {
+	if (entry && typeof entry === 'object') {
+		return dayKey(entry.date ?? entry.attendance_date);
+	}
+	return dayKey(entry);
+};
+
+/**
+ * The HR working-day proration of one Agreed Monthly Gross (#490).
+ *
+ * A monthly agreement earns for the working days inside the employment window
+ * (joining/exit dates inclusive) and loses only confirmed unpaid leave that
+ * falls on those days, by its recorded full/half-day fraction. The month's
+ * denominator is the HR working-day calendar (ADR-0004): every day except a
+ * weekly off (`isWeeklyOff`: Sundays and the 2nd/4th Saturdays) and an active
+ * non-optional `holiday_master` date. Missing punches are not evidence and
+ * therefore never reduce the figure.
+ *
+ * Pure: fixed dates in, Decimal-free day fractions out.
+ */
+export function monthlyProration({
+	month,
+	holidayDates = [],
+	employmentStart = null,
+	employmentEnd = null,
+	unpaidLeave = [],
+} = {}) {
+	const monthDay = dayKey(month);
+	if (!monthDay) return null;
+	const [year, monthNumber] = monthDay.slice(0, 7).split('-').map(Number);
+	const totalDays = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
+	const monthPrefix = `${monthDay.slice(0, 7)}-`;
+	const dateOf = (day) => `${monthPrefix}${String(day).padStart(2, '0')}`;
+	const holidays = new Set(
+		(holidayDates || [])
+			.map((entry) =>
+				dayKey(entry && typeof entry === 'object' ? entry.date : entry)
+			)
+			.filter(Boolean)
+	);
+	const isWorkingDay = (day) => {
+		const date = dateOf(day);
+		return !isWeeklyOff(date) && !holidays.has(date);
+	};
+
+	const monthStart = dateOf(1);
+	const monthEnd = dateOf(totalDays);
+	const employmentFrom = dayKey(employmentStart);
+	const employmentTo = dayKey(employmentEnd);
+	const firstDay =
+		employmentFrom && employmentFrom > monthStart ? employmentFrom : monthStart;
+	const lastDay =
+		employmentTo && employmentTo < monthEnd ? employmentTo : monthEnd;
+
+	let monthWorkingDays = 0;
+	let employmentWorkingDays = 0;
+	for (let day = 1; day <= totalDays; day++) {
+		if (!isWorkingDay(day)) continue;
+		monthWorkingDays++;
+		const date = dateOf(day);
+		if (date >= firstDay && date <= lastDay) employmentWorkingDays++;
+	}
+
+	let unpaidLeaveDays = 0;
+	for (const entry of unpaidLeave || []) {
+		const date = evidenceDay(entry);
+		if (!date || date < firstDay || date > lastDay) continue;
+		if (date.slice(0, 7) !== monthDay.slice(0, 7)) continue;
+		if (!isWorkingDay(Number(date.slice(8, 10)))) continue;
+		const days = Number(entry?.days ?? entry?.leave_days);
+		if (Number.isFinite(days) && days > 0) unpaidLeaveDays += days;
+	}
+	unpaidLeaveDays = Math.min(unpaidLeaveDays, employmentWorkingDays);
+
+	return {
+		month_working_days: monthWorkingDays,
+		employment_working_days: employmentWorkingDays,
+		unpaid_leave_days: money2(unpaidLeaveDays),
+		paid_working_days: money2(
+			Math.max(0, employmentWorkingDays - unpaidLeaveDays)
+		),
+	};
+}
+
+/**
+ * Split an Agreed Monthly Gross into the slip's earning heads without adding
+ * any of them a second time. Recurring `other_allowances` is allocated first,
+ * bounded by the agreed figure, and the remainder is split with the existing
+ * Basic+DA/HRA/Conveyance/Call percentages. The heads therefore sum to the
+ * agreed figure whether or not the profile carries a recurring allowance.
+ */
+const monthlyAgreedBase = (gross, schedule, recurringAllowances = 0) => {
+	const agreed = decimal(gross);
+	const recurring = decimal(recurringAllowances);
+	const otherAllowances = money2(
+		recurring.lte(0) ? 0 : recurring.gt(agreed) ? agreed : recurring
+	);
+	const splitGross = decimal(sub(agreed, otherAllowances));
+	if (splitGross.lte(0)) {
+		return {
+			basic: 0,
+			da: 0,
+			hra: 0,
+			conveyance: 0,
+			call_allowance: 0,
+			other_allowances: otherAllowances,
+		};
+	}
+	const scheduledDA = scheduleComponent(schedule, ['da', 'da_amount'], splitGross);
+	const da = money2(Math.min(decimal(scheduledDA?.amount ?? 0), splitGross));
+	const basicPlusDa = money2(
+		pctOf(splitGross, PAYROLL_CONFIG.BASIC_DA_PERCENT, 2)
+	);
+	const basic = money2(Math.max(0, sub(basicPlusDa, da).toNumber()));
+	const scheduledHra = scheduleComponent(
+		schedule,
+		['hra', 'hra_percent'],
+		splitGross
+	);
+	const hra = money2(
+		scheduledHra?.amount ?? pctOf(splitGross, PAYROLL_CONFIG.HRA_PERCENT, 2)
+	);
+	const scheduledConveyance = scheduleComponent(
+		schedule,
+		['conveyance', 'conveyance_percent'],
+		splitGross
+	);
+	const conveyance = money2(
+		scheduledConveyance?.amount ??
+			pctOf(splitGross, PAYROLL_CONFIG.CONVEYANCE_PERCENT, 2)
+	);
+	const scheduledCallAllowance = scheduleComponent(
+		schedule,
+		['call_allowance', 'call_allowance_percent'],
+		splitGross
+	);
+	const callAllowance = money2(
+		scheduledCallAllowance?.amount ??
+			pctOf(splitGross, PAYROLL_CONFIG.CALL_ALLOWANCE_PERCENT, 2)
+	);
+	const rounding = money2(
+		Math.max(
+			0,
+			sub(
+				splitGross,
+				add(basic, da, hra, conveyance, callAllowance)
+			).toNumber()
+		)
+	);
+	return {
+		basic,
+		da,
+		hra,
+		conveyance,
+		call_allowance: callAllowance,
+		other_allowances: money2(add(otherAllowances, rounding)),
+	};
+};
+
 const normalizeInput = (
 	input,
 	payrollSchedule,
@@ -341,18 +516,28 @@ export function calculatePayroll(
 	// Activity Assignments at that rate. Without a logged-hours figure — the
 	// Salary Profile preview has no timesheet — the full month is weighted.
 	// See GLOSSARY.md (CTC, Logged Hours) and docs/adr/0010.
-	// Presence-based agreed CTC: canonical employer_cost wins even when it is
-	// an explicit zero; the legacy gross fields are a disclosed fallback only
-	// when canonical CTC is absent. Invalid stored values are rejected rather
-	// than repriced from a different amount.
-	const ctcResolution = resolveSalaryCtc(profile);
-	if (ctcResolution.status === 'invalid') {
-		throw new RangeError(
-			`Invalid monthly CTC in ${ctcResolution.source}: expected a finite amount between 0 and ${SALARY_CTC_MAX} (${ctcResolution.reason}).`
-		);
+	//
+	// An agreement with explicit monthly pay terms (#489) instead earns its
+	// Agreed Monthly Gross for the eligible working days (#490, ADR-0039).
+	// The CTC is not consulted at all: it is neither required nor a fallback.
+	const terms = payTermsOf(profile);
+	const monthlyTerms =
+		terms.pay_basis === 'monthly' && terms.agreed_monthly_gross !== null;
+	let ctcUsed = R(0);
+	if (!monthlyTerms) {
+		// Presence-based agreed CTC: canonical employer_cost wins even when it is
+		// an explicit zero; the legacy gross fields are a disclosed fallback only
+		// when canonical CTC is absent. Invalid stored values are rejected rather
+		// than repriced from a different amount.
+		const ctcResolution = resolveSalaryCtc(profile);
+		if (ctcResolution.status === 'invalid') {
+			throw new RangeError(
+				`Invalid monthly CTC in ${ctcResolution.source}: expected a finite amount between 0 and ${SALARY_CTC_MAX} (${ctcResolution.reason}).`
+			);
+		}
+		ctcUsed =
+			ctcResolution.status === 'resolved' ? ctcResolution.amount : R(0);
 	}
-	const ctcUsed =
-		ctcResolution.status === 'resolved' ? ctcResolution.amount : R(0);
 	const standardWorkingDays = number(
 		valueFrom(
 			snapshot,
@@ -387,15 +572,66 @@ export function calculatePayroll(
 	// the two-decimal display rate, since `money()` would round a rate to whole
 	// rupees and print 144 for 144.2308.
 	const rawRate = basisHours > 0 ? div(ctcUsed, R(basisHours)) : R(0);
-	const hourlyRate = toNumber(rawRate.toDecimalPlaces(2));
+	const hourlyRate = monthlyTerms ? 0 : toNumber(rawRate.toDecimalPlaces(2));
 	const loggedHoursInput = valueFrom(snapshot, ['loggedHours', 'logged_hours']);
 	const loggedHours = hasValue(loggedHoursInput)
 		? Math.max(0, number(loggedHoursInput))
 		: basisHours;
-	const fullGross = decimal(money(mul(rawRate, R(loggedHours))));
-	const fullOtherAllowances = decimal(
-		valueFrom(profile, ['other_allowances'], 0)
+	// The month's eligible fraction: working days inside the employment window
+	// minus confirmed unpaid leave, over the month's HR working days. A preview
+	// or a caller without the evidence keeps the full month, never a guess.
+	const prorationInput = snapshot.proration || {};
+	const monthWorkingDays = number(
+		valueFrom(
+			prorationInput,
+			['month_working_days', 'monthWorkingDays'],
+			standardWorkingDays
+		)
 	);
+	const employmentWorkingDays = number(
+		valueFrom(
+			prorationInput,
+			['employment_working_days', 'employmentWorkingDays'],
+			monthWorkingDays
+		)
+	);
+	const unpaidLeaveDays = number(
+		valueFrom(
+			prorationInput,
+			['unpaid_leave_days', 'unpaidLeaveDays'],
+			0
+		)
+	);
+	const paidWorkingDays = number(
+		valueFrom(
+			prorationInput,
+			['paid_working_days', 'paidWorkingDays'],
+			Math.max(0, employmentWorkingDays - unpaidLeaveDays)
+		)
+	);
+	const prorationFactor =
+		monthWorkingDays > 0
+			? div(R(paidWorkingDays), R(monthWorkingDays))
+			: R(1);
+	const prorationSnapshot = {
+		month_working_days: monthWorkingDays,
+		employment_working_days: employmentWorkingDays,
+		unpaid_leave_days: unpaidLeaveDays,
+		paid_working_days: paidWorkingDays,
+	};
+	const fullGross = monthlyTerms
+		? mul(decimal(terms.agreed_monthly_gross), prorationFactor).toDecimalPlaces(2)
+		: decimal(money(mul(rawRate, R(loggedHours))));
+	// Recurring allowances are already inside an Agreed Monthly Gross; they are
+	// allocated inside it once, never added on top (#486).
+	const fullOtherAllowances = monthlyTerms
+		? decimal(
+				Math.min(
+					decimal(valueFrom(profile, ['other_allowances'], 0)).toNumber(),
+					decimal(fullGross).toNumber()
+				)
+			)
+		: decimal(valueFrom(profile, ['other_allowances'], 0));
 
 	const pfApplicable = enabled(profile.pf_applicable);
 	const esicApplicable = enabled(profile.esic_applicable);
@@ -457,7 +693,6 @@ export function calculatePayroll(
 				: sub(decimal(basicPlusDa), decimal(da))
 		);
 	}
-	const basicPlusDaTotal = money(add(basic, da));
 
 	const salaryHead = (name, fallback, scheduled) =>
 		money(
@@ -499,6 +734,19 @@ export function calculatePayroll(
 	const otherAllowances = money(
 		overrideValue(manual, ['other_allowances']) ?? fullOtherAllowances
 	);
+	// An Agreed Monthly Gross owns its earning split: the heads are carved out
+	// of the agreed figure, never added on top of it.
+	const base = monthlyTerms
+		? monthlyAgreedBase(fullGross, schedule, fullOtherAllowances)
+		: {
+				basic,
+				da,
+				hra,
+				conveyance,
+				call_allowance: callAllowance,
+				other_allowances: otherAllowances,
+			};
+	const basicPlusDaTotal = money(add(base.basic, base.da));
 
 	const bonusSchedule = scheduleComponent(
 		schedule,
@@ -536,18 +784,19 @@ export function calculatePayroll(
 	);
 	// No separate overtime premium: the logged hours already carry every hour
 	// worked at the CTC hourly rate. Attendance OT stays a snapshot figure.
-	const totalEarnings = money(
-		add(
-			basic,
-			da,
-			hra,
-			conveyance,
-			callAllowance,
-			otherAllowances,
-			bonus,
-			incentive
-		)
+	const earningsTotal = add(
+		base.basic,
+		base.da,
+		base.hra,
+		base.conveyance,
+		base.call_allowance,
+		base.other_allowances,
+		bonus,
+		incentive
 	);
+	const totalEarnings = monthlyTerms
+		? money2(earningsTotal)
+		: money(earningsTotal);
 
 	const pf = calculatePF(
 		toNumber(fullGross),
@@ -763,10 +1012,12 @@ export function calculatePayroll(
 			lopDeduction
 		)
 	);
-	const netPay = money(sub(totalEarnings, totalDeductions));
+	const netPay = monthlyTerms
+		? money2(sub(totalEarnings, totalDeductions))
+		: money(sub(totalEarnings, totalDeductions));
 
 	const gratuity = money(
-		pctOf(decimal(basic), PAYROLL_CONFIG.GRATUITY_PERCENT, 0)
+		pctOf(decimal(base.basic), PAYROLL_CONFIG.GRATUITY_PERCENT, 0)
 	);
 	// Employer contributions are genuine employer costs only. Bonus is
 	// employee earnings — already inside totalEarnings — so including it here
@@ -782,7 +1033,9 @@ export function calculatePayroll(
 			edli
 		)
 	);
-	const employerCost = money(add(totalEarnings, totalEmployerContributions));
+	const employerCost = monthlyTerms
+		? money2(add(totalEarnings, totalEmployerContributions))
+		: money(add(totalEarnings, totalEmployerContributions));
 
 	const daysPresent = number(
 		valueFrom(snapshot, ['daysPresent', 'days_present'], standardWorkingDays)
@@ -813,19 +1066,25 @@ export function calculatePayroll(
 		month: payrollMonth,
 		employee_id: employeeId,
 		gross: toNumber(fullGross),
+		pay_basis: terms.pay_basis,
+		agreed_monthly_gross: terms.agreed_monthly_gross,
+		agreed_hourly_wage: terms.agreed_hourly_wage,
+		proration: monthlyTerms ? prorationSnapshot : null,
 		ctc_used: toNumber(ctcUsed),
-		basis_hours: basisHours,
+		basis_hours: monthlyTerms ? 0 : basisHours,
 		hourly_rate: hourlyRate,
 		logged_hours: loggedHours,
-		da_used: money(scheduleDA ?? da),
-		da,
-		basic,
+		da_used: monthlyTerms
+			? money2(scheduleDA ?? base.da)
+			: money(scheduleDA ?? base.da),
+		da: base.da,
+		basic: base.basic,
 		basic_plus_da: basicPlusDaTotal,
 		basic_da_total: basicPlusDaTotal,
-		hra,
-		conveyance,
-		call_allowance: callAllowance,
-		other_allowances: otherAllowances,
+		hra: base.hra,
+		conveyance: base.conveyance,
+		call_allowance: base.call_allowance,
+		other_allowances: base.other_allowances,
 		bonus,
 		incentive,
 		ot_rate: 0,
@@ -866,8 +1125,11 @@ export function calculatePayroll(
 			has_attendance_data: hasAttendanceData,
 		},
 		full_month: {
-			// A fully logged month pays exactly the month's CTC.
-			gross: money(mul(rawRate, R(basisHours))),
+			// A fully logged month pays exactly the month's CTC; an agreed monthly
+			// agreement pays exactly its Agreed Monthly Gross.
+			gross: monthlyTerms
+				? money2(terms.agreed_monthly_gross)
+				: money(mul(rawRate, R(basisHours))),
 			other_allowances: fullOtherAllowances.toNumber(),
 		},
 		lop_deduction: lopDeduction,

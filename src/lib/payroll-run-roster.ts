@@ -51,6 +51,7 @@ import {
 	resolveSalaryAgreementAt,
 	salaryMonthAnchor,
 } from '@/lib/salary-profile-timeline';
+import { payTermsOf } from '@/lib/salary-pay-terms';
 import { lockSalaryEmployees } from '@/lib/salary-profile-store';
 import { normalizeSalaryProfile } from '@/utils/payroll-calculation';
 
@@ -73,7 +74,8 @@ export type PayrollRunSalaryIssue =
 	| 'salary_profile_missing'
 	| 'salary_profile_ambiguous'
 	| 'salary_ctc_missing'
-	| 'salary_ctc_invalid';
+	| 'salary_ctc_invalid'
+	| 'salary_agreed_amount_missing';
 
 /** One employee in the month's validated payroll roster. */
 export interface PayrollRunMember {
@@ -543,6 +545,21 @@ function selectedProfile(
 		source === 'salary_structures' ? row : legacyFallback
 	) as Record<string, unknown>;
 	const ctc = resolveSalaryCtc(normalized);
+	// An explicit monthly Pay Basis earns its Agreed Monthly Gross, so the CTC
+	// is not its price (ADR-0039); a monthly agreement without that agreed
+	// amount is the named gap. Every other agreement stays CTC-based, including
+	// hourly terms until #492 prices them from the agreed wage.
+	const terms = payTermsOf(normalized);
+	const salaryIssue =
+		terms.pay_basis === 'monthly'
+			? terms.agreed_monthly_gross === null
+				? 'salary_agreed_amount_missing'
+				: null
+			: ctc.status === 'missing'
+				? 'salary_ctc_missing'
+				: ctc.status === 'invalid'
+					? 'salary_ctc_invalid'
+					: null;
 	return {
 		salary_profile: normalized,
 		profile_source: source,
@@ -550,12 +567,7 @@ function selectedProfile(
 		// The schema's default stream is monthly; a blank type must not make a
 		// valid profile impossible to freeze.
 		salary_type: text(normalized.salary_type) ?? 'monthly',
-		salary_issue:
-			ctc.status === 'missing'
-				? 'salary_ctc_missing'
-				: ctc.status === 'invalid'
-					? 'salary_ctc_invalid'
-					: null,
+		salary_issue: salaryIssue,
 		salary_conflict_ids: [],
 		salary_ctc_source: ctc.status === 'resolved' ? ctc.source : 'none',
 	};
