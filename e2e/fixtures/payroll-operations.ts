@@ -14,11 +14,10 @@
  *   top of the read-only admin reference, plus unique effective periods for
  *   one component rate and one DA rate.
  *
- * Months are reserved inside the fixture's own 2036–2041 window, separate
- * from the payroll-review (2026–2031) and salary-profile (2032–2035) windows.
+ * Existing read-only history fixtures use 2036–2041. The HR generation
+ * fixture needs a completed month, so it reserves a separate 2025 range.
  * Each Employee's Salary Profile ends on the fixture month's last day, so a
- * parallel fixture in the same database cannot become an open-ended roster
- * candidate for another month.
+ * parallel fixture cannot become an open-ended roster candidate.
  *
  * Every row is tracked by its real primary key. Cleanup deletes only what this
  * fixture created, including sessions, Payroll Roster snapshots, allocations,
@@ -37,6 +36,7 @@ import { createJourneyUser, type JourneyUser } from './journey-user.ts';
 
 /** Distinct from the ranges the payroll-review and salary-profile fixtures use. */
 const FIXTURE_YEARS = [2036, 2037, 2038, 2039, 2040, 2041] as const;
+const HR_PAYROLL_FIXTURE_YEARS = [2025] as const;
 /**
  * February is excluded. The application charges a flat ₹300 Professional Tax
  * in February (`src/lib/payroll.js`). The run summary and finalize totals both
@@ -746,6 +746,7 @@ export async function seedHrPayrollFixture(
 ): Promise<HrPayrollFixture> {
 	const fixtureNamespace = requireNamespace(namespace);
 	const owned: PayrollOwnedRows = emptyOwned();
+	let releaseCutover: (() => Promise<void>) | undefined;
 
 	try {
 		const operator = await createJourneyUser(
@@ -757,7 +758,7 @@ export async function seedHrPayrollFixture(
 		owned.operator = operator;
 
 		const slot = await pickMonthSlot(connection, fixtureNamespace);
-		await seedPayrollCutover(connection, slot.monthDate);
+		releaseCutover = await seedPayrollCutover(connection, slot.monthDate);
 		const runSlot = await insertRun(
 			connection,
 			fixtureNamespace,
@@ -824,10 +825,12 @@ export async function seedHrPayrollFixture(
 			run: runDescriptor(runSlot, 'draft', runSlot.monthEnd),
 			async dispose(): Promise<void> {
 				await cleanupRunOwned(connection, owned);
+				await releaseCutover?.();
 			},
 		};
 	} catch (error) {
 		await disposeOwned(connection, owned, error);
+		await releaseCutover?.();
 		throw error;
 	}
 }
@@ -835,21 +838,34 @@ export async function seedHrPayrollFixture(
 /**
  * Record the agreed-pay boundary directly on the singleton row. This is seed
  * state, not a browser action: the operator never chooses the cutover month in
- * this journey. A later cutover slice owns the reviewed command surface.
+ * this journey.
  */
 async function seedPayrollCutover(
 	connection: Connection,
 	month: string
-): Promise<void> {
-	await connection.execute(
+): Promise<() => Promise<void>> {
+	const [result] = await connection.execute<ResultSetHeader>(
 		`UPDATE payroll_cutover
         SET cutover_month = ?,
             reviewed_by = NULL,
             reviewed_at = UTC_TIMESTAMP(),
             reason = 'E2E #486 agreed-pay first month'
-      WHERE id = 1`,
+      WHERE id = 1 AND cutover_month IS NULL`,
 		[month]
 	);
+	if (result.affectedRows !== 1) {
+		throw new Error(
+			'[payroll-operations] the HR fixture requires a disabled cutover.'
+		);
+	}
+	return async () => {
+		await connection.execute(
+			`UPDATE payroll_cutover
+          SET cutover_month = NULL, reviewed_at = NULL, reason = NULL
+        WHERE id = 1 AND cutover_month = ?`,
+			[month]
+		);
+	};
 }
 
 /**
@@ -1500,7 +1516,7 @@ async function pickMonthSlot(
 	connection: Connection,
 	namespace: string
 ): Promise<MonthSlot> {
-	for (const slot of fixtureMonthSlots(namespace)) {
+	for (const slot of fixtureMonthSlots(namespace, HR_PAYROLL_FIXTURE_YEARS)) {
 		if (!(await monthHasPayrollHistory(connection, slot))) return slot;
 	}
 	throw new Error(
@@ -1709,12 +1725,12 @@ async function insertAgreedSalaryProfile(
         employee_id, gross, gross_salary, employer_cost, effective_from,
         effective_to, is_active, salary_type, pay_basis,
         agreed_monthly_gross, agreed_hourly_wage, other_allowances,
-        other_deductions, pf_applicable, esic_applicable, pt_applicable,
+        pf_applicable, esic_applicable, pt_applicable,
         mlwf_applicable, retention_applicable, bonus_applicable,
         incentive_applicable, insurance_applicable, std_hours_per_day,
         std_working_days, da_year
       ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-                0, ?, ?, ?)`,
+                ?, ?, ?)`,
 		[
 			employeeId,
 			ctc,
@@ -2159,9 +2175,12 @@ async function cleanupOwnedRates(
 
 /* ── date and small helpers ────────────────────────────────────────── */
 
-function fixtureMonthSlots(namespace: string): MonthSlot[] {
+function fixtureMonthSlots(
+	namespace: string,
+	years: readonly number[] = FIXTURE_YEARS
+): MonthSlot[] {
 	const all: Array<{ year: number; monthNumber: number }> = [];
-	for (const year of FIXTURE_YEARS) {
+	for (const year of years) {
 		for (const monthNumber of FIXTURE_MONTHS) {
 			all.push({ year, monthNumber });
 		}
