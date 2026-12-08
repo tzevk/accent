@@ -307,7 +307,7 @@ function markerLabels(labels = ['Saturday', 'Sunday']) {
 	return within(activityTable())
 		.getAllByRole('row')
 		.slice(1)
-		.map((row) => row.textContent.trim())
+		.map((row) => row.textContent.trim().split(' · ')[0])
 		.filter((text) => labels.includes(text));
 }
 
@@ -2706,8 +2706,6 @@ describe('ProjectActivityAssignments Work Periods', () => {
 
 		await screen.findByText('Anchor 19');
 		expect(markerLabels()).toEqual([
-			'Sunday', // 25 October
-			'Saturday', // 24 October, 4th Saturday
 			'Sunday', // 18 October
 			'Sunday', // 11 October
 			'Saturday', // 10 October, 2nd Saturday
@@ -2741,6 +2739,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 			'Sunday', // 6 December, a holiday but still Sunday
 		]);
 		expect(screen.queryByText('Weekend Holiday')).not.toBeInTheDocument();
+		expect(screen.getByText('Christmas · 25 Dec 2026')).toBeVisible();
 		expect(
 			apiGet.mock.calls.filter(([url]) => url === '/api/holiday-calendar')
 		).toHaveLength(1);
@@ -2800,7 +2799,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		await screen.findByText('Legacy Saturday');
 		// 12 and 13 December are covered by the overnight period, 26 December
 		// by the legacy row; the midnight end does not cover 20 December.
-		expect(markerLabels()).toEqual(['Sunday', 'Sunday', 'Sunday']);
+		expect(markerLabels()).toEqual(['Sunday', 'Sunday']);
 		expect(markerLabels(['Saturday'])).toEqual([]);
 		expect(screen.getByText('Overnight marker slice')).toBeVisible();
 		expect(screen.getByText('Ends at midnight')).toBeVisible();
@@ -2873,13 +2872,11 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		renderAssignments();
 
 		await screen.findByText('Marker first page');
-		await waitFor(() => expect(markerLabels()).toEqual(['Sunday', 'Saturday']));
+		await waitFor(() => expect(markerLabels()).toEqual([]));
 		await user.click(screen.getByRole('button', { name: 'Load more' }));
 		await screen.findByText('Marker second page');
 		await expectHistoryRequest({ offset: 1 });
-		await waitFor(() =>
-			expect(markerLabels()).toEqual(['Sunday', 'Saturday', 'Sunday'])
-		);
+		await waitFor(() => expect(markerLabels()).toEqual(['Sunday']));
 		expect(historyRequests().map((params) => params.offset)).toEqual([0, 1]);
 	});
 

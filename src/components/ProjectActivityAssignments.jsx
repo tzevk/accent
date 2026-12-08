@@ -507,18 +507,24 @@ function buildActivityMarkers({
 		.map((row) => row.dateCompleted || '')
 		.filter((date) => IST_DATE_PATTERN.test(date));
 	let lower;
+	let markerUpper = upper;
 	if (loadedDates.length > 0) {
 		const oldestLoaded = loadedDates.reduce((oldest, date) =>
 			date < oldest ? date : oldest
 		);
+		const newestLoaded = loadedDates.reduce((newest, date) =>
+			date > newest ? date : newest
+		);
 		lower = fromDate && fromDate > oldestLoaded ? fromDate : oldestLoaded;
+		markerUpper = toDate && toDate < newestLoaded ? toDate : newestLoaded;
 	} else {
 		lower = fromDate || `${today.slice(0, 7)}-01`;
 	}
-	if (!IST_DATE_PATTERN.test(lower) || lower > upper) return [];
+	if (markerUpper > upper) markerUpper = upper;
+	if (!IST_DATE_PATTERN.test(lower) || lower > markerUpper) return [];
 	const touched = touchedWorkDates(rows);
 	const markers = [];
-	for (let date = lower; date <= upper; date = shiftIstDate(date, 1)) {
+	for (let date = lower; date <= markerUpper; date = shiftIstDate(date, 1)) {
 		if (touched.has(date)) continue;
 		const label = markerLabel(date, holidayByDate);
 		if (!label) continue;
@@ -2272,7 +2278,7 @@ function ProjectActivityAssignmentsForUser({
 														colSpan={COLS}
 														className="py-1 px-2 text-center text-xs font-semibold text-[#4A1254]"
 													>
-														{row.label}
+														{row.label} · {formatDateLabel(row.date)}
 													</td>
 												</tr>
 											);

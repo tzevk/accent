@@ -177,23 +177,22 @@ activity, or action content, and it cannot be edited or added to.
 - **Weekly offs.** Sundays and the 2nd and 4th Saturdays of the month follow
   the shared company rule in `src/utils/weekly-off.ts`
   ([ADR-0004](../adr/0004-unified-weekly-off-rule.md)). The row is labelled
-  with the weekday word (`Sunday` or `Saturday`). The 1st, 3rd, and 5th
-  Saturdays are working days and get no weekly-off marker; a
+  with the weekday word and date (`Sunday · 06 Dec 2026`). The 1st, 3rd, and
+  5th Saturdays are working days and get no weekly-off marker; a
   `holiday_master` entry on one still gets its holiday row.
 - **Holidays.** Active, non-optional `holiday_master` dates get a row labelled
-  with the holiday name. They come from `GET /api/holiday-calendar`
+  with the holiday name and date. They come from `GET /api/holiday-calendar`
   (`src/app/api/holiday-calendar/route.ts`), which requires only an
   authenticated session and returns
   `{ success: true, data: [{ date: 'YYYY-MM-DD', name }] }`. Optional holidays
   are working days and get no marker. A holiday that falls on a weekly off
   keeps the weekday label.
-- **Generation span.** With no date filter, markers start at the oldest loaded
-  **Date Completed** (the first day of the current IST month before any row
-  loads) and run through today, extending as older pages load. A chosen
-  **Month** fills **From** and **To**; **From** and **To**, when both are set,
-  clamp the window to the inclusive range. An active range with no loaded rows
-  starts at its **From** date, not the current month. Nothing is marked after
-  today.
+- **Generation span.** With loaded rows, markers fill only the gaps between
+  the newest and oldest loaded **Date Completed** values. No marker appears
+  above the newest row or below the oldest, and the span extends as older pages
+  load. A chosen **Month** fills **From** and **To**, which clamp the span to
+  the inclusive range. With no loaded rows, an active range supplies the span;
+  otherwise the current IST month is used. Nothing is marked after today.
 - **Recorded work wins.** A date that a Work Period's `[Start, End)` interval
   touches in IST, or that a historical Daily Activity Entry records, gets no
   marker. That includes the second date of an overnight Work Period. Recorded

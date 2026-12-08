@@ -420,7 +420,7 @@ test('history edits and deletes historical Daily Activity Entries and Work Perio
 	await expect(legacy).toHaveCount(0);
 	await expect(total).toHaveCount(0);
 	await expect(
-		table.getByRole('row', { name: 'Sunday', exact: true }).first()
+		table.getByRole('row', { name: /^Sunday/ }).first()
 	).toBeVisible();
 
 	await monthControl.fill(month);
