@@ -1,6 +1,6 @@
 # src/app/api/ — reference data
 
-**Scope:** settings and operational master data under `src/app/api/masters`, `src/app/api/software-master`, `src/app/api/software`, `src/app/api/software-versions`, and `src/app/api/seed/categories`.
+**Scope:** settings and operational master data under `src/app/api/masters`, `src/app/api/software-master`, `src/app/api/software`, `src/app/api/software-versions`, `src/app/api/holiday-calendar`, and `src/app/api/seed/categories`.
 
 These routes supply dropdowns and lookup records for expenses, accounting, projects, and software delivery. They are mostly thin CRUD over dedicated `*_master` tables. Permissions and deletion semantics differ per family.
 
@@ -14,6 +14,7 @@ These routes supply dropdowns and lookup records for expenses, accounting, proje
 | `GET/POST/PUT/DELETE /api/masters/categories`                     | [categories/route.js](../../../../../src/app/api/masters/categories/route.js)                                                                                                                | `category_master` CRUD behind `settings:*`; hard delete.                                                |
 | `GET/POST/PUT/DELETE /api/masters/descriptions`                   | [descriptions/route.js](../../../../../src/app/api/masters/descriptions/route.js)                                                                                                            | `description_master` CRUD behind `settings:*`; hard delete.                                             |
 | `GET/POST/PUT/DELETE /api/masters/holidays`                       | [holidays/route.js](../../../../../src/app/api/masters/holidays/route.js)                                                                                                                    | `holiday_master` CRUD behind `employees:*`; year/type/optional filters; hard delete.                    |
+| `GET /api/holiday-calendar`                                       | [holiday-calendar/route.ts](../../../../../src/app/api/holiday-calendar/route.ts)                                                                                                            | Auth-only read of active, non-optional `holiday_master` rows as `{ date, name }`; no writes.            |
 | `GET/POST /api/masters/deliverable-categories`, `PUT/DELETE [id]` | [deliverable-categories/route.ts](../../../../../src/app/api/masters/deliverable-categories/route.ts), [[id] route](../../../../../src/app/api/masters/deliverable-categories/[id]/route.ts) | Soft-deleted deliverable categories behind `deliverables:*`, with activity logging.                     |
 | `GET/POST /api/masters/deliverables`, `PUT/DELETE [id]`           | [deliverables/route.ts](../../../../../src/app/api/masters/deliverables/route.ts), [[id] route](../../../../../src/app/api/masters/deliverables/[id]/route.ts)                               | Soft-deleted deliverable names behind `deliverables:*`, with activity logging.                          |
 | `GET/POST/PUT/DELETE /api/software-master`                        | [software-master/route.js](../../../../../src/app/api/software-master/route.js)                                                                                                              | Software category tree behind `settings:*`; deleting a category soft-deletes its software and versions. |
@@ -43,6 +44,8 @@ The deliverable and deliverable-category handlers log create, update, and delete
 
 The route uses `connection.end()` rather than `release()`. Treat that as an existing connection inconsistency. It also expects `holiday_master.is_active` to be true for reads.
 
+`GET /api/holiday-calendar` is the read-only companion the My Project Activities grid uses to place day-off markers. It requires only a session (`getCurrentUser`), never an `employees:*` permission, and answers 401 without touching the database when the session is missing. It returns every ACTIVE, NON-OPTIONAL `holiday_master` row oldest first as `{ success: true, data: [{ date: 'YYYY-MM-DD', name }] }`. `COALESCE(is_optional, 0) = 0` matches leave, attendance, and payroll, so a NULL optional flag still counts as a company holiday. The payload carries no count, paging, search, or totals, and it is not the weekly-off calendar: Sundays and 2nd/4th Saturdays still come from `@/utils/weekly-off`, so 1st/3rd/5th Saturdays get no marker.
+
 ## Software cascade
 
 `software-master` DELETE updates versions for all software in the category, then the software rows, then the category. Missing tables are tolerated for the first two steps. `software` DELETE updates versions for that software, then the software row. `software-versions` DELETE checks existence before the soft delete and logs each step.
@@ -67,7 +70,7 @@ Most master writes validate only the primary name. `is_active` defaults to true 
 
 ## Proof
 
-No route tests are colocated in this slice. The schedule and category seeds are exercised indirectly by broader tests. Use the [existing verification coverage](../../../../agents/verification-map.md) before changing a master that payroll, leave, expenses, or project forms depend on.
+No route tests are colocated with the master handlers in this slice. `holiday-calendar` is the exception: its route test pins the 401-without-DB gate, the success payload, and the 500-on-read-failure status. The schedule and category seeds are exercised indirectly by broader tests. Use the [existing verification coverage](../../../../agents/verification-map.md) before changing a master that payroll, leave, expenses, or project forms depend on.
 
 ## Related context
 

@@ -285,9 +285,14 @@ async function expectHistoryRequest(expected) {
 	});
 }
 
-function mockHistory(handler = () => DEFAULT_HISTORY) {
+function mockHistory(handler = () => DEFAULT_HISTORY, holidays = []) {
 	apiGet.mockImplementation(async (url, params) => {
 		if (url === '/api/work-periods') return handler(params);
+		if (url === '/api/holiday-calendar') {
+			return typeof holidays === 'function'
+				? holidays()
+				: { success: true, data: holidays };
+		}
 		if (url === '/api/activity-master/options') {
 			return { success: true, data: DISCIPLINE_OPTIONS };
 		}
@@ -296,6 +301,14 @@ function mockHistory(handler = () => DEFAULT_HISTORY) {
 		}
 		throw new Error(`Unexpected request: ${url}`);
 	});
+}
+
+function markerLabels(labels = ['Saturday', 'Sunday']) {
+	return within(activityTable())
+		.getAllByRole('row')
+		.slice(1)
+		.map((row) => row.textContent.trim())
+		.filter((text) => labels.includes(text));
 }
 
 function renderAssignments({ preloadedData = PRELOADED_DATA, ...props } = {}) {
@@ -472,7 +485,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 			userId: 42,
 			offset: 0,
 			limit: 50,
-			sort: 'added',
+			sort: 'due_date',
 			direction: 'desc',
 		});
 		const initialRequest = historyRequests()[0];
@@ -519,6 +532,9 @@ describe('ProjectActivityAssignments Work Periods', () => {
 			'Actions',
 		]);
 		expect(
+			within(table).getByRole('columnheader', { name: 'Date Completed' })
+		).toHaveAttribute('aria-sort', 'descending');
+		expect(
 			screen.getByRole('textbox', { name: 'Search activities' })
 		).toBeInTheDocument();
 		const status = screen.getByLabelText('Filter by status');
@@ -558,7 +574,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		expect(screen.queryByLabelText('Manhours')).not.toBeInTheDocument();
 	});
 
-	it('renders history rows in the server’s added order without re-sorting loaded pages', async () => {
+	it('renders history rows in the server’s order without re-sorting loaded pages', async () => {
 		const rows = [
 			periodHistoryRow({
 				...EDITABLE_PERIOD,
@@ -696,7 +712,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		await expectTotals('1.5', '2');
 	});
 
-	it('sends column sorting to history and resets to latest-added sorting on Clear', async () => {
+	it('sends column sorting to history and resets to Date Completed sorting on Clear', async () => {
 		const lowHours = periodHistoryRow({
 			...OVERNIGHT_PERIOD,
 			id: 'wp-low-hours',
@@ -756,7 +772,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		await waitFor(() => {
 			const lastRequest = historyRequests()[historyRequests().length - 1];
 			expect(lastRequest).toMatchObject({
-				sort: 'added',
+				sort: 'due_date',
 				direction: 'desc',
 				offset: 0,
 			});
@@ -1312,7 +1328,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		await waitFor(() => {
 			const lastRequest = historyRequests()[historyRequests().length - 1];
 			expect(lastRequest).toMatchObject({
-				sort: 'added',
+				sort: 'due_date',
 				direction: 'desc',
 				offset: 0,
 			});
@@ -2665,6 +2681,232 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		);
 		expect(onSaved).not.toHaveBeenCalled();
 		window.removeEventListener('activity-log-saved', onSaved);
+	});
+
+	it('marks Sundays and the 2nd and 4th Saturdays, never the 1st, 3rd, or 5th', async () => {
+		vi.setSystemTime(new Date('2026-10-31T12:00:00Z'));
+		const laterAnchor = periodHistoryRow({
+			...EDITABLE_PERIOD,
+			id: 'wp-anchor-19',
+			start: '2026-10-19T09:00',
+			end: '2026-10-19T10:00',
+			dateCompleted: '2026-10-19',
+			remarks: 'Anchor 19',
+		});
+		const earlierAnchor = periodHistoryRow({
+			...EDITABLE_PERIOD,
+			id: 'wp-anchor-01',
+			start: '2026-10-01T09:00',
+			end: '2026-10-01T10:00',
+			dateCompleted: '2026-10-01',
+			remarks: 'Anchor 01',
+		});
+		mockHistory(() => historyPayload([laterAnchor, earlierAnchor]));
+		renderAssignments();
+
+		await screen.findByText('Anchor 19');
+		expect(markerLabels()).toEqual([
+			'Sunday', // 25 October
+			'Saturday', // 24 October, 4th Saturday
+			'Sunday', // 18 October
+			'Sunday', // 11 October
+			'Saturday', // 10 October, 2nd Saturday
+			'Sunday', // 4 October
+		]);
+	});
+
+	it('names weekday holidays and keeps weekday words for weekend holidays', async () => {
+		vi.setSystemTime(new Date('2026-12-31T12:00:00Z'));
+		mockHistory(
+			() => historyPayload([]),
+			[
+				{ date: '2026-12-25', name: 'Christmas' },
+				{ date: '2026-12-06', name: 'Weekend Holiday' },
+			]
+		);
+		renderAssignments();
+
+		await waitFor(() =>
+			expect(markerLabels(['Saturday', 'Sunday', 'Christmas'])).toContain(
+				'Christmas'
+			)
+		);
+		expect(markerLabels(['Saturday', 'Sunday', 'Christmas'])).toEqual([
+			'Sunday', // 27 December
+			'Saturday', // 26 December
+			'Christmas', // 25 December, a Friday
+			'Sunday', // 20 December
+			'Sunday', // 13 December
+			'Saturday', // 12 December
+			'Sunday', // 6 December, a holiday but still Sunday
+		]);
+		expect(screen.queryByText('Weekend Holiday')).not.toBeInTheDocument();
+		expect(
+			apiGet.mock.calls.filter(([url]) => url === '/api/holiday-calendar')
+		).toHaveLength(1);
+	});
+
+	it('keeps weekly-off markers when the holiday calendar fails', async () => {
+		vi.setSystemTime(new Date('2026-12-31T12:00:00Z'));
+		const unavailable = () => {
+			throw new Error('Holiday calendar unavailable');
+		};
+		mockHistory(() => historyPayload([]), unavailable);
+		renderAssignments();
+
+		await waitFor(() => expect(markerLabels()).toHaveLength(6));
+	});
+
+	it('suppresses a marker for a date any loaded row touches', async () => {
+		vi.setSystemTime(new Date('2026-12-31T12:00:00Z'));
+		const overnight = periodHistoryRow({
+			...OVERNIGHT_PERIOD,
+			id: 'wp-marker-overnight',
+			start: '2026-12-12T22:00',
+			end: '2026-12-13T02:00',
+			dateCompleted: '2026-12-13',
+			remarks: 'Overnight marker slice',
+		});
+		const endsAtMidnight = periodHistoryRow({
+			...BOUNDARY_PERIOD,
+			id: 'wp-marker-boundary',
+			start: '2026-12-19T22:00',
+			end: '2026-12-20T00:00',
+			dateCompleted: '2026-12-19',
+			remarks: 'Ends at midnight',
+		});
+		const legacySaturday = legacyHistoryRow({
+			entryIndex: 3,
+			entry: {
+				date: '2026-12-26',
+				hours: 1,
+				qty_done: 2,
+				remarks: 'Legacy Saturday',
+			},
+		});
+		const olderAnchor = periodHistoryRow({
+			...EDITABLE_PERIOD,
+			id: 'wp-marker-anchor',
+			start: '2026-12-05T09:00',
+			end: '2026-12-05T10:00',
+			dateCompleted: '2026-12-05',
+			remarks: 'Older anchor',
+		});
+		mockHistory(() =>
+			historyPayload([legacySaturday, endsAtMidnight, overnight, olderAnchor])
+		);
+		renderAssignments();
+
+		await screen.findByText('Legacy Saturday');
+		// 12 and 13 December are covered by the overnight period, 26 December
+		// by the legacy row; the midnight end does not cover 20 December.
+		expect(markerLabels()).toEqual(['Sunday', 'Sunday', 'Sunday']);
+		expect(markerLabels(['Saturday'])).toEqual([]);
+		expect(screen.getByText('Overnight marker slice')).toBeVisible();
+		expect(screen.getByText('Ends at midnight')).toBeVisible();
+	});
+
+	it('hides markers while searching, filtering by status, or sorting another column', async () => {
+		vi.setSystemTime(new Date('2026-12-31T12:00:00Z'));
+		mockHistory(() => historyPayload([], { statusOptions: ['Completed'] }));
+		const user = userEvent.setup();
+		renderAssignments();
+
+		await waitFor(() => expect(markerLabels()).toHaveLength(6));
+		const search = screen.getByRole('textbox', { name: 'Search activities' });
+		await user.type(search, 'Beta');
+		await expectHistoryRequest({ search: 'Beta' });
+		await waitFor(() => expect(markerLabels()).toEqual([]));
+
+		await user.clear(search);
+		await waitFor(() =>
+			expect(historyRequests().at(-1)).not.toHaveProperty('search')
+		);
+		await waitFor(() => expect(markerLabels()).toHaveLength(6));
+
+		await user.selectOptions(
+			screen.getByLabelText('Filter by status'),
+			'Completed'
+		);
+		await expectHistoryRequest({ status: 'Completed' });
+		await waitFor(() => expect(markerLabels()).toEqual([]));
+
+		await user.selectOptions(screen.getByLabelText('Filter by status'), 'all');
+		await waitFor(() => expect(markerLabels()).toHaveLength(6));
+		await user.click(screen.getByRole('button', { name: 'Manhours' }));
+		await expectHistoryRequest({ sort: 'planned_hours', direction: 'asc' });
+		await waitFor(() => expect(markerLabels()).toEqual([]));
+
+		await user.click(screen.getByRole('button', { name: 'Date Completed' }));
+		await expectHistoryRequest({ sort: 'due_date', direction: 'asc' });
+		await waitFor(() => expect(markerLabels()).toEqual([]));
+
+		await user.click(screen.getByRole('button', { name: 'Date Completed' }));
+		await expectHistoryRequest({ sort: 'due_date', direction: 'desc' });
+		await waitFor(() => expect(markerLabels()).toHaveLength(6));
+	});
+
+	it('extends older markers as Load more appends pages', async () => {
+		vi.setSystemTime(new Date('2026-12-31T12:00:00Z'));
+		const firstPageRow = periodHistoryRow({
+			...EDITABLE_PERIOD,
+			id: 'wp-marker-page-1',
+			start: '2026-12-20T09:00',
+			end: '2026-12-20T10:00',
+			dateCompleted: '2026-12-20',
+			remarks: 'Marker first page',
+		});
+		const secondPageRow = periodHistoryRow({
+			...EDITABLE_PERIOD,
+			id: 'wp-marker-page-2',
+			start: '2026-12-12T09:00',
+			end: '2026-12-12T10:00',
+			dateCompleted: '2026-12-12',
+			remarks: 'Marker second page',
+		});
+		mockHistory((params) =>
+			params.offset === 0
+				? historyPayload([firstPageRow], { nextOffset: 1, totalCount: 2 })
+				: historyPayload([secondPageRow], { nextOffset: null, totalCount: 2 })
+		);
+		const user = userEvent.setup();
+		renderAssignments();
+
+		await screen.findByText('Marker first page');
+		await waitFor(() => expect(markerLabels()).toEqual(['Sunday', 'Saturday']));
+		await user.click(screen.getByRole('button', { name: 'Load more' }));
+		await screen.findByText('Marker second page');
+		await expectHistoryRequest({ offset: 1 });
+		await waitFor(() =>
+			expect(markerLabels()).toEqual(['Sunday', 'Saturday', 'Sunday'])
+		);
+		expect(historyRequests().map((params) => params.offset)).toEqual([0, 1]);
+	});
+
+	it('keeps the empty state when the current month has no weekly off or holiday', async () => {
+		mockHistory(() => historyPayload([]));
+		renderAssignments();
+
+		expect(await screen.findByText('No work recorded.')).toBeVisible();
+		expect(markerLabels()).toEqual([]);
+	});
+
+	it('shows no markers for an empty active range', async () => {
+		vi.setSystemTime(new Date('2026-12-31T12:00:00Z'));
+		mockHistory(() => historyPayload([]));
+		renderAssignments();
+
+		fireEvent.change(screen.getByLabelText('From'), {
+			target: { value: '2026-12-01' },
+		});
+		fireEvent.change(screen.getByLabelText('To'), {
+			target: { value: '2026-12-03' },
+		});
+		await expectHistoryRequest({ from: '2026-12-01', to: '2026-12-03' });
+		expect(
+			await screen.findByText('No work recorded in this date range.')
+		).toBeVisible();
+		expect(markerLabels()).toEqual([]);
 	});
 });
 

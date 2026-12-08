@@ -149,9 +149,11 @@ Hover over a column heading or focus it with the keyboard for a short explanatio
 
 ### Activity history and date filters
 
-**My Project Activities** opens on all recorded history, most recently added
-first. Scroll down to load older entries, or select **Load more**. Search,
-status filters, and totals apply to all matching entries, including unloaded rows.
+**My Project Activities** opens on all recorded history ordered by **Date
+Completed**, newest first. Selecting a column heading re-sorts by that column; a
+third click on the same heading returns the table to the default order. Scroll
+down to load older entries, or select **Load more**. Search, status filters, and
+totals apply to all matching entries, including unloaded rows.
 
 Choose **Month** to fill **From** and **To** with the month's first and last
 dates in IST. Edit either date to use a custom range, or choose **All time**
@@ -164,6 +166,42 @@ Entries appear on their recorded dates.
 
 Assignments without recorded work do not appear as rows. Their Projects
 remain available in **Add**.
+
+### Day-off markers
+
+When the table is ordered newest-first by **Date Completed**, My Project
+Activities (`src/components/ProjectActivityAssignments.jsx`) also shows
+read-only day-off rows. Each marker is one centered row with no Project,
+activity, or action content, and it cannot be edited or added to.
+
+- **Weekly offs.** Sundays and the 2nd and 4th Saturdays of the month follow
+  the shared company rule in `src/utils/weekly-off.ts`
+  ([ADR-0004](../adr/0004-unified-weekly-off-rule.md)). The row is labelled
+  with the weekday word (`Sunday` or `Saturday`). The 1st, 3rd, and 5th
+  Saturdays are working days and get no weekly-off marker; a
+  `holiday_master` entry on one still gets its holiday row.
+- **Holidays.** Active, non-optional `holiday_master` dates get a row labelled
+  with the holiday name. They come from `GET /api/holiday-calendar`
+  (`src/app/api/holiday-calendar/route.ts`), which requires only an
+  authenticated session and returns
+  `{ success: true, data: [{ date: 'YYYY-MM-DD', name }] }`. Optional holidays
+  are working days and get no marker. A holiday that falls on a weekly off
+  keeps the weekday label.
+- **Generation span.** With no date filter, markers start at the oldest loaded
+  **Date Completed** (the first day of the current IST month before any row
+  loads) and run through today, extending as older pages load. A chosen
+  **Month** fills **From** and **To**; **From** and **To**, when both are set,
+  clamp the window to the inclusive range. An active range with no loaded rows
+  starts at its **From** date, not the current month. Nothing is marked after
+  today.
+- **Recorded work wins.** A date that a Work Period's `[Start, End)` interval
+  touches in IST, or that a historical Daily Activity Entry records, gets no
+  marker. That includes the second date of an overnight Work Period. Recorded
+  work on a scheduled day off makes that date a working date in this table.
+- **Filters hide markers.** Typing in **Search** or choosing a **Status** other
+  than **All** hides every marker. Markers are presentational only: they never
+  change totals, row counts, pagination, or search results, and the Work Period
+  and legacy edit rules above are unchanged.
 
 ### Manager corrections and protected Project saves
 
@@ -184,6 +222,7 @@ work and create a separate assignment for the new assignee.
 | Consumer                                  | Source                                             | Meaning                                                                                                                                                    |
 | ----------------------------------------- | -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **My Project Activities**                 | `/api/work-periods?history=1`                      | Paged Work Periods and historical duration-only entries without guessed Start or End; the owner's legacy rows carry the entry revision for edit and delete |
+| **My Project Activities day-off markers** | `GET /api/holiday-calendar`                        | Active, non-optional `holiday_master` dates and names for read-only marker rows; weekly offs come from `src/utils/weekly-off.ts`                           |
 | **Activity assignments GET**              | Effective `daily_entries`                          | When merged for the reminder, raw historical JSON is returned separately as `legacy_daily_entries`; derived entries are never rendered as legacy           |
 | **Dashboard reminder**                    | Effective entry dated today in IST                 | A successful self-service Work Period save counts as activity evidence                                                                                     |
 | **My Timesheet**                          | Shared effective daily attribution                 | Credits overnight and month-crossing time to the dates worked                                                                                              |

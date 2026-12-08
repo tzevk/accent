@@ -15,6 +15,7 @@ import {
 	shiftIstDate,
 	WORK_PERIOD_ACTIVITY_STATUSES,
 } from '@/lib/work-periods';
+import { isWeeklyOff } from '@/utils/weekly-off';
 import { formatDate, formatNumber } from '@/lib/format';
 import {
 	formatWorkPeriodClock,
@@ -439,7 +440,116 @@ function istDayOffset(date, dateCompleted) {
 	return Math.round((target - base) / DAY_MS);
 }
 
-const DEFAULT_ACTIVITY_SORT = { key: 'added', dir: 'desc' };
+const DEFAULT_ACTIVITY_SORT = { key: 'due_date', dir: 'desc' };
+
+const IST_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
+/** The weekday word a weekly-off marker shows instead of a holiday name. */
+function weeklyOffLabel(date) {
+	return new Date(`${date}T00:00:00Z`).getUTCDay() === 0
+		? 'Sunday'
+		: 'Saturday';
+}
+
+/** Marker label for a date: weekly-off weekday words win over holiday names. */
+function markerLabel(date, holidayByDate) {
+	if (isWeeklyOff(date)) return weeklyOffLabel(date);
+	return holidayByDate.get(date) || '';
+}
+
+/**
+ * Every IST date a loaded row covers, so a marker never repeats a day that
+ * already has recorded work. A canonical period covers each date its
+ * half-open `[start, end)` interval intersects, including overnight slices;
+ * an end at exactly 00:00 does not cover the day it ends on. Legacy rows
+ * carry only their Work Date.
+ */
+function touchedWorkDates(rows) {
+	const touched = new Set();
+	for (const row of rows) {
+		if (row.kind === 'legacy') {
+			if (IST_DATE_PATTERN.test(row.dateCompleted || '')) {
+				touched.add(row.dateCompleted);
+			}
+			continue;
+		}
+		const start = row.start || '';
+		const end = row.end || '';
+		const startDate = start.slice(0, 10);
+		const endDate = end.slice(0, 10);
+		if (!IST_DATE_PATTERN.test(startDate) || !IST_DATE_PATTERN.test(endDate)) {
+			continue;
+		}
+		const lastDate =
+			end > `${endDate}T00:00` ? endDate : shiftIstDate(endDate, -1);
+		for (let date = startDate; date <= lastDate; date = shiftIstDate(date, 1)) {
+			touched.add(date);
+		}
+	}
+	return touched;
+}
+
+/**
+ * Weekly-off and holiday markers between the active range (or the oldest
+ * loaded Work Date, or the current month) and today. Never future-dated, and
+ * never on a date any loaded row already touches.
+ */
+function buildActivityMarkers({
+	rows,
+	holidayByDate,
+	fromDate,
+	toDate,
+	today,
+}) {
+	if (!IST_DATE_PATTERN.test(today || '')) return [];
+	const upper = toDate && toDate < today ? toDate : today;
+	const loadedDates = rows
+		.map((row) => row.dateCompleted || '')
+		.filter((date) => IST_DATE_PATTERN.test(date));
+	let lower;
+	if (loadedDates.length > 0) {
+		const oldestLoaded = loadedDates.reduce((oldest, date) =>
+			date < oldest ? date : oldest
+		);
+		lower = fromDate && fromDate > oldestLoaded ? fromDate : oldestLoaded;
+	} else {
+		lower = fromDate || `${today.slice(0, 7)}-01`;
+	}
+	if (!IST_DATE_PATTERN.test(lower) || lower > upper) return [];
+	const touched = touchedWorkDates(rows);
+	const markers = [];
+	for (let date = lower; date <= upper; date = shiftIstDate(date, 1)) {
+		if (touched.has(date)) continue;
+		const label = markerLabel(date, holidayByDate);
+		if (!label) continue;
+		markers.push({ kind: 'marker', key: `marker-${date}`, date, label });
+	}
+	return markers;
+}
+
+/**
+ * Merge markers into rows by their Date Completed in the active direction,
+ * inserting markers only, so server row order and pagination stay untouched.
+ */
+function mergeHistoryEntries(rows, markers, direction) {
+	if (markers.length === 0) return rows;
+	const descending = direction !== 'asc';
+	const entries = [];
+	let index = descending ? markers.length - 1 : 0;
+	const hasMarker = () => (descending ? index >= 0 : index < markers.length);
+	const nextMarker = () => (descending ? markers[index--] : markers[index++]);
+	for (const row of rows) {
+		const rowDate = row.dateCompleted || '';
+		while (hasMarker()) {
+			const markerDate = markers[index].date;
+			if (descending ? markerDate <= rowDate : markerDate >= rowDate) break;
+			entries.push(nextMarker());
+		}
+		entries.push(row);
+	}
+	while (hasMarker()) entries.push(nextMarker());
+	return entries;
+}
 
 function numberValue(value) {
 	const number = Number(value);
@@ -710,6 +820,20 @@ function ProjectActivityAssignmentsForUser({
 		enabled: Boolean(userId && !fetchFailed && !preloadedData),
 	});
 
+	// The holiday calendar only names marker rows. A failure leaves the
+	// weekly-off markers from the company rule working on its own.
+	const holidaysQuery = useQuery({
+		queryKey: ['holiday-calendar'],
+		queryFn: async () => {
+			const response = await apiGet('/api/holiday-calendar');
+			if (!response?.success) {
+				throw new Error(response?.error || 'Holiday calendar could not load.');
+			}
+			return Array.isArray(response.data) ? response.data : [];
+		},
+		enabled: Boolean(userId),
+	});
+
 	const historyQuery = useInfiniteQuery({
 		queryKey: [
 			'work-periods',
@@ -960,6 +1084,42 @@ function ProjectActivityAssignmentsForUser({
 	const loadingFirstPage = historyQuery.isPending && !historyData;
 	const displayedCount = historyData ? totalCount : rows.length;
 
+	// Markers are presentational only: they never change totals, counts,
+	// pagination, or row order, and they only show on the unfiltered Date
+	// Completed ordering.
+	const holidayByDate = new Map();
+	for (const holiday of holidaysQuery.data || []) {
+		const date = holiday?.date;
+		if (
+			typeof date === 'string' &&
+			IST_DATE_PATTERN.test(date) &&
+			holiday.name
+		) {
+			holidayByDate.set(date, String(holiday.name));
+		}
+	}
+	const showMarkers = Boolean(
+		sort.key === 'due_date' &&
+		sort.dir === 'desc' &&
+		debouncedSearch === '' &&
+		statusFilter === 'all' &&
+		!rangeError &&
+		!monthInvalid &&
+		!loadingFirstPage &&
+		!firstPageError &&
+		historyQuery.isSuccess
+	);
+	const activityMarkers = showMarkers
+		? buildActivityMarkers({
+				rows,
+				holidayByDate,
+				fromDate: rangeActive ? fromDate : '',
+				toDate: rangeActive ? toDate : '',
+				today: currentIstDate(),
+			})
+		: [];
+	const historyEntries = mergeHistoryEntries(rows, activityMarkers, sort.dir);
+
 	const rangeLabelText = month
 		? monthLabel(month)
 		: rangeActive
@@ -990,6 +1150,9 @@ function ProjectActivityAssignmentsForUser({
 		setSort((previous) => {
 			if (previous.key !== key) return { key, dir: 'asc' };
 			if (previous.dir === 'asc') return { key, dir: 'desc' };
+			// Date Completed is the default column; its descending order is
+			// already the resting state, so a second click toggles back up.
+			if (key === DEFAULT_ACTIVITY_SORT.key) return { key, dir: 'asc' };
 			return DEFAULT_ACTIVITY_SORT;
 		});
 	};
@@ -2081,7 +2244,7 @@ function ProjectActivityAssignmentsForUser({
 												</td>
 											</tr>
 										)}
-									{rows.length === 0 &&
+									{historyEntries.length === 0 &&
 										!rangeError &&
 										!monthInvalid &&
 										!isAdding &&
@@ -2101,7 +2264,18 @@ function ProjectActivityAssignmentsForUser({
 												</td>
 											</tr>
 										)}
-									{rows.map((row) => {
+									{historyEntries.map((row) => {
+										if (row.kind === 'marker')
+											return (
+												<tr key={row.key} className="bg-purple-50/60">
+													<td
+														colSpan={COLS}
+														className="py-1 px-2 text-center text-xs font-semibold text-[#4A1254]"
+													>
+														{row.label}
+													</td>
+												</tr>
+											);
 										if (editing && editing.row.id === row.period?.id)
 											return renderEditForm();
 										if (legacyEditing && legacyEditing.row.key === row.key)
