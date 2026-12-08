@@ -128,8 +128,11 @@ function mockDb(options: {
 	const structures = options.structures ?? [];
 	const additionalSalaries = options.additionalSalaries ?? [];
 
-	mocks.mockExecute.mockImplementation(async (sql: string) => {
-		const text = String(sql);
+	mocks.mockExecute.mockImplementation(async (sql: unknown) => {
+		const text =
+			typeof sql === 'string'
+				? sql
+				: String((sql as { sql?: unknown })?.sql ?? '');
 		if (text.includes('FROM users')) return [[{ employee_id: 41 }], undefined];
 		if (text.includes('FROM payroll_slips ps')) {
 			if (
@@ -159,6 +162,7 @@ describe('my Payroll Slip PDF — recorded salary context (#442)', () => {
 		vi.clearAllMocks();
 		mocks.mockDbConnect.mockResolvedValue({
 			execute: mocks.mockExecute,
+			query: mocks.mockExecute,
 			release: vi.fn(),
 		});
 		mocks.mockGetCurrentUser.mockResolvedValue(SESSION_USER);
@@ -276,6 +280,7 @@ describe('my Payroll Slip PDF — Additional Salary application (#496)', () => {
 		vi.clearAllMocks();
 		mocks.mockDbConnect.mockResolvedValue({
 			execute: mocks.mockExecute,
+			query: mocks.mockExecute,
 			release: vi.fn(),
 		});
 		mocks.mockGetCurrentUser.mockResolvedValue(SESSION_USER);

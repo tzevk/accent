@@ -20,6 +20,7 @@ const MATCHERS: Array<[string, string]> = [
 	['FROM logged_activity_assignments', 'assignments'],
 	['FROM payroll_schedules', 'schedules'],
 	['FROM holiday_master', 'holidays'],
+	['FROM payroll_cutover', 'cutover'],
 ];
 
 interface Insert {
@@ -27,7 +28,18 @@ interface Insert {
 	params: unknown[];
 }
 
-function fixtureDb(tables: Tables, inserts: Insert[] = []): SqlConnection {
+function fixtureDb(partial: Tables, inserts: Insert[] = []): SqlConnection {
+	const tables: Record<string, Table> = {
+		cutover: [
+			{
+				cutover_month: null,
+				reviewed_by: null,
+				reviewed_at: null,
+				reason: null,
+			},
+		],
+		...partial,
+	};
 	return {
 		execute: async (
 			sql: string,

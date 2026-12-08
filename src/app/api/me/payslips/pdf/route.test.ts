@@ -78,6 +78,7 @@ describe('my Payroll Slip PDF API — session identity and the publish rule (iss
 		vi.resetAllMocks();
 		mocks.mockDbConnect.mockResolvedValue({
 			execute: mocks.mockExecute,
+			query: mocks.mockExecute,
 			release: vi.fn(),
 		});
 		mocks.mockGetCurrentUser.mockResolvedValue(SESSION_USER);

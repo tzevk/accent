@@ -623,9 +623,16 @@ describe('payroll generation — the shared roster is the only population', () =
 				}
 				return [[], undefined];
 			}),
-			query: vi.fn(async (_sql: string, params: unknown[]) => {
-				inserted.push(params);
-				return [{ affectedRows: 1 }, undefined];
+			query: vi.fn(async (sql: unknown, params: unknown[]) => {
+				const text =
+					typeof sql === 'string'
+						? sql
+						: String((sql as { sql?: unknown })?.sql ?? '');
+				if (text.includes('INSERT INTO payroll_slips')) {
+					inserted.push(params);
+					return [{ insertId: inserted.length, affectedRows: 1 }, undefined];
+				}
+				return [[], undefined];
 			}),
 			release: vi.fn(),
 		};
@@ -795,11 +802,16 @@ describe('payroll generation — the shared roster is the only population', () =
 				}
 				return [[], undefined];
 			}),
-			query: vi.fn(async (sql: string, params: unknown[] = []) => {
-				if (String(sql).includes('INSERT INTO payroll_slips')) {
+			query: vi.fn(async (sql: unknown, params: unknown[] = []) => {
+				const text =
+					typeof sql === 'string'
+						? sql
+						: String((sql as { sql?: unknown })?.sql ?? '');
+				if (text.includes('INSERT INTO payroll_slips')) {
 					inserted.push(params);
+					return [{ insertId: inserted.length, affectedRows: 1 }, undefined];
 				}
-				return [{ affectedRows: 1 }, undefined];
+				return [[], undefined];
 			}),
 			release: vi.fn(),
 		};
@@ -918,9 +930,16 @@ describe('payroll generation — locked terms, recorded provenance and durable u
 				if (text.includes('FROM payroll_schedules')) return [[], undefined];
 				return [[], undefined];
 			}),
-			query: vi.fn(async (sql: string, params: unknown[] = []) => {
-				inserted.push({ sql: String(sql), params });
-				return [{ affectedRows: 1 }, undefined];
+			query: vi.fn(async (sql: unknown, params: unknown[] = []) => {
+				const text =
+					typeof sql === 'string'
+						? sql
+						: String((sql as { sql?: unknown })?.sql ?? '');
+				if (text.includes('INSERT INTO payroll_slips')) {
+					inserted.push({ sql: text, params });
+					return [{ insertId: inserted.length, affectedRows: 1 }, undefined];
+				}
+				return [[], undefined];
 			}),
 			release: vi.fn(),
 		};

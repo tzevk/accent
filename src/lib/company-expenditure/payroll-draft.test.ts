@@ -30,10 +30,22 @@ const MATCHERS: Array<[string, string]> = [
 	['FROM employees WHERE isDelete', 'hourEmployees'],
 	['FROM payroll_schedules', 'schedules'],
 	['FROM holiday_master', 'holidays'],
+	['FROM payroll_cutover', 'cutover'],
 ];
 
 function fixtureDb(partial: Tables): SqlConnection {
-	const tables: Record<string, Table> = { hourUsers: [], ...partial };
+	const tables: Record<string, Table> = {
+		hourUsers: [],
+		cutover: [
+			{
+				cutover_month: null,
+				reviewed_by: null,
+				reviewed_at: null,
+				reason: null,
+			},
+		],
+		...partial,
+	};
 	return {
 		execute: async (sql: string): Promise<[unknown, unknown]> => {
 			if (sql.includes('FROM users'))
