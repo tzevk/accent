@@ -178,9 +178,10 @@ describe('payroll runs API — month status, totals and derived paid indicator (
 			paid_slips: 0,
 			is_paid: false,
 		});
-		expect(body.data.readiness).toEqual({
+		expect(body.data.readiness).toMatchObject({
 			basis: 'live',
 			eligible_count: 0,
+			ready_count: 0,
 			slip_count: 0,
 			missing_slip_count: 0,
 			missing_profile_count: 0,
@@ -189,6 +190,8 @@ describe('payroll runs API — month status, totals and derived paid indicator (
 			employment_issue_count: 0,
 			unexpected_slip_count: 0,
 			excluded_count: 0,
+			people: [],
+			slips_outside_roster: [],
 			can_finalize: false,
 		});
 	});
@@ -320,9 +323,10 @@ describe('payroll runs API — month status, totals and derived paid indicator (
 		const res = await GET(runRequest('2026-08-01'));
 
 		const body = await res.json();
-		expect(body.data.readiness).toEqual({
+		expect(body.data.readiness).toMatchObject({
 			basis: 'live',
 			eligible_count: 2,
+			ready_count: 2,
 			slip_count: 2,
 			missing_slip_count: 0,
 			missing_profile_count: 0,
@@ -333,6 +337,24 @@ describe('payroll runs API — month status, totals and derived paid indicator (
 			excluded_count: 0,
 			can_finalize: true,
 		});
+		expect(body.data.readiness.people).toEqual([
+			expect.objectContaining({
+				employee_id: 11,
+				employee_code: 'EMP011',
+				state: 'ready',
+				reason: null,
+				has_slip: true,
+				fix: null,
+			}),
+			expect.objectContaining({
+				employee_id: 12,
+				employee_code: 'EMP012',
+				state: 'ready',
+				reason: null,
+				has_slip: true,
+				fix: null,
+			}),
+		]);
 	});
 
 	it('counts every live gap and refuses readiness while any remains', async () => {
@@ -368,9 +390,10 @@ describe('payroll runs API — month status, totals and derived paid indicator (
 		const res = await GET(runRequest('2026-08-01'));
 
 		const body = await res.json();
-		expect(body.data.readiness).toEqual({
+		expect(body.data.readiness).toMatchObject({
 			basis: 'live',
 			eligible_count: 2, // 11 and 14
+			ready_count: 1, // 11 has a slip; 14 does not
 			slip_count: 2,
 			missing_slip_count: 1, // 14 has no slip
 			missing_profile_count: 1, // 12
@@ -381,6 +404,21 @@ describe('payroll runs API — month status, totals and derived paid indicator (
 			excluded_count: 1,
 			can_finalize: false,
 		});
+		expect(
+			body.data.readiness.people.map(
+				(person: {
+					employee_id: number;
+					state: string;
+					reason: string | null;
+				}) => [person.employee_id, person.state, person.reason]
+			)
+		).toEqual([
+			[11, 'ready', null],
+			[12, 'excluded', 'salary_profile_missing'],
+			[13, 'excluded', 'employment_dates_missing'],
+			[14, 'excluded', 'missing_slip'],
+			[40, 'excluded', 'not_employed_in_month'],
+		]);
 	});
 
 	it('counts salary ambiguity and unpriced agreements apart from employment review', async () => {
@@ -407,9 +445,10 @@ describe('payroll runs API — month status, totals and derived paid indicator (
 		const res = await GET(runRequest('2026-08-01'));
 
 		const body = await res.json();
-		expect(body.data.readiness).toEqual({
+		expect(body.data.readiness).toMatchObject({
 			basis: 'live',
 			eligible_count: 1,
+			ready_count: 1,
 			slip_count: 1,
 			missing_slip_count: 0,
 			missing_profile_count: 0,
@@ -419,6 +458,23 @@ describe('payroll runs API — month status, totals and derived paid indicator (
 			unexpected_slip_count: 0,
 			excluded_count: 0,
 			can_finalize: false,
+		});
+		expect(
+			body.data.readiness.people.map(
+				(person: {
+					employee_id: number;
+					reason: string | null;
+					detail: string | null;
+				}) => [person.employee_id, person.reason, person.detail]
+			)
+		).toEqual([
+			[11, null, null],
+			[12, 'salary_profile_ambiguous', 'Covering agreement ids 21, 22'],
+			[13, 'salary_ctc_missing', null],
+		]);
+		expect(body.data.readiness.people[1].fix).toEqual({
+			label: 'Open Salary Profile',
+			href: '/admin/payroll/salary-profiles/12?date=2026-08-01',
 		});
 	});
 
@@ -437,9 +493,10 @@ describe('payroll runs API — month status, totals and derived paid indicator (
 		const res = await GET(runRequest('2026-08-01'));
 
 		const body = await res.json();
-		expect(body.data.readiness).toEqual({
+		expect(body.data.readiness).toMatchObject({
 			basis: 'frozen',
 			eligible_count: 2,
+			ready_count: 1,
 			slip_count: 1,
 			missing_slip_count: 1,
 			missing_profile_count: 0,
@@ -450,6 +507,18 @@ describe('payroll runs API — month status, totals and derived paid indicator (
 			excluded_count: 0,
 			can_finalize: false,
 		});
+		expect(
+			body.data.readiness.people.map(
+				(person: {
+					employee_id: number;
+					state: string;
+					reason: string | null;
+				}) => [person.employee_id, person.state, person.reason]
+			)
+		).toEqual([
+			[11, 'ready', null],
+			[12, 'excluded', 'missing_slip'],
+		]);
 		expect(mocks.mockLoadPayrollRunRoster).not.toHaveBeenCalled();
 	});
 
@@ -464,9 +533,10 @@ describe('payroll runs API — month status, totals and derived paid indicator (
 		const res = await GET(runRequest('2026-08-01'));
 
 		const body = await res.json();
-		expect(body.data.readiness).toEqual({
+		expect(body.data.readiness).toMatchObject({
 			basis: 'legacy',
 			eligible_count: null,
+			ready_count: 0,
 			slip_count: 2,
 			missing_slip_count: 0,
 			missing_profile_count: 0,
@@ -475,8 +545,171 @@ describe('payroll runs API — month status, totals and derived paid indicator (
 			employment_issue_count: 0,
 			unexpected_slip_count: 0,
 			excluded_count: 0,
+			people: [],
+			slips_outside_roster: [],
 			can_finalize: false,
 		});
 		expect(mocks.mockLoadPayrollRunRoster).not.toHaveBeenCalled();
+	});
+
+	it('names every expected employee with a ready/excluded state, reason and fixing link', async () => {
+		grant('payroll:read');
+		state = {
+			run: DRAFT_RUN,
+			slips: [
+				{ ...monthSlips([11])[0], id: 301 },
+				{
+					...monthSlips([99])[0],
+					id: 501,
+					employee_code: 'EMP099',
+					name: 'Outside Person',
+				},
+			],
+		};
+		mocks.mockLoadPayrollRunRoster.mockResolvedValue(
+			roster(
+				[
+					ELIGIBLE_MEMBERS[0],
+					member(12, 'EMP012', 'Ravi Kumar', {
+						salary_profile: null,
+						profile_source: null,
+						profile_id: null,
+						salary_type: null,
+					}),
+					member(13, 'EMP013', 'Meera Nair', {
+						salary_profile: null,
+						salary_issue: 'salary_profile_ambiguous',
+						salary_conflict_ids: [21, 22],
+					}),
+					member(14, 'EMP014', 'Kiran Shah', {
+						salary_issue: 'salary_ctc_invalid',
+					}),
+					member(15, 'EMP015', 'Dates To Fix', {
+						issue: 'employment_dates_invalid',
+						employment_start: null,
+					}),
+					member(16, 'EMP016', 'No Slip Yet'),
+				],
+				[
+					{
+						employee_id: 40,
+						employee_code: 'EMP040',
+						name: 'Left Before Month',
+						reason: 'Employment ended 2026-07-20 (before 2026-08-01)',
+					},
+				]
+			)
+		);
+
+		const res = await GET(runRequest('2026-08-01'));
+
+		const body = await res.json();
+		const readiness = body.data.readiness;
+		expect(readiness).toMatchObject({
+			basis: 'live',
+			eligible_count: 2,
+			ready_count: 1,
+			slip_count: 2,
+			missing_slip_count: 1,
+			missing_profile_count: 1,
+			ambiguous_salary_count: 1,
+			unpriced_salary_count: 1,
+			employment_issue_count: 1,
+			unexpected_slip_count: 1,
+			excluded_count: 1,
+			can_finalize: false,
+		});
+
+		const person = (employeeId: number) =>
+			readiness.people.find(
+				(person: { employee_id: number }) => person.employee_id === employeeId
+			);
+
+		expect(readiness.people).toHaveLength(7);
+		expect(
+			readiness.people.map(
+				(person: { employee_code: string }) => person.employee_code
+			)
+		).toEqual([
+			'EMP011',
+			'EMP012',
+			'EMP013',
+			'EMP014',
+			'EMP015',
+			'EMP016',
+			'EMP040',
+		]);
+
+		expect(person(11)).toMatchObject({
+			state: 'ready',
+			reason: null,
+			reason_label: null,
+			has_slip: true,
+			fix: null,
+		});
+		expect(person(12)).toMatchObject({
+			state: 'excluded',
+			reason: 'salary_profile_missing',
+			reason_label: 'No Salary Profile covers the month',
+			fix: {
+				label: 'Open Salary Profile',
+				href: '/admin/payroll/salary-profiles/12?date=2026-08-01',
+			},
+		});
+		expect(person(13)).toMatchObject({
+			state: 'excluded',
+			reason: 'salary_profile_ambiguous',
+			reason_label: 'Overlapping Salary Profiles need review',
+			detail: 'Covering agreement ids 21, 22',
+			fix: {
+				label: 'Open Salary Profile',
+				href: '/admin/payroll/salary-profiles/13?date=2026-08-01',
+			},
+		});
+		expect(person(14)).toMatchObject({
+			state: 'excluded',
+			reason: 'salary_ctc_invalid',
+			reason_label: 'The Salary Profile monthly CTC is invalid',
+			fix: {
+				label: 'Open Salary Profile',
+				href: '/admin/payroll/salary-profiles/14?date=2026-08-01',
+			},
+		});
+		expect(person(15)).toMatchObject({
+			state: 'excluded',
+			reason: 'employment_dates_invalid',
+			reason_label: 'Employment dates are invalid',
+			fix: { label: 'Open employee details', href: '/employees' },
+		});
+		expect(person(16)).toMatchObject({
+			state: 'excluded',
+			reason: 'missing_slip',
+			reason_label: 'No Payroll Slip for the month',
+			has_slip: false,
+			fix: {
+				label: 'Generate slips on this run',
+				href: '/admin/payroll#payroll-run-actions',
+			},
+		});
+		expect(person(40)).toMatchObject({
+			state: 'excluded',
+			reason: 'not_employed_in_month',
+			reason_label: 'Employment ended 2026-07-20 (before 2026-08-01)',
+			fix: { label: 'Open employee details', href: '/employees' },
+		});
+
+		// A slip outside the roster is named too, with the slip that fixes it.
+		expect(readiness.slips_outside_roster).toEqual([
+			{
+				slip_id: 501,
+				employee_id: 99,
+				employee_code: 'EMP099',
+				name: 'Outside Person',
+				reason: 'slip_outside_roster',
+				reason_label:
+					'Payroll Slip belongs to no expected member for the month',
+				fix: { label: 'Open Payroll Slip', href: '/admin/payroll/slips/501' },
+			},
+		]);
 	});
 });
