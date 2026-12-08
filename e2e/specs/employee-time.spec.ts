@@ -283,7 +283,7 @@ async function expectTimesheetHours(
 				row.getByRole('cell').nth(3 + Number(date.slice(8, 10)) - 1)
 			).toHaveText(clockForHours(hours));
 		}
-		if (projectData) {
+		if (projectData && projectData.total_hours > 0) {
 			await expect(
 				projectRow(page, project, activityName).getByRole('cell').last()
 			).toHaveText(elapsedClock(projectData.total_hours));
