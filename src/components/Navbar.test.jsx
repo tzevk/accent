@@ -13,11 +13,15 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 const fetchMock = vi.fn();
 const rbacMock = vi.hoisted(() => ({
 	superAdmin: true,
-	payrollRead: true,
-	adminRead: true,
-	projectsRead: false,
+	grants: {},
 	admin: { id: 1, is_super_admin: 1, email: 'admin@example.com' },
-	member: { id: 42, is_super_admin: 0, email: 'member@example.com' },
+	member: {
+		id: 42,
+		is_super_admin: 0,
+		email: 'member@example.com',
+		field_permissions: null,
+		hasProjectAccess: false,
+	},
 }));
 
 vi.mock('next/navigation', () => ({
@@ -31,12 +35,16 @@ vi.mock('@/utils/client-rbac', () => ({
 		loading: false,
 		user: rbacMock.superAdmin ? rbacMock.admin : rbacMock.member,
 		can: (resource, permission) =>
-			permission === 'read' &&
-			((resource === 'payroll' && rbacMock.payrollRead) ||
-				(resource === 'admin' && rbacMock.adminRead) ||
-				(resource === 'projects' && rbacMock.projectsRead)),
-		RESOURCES: { ADMIN: 'admin', PAYROLL: 'payroll', PROJECTS: 'projects' },
-		PERMISSIONS: { READ: 'read', UPDATE: 'update' },
+			Boolean(rbacMock.grants[`${resource}:${permission}`]),
+		RESOURCES: {
+			ADMIN: 'admin',
+			PAYROLL: 'payroll',
+			PROJECTS: 'projects',
+			EMPLOYEES: 'employees',
+			LEAVES: 'leaves',
+			REPORTS: 'reports',
+		},
+		PERMISSIONS: { READ: 'read', UPDATE: 'update', APPROVE: 'approve' },
 	}),
 }));
 
@@ -61,7 +69,28 @@ function resetTheme() {
 	localStorage.removeItem('accent-theme');
 }
 
-beforeEach(resetTheme);
+function resetMember() {
+	rbacMock.member = {
+		id: 42,
+		is_super_admin: 0,
+		email: 'member@example.com',
+		field_permissions: null,
+		hasProjectAccess: false,
+	};
+}
+
+beforeEach(() => {
+	resetTheme();
+	vi.clearAllMocks();
+	rbacMock.superAdmin = true;
+	rbacMock.grants = {};
+	resetMember();
+	vi.stubGlobal('fetch', fetchMock);
+	fetchMock.mockResolvedValue({
+		ok: true,
+		json: async () => ({ success: false, data: {} }),
+	});
+});
 afterEach(resetTheme);
 
 function renderNavbar() {
@@ -74,92 +103,207 @@ function renderNavbar() {
 	});
 }
 
+async function openHrMenu() {
+	renderNavbar();
+	fireEvent.click(screen.getByRole('button', { name: 'HR' }));
+	return screen.findByRole('link', { name: 'My Timesheet' });
+}
+
 async function openAdminMenu() {
 	renderNavbar();
 	fireEvent.click(screen.getByRole('button', { name: 'Admin' }));
-	return screen.findByRole('link', { name: 'Payroll Run' });
+	return screen.findByText('Monitoring');
 }
 
-describe('Navbar admin menu', () => {
-	beforeEach(() => {
-		vi.clearAllMocks();
-		rbacMock.superAdmin = true;
-		rbacMock.payrollRead = true;
-		rbacMock.adminRead = true;
-		rbacMock.projectsRead = false;
-		vi.stubGlobal('fetch', fetchMock);
-		fetchMock.mockResolvedValue({
-			ok: true,
-			json: async () => ({ success: false, data: {} }),
-		});
+async function openReportsMenu() {
+	renderNavbar();
+	fireEvent.click(screen.getByRole('button', { name: 'Reports' }));
+	return screen.findByRole('link', { name: 'Manhours Billing' });
+}
+
+const HR_LINKS = [
+	['Employees', '/employees'],
+	['Employee Report', '/reports/employee-report'],
+	['Employee Utilization', '/reports/employee-utilization'],
+	['Attendance', '/employees/attendance'],
+	['Holiday Master', '/masters/holidays'],
+	['Leave Requests', '/employees/leaves'],
+	['Employee Leave Report', '/reports/leave-overlaps'],
+	['Biometric Attendance Report', '/reports/attendance-report'],
+	['My Timesheet', '/user/timesheet'],
+	['Timesheet Report', '/reports/timesheet-report'],
+	['Payroll Run', '/admin/payroll'],
+	['Salary Profiles', '/admin/payroll/salary-profiles?stream=payroll'],
+	['Contract Pay', '/admin/payroll/salary-profiles?stream=contract'],
+	['Component Rates', '/admin/payroll/rates'],
+	['DA Rates', '/admin/payroll/rates/da'],
+	['My Payroll Slips', '/user/payslips'],
+];
+
+const PAYROLL_ADMIN_LINKS = [
+	'Payroll Run',
+	'Salary Profiles',
+	'Contract Pay',
+	'Component Rates',
+	'DA Rates',
+];
+
+describe('Navbar HR menu', () => {
+	it('groups the people, time, leave, timesheet, and payroll destinations under HR', async () => {
+		await openHrMenu();
+
+		for (const [name, href] of HR_LINKS) {
+			expect(screen.getByRole('link', { name })).toHaveAttribute('href', href);
+		}
 	});
 
-	it('opens Salary Profiles and Contract Pay in the shared salary workspace', async () => {
-		await openAdminMenu();
+	it('gives a signed-in user with no administration grants the self-service destinations', async () => {
+		rbacMock.superAdmin = false;
 
-		expect(
-			screen.getByRole('link', { name: 'Salary Profiles' })
-		).toHaveAttribute('href', '/admin/payroll/salary-profiles?stream=payroll');
-		expect(screen.getByRole('link', { name: 'Contract Pay' })).toHaveAttribute(
+		await openHrMenu();
+
+		expect(screen.getByRole('link', { name: 'My Timesheet' })).toHaveAttribute(
 			'href',
-			'/admin/payroll/salary-profiles?stream=contract'
+			'/user/timesheet'
 		);
-	});
-
-	it('keeps the payroll run entries beside the workspace links', async () => {
-		await openAdminMenu();
-
-		expect(screen.getByRole('link', { name: 'Payroll Run' })).toHaveAttribute(
-			'href',
-			'/admin/payroll'
-		);
-		expect(screen.getByRole('link', { name: 'Component Rates' })).toBeVisible();
-	});
-
-	it('hides the salary workspace entries from a session without payroll:read', async () => {
-		rbacMock.superAdmin = false;
-		rbacMock.payrollRead = false;
-		await openAdminMenu();
-
 		expect(
-			screen.queryByRole('link', { name: 'Salary Profiles' })
-		).not.toBeInTheDocument();
+			screen.getByRole('link', { name: 'My Payroll Slips' })
+		).toHaveAttribute('href', '/user/payslips');
+		expect(screen.queryByRole('button', { name: 'Admin' })).toBeNull();
+		expect(screen.queryByRole('link', { name: 'Payroll Run' })).toBeNull();
+		expect(screen.queryByRole('link', { name: 'Employees' })).toBeNull();
+	});
+
+	it('hides payroll administration from an employee-only reader', async () => {
+		rbacMock.superAdmin = false;
+		rbacMock.grants = {
+			'employees:read': true,
+			'leaves:read': true,
+			'leaves:approve': true,
+		};
+
+		await openHrMenu();
+
+		expect(screen.getByRole('link', { name: 'Employees' })).toBeVisible();
+		expect(screen.getByRole('link', { name: 'Attendance' })).toBeVisible();
+		expect(screen.getByRole('link', { name: 'Leave Requests' })).toBeVisible();
 		expect(
-			screen.queryByRole('link', { name: 'Contract Pay' })
-		).not.toBeInTheDocument();
-		// Entries without a resource keep their visibility.
-		expect(screen.getByRole('link', { name: 'Payroll Run' })).toBeVisible();
+			screen.getByRole('link', { name: 'My Payroll Slips' })
+		).toBeVisible();
+		for (const name of PAYROLL_ADMIN_LINKS) {
+			expect(screen.queryByRole('link', { name })).toBeNull();
+		}
+		expect(screen.queryByRole('button', { name: 'Admin' })).toBeNull();
 	});
 
-	it('shows the salary workspace entries to a payroll:read holder who is not a super admin', async () => {
+	it('shows a payroll-only reader the payroll destinations without unrelated Admin groups', async () => {
 		rbacMock.superAdmin = false;
-		await openAdminMenu();
+		rbacMock.grants = { 'payroll:read': true };
 
-		expect(screen.getByRole('link', { name: 'Salary Profiles' })).toBeVisible();
-		expect(screen.getByRole('link', { name: 'Contract Pay' })).toBeVisible();
-	});
+		await openHrMenu();
 
-	it('admits a payroll-only session to Payroll without unrelated Admin groups', async () => {
-		rbacMock.superAdmin = false;
-		rbacMock.payrollRead = true;
-		rbacMock.adminRead = false;
-		await openAdminMenu();
-
+		for (const name of PAYROLL_ADMIN_LINKS) {
+			expect(screen.getByRole('link', { name })).toBeVisible();
+		}
 		expect(
-			screen.getByRole('link', { name: 'Salary Profiles' })
-		).toHaveAttribute('href', '/admin/payroll/salary-profiles?stream=payroll');
-		expect(screen.queryByText('Cash & Expenses')).not.toBeInTheDocument();
-		expect(screen.queryByText('Monitoring')).not.toBeInTheDocument();
+			screen.getByRole('link', { name: 'My Payroll Slips' })
+		).toBeVisible();
+		expect(screen.queryByRole('link', { name: 'Employees' })).toBeNull();
+		expect(screen.queryByRole('link', { name: 'Leave Requests' })).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Admin' })).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Reports' })).toBeNull();
 	});
 
-	it('keeps the other Admin groups for an admin:read holder', async () => {
+	it('keeps the other Admin groups for an admin reader and no Payroll group inside Admin', async () => {
 		rbacMock.superAdmin = false;
-		rbacMock.payrollRead = false;
-		rbacMock.adminRead = true;
+		rbacMock.grants = {
+			'admin:read': true,
+			'payroll:read': true,
+			'projects:read': true,
+		};
+
 		await openAdminMenu();
 
 		expect(screen.getByText('Cash & Expenses')).toBeVisible();
+		expect(screen.getByText('Procurement')).toBeVisible();
+		expect(screen.getByText('Project Access')).toBeVisible();
 		expect(screen.getByText('Monitoring')).toBeVisible();
+		for (const name of PAYROLL_ADMIN_LINKS) {
+			expect(screen.queryByRole('link', { name })).toBeNull();
+		}
+	});
+
+	it('keeps the moved workforce reports out of the Reports menu', async () => {
+		await openReportsMenu();
+
+		expect(
+			screen.getByRole('link', { name: 'Company Monthly Cost' })
+		).toBeVisible();
+		expect(screen.getByRole('link', { name: 'Project Status' })).toBeVisible();
+		for (const name of [
+			'Employee Report',
+			'Employee Utilization',
+			'Timesheet Report',
+			'Employee Leave Report',
+			'Biometric Attendance Report',
+		]) {
+			expect(screen.queryByRole('link', { name })).toBeNull();
+		}
+	});
+
+	it('shows the same HR destinations in the mobile sheet', async () => {
+		renderNavbar();
+		fireEvent.click(
+			screen.getByRole('button', { name: 'Open navigation menu' })
+		);
+		const sheet = await screen.findByRole('dialog', {
+			name: 'Primary navigation',
+		});
+		expect(within(sheet).queryByRole('link', { name: 'Employees' })).toBeNull();
+		expect(
+			within(sheet).queryByRole('link', { name: 'Leave Requests' })
+		).toBeNull();
+		expect(
+			within(sheet).queryByRole('link', { name: 'Holiday Master' })
+		).toBeNull();
+		fireEvent.click(within(sheet).getByRole('button', { name: 'HR' }));
+		await within(sheet).findByRole('link', { name: 'My Timesheet' });
+
+		for (const [name, href] of HR_LINKS) {
+			expect(
+				within(sheet)
+					.getAllByRole('link', { name })
+					.find((link) => link.getAttribute('href') === href)
+			).toBeTruthy();
+		}
+		expect(
+			within(sheet).getAllByRole('link', { name: 'Employees' })
+		).toHaveLength(1);
+		expect(
+			within(sheet).queryByRole('link', { name: 'Holiday Master' })
+		).toBeTruthy();
+	});
+
+	it('filters payroll administration out of the mobile HR group for an employee reader', async () => {
+		rbacMock.superAdmin = false;
+		rbacMock.grants = { 'employees:read': true };
+
+		renderNavbar();
+		fireEvent.click(
+			screen.getByRole('button', { name: 'Open navigation menu' })
+		);
+		const sheet = await screen.findByRole('dialog', {
+			name: 'Primary navigation',
+		});
+		fireEvent.click(within(sheet).getByRole('button', { name: 'HR' }));
+		await within(sheet).findByRole('link', { name: 'Employees' });
+
+		expect(
+			within(sheet).getByRole('link', { name: 'My Payroll Slips' })
+		).toBeVisible();
+		expect(
+			within(sheet).queryByRole('link', { name: 'Payroll Run' })
+		).toBeNull();
 	});
 });
 
@@ -169,13 +313,9 @@ describe('Navbar Projects entry', () => {
 	};
 
 	beforeEach(() => {
-		vi.clearAllMocks();
 		rbacMock.superAdmin = false;
-		rbacMock.payrollRead = false;
-		rbacMock.adminRead = false;
-		rbacMock.projectsRead = false;
+		rbacMock.grants = {};
 		setProjectAccess(false);
-		vi.stubGlobal('fetch', fetchMock);
 	});
 
 	it('shows Projects from the session snapshot without a second request', () => {
@@ -210,7 +350,7 @@ describe('Navbar Projects entry', () => {
 	});
 
 	it('hides Projects when a global read grant covers no accessible Project', () => {
-		rbacMock.projectsRead = true;
+		rbacMock.grants = { 'projects:read': true };
 
 		renderNavbar();
 
@@ -221,18 +361,6 @@ describe('Navbar Projects entry', () => {
 });
 
 describe('Navbar actions', () => {
-	beforeEach(() => {
-		vi.clearAllMocks();
-		rbacMock.superAdmin = true;
-		rbacMock.payrollRead = true;
-		rbacMock.adminRead = true;
-		vi.stubGlobal('fetch', fetchMock);
-		fetchMock.mockResolvedValue({
-			ok: true,
-			json: async () => ({ success: false, data: {} }),
-		});
-	});
-
 	it('removes the Get started call to action', () => {
 		renderNavbar();
 
@@ -273,13 +401,12 @@ describe('Navbar actions', () => {
 		expect(localStorage.getItem('accent-theme')).toBeNull();
 	});
 
-	it('lists the report sub-items under Reports', async () => {
-		renderNavbar();
-		fireEvent.click(screen.getByRole('button', { name: 'Reports' }));
+	it('lists the remaining report sub-items under Reports', async () => {
+		await openReportsMenu();
 
 		expect(
-			await screen.findByRole('link', { name: 'Employee Report' })
-		).toHaveAttribute('href', '/reports/employee-report');
+			screen.getByRole('link', { name: 'Manhours Billing' })
+		).toHaveAttribute('href', '/reports/manhours-billing');
 	});
 
 	it('opens the mobile navigation sheet with the primary links', async () => {
@@ -295,6 +422,7 @@ describe('Navbar actions', () => {
 		expect(
 			within(sheet).getByRole('link', { name: 'Dashboard' })
 		).toBeVisible();
+		expect(within(sheet).getByRole('button', { name: 'HR' })).toBeVisible();
 		expect(screen.queryByText(/get started/i)).not.toBeInTheDocument();
 		expect(
 			within(sheet).getByRole('button', { name: 'Sign Out' })
