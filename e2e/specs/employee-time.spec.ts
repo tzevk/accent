@@ -362,8 +362,8 @@ test('work period reaches My Timesheet across IST midnight', async ({
 		0
 	);
 	await expect(
-		editor.locator(`time[datetime="${seeded.self.date}"]`)
-	).toBeVisible();
+		editor.getByLabel('Work Date (IST)', { exact: true })
+	).toHaveValue(seeded.self.date);
 	for (const [label, time] of [
 		['Start Period', startTime],
 		['End Period', endTime],
@@ -602,7 +602,7 @@ test('work period reaches My Timesheet across IST midnight', async ({
 		dateCompleted: movedDate,
 		remarks: AUTHORED_OVERNIGHT_PERIOD.remarks,
 	});
-	expect(movedPeriod!.endMs - movedPeriod!.startMs).toBe(7_200);
+	expect(movedPeriod!.endMs - movedPeriod!.startMs).toBe(7_200_000);
 	expect(periods.find((period) => period.id === selfId)).toMatchObject({
 		assignmentId: seeded.primary.assignmentId,
 		startMs: Date.parse(`${seeded.self.start}:00+05:30`),
@@ -768,7 +768,7 @@ test('employee backfills and corrects past sub-activity Work Periods', async ({
 		dateCompleted: fiveDaysAgo,
 		remarks: fiveRemarks,
 	});
-	expect(periods[0].endMs - periods[0].startMs).toBe(3_600);
+	expect(periods[0].endMs - periods[0].startMs).toBe(3_600_000);
 
 	// Six days ago: a second independent backdated save with its own duration.
 	await from.fill(sixDaysAgo);
@@ -897,7 +897,7 @@ test('employee backfills and corrects past sub-activity Work Periods', async ({
 		dateCompleted: fourDaysAgo,
 		remarks: correctedRemarks,
 	});
-	expect(corrected!.endMs - corrected!.startMs).toBe(7_200);
+	expect(corrected!.endMs - corrected!.startMs).toBe(7_200_000);
 
 	// The move removes the old day's hour and adds two hours on the new day
 	// without leaving a duplicate behind.
@@ -991,7 +991,7 @@ test('employee backfills and corrects past sub-activity Work Periods', async ({
 		dateCompleted: fiveDaysAgo,
 		remarks: apiFiveRemarks,
 	});
-	expect(apiFive!.endMs - apiFive!.startMs).toBe(3_600);
+	expect(apiFive!.endMs - apiFive!.startMs).toBe(3_600_000);
 	const apiSix = periods.find((period) => period.id === apiSixId);
 	expect(apiSix).toMatchObject({
 		assignmentId: seeded.primary.assignmentId,
@@ -1001,7 +1001,7 @@ test('employee backfills and corrects past sub-activity Work Periods', async ({
 		dateCompleted: sixDaysAgo,
 		remarks: apiSixRemarks,
 	});
-	expect(apiSix!.endMs - apiSix!.startMs).toBe(5_400);
+	expect(apiSix!.endMs - apiSix!.startMs).toBe(5_400_000);
 	await expectTimesheetHours(
 		page,
 		seeded.primary.project,
