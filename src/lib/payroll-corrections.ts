@@ -4,6 +4,12 @@ import {
 	type SlipComponentKind,
 	type SlipLineComponent,
 } from '@/lib/payroll-slip-lines';
+import {
+	parsePricedFrom,
+	type PricedAdditionalSalary,
+	type PricedFrom,
+	type StaleReason,
+} from '@/lib/payroll-slip-provenance';
 
 /**
  * Payroll Correction and Additional Salary vocabulary (#495, ADR-0039).
@@ -225,4 +231,211 @@ export function correctionSettlement(
 		settlement_state: ADDITIONAL_SALARY_SETTLEMENT.PAYROLL,
 		settlement_reason: null,
 	};
+}
+
+/** One Additional Salary line as the application and output code reads it. */
+export interface AdditionalSalaryLine {
+	id: number;
+	payroll_correction_id: number;
+	employee_id: number;
+	employee_name?: string | null;
+	employee_code?: string | null;
+	destination_month: string;
+	component: string;
+	component_kind: SlipComponentKind;
+	amount: string;
+	currency: string;
+	status: string;
+	settlement_state: string;
+	settlement_reason: string | null;
+	reserved_slip_id: number | null;
+	applied_slip_id: number | null;
+	source_month: string;
+	reason: string | null;
+}
+
+export interface AdditionalSalaryBaseTotals {
+	total_earnings: string | number | null;
+	total_deductions: string | number | null;
+	total_employer_contributions: string | number | null;
+}
+
+export interface AdditionalSalaryTotals {
+	total_earnings: number;
+	total_deductions: number;
+	net_pay: number;
+	employer_cost: number;
+	additional_earnings: number;
+	additional_deductions: number;
+	net_effect: number;
+}
+
+const moneyNumber = (value: unknown): number => {
+	if (value === null || value === undefined || value === '') return 0;
+	return toNumber(R(String(value)));
+};
+
+const moneyString = (value: unknown): string =>
+	R(moneyNumber(value)).toDecimalPlaces(2).toFixed(2);
+
+/** The human label of the Payroll Slip component an Additional Salary names. */
+export function additionalSalaryComponentLabel(component: unknown): string {
+	return slipLineComponent(component)?.label ?? String(component ?? '');
+}
+
+/** The net-pay effect of one line: an earning adds, a deduction subtracts. */
+export function additionalSalaryNetEffect(
+	line: Pick<AdditionalSalaryLine, 'component_kind' | 'amount'>
+): number {
+	return correctionNetEffect(line.component_kind, line.amount);
+}
+
+/**
+ * Apply the signed Additional Salary lines to a slip's base totals.
+ *
+ * The component columns stay the slip's own priced snapshot: an earning line
+ * adds to total earnings (and therefore employer cost), while a deduction line
+ * adjusts total deductions. Net pay is always re-derived as earnings minus
+ * deductions, so a recovery that exceeds the month's pay is visible as a
+ * negative figure rather than being clamped to zero.
+ */
+export function additionalSalaryTotals(
+	base: AdditionalSalaryBaseTotals,
+	lines: readonly Pick<AdditionalSalaryLine, 'component_kind' | 'amount'>[]
+): AdditionalSalaryTotals {
+	let earnings = R(moneyNumber(base.total_earnings));
+	let deductions = R(moneyNumber(base.total_deductions));
+	let additionalEarnings = R(0);
+	let additionalDeductions = R(0);
+	for (const line of lines) {
+		const amount = R(moneyNumber(line.amount));
+		if (line.component_kind === 'deduction') {
+			deductions = deductions.plus(amount);
+			additionalDeductions = additionalDeductions.plus(amount);
+		} else {
+			earnings = earnings.plus(amount);
+			additionalEarnings = additionalEarnings.plus(amount);
+		}
+	}
+	const net = earnings.minus(deductions);
+	const employerCost = earnings.plus(
+		R(moneyNumber(base.total_employer_contributions))
+	);
+	const rounded = (value: typeof earnings) =>
+		toNumber(value.toDecimalPlaces(2));
+	return {
+		total_earnings: rounded(earnings),
+		total_deductions: rounded(deductions),
+		net_pay: rounded(net),
+		employer_cost: rounded(employerCost),
+		additional_earnings: rounded(additionalEarnings),
+		additional_deductions: rounded(additionalDeductions),
+		net_effect: rounded(additionalEarnings.minus(additionalDeductions)),
+	};
+}
+
+/** The comparable snapshot a draft records for its priced lines (#496). */
+export function additionalSalarySnapshot(
+	lines: readonly AdditionalSalaryLine[]
+): PricedAdditionalSalary[] {
+	return [...lines]
+		.sort((left, right) => left.id - right.id)
+		.map((line) => ({
+			additional_salary_id: Number(line.id),
+			payroll_correction_id: Number(line.payroll_correction_id),
+			source_month: String(line.source_month ?? '').slice(0, 10),
+			component: line.component,
+			component_kind: line.component_kind,
+			amount: moneyString(line.amount),
+		}));
+}
+
+/** Replace a draft's line evidence in an existing `priced_from` document. */
+export function pricedFromWithAdditionalSalaries(
+	value: unknown,
+	lines: readonly AdditionalSalaryLine[]
+): unknown {
+	const recorded = parsePricedFrom(value);
+	if (!recorded) return value;
+	return JSON.stringify({
+		...recorded,
+		additional_salaries: additionalSalarySnapshot(lines),
+	});
+}
+
+/**
+ * Compare the lines a draft priced with the lines that can be applied now.
+ *
+ * A pending line added after the draft was priced must be recalculated in, and
+ * a line the draft priced that can no longer be paid must be recalculated out.
+ * A line released back to pending after a negative-net refusal is still the
+ * same priced source: it is not stale, so the reviewer can edit or recalculate.
+ */
+export function additionalSalaryReviewReasons(
+	recorded: PricedFrom | null,
+	current: readonly AdditionalSalaryLine[],
+	options: { slipId: number; employeeEligible: boolean }
+): StaleReason[] {
+	const snapshot = recorded?.additional_salaries ?? [];
+	const applicable = options.employeeEligible
+		? current.filter(
+				(line) =>
+					line.status === ADDITIONAL_SALARY_STATUS.PENDING ||
+					(line.status === ADDITIONAL_SALARY_STATUS.RESERVED &&
+						Number(line.reserved_slip_id) === Number(options.slipId))
+			)
+		: [];
+	const applicableById = new Map(
+		applicable.map((line) => [Number(line.id), line])
+	);
+	const recordedById = new Map(
+		snapshot.map((line) => [Number(line.additional_salary_id), line])
+	);
+	const reasons: StaleReason[] = [];
+
+	const added = applicable.filter(
+		(line) => !recordedById.has(Number(line.id))
+	);
+	if (added.length > 0) {
+		reasons.push({
+			code: 'additional_salary_added',
+			label:
+				'An Additional Salary line now targets this month and is not in the draft',
+			detail: added
+				.map(
+					(line) =>
+						`${additionalSalaryComponentLabel(line.component)} from ${line.source_month}`
+				)
+				.join('; '),
+		});
+	}
+
+	const unavailable = snapshot.filter(
+		(line) => !applicableById.has(Number(line.additional_salary_id))
+	);
+	if (unavailable.length > 0) {
+		reasons.push({
+			code: 'additional_salary_unavailable',
+			label:
+				'An Additional Salary line the draft priced is no longer available',
+			detail: unavailable
+				.map(
+					(line) =>
+						`${additionalSalaryComponentLabel(line.component)} from ${line.source_month}`
+				)
+				.join('; '),
+		});
+	}
+
+	if (!options.employeeEligible && (snapshot.length > 0 || applicable.length > 0)) {
+		reasons.push({
+			code: 'additional_salary_employee_ineligible',
+			label:
+				'The Employee is no longer active enough to receive the Additional Salary line',
+			detail:
+				'The line stays pending for finance settlement; it cannot price a payroll slip.',
+		});
+	}
+
+	return reasons;
 }

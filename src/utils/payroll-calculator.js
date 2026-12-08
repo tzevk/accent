@@ -26,6 +26,7 @@ import {
 	loadMonthTimesheetSubmissions,
 } from '@/server/timesheet-submission/store';
 import { loadPayrollRunRoster } from '@/lib/payroll-run-roster';
+import { syncDraftAdditionalSalaries } from '@/server/payroll-corrections/apply';
 import {
 	lockSalaryEmployees,
 	recordSalaryAgreementUse,
@@ -1125,6 +1126,16 @@ async function loadHourlyTimesheetSubmissions(
 	return current;
 }
 
+async function syncSlipAdditionalSalaries(db, payroll, slipId, month) {
+	const sync = await syncDraftAdditionalSalaries(db, {
+		slipId: Number(slipId),
+		employeeId: Number(payroll.employee_id),
+		month,
+	});
+	Object.assign(payroll, sync.totals);
+	return sync;
+}
+
 /**
  * Record durable, source-qualified payroll use for one exact agreement/month.
  * Runs on the same connection as the slip insert, after the Employee lock, so
@@ -1226,6 +1237,12 @@ export async function generatePayrollSlip(employeeId, month, options = {}) {
 		);
 
 		// Same transaction: a failure here rolls the slip back with the use row.
+		await syncSlipAdditionalSalaries(
+			db,
+			payroll,
+			result.insertId,
+			roster.month
+		);
 		await recordGenerationUse(db, member, roster.month, options);
 
 		return {
@@ -1720,6 +1737,31 @@ export async function generateMonthlyPayroll(
 	inserted.sort(
 		(left, right) => left.member.employee_id - right.member.employee_id
 	);
+	if (inserted.length > 0) {
+		const ids = inserted.map((entry) => entry.member.employee_id);
+		const [slipRows] = await db.execute(
+			`SELECT id, employee_id FROM payroll_slips
+			  WHERE month = ? AND employee_id IN (${ids.map(() => '?').join(',')})`,
+			[roster.month, ...ids]
+		);
+		const idByEmployee = new Map(
+			slipRows.map((row) => [Number(row.employee_id), Number(row.id)])
+		);
+		for (const entry of inserted) {
+			const slipId = idByEmployee.get(Number(entry.member.employee_id));
+			if (!slipId) {
+				throw new Error(
+					`Generated Payroll Slip for Employee ${entry.member.employee_id} could not be read back`
+				);
+			}
+			await syncSlipAdditionalSalaries(
+				db,
+				entry.payroll,
+				slipId,
+				roster.month
+			);
+		}
+	}
 	for (const entry of inserted) {
 		await recordGenerationUse(db, entry.member, roster.month, options);
 	}
@@ -1945,6 +1987,7 @@ export async function generatePayrollSlipsBatch(
 		});
 
 		let payroll;
+		let slipId = null;
 		try {
 			// If bonusEmployeeIds is provided, only include bonus for those specific employees
 			const empIncludeBonus =
@@ -1959,7 +2002,11 @@ export async function generatePayrollSlipsBatch(
 				empIncludeBonus,
 				payrollSchedule
 			);
-			await db.execute(INSERT_SLIP_SQL, payrollToParams(payroll, member));
+			const [inserted] = await db.execute(
+				INSERT_SLIP_SQL,
+				payrollToParams(payroll, member)
+			);
+			slipId = inserted.insertId;
 		} catch (err) {
 			if (err.code === 'ER_DUP_ENTRY') results.skipped++;
 			else {
@@ -1969,10 +2016,11 @@ export async function generatePayrollSlipsBatch(
 			continue;
 		}
 
+		// Same transaction as the insert: a failure here aborts the batch so
+		// neither the slip nor its Additional Salary reservation is partial.
+		await syncSlipAdditionalSalaries(db, payroll, slipId, rosterMonth);
 		results.success++;
 		results.created.push(createdEntry(payroll, member));
-		// Same transaction as the insert: a failure here must abort the batch so
-		// neither the slip nor a partial protection set is committed.
 		await recordGenerationUse(db, member, rosterMonth, options);
 	}
 

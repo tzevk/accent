@@ -138,6 +138,54 @@ const storedAmount = (slip: Record<string, unknown>, key: string): number => {
 const moneyText = (value: Decimal): string =>
 	value.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2);
 
+export interface SlipComponentTotals {
+	total_earnings: number;
+	total_deductions: number;
+	net_pay: number;
+	total_employer_contributions: number;
+	employer_cost: number;
+}
+
+/**
+ * The base totals of a Payroll Slip derived from its earning and deduction
+ * columns alone. Additional Salary lines are applied on top of these, so a
+ * reprice or line edit can never count a reserved correction twice by reading
+ * a total that already includes it.
+ */
+export function slipComponentTotals(
+	slip: Record<string, unknown>
+): SlipComponentTotals {
+	const earnings = add(
+		...EARNING_KEYS.map((key) => storedAmount(slip, key))
+	);
+	const deductions = add(
+		...DEDUCTION_KEYS.map((key) => storedAmount(slip, key))
+	);
+	const employerContributions = add(
+		storedAmount(slip, 'total_employer_contributions')
+	);
+	return {
+		total_earnings: toNumber(
+			earnings.toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
+		),
+		total_deductions: toNumber(
+			deductions.toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
+		),
+		net_pay: toNumber(
+			sub(earnings, deductions).toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
+		),
+		total_employer_contributions: toNumber(
+			employerContributions.toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
+		),
+		employer_cost: toNumber(
+			add(earnings, employerContributions).toDecimalPlaces(
+				2,
+				Decimal.ROUND_HALF_UP
+			)
+		),
+	};
+}
+
 /**
  * Recompute a draft slip after exactly one stored component changes.
  *

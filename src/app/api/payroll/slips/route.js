@@ -31,6 +31,7 @@ import {
 	loadCompanySheetProjection,
 } from '@/app/api/payroll/_lib/company-sheet-projection';
 import { loadSlipCorrections } from '@/server/payroll-corrections/store';
+import { loadAdditionalSalaryLinesForSlips } from '@/server/payroll-corrections/apply';
 
 /**
  * GET - Fetch payroll slips
@@ -192,9 +193,15 @@ export async function GET(request) {
 			db,
 			normalizedRows.map((row) => row.id)
 		);
+		const additionalSalariesBySlip = await loadAdditionalSalaryLinesForSlips(
+			db,
+			normalizedRows
+		);
 		const rowsWithCorrections = normalizedRows.map((row) => ({
 			...row,
 			corrections: correctionsBySlip.get(Number(row.id)) ?? [],
+			additional_salaries:
+				additionalSalariesBySlip.get(Number(row.id)) ?? [],
 		}));
 
 		// The opt-in projection reads only the returned Payroll Slips' Employees,

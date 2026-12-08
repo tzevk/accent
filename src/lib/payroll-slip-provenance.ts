@@ -31,7 +31,10 @@ export type StaleReasonCode =
 	| 'employee_no_longer_eligible'
 	| 'employment_changed'
 	| 'attendance_changed'
-	| 'work_hours_changed';
+	| 'work_hours_changed'
+	| 'additional_salary_added'
+	| 'additional_salary_unavailable'
+	| 'additional_salary_employee_ineligible';
 
 export interface StaleReason {
 	code: StaleReasonCode;
@@ -53,7 +56,23 @@ export const STALE_REASON_LABELS: Record<StaleReasonCode, string> = {
 	attendance_changed:
 		'Confirmed unpaid leave or the holiday calendar changed',
 	work_hours_changed: 'The recorded work hours changed',
+	additional_salary_added:
+		'An Additional Salary line now targets this month and is not in the draft',
+	additional_salary_unavailable:
+		'An Additional Salary line the draft priced is no longer available',
+	additional_salary_employee_ineligible:
+		'The Employee is no longer active enough to receive the Additional Salary line',
 };
+
+/** One Additional Salary line recorded in a draft's pricing evidence. */
+export interface PricedAdditionalSalary {
+	additional_salary_id: number;
+	payroll_correction_id: number;
+	source_month: string;
+	component: string;
+	component_kind: 'earning' | 'deduction';
+	amount: string;
+}
 
 export interface PricedSalaryAgreement {
 	agreement_id: number | null;
@@ -89,6 +108,8 @@ export interface PricedFrom {
 		holiday_dates: string[];
 	} | null;
 	logged_hours: string | null;
+	/** Additional Salary lines this draft priced (#496); absent on older slips. */
+	additional_salaries?: PricedAdditionalSalary[];
 }
 
 const dateText = (value: unknown): string | null => {

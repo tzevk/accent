@@ -19,6 +19,10 @@ import {
 	readSlipSalaryContexts,
 	slipMatchesSalaryTypeFilter,
 } from '@/lib/payroll-slip-salary';
+import {
+	additionalSalarySummary,
+	loadAdditionalSalaryLinesForSlips,
+} from '@/server/payroll-corrections/apply';
 
 /** Convert any value to a finite number; returns 0 for NaN/Infinity/null/undefined/strings */
 const safeNum = (v) => {
@@ -121,6 +125,17 @@ export async function GET(request) {
 			.filter((slip) =>
 				slipMatchesSalaryTypeFilter(slip.salary_context, streamFilter)
 			);
+
+		const additionalSalariesBySlip =
+			await loadAdditionalSalaryLinesForSlips(db, slips);
+		const adjustmentBySlip = new Map(
+			slips.map((slip) => [
+				Number(slip.id),
+				additionalSalarySummary(
+					additionalSalariesBySlip.get(Number(slip.id)) ?? []
+				),
+			])
+		);
 
 		if (slips.length === 0) {
 			return NextResponse.json(
@@ -236,7 +251,7 @@ export async function GET(request) {
 		const isContractExport = salaryType === 'contract';
 
 		// Total columns: contract is simple, payroll has full breakdown
-		const totalCols = isContractExport ? 5 : 42;
+		const totalCols = isContractExport ? 5 : 44;
 		// For columns > 26, use AA, AB, etc.
 		const getColLetter = (n) => {
 			let s = '';
@@ -506,6 +521,9 @@ export async function GET(request) {
 				'MONTH WORKING DAYS',
 				'PAID WORKING DAYS',
 				'UNPAID LEAVE DAYS',
+				// Additional Salary applied by a later run (#496)
+				'ADDITIONAL SALARY (NET EFFECT)',
+				'CORRECTION SOURCE MONTHS',
 			];
 
 			// Row 6: Headers
@@ -624,7 +642,15 @@ export async function GET(request) {
 				const baseDeductions =
 					pfEmployee + esicEmployee + pt + mlwf + retention;
 				const totalDeductions = baseDeductions + loan + advance;
-				const netPay = gross - totalDeductions;
+				const adjustment = adjustmentBySlip.get(Number(slip.id)) ?? {
+					net_effect: 0,
+					source_months: [],
+				};
+				const additionalNet = safeNum(adjustment.net_effect);
+				const sourceMonths = adjustment.source_months
+					.map((value) => String(value).slice(0, 7))
+					.join(', ');
+				const netPay = gross - totalDeductions + additionalNet;
 				const otHours = safeNum(slip.overtime_hours);
 
 				const row = sheet.getRow(7 + idx);
@@ -673,6 +699,8 @@ export async function GET(request) {
 					safeNum(slip.month_working_days),
 					safeNum(slip.paid_working_days),
 					safeNum(slip.unpaid_leave_days),
+					additionalNet,
+					sourceMonths,
 				];
 
 				// Accumulate totals for numeric columns (8..36 = index 7..35)
@@ -704,6 +732,7 @@ export async function GET(request) {
 				totals[33] += mlwf;
 				totals[34] += totalDeductions;
 				totals[35] += netPay;
+				totals[42] += additionalNet;
 
 				// Apply styles per cell
 				for (let c = 1; c <= colCount; c++) {
@@ -711,7 +740,7 @@ export async function GET(request) {
 					cell.border = borderAll;
 					if (c <= 2) {
 						cell.alignment = alignCenterVertMiddle;
-					} else if (c >= 8 && c <= 36) {
+					} else if ((c >= 8 && c <= 36) || c === 43) {
 						cell.numFmt = numFmt;
 						cell.alignment = alignRightMiddle;
 					} else {
@@ -725,7 +754,9 @@ export async function GET(request) {
 			const totalsRow = sheet.getRow(totalsRowNum);
 			const totalsValues = ['', '', 'TOTAL'];
 			for (let c = 4; c <= colCount; c++) {
-				totalsValues.push(c >= 8 && c <= 36 ? totals[c - 1] : '');
+				totalsValues.push(
+					(c >= 8 && c <= 36) || c === 43 ? totals[c - 1] : ''
+				);
 			}
 			totalsRow.values = totalsValues;
 			totalsRow.getCell(3).font = { bold: true, size: 10 };
@@ -743,7 +774,7 @@ export async function GET(request) {
 			[
 				6, 12, 22, 16, 15, 20, 15, 10, 10, 10, 10, 8, 8, 10, 8, 12, 10, 10, 16,
 				14, 14, 14, 10, 8, 10, 14, 14, 10, 14, 10, 10, 10, 12, 10, 14, 14, 12,
-				14, 10, 10, 10,
+				14, 10, 10, 10, 20, 22,
 			].forEach((w, i) => {
 				sheet.getColumn(i + 1).width = w;
 			});

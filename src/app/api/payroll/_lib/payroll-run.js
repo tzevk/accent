@@ -47,6 +47,11 @@ export const SUBMISSION_REASON = Object.freeze({
 	TIMESHEET_MISSING: 'timesheet_submission_missing',
 	TIMESHEET_ALREADY_PAYROLLED: 'timesheet_already_payrolled',
 	TIMESHEET_SUPERSEDED: 'timesheet_superseded',
+	ADDITIONAL_SALARY_ADDED: 'additional_salary_added',
+	ADDITIONAL_SALARY_UNAVAILABLE: 'additional_salary_unavailable',
+	ADDITIONAL_SALARY_EMPLOYEE_INELIGIBLE:
+		'additional_salary_employee_ineligible',
+	ADDITIONAL_SALARY_STALE: 'additional_salary_stale',
 	SUBMISSION_FAILED: 'submission_failed',
 });
 

@@ -33,6 +33,16 @@ import {
 	recomputeSlipTotals,
 } from '@/lib/payroll-slip-lines';
 import {
+	additionalSalaryReviewReasons,
+	additionalSalaryTotals,
+} from '@/lib/payroll-corrections';
+import {
+	loadAdditionalSalaryEligibility,
+	loadAdditionalSalaryLinesForMonth,
+	loadAdditionalSalaryLinesForSlip,
+	syncDraftAdditionalSalaries,
+} from '@/server/payroll-corrections/apply';
+import {
 	comparePricedFrom,
 	parsePricedFrom,
 	pricedFromFromSources,
@@ -201,6 +211,17 @@ export async function loadDraftReview(
 		legacyEmployeeIds.length > 0
 			? await batchGetLoggedHours(db, legacyEmployeeIds, period.month)
 			: new Map<number, number>();
+	const additionalSalaryLines = await loadAdditionalSalaryLinesForMonth(
+		db,
+		employeeIds,
+		period.month
+	);
+	const hasAdditionalSalaryLines = [...additionalSalaryLines.values()].some(
+		(lines) => lines.length > 0
+	);
+	const additionalSalaryEligibility = hasAdditionalSalaryLines
+		? await loadAdditionalSalaryEligibility(db, employeeIds, period.month)
+		: new Map();
 
 	const reviewed = priced.map(({ slip, recorded }) => {
 		const employeeId = Number(slip.employee_id);
@@ -266,6 +287,18 @@ export async function loadDraftReview(
 			});
 			reasons.push(...comparePricedFrom(recorded, current));
 		}
+		reasons.push(
+			...additionalSalaryReviewReasons(
+				recorded,
+				additionalSalaryLines.get(employeeId) ?? [],
+				{
+					slipId: Number(slip.id),
+					employeeEligible:
+						additionalSalaryEligibility.get(employeeId)?.eligible ??
+						true,
+				}
+			)
+		);
 
 		return {
 			slip_id: Number(slip.id),
@@ -344,9 +377,10 @@ export async function readDraftSlipDetail(db: Db, slipId: number) {
 	if (!slip) return null;
 
 	const period = payrollPeriod(slip.month);
-	const [run, contexts] = await Promise.all([
+	const [run, contexts, additionalSalaries] = await Promise.all([
 		period ? findPayrollRun(db as never, period) : null,
 		readSlipSalaryContexts(db, [{
+
 			id: slip.id as number,
 			employee_id: slip.employee_id as number,
 			month: slip.month as string,
@@ -355,6 +389,7 @@ export async function readDraftSlipDetail(db: Db, slipId: number) {
 			salary_profile_source: slip.salary_profile_source as string | null,
 			salary_type: slip.salary_type as string | null,
 		}]),
+		loadAdditionalSalaryLinesForSlip(db, slip),
 	]);
 
 	let recordedWork: DraftRecordedWork | null = null;
@@ -385,8 +420,9 @@ export async function readDraftSlipDetail(db: Db, slipId: number) {
 		(slip.submitted_at === null || slip.submitted_at === undefined);
 
 	return {
-		slip,
+		slip: { ...slip, additional_salaries: additionalSalaries },
 		salary_context: contexts[0] ?? null,
+		additional_salaries: additionalSalaries,
 		pay_basis: slip.pay_basis === 'monthly' || slip.pay_basis === 'hourly'
 			? slip.pay_basis
 			: null,
@@ -550,6 +586,10 @@ function pricingSnapshot(row: Row): Record<string, unknown> {
 		row.pay_basis === 'monthly' || row.pay_basis === 'hourly'
 			? row.pay_basis
 			: null;
+	const recorded = parsePricedFrom(row.priced_from);
+	if (recorded?.additional_salaries?.length) {
+		snapshot.additional_salaries = recorded.additional_salaries;
+	}
 	return snapshot;
 }
 
@@ -622,6 +662,29 @@ export async function editDraftSlip(
 			error: error instanceof Error ? error.message : String(error),
 		};
 	}
+
+	const adjustmentLines = await loadAdditionalSalaryLinesForSlip(db, slip);
+	const adjusted = additionalSalaryTotals(
+		{
+			total_earnings: change.after.total_earnings,
+			total_deductions: change.after.total_deductions,
+			total_employer_contributions:
+				change.after.total_employer_contributions,
+		},
+		adjustmentLines
+	);
+	change.values.total_earnings = R(adjusted.total_earnings).toFixed(2);
+	change.values.total_deductions = R(adjusted.total_deductions).toFixed(2);
+	change.values.net_pay = R(adjusted.net_pay).toFixed(2);
+	change.values.employer_cost = R(adjusted.employer_cost).toFixed(2);
+	change.after.total_earnings = adjusted.total_earnings;
+	change.after.total_deductions = adjusted.total_deductions;
+	change.after.net_pay = adjusted.net_pay;
+	change.after.employer_cost = adjusted.employer_cost;
+	change.before.total_earnings = Number(slip.total_earnings ?? 0);
+	change.before.total_deductions = Number(slip.total_deductions ?? 0);
+	change.before.net_pay = Number(slip.net_pay ?? 0);
+	change.before.employer_cost = Number(slip.employer_cost ?? 0);
 
 	// DA is read back through `da_used` when the month has no scheduled rate
 	// (`slipFigures`), so editing DA must move both columns or the screen would
@@ -824,6 +887,12 @@ export async function recalculateDraftSlip(
       WHERE id = ?`,
 		[...update.params, slip.id]
 	);
+	const additionalSalaries = await syncDraftAdditionalSalaries(db, {
+		slipId: Number(slip.id),
+		employeeId,
+		month: period.month,
+		now: new Date(),
+	});
 
 	// Recalculation is a fresh payroll use of the agreement it selected. A
 	// repeat of the same agreement/month is an evidence no-op; a genuinely new
@@ -842,7 +911,17 @@ export async function recalculateDraftSlip(
 	update.columns.forEach((column, index) => {
 		updated[column] = update.params[index];
 	});
+	if (additionalSalaries.changed) {
+		updated.total_earnings = additionalSalaries.totals.total_earnings;
+		updated.total_deductions = additionalSalaries.totals.total_deductions;
+		updated.net_pay = additionalSalaries.totals.net_pay;
+		updated.employer_cost = additionalSalaries.totals.employer_cost;
+		updated.priced_from = additionalSalaries.priced_from;
+	}
 	const after = pricingSnapshot(updated);
+	if (additionalSalaries.snapshot.length > 0) {
+		after.additional_salaries = additionalSalaries.snapshot;
+	}
 	after.reason = input.reason;
 
 	await recordPayrollAudit(db, {

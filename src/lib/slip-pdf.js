@@ -16,6 +16,7 @@ import {
 	slipFigures,
 	slipPayBasis,
 } from '@/lib/payroll';
+import { additionalSalaryComponentLabel } from '@/lib/payroll-corrections';
 
 const safeStr = (v) => (v == null ? '' : String(v));
 /**
@@ -237,6 +238,44 @@ function renderSlip(doc, slip, yStart) {
 			x += infoValueW;
 		}
 		y += infoRowH;
+	}
+
+	// ─── Additional Salary from Payroll Corrections (#496) ───
+	const additionalSalaries = Array.isArray(slip.additional_salaries)
+		? slip.additional_salaries
+		: [];
+	if (additionalSalaries.length > 0) {
+		doc.setFillColor(134, 40, 143);
+		doc.setDrawColor(100, 18, 109);
+		doc.rect(margin, y, tableW, 6, 'F');
+		doc.setFont('helvetica', 'bold');
+		doc.setFontSize(6.5);
+		doc.setTextColor(255, 255, 255);
+		doc.text(
+			'ADDITIONAL SALARY FROM PAYROLL CORRECTIONS',
+			margin + 2,
+			y + 4
+		);
+		y += 6;
+		doc.setTextColor(0, 0, 0);
+		doc.setFont('helvetica', 'normal');
+		for (const line of additionalSalaries) {
+			const rowH = 4.5;
+			doc.setFillColor(250, 245, 255);
+			doc.rect(margin, y, tableW, rowH, 'FD');
+			const label = [
+				line.employee_name || slip.employee_name || 'Employee',
+				formatMonth(line.source_month),
+				additionalSalaryComponentLabel(line.component),
+			].join(' · ');
+			doc.text(label, margin + 2, y + 3.2, {
+				maxWidth: tableW - 30,
+			});
+			doc.text(pdfAmount(line.amount), margin + tableW - 2, y + 3.2, {
+				align: 'right',
+			});
+			y += rowH;
+		}
 	}
 
 	// ─── Main Earnings / Deductions Table ───

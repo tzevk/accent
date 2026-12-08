@@ -45,6 +45,10 @@ import {
 import { recordSalaryAgreementUse } from '@/lib/salary-profile-store';
 import { markTimesheetPayrolled } from '@/server/timesheet-submission/store';
 import {
+	applyAdditionalSalariesOnSubmission,
+	releaseAdditionalSalaryReservations,
+} from '@/server/payroll-corrections/apply';
+import {
 	PAYROLL_AUDIT_ACTION,
 	PAYROLL_AUDIT_ENTITY,
 	auditSnapshot,
@@ -178,6 +182,25 @@ async function submitOneSlip({
 		throw new SlipSubmissionFailure(
 			SUBMISSION_REASON.NEGATIVE_NET_PAY,
 			`Net pay is negative (${current.net_pay}); a negative payment is never submitted.`
+		);
+	}
+
+	// Apply exactly the Additional Salary lines this draft priced. A new line,
+	// a missing line, or an inactive Employee refuses this slip by name inside
+	// its own savepoint, so another slip's correction cannot be skipped or paid
+	// twice.
+	const additionalSalaries = await applyAdditionalSalariesOnSubmission(db, {
+		slip: current,
+		month: period.month,
+		actorId,
+		payrollRunId: run.id,
+		period,
+		now,
+	});
+	if (!additionalSalaries.ok) {
+		throw new SlipSubmissionFailure(
+			additionalSalaries.code,
+			additionalSalaries.label
 		);
 	}
 
@@ -417,6 +440,15 @@ export async function submitPayrollRun({
 							SUBMISSION_REASON.SUBMISSION_FAILED,
 							error instanceof Error ? error.message : String(error)
 						);
+			// A refused negative net or an Employee who can no longer be paid
+			// releases the line back to pending; it is not applied to a draft.
+			if (
+				failure.reason === SUBMISSION_REASON.NEGATIVE_NET_PAY ||
+				failure.reason ===
+					SUBMISSION_REASON.ADDITIONAL_SALARY_EMPLOYEE_INELIGIBLE
+			) {
+				await releaseAdditionalSalaryReservations(db, Number(slip.id));
+			}
 			unsubmitted.push(unsubmittedEntry(member, slip, failure));
 		}
 	}

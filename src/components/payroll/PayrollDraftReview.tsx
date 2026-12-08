@@ -2,7 +2,8 @@
 
 import { useState } from 'react';
 import { apiGet, apiPost } from '@/lib/api-client';
-import { formatCurrency, formatNumber } from '@/lib/format';
+import { formatCurrency, formatMonth, formatNumber } from '@/lib/format';
+import { additionalSalaryComponentLabel } from '@/lib/payroll-corrections';
 import type { PayrollReadiness } from './PayrollCompleteness';
 
 /**
@@ -53,6 +54,16 @@ interface RecordedWork {
 	};
 }
 
+interface AdditionalSalaryLine {
+	id: number;
+	employee_name?: string | null;
+	source_month: string;
+	component: string;
+	component_kind: 'earning' | 'deduction';
+	amount: string | number;
+	status?: string;
+}
+
 interface DraftDetail {
 	slip: {
 		id: number;
@@ -78,6 +89,7 @@ interface DraftDetail {
 		} | null;
 	} | null;
 	lines: DraftLine[];
+	additional_salaries?: AdditionalSalaryLine[];
 	totals: {
 		total_earnings: number;
 		total_deductions: number;
@@ -230,6 +242,9 @@ export default function PayrollDraftReview({
 	const basis = detail?.pay_basis ?? null;
 	const proration = detail?.provenance?.proration ?? null;
 	const assignments = detail?.recorded_work?.evidence?.assignments ?? [];
+	const adjustmentLines = detail?.additional_salaries ?? [];
+	const adjustmentsOf = (kind: AdditionalSalaryLine['component_kind']) =>
+		adjustmentLines.filter((line) => line.component_kind === kind);
 
 	return (
 		<section
@@ -434,6 +449,21 @@ export default function PayrollDraftReview({
 											Earnings
 										</h4>
 										<ul className="mt-1 divide-y divide-gray-100 text-sm">
+											{adjustmentsOf('earning').map((line) => (
+												<li
+													key={`adjustment-${line.id}`}
+													className="flex justify-between gap-3 py-1"
+												>
+													<span className="text-gray-700">
+														{additionalSalaryComponentLabel(line.component)} ·{' '}
+														{formatMonth(line.source_month)} ·{' '}
+														{line.employee_name || 'Original Employee'}
+													</span>
+													<span className="text-gray-900">
+														{formatCurrency(line.amount)}
+													</span>
+												</li>
+											))}
 											{linesOf(detail, 'earning').map((line) => (
 												<li
 													key={line.key}
@@ -458,6 +488,21 @@ export default function PayrollDraftReview({
 											Deductions
 										</h4>
 										<ul className="mt-1 divide-y divide-gray-100 text-sm">
+											{adjustmentsOf('deduction').map((line) => (
+												<li
+													key={`adjustment-${line.id}`}
+													className="flex justify-between gap-3 py-1"
+												>
+													<span className="text-gray-700">
+														{additionalSalaryComponentLabel(line.component)} ·{' '}
+														{formatMonth(line.source_month)} ·{' '}
+														{line.employee_name || 'Original Employee'}
+													</span>
+													<span className="text-gray-900">
+														{formatCurrency(line.amount)}
+													</span>
+												</li>
+											))}
 											{linesOf(detail, 'deduction').map((line) => (
 												<li
 													key={line.key}

@@ -1,5 +1,6 @@
 import { formatCurrency, formatDateNumeric, formatMonth } from '@/lib/format';
 import { normalizedSlipFigures, slipPayBasis } from '@/lib/payroll';
+import { additionalSalaryComponentLabel } from '@/lib/payroll-corrections';
 
 /**
  * What the document says when the slip's salary history cannot establish a
@@ -438,6 +439,56 @@ export default function PayrollSlipDocument({ slip }) {
 					)}
 				</tbody>
 			</table>
+
+			{/* Additional Salary lines from Payroll Corrections (#496) */}
+			{Array.isArray(slip.additional_salaries) &&
+				slip.additional_salaries.length > 0 && (
+					<div style={{ borderTop: '1px solid #d8b4fe' }}>
+						<div
+							className="px-2 py-1 text-[10px] font-bold tracking-wide text-white"
+							style={{ background: '#86288F' }}
+						>
+							ADDITIONAL SALARY FROM PAYROLL CORRECTIONS
+						</div>
+						<table className="w-full border-collapse text-[10px]">
+							<thead>
+								<tr style={{ background: '#faf5ff', color: '#64126D' }}>
+									<th className="px-2 py-1 text-left" style={{ border: '1px solid #e9d5ff' }}>
+										Employee
+									</th>
+									<th className="px-2 py-1 text-left" style={{ border: '1px solid #e9d5ff' }}>
+										Source month
+									</th>
+									<th className="px-2 py-1 text-left" style={{ border: '1px solid #e9d5ff' }}>
+										Component
+									</th>
+									<th className="px-2 py-1 text-right" style={{ border: '1px solid #e9d5ff' }}>
+										Amount
+									</th>
+								</tr>
+							</thead>
+							<tbody>
+								{slip.additional_salaries.map((line) => (
+									<tr key={line.id}>
+										<td className="px-2 py-1" style={{ border: '1px solid #e9d5ff' }}>
+											{line.employee_name || slip.employee_name || 'Employee'}
+										</td>
+										<td className="px-2 py-1" style={{ border: '1px solid #e9d5ff' }}>
+											{formatMonth(line.source_month)}
+										</td>
+										<td className="px-2 py-1" style={{ border: '1px solid #e9d5ff' }}>
+											{additionalSalaryComponentLabel(line.component)}
+											{line.component_kind === 'deduction' ? ' (deduction)' : ''}
+										</td>
+										<td className="px-2 py-1 text-right font-mono" style={{ border: '1px solid #e9d5ff' }}>
+											{formatCurrency(line.amount)}
+										</td>
+									</tr>
+								))}
+							</tbody>
+						</table>
+					</div>
+				)}
 
 			{/* Earnings & Deductions Table */}
 			<table className="w-full border-collapse text-[11px]">
