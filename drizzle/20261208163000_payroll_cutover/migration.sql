@@ -26,9 +26,11 @@ CREATE TABLE IF NOT EXISTS `payroll_cutover` (
   CONSTRAINT `payroll_cutover_reviewed_by_fk`
     FOREIGN KEY (`reviewed_by`) REFERENCES `users` (`id`) ON DELETE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+--> statement-breakpoint
 
 INSERT INTO `payroll_cutover` (`id`)
 VALUES (1);
+--> statement-breakpoint
 
 CREATE TABLE IF NOT EXISTS `payroll_cutover_history` (
   `id` int(11) NOT NULL AUTO_INCREMENT,
