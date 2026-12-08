@@ -110,6 +110,7 @@ interface FakeDb {
 		slips: Row[];
 		allocations: Row[];
 		shares: Row[];
+		linkedSubmissions: Row[];
 		roster: Row | null;
 	};
 	execute: (sql: string, params?: unknown[]) => Promise<[Row[], unknown]>;
@@ -121,6 +122,7 @@ function fakeDb(
 		slips?: Row[];
 		allocations?: Row[];
 		shares?: Row[];
+		linkedSubmissions?: Row[];
 		roster?: Row | null;
 		runUpdateAffected?: number;
 		runAfterUpdate?: Row | null;
@@ -139,6 +141,9 @@ function fakeDb(
 			...row,
 		})),
 		shares: (options.shares ?? [share()]).map((row) => ({ ...row })),
+		linkedSubmissions: (options.linkedSubmissions ?? []).map((row) => ({
+			...row,
+		})),
 		roster:
 			options.roster === undefined
 				? { version: 3, frozen_at: '2026-09-01 09:00:00' }
@@ -169,6 +174,18 @@ function fakeDb(
 				text.includes('FROM payroll_run_rosters')
 			) {
 				return [state.roster ? [{ ...state.roster }] : [], undefined];
+			}
+			if (
+				text.trim().startsWith('SELECT') &&
+				text.includes('FROM employee_timesheet_submissions')
+			) {
+				const ids = new Set(params.map(Number));
+				return [
+					state.linkedSubmissions
+						.filter((row) => ids.has(Number(row.payroll_slip_id)))
+						.map((row) => ({ ...row })),
+					undefined,
+				];
 			}
 			if (
 				text.trim().startsWith('SELECT') &&
@@ -475,6 +492,41 @@ describe('reopenPayrollRun — cancel-and-redo an unpaid run (#497)', () => {
 			payrollRunId: 7,
 		});
 		expect(unpayrollAt).toBeGreaterThan(-1);
+	});
+
+	it('un-payrolls a Timesheet linked only by its foreign key', async () => {
+		const db = fakeDb({
+			slips: [slip({ timesheet_submission_id: null })],
+			linkedSubmissions: [{ id: 777, payroll_slip_id: 101 }],
+		});
+		mocks.mockUnpayrollForSlip.mockResolvedValue({
+			ok: true,
+			previous: {
+				id: 777,
+				status: 'payrolled',
+				payroll_slip_id: 101,
+				payrolled_at: '2026-09-01 09:10:00',
+			},
+			submission: {
+				id: 777,
+				status: 'submitted',
+				payroll_slip_id: null,
+				payrolled_at: null,
+			},
+		});
+
+		const outcome = await reopenPayrollRun({
+			db,
+			month: '2026-08',
+			actorId: 5,
+			reason: REASON,
+		});
+
+		expect(outcome.status).toBe(200);
+		expect(mocks.mockUnpayrollForSlip).toHaveBeenCalledWith(
+			expect.objectContaining({ submissionId: 777, payrollSlipId: 101 })
+		);
+		expect(outcome.body.data.unpayrolled_submissions).toBe(1);
 	});
 
 	it('records the full allocation and share snapshot as a reopened event, then deletes them', async () => {

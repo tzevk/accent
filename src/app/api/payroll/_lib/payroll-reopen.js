@@ -103,6 +103,56 @@ async function loadSlipsForReopen(db, month) {
 	return slips;
 }
 
+/**
+ * Every Timesheet version whose RESTRICT foreign key points at a slip being
+ * removed. The slip's own `timesheet_submission_id` is normally the same row,
+ * but the FK is authoritative: a slip deleted without the row's link cleared
+ * fails, so the inverse link is read too.
+ */
+async function loadLinkedSubmissions(db, slipIds) {
+	if (slipIds.length === 0) return [];
+	const placeholders = slipIds.map(() => '?').join(', ');
+	const [rows] = await db.execute(
+		`SELECT id, payroll_slip_id
+       FROM employee_timesheet_submissions
+      WHERE payroll_slip_id IN (${placeholders})
+      ORDER BY id
+      FOR UPDATE`,
+		slipIds
+	);
+	return rows;
+}
+
+/**
+ * The submission/slip pairs to withdraw before deletion, deduplicated by
+ * submission id. A row actually linked by the FK wins over the slip's stored
+ * reference; the stored reference is still withdrawn when no row links it
+ * (already manually un-payrolled, for instance).
+ */
+function unpayrolledPlanFor(slips, linkedSubmissions) {
+	const plan = new Map();
+	for (const row of linkedSubmissions) {
+		const submissionId = Number(row.id);
+		const slipId = Number(row.payroll_slip_id);
+		if (Number.isSafeInteger(submissionId) && Number.isSafeInteger(slipId)) {
+			plan.set(submissionId, { slipId, submissionId });
+		}
+	}
+	for (const slip of slips) {
+		if (slip.timesheet_submission_id == null) continue;
+		const submissionId = Number(slip.timesheet_submission_id);
+		if (plan.has(submissionId)) continue;
+		plan.set(submissionId, {
+			slipId: Number(slip.id),
+			submissionId,
+		});
+	}
+	return [...plan.values()].sort(
+		(left, right) =>
+			left.slipId - right.slipId || left.submissionId - right.submissionId
+	);
+}
+
 /** The latest saved roster version, kept as immutable history on reopen. */
 async function loadRosterSnapshot(db, runId) {
 	const [rows] = await db.execute(
@@ -357,6 +407,7 @@ export async function reopenPayrollRun({
 
 	const rosterSnapshot = await loadRosterSnapshot(db, run.id);
 	const slipIds = slips.map((slip) => Number(slip.id));
+	const linkedSubmissions = await loadLinkedSubmissions(db, slipIds);
 	const { allocationsBySlip, allocations, sharesByAllocation } =
 		await loadAllocationSnapshots(db, slipIds);
 
@@ -413,9 +464,8 @@ export async function reopenPayrollRun({
 	}
 
 	const summary = summarizeSlipRows(slips, period.month);
-	const unpayrolledPlan = slips.filter(
-		(slip) => slip.timesheet_submission_id != null
-	);
+	const unpayrolledPlan = unpayrolledPlanFor(slips, linkedSubmissions);
+	const slipById = new Map(slips.map((slip) => [Number(slip.id), slip]));
 	const slipSnapshots = slips.map((slip) => {
 		const latest = (allocationsBySlip.get(Number(slip.id)) ?? []).at(-1);
 		return {
@@ -455,11 +505,11 @@ export async function reopenPayrollRun({
 	});
 
 	const unpayrolled = [];
-	for (const slip of unpayrolledPlan) {
-		const submissionId = Number(slip.timesheet_submission_id);
+	for (const { slipId, submissionId } of unpayrolledPlan) {
+		const slip = slipById.get(slipId) ?? {};
 		const transition = await unpayrollForSlip({
 			submissionId,
-			payrollSlipId: Number(slip.id),
+			payrollSlipId: slipId,
 			now,
 			db,
 		});
@@ -476,9 +526,9 @@ export async function reopenPayrollRun({
 		if (transition.previous?.status === 'payrolled') {
 			await recordPayrollAudit(db, {
 				entityType: PAYROLL_AUDIT_ENTITY.PAYROLL_SLIP,
-				entityId: Number(slip.id),
+				entityId: slipId,
 				action: PAYROLL_AUDIT_ACTION.REOPEN,
-				employeeId: Number(slip.employee_id),
+				employeeId: slip.employee_id == null ? null : Number(slip.employee_id),
 				payrollRunId: run.id,
 				month: period.monthNumber,
 				year: period.year,
@@ -502,7 +552,7 @@ export async function reopenPayrollRun({
 		}
 
 		unpayrolled.push({
-			slip_id: Number(slip.id),
+			slip_id: slipId,
 			submission_id: submissionId,
 			previous_status: transition.previous?.status ?? null,
 		});
