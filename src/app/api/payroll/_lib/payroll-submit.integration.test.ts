@@ -6,7 +6,18 @@ import {
 	findPayrollRun,
 	payrollPeriod,
 } from '@/app/api/payroll/_lib/payroll-run';
-import { generateMonthlyPayroll } from '@/utils/payroll-calculator';
+import {
+	generateMonthlyPayroll,
+	generatePayrollSlip,
+} from '@/utils/payroll-calculator';
+import {
+	loadDraftReview,
+	recalculateDraftSlip,
+} from '@/lib/payroll-draft-review';
+import {
+	loadLatestTimesheetSubmission,
+	loadMonthTimesheetSubmissions,
+} from '@/server/timesheet-submission/store';
 
 /**
  * Real MariaDB proof for #494's per-slip savepoints: one slip's required audit
@@ -31,6 +42,7 @@ const describeDb = enabled ? describe : describe.skip;
 
 const suffix = randomUUID().slice(0, 8);
 const MONTH = '2031-08-01';
+const HOURLY_MONTH = '2031-07-01';
 
 let userId = 0;
 let employeeA = 0;
@@ -39,6 +51,10 @@ let slipA = 0;
 let slipB = 0;
 let runId = 0;
 let submissionId = 0;
+let hourlyEmployee = 0;
+let hourlyRunId = 0;
+let hourlySubmissionV1 = 0;
+let hourlySubmissionV2 = 0;
 
 async function run(sql: string, params: unknown[] = []) {
 	return withDb(async (db) => {
@@ -139,7 +155,39 @@ describeDb('Payroll per-slip submission transaction (#494)', () => {
 
 		// These fixtures carry explicit agreed terms, so the synthetic month must
 		// be priced under the agreed-pay cutover rather than projected to legacy.
-		await setCutoverMonth(MONTH, userId);
+		await setCutoverMonth(HOURLY_MONTH, userId);
+		hourlyEmployee = await insertEmployee(`T494H${suffix}`, 'Hana');
+		await run(`UPDATE employees SET exit_date = '2031-07-31' WHERE id = ?`, [
+			hourlyEmployee,
+		]);
+		await run(
+			`INSERT INTO employee_salary_profile
+       (employee_id, effective_from, effective_to, da_year, is_active, pay_basis,
+        agreed_hourly_wage, salary_type)
+     VALUES (?, '2020-01-01', '2031-07-31', 2026, 1, 'hourly', '275.50', 'hourly')`,
+			[hourlyEmployee]
+		);
+		await run(
+			`INSERT INTO payroll_runs (month, year, run_number, status)
+       VALUES (7, 2031, 1, 'draft')`
+		);
+		const [hourlyRun] = await run(
+			'SELECT id FROM payroll_runs WHERE month = 7 AND year = 2031 LIMIT 1'
+		);
+		hourlyRunId = Number(hourlyRun.id);
+		await run(
+			`INSERT INTO employee_timesheet_submissions
+       (employee_id, month, version, status, payable_hours, evidence,
+        submitted_by, submitted_at)
+       VALUES (?, ?, 1, 'submitted', 10.0000, '{}', ?, '2031-07-31 10:00:00')`,
+			[hourlyEmployee, HOURLY_MONTH, userId]
+		);
+		const [hourlySubmission] = await run(
+			`SELECT id FROM employee_timesheet_submissions
+        WHERE employee_id = ? AND month = ? AND version = 1 LIMIT 1`,
+			[hourlyEmployee, HOURLY_MONTH]
+		);
+		hourlySubmissionV1 = Number(hourlySubmission.id);
 
 		await run(
 			`INSERT INTO payroll_runs (month, year, run_number, status)
@@ -177,44 +225,63 @@ describeDb('Payroll per-slip submission transaction (#494)', () => {
 	afterAll(async () => {
 		await run('DROP TRIGGER IF EXISTS payroll_submit_audit_gate');
 		await setCutoverMonth(null, null);
-		if (!runId) return;
-		await run('DELETE FROM payroll_audit_logs WHERE payroll_run_id = ?', [
-			runId,
-		]);
+		const months = ['2031-07-01', '2031-08-01', '2031-10-01'];
+		const monthList = months.map(() => '?').join(',');
+		// Clean the dedicated fixture range even when beforeAll failed part-way:
+		// the NEXT run on this disposable database must start from an empty month.
 		await run(
 			`DELETE s FROM payroll_employee_allocation_shares s
          JOIN payroll_employee_allocations a ON a.id = s.allocation_id
-        WHERE a.payroll_slip_id IN (?, ?)`,
-			[slipA, slipB]
+         JOIN payroll_slips ps ON ps.id = a.payroll_slip_id
+        WHERE ps.month IN (${monthList})`,
+			months
 		);
 		await run(
-			'DELETE FROM payroll_allocation_events WHERE source_id IN (?, ?)',
-			[slipA, slipB]
+			`DELETE FROM payroll_employee_allocations
+        WHERE payroll_slip_id IN (SELECT id FROM payroll_slips WHERE month IN (${monthList}))`,
+			months
 		);
 		await run(
-			'DELETE FROM payroll_employee_allocations WHERE payroll_slip_id IN (?, ?)',
-			[slipA, slipB]
+			`DELETE FROM payroll_allocation_events
+        WHERE source_id IN (SELECT id FROM payroll_slips WHERE month IN (${monthList}))`,
+			months
 		);
 		await run(
-			'DELETE FROM employee_salary_payroll_use WHERE employee_id IN (?, ?)',
-			[employeeA, employeeB]
+			`DELETE FROM employee_salary_payroll_use
+        WHERE employee_id IN (
+          SELECT id FROM employees WHERE employee_id LIKE 'T494%' OR employee_id LIKE 'T486%')`
 		);
 		await run(
-			'DELETE FROM employee_timesheet_submissions WHERE employee_id IN (?, ?)',
-			[employeeA, employeeB]
+			`DELETE FROM payroll_audit_logs
+        WHERE employee_id IN (
+          SELECT id FROM employees WHERE employee_id LIKE 'T494%' OR employee_id LIKE 'T486%')
+           OR payroll_run_id IN (SELECT id FROM payroll_runs WHERE year = 2031)`
 		);
-		await run('DELETE FROM payroll_slips WHERE month = ?', [MONTH]);
 		await run(
-			'DELETE FROM employee_salary_profile WHERE employee_id IN (?, ?)',
-			[employeeA, employeeB]
+			`DELETE FROM employee_timesheet_submissions
+        WHERE employee_id IN (
+          SELECT id FROM employees WHERE employee_id LIKE 'T494%' OR employee_id LIKE 'T486%')`
 		);
-		await run('DELETE FROM payroll_run_rosters WHERE run_id = ?', [runId]);
-		await run('DELETE FROM payroll_runs WHERE id = ?', [runId]);
-		await run('DELETE FROM users WHERE id = ?', [userId]);
-		await run('DELETE FROM employees WHERE id IN (?, ?)', [
-			employeeA,
-			employeeB,
-		]);
+		await run(
+			`DELETE FROM payroll_slips WHERE month IN (${monthList})`,
+			months
+		);
+		await run(
+			`DELETE FROM payroll_run_rosters
+        WHERE run_id IN (SELECT id FROM payroll_runs WHERE year = 2031)`
+		);
+		await run('DELETE FROM payroll_runs WHERE year = 2031');
+		await run(
+			"DELETE FROM users WHERE username LIKE 't494-%' OR username LIKE 't486-%'"
+		);
+		await run(
+			`DELETE FROM employee_salary_profile
+        WHERE employee_id IN (
+          SELECT id FROM employees WHERE employee_id LIKE 'T494%' OR employee_id LIKE 'T486%')`
+		);
+		await run(
+			"DELETE FROM employees WHERE employee_id LIKE 'T494%' OR employee_id LIKE 'T486%'"
+		);
 	});
 
 	it('rolls back only the slip whose required submit audit fails', async () => {
@@ -317,6 +384,109 @@ describeDb('Payroll per-slip submission transaction (#494)', () => {
 		);
 		expect(runRow.status).toBe('processing');
 		expect(Number(runRow.processed_by)).toBe(userId);
+	});
+
+	it('prices an hourly draft from the submitted 10-hour Timesheet at the payroll month', async () => {
+		const latest = await withDb((db) =>
+			loadLatestTimesheetSubmission(hourlyEmployee, '2031-07', { db })
+		);
+		expect(latest?.payable_hours).toBe('10.0000');
+		const monthRows = await withDb((db) =>
+			loadMonthTimesheetSubmissions('2031-07', { db })
+		);
+		expect(monthRows.map((row) => Number(row.employee_id))).toContain(
+			hourlyEmployee
+		);
+
+		const payroll = await withTransaction((db) =>
+			generatePayrollSlip(hourlyEmployee, HOURLY_MONTH, {
+				db,
+				payrollRunId: hourlyRunId,
+				actorId: userId,
+			})
+		);
+		expect(payroll).toMatchObject({
+			pay_basis: 'hourly',
+			agreed_hourly_wage: 275.5,
+			payable_hours: '10.0000',
+			gross: 2755,
+			total_earnings: 2755,
+			timesheet_submission_id: hourlySubmissionV1,
+			timesheet_submission_version: 1,
+		});
+
+		// A resubmission is a named stale reason on the same draft.
+		await run(
+			`INSERT INTO employee_timesheet_submissions
+         (employee_id, month, version, status, payable_hours, evidence,
+          submitted_by, submitted_at)
+         VALUES (?, ?, 2, 'submitted', 12.0000, '{}', ?, '2031-07-31 11:00:00')`,
+			[hourlyEmployee, HOURLY_MONTH, userId]
+		);
+		const [v2] = await run(
+			`SELECT id FROM employee_timesheet_submissions
+          WHERE employee_id = ? AND month = ? AND version = 2 LIMIT 1`,
+			[hourlyEmployee, HOURLY_MONTH]
+		);
+		hourlySubmissionV2 = Number(v2.id);
+		await run(
+			`UPDATE employee_timesheet_submissions SET status = 'superseded'
+        WHERE id = ?`,
+			[hourlySubmissionV1]
+		);
+		const [slipRow] = await run(
+			'SELECT * FROM payroll_slips WHERE employee_id = ? AND month = ? LIMIT 1',
+			[hourlyEmployee, HOURLY_MONTH]
+		);
+		const stale = await withDb((db) =>
+			loadDraftReview(db, HOURLY_MONTH, [slipRow])
+		);
+		expect(stale.slips[0]?.stale).toBe(true);
+		expect(stale.slips[0]?.reasons.map((reason) => reason.code)).toContain(
+			'timesheet_resubmitted'
+		);
+
+		// Recalculation prices the new 12-hour version; submission consumes it
+		// exactly once, on the caller's transaction.
+		const recalculated = await withTransaction((db) =>
+			recalculateDraftSlip(db, {
+				slipId: Number(slipRow.id),
+				reason: 'Use the resubmitted Timesheet version',
+				performedBy: userId,
+			})
+		);
+		expect(recalculated.ok).toBe(true);
+		const [repriced] = await run(
+			'SELECT * FROM payroll_slips WHERE id = ? LIMIT 1',
+			[slipRow.id]
+		);
+		expect(repriced).toMatchObject({
+			payable_hours: '12.0000',
+			timesheet_submission_version: 2,
+		});
+		expect(Number(repriced.total_earnings)).toBe(3306);
+
+		const outcome = await withTransaction((db) =>
+			submitPayrollRun({
+				db,
+				month: HOURLY_MONTH,
+				actorId: userId,
+				now: new Date('2031-08-01T04:00:00.000Z'),
+			})
+		);
+		expect(outcome.status).toBe(200);
+		const [submitted] = await run(
+			'SELECT submitted_at, timesheet_submission_id FROM payroll_slips WHERE id = ?',
+			[slipRow.id]
+		);
+		expect(submitted.submitted_at).not.toBeNull();
+		expect(Number(submitted.timesheet_submission_id)).toBe(hourlySubmissionV2);
+		const [payrolled] = await run(
+			'SELECT status, payroll_slip_id FROM employee_timesheet_submissions WHERE id = ?',
+			[hourlySubmissionV2]
+		);
+		expect(payrolled.status).toBe('payrolled');
+		expect(Number(payrolled.payroll_slip_id)).toBe(Number(slipRow.id));
 	});
 
 	it('finishes the remaining slip and finalizes the run only when every eligible slip is submitted', async () => {

@@ -807,7 +807,13 @@ export async function calculateEmployeePayroll(
 				hourly
 					? options.timesheetSubmission !== undefined
 						? options.timesheetSubmission
-						: loadLatestTimesheetSubmission(employeeId, month, { db })
+						: loadLatestTimesheetSubmission(
+								employeeId,
+								// The submission business month is `YYYY-MM`; a payroll
+								// month is the first day and must not fail the read.
+								String(month).slice(0, 7),
+								{ db }
+							)
 					: null,
 			]);
 
@@ -1131,7 +1137,11 @@ async function loadHourlyTimesheetSubmissions(
 			.map(Number)
 	);
 	if (wanted.size === 0) return new Map();
-	const rows = await loadMonthTimesheetSubmissions(month, { db });
+	// The submission business month is `YYYY-MM`; a payroll month is the first
+	// day and must not silently read as no submissions.
+	const rows = await loadMonthTimesheetSubmissions(String(month).slice(0, 7), {
+		db,
+	});
 	const current = new Map();
 	for (const row of rows) {
 		if (wanted.has(Number(row.employee_id))) {
@@ -2048,13 +2058,7 @@ export async function generatePayrollSlipsBatch(
 
 		// Same transaction as the insert: a failure here aborts the batch so
 		// neither the slip nor its Additional Salary reservation is partial.
-		await syncSlipAdditionalSalaries(
-			db,
-			payroll,
-			slipId,
-			rosterMonth,
-			member
-		);
+		await syncSlipAdditionalSalaries(db, payroll, slipId, rosterMonth, member);
 		results.success++;
 		results.created.push(createdEntry(payroll, member));
 		await recordGenerationUse(db, member, rosterMonth, options);

@@ -178,7 +178,7 @@ export async function loadDraftReview(
 		(entry) => entry.recorded.pay_basis === 'hourly'
 	);
 	const submissions: TimesheetSubmissionRecord[] = wantsTimesheet
-		? await loadMonthTimesheetSubmissions(period.month, { db })
+		? await loadMonthTimesheetSubmissions(period.month.slice(0, 7), { db })
 		: [];
 	const submissionByEmployee = new Map(
 		submissions.map((submission) => [
@@ -295,8 +295,7 @@ export async function loadDraftReview(
 				{
 					slipId: Number(slip.id),
 					employeeEligible:
-						additionalSalaryEligibility.get(employeeId)?.eligible ??
-						true,
+						additionalSalaryEligibility.get(employeeId)?.eligible ?? true,
 				}
 			)
 		);
@@ -680,8 +679,7 @@ export async function editDraftSlip(
 		{
 			total_earnings: change.after.total_earnings,
 			total_deductions: change.after.total_deductions,
-			total_employer_contributions:
-				change.after.total_employer_contributions,
+			total_employer_contributions: change.after.total_employer_contributions,
 		},
 		adjustmentLines
 	);

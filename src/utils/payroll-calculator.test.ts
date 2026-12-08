@@ -1138,13 +1138,9 @@ describe('payroll generation — locked terms, recorded provenance and durable u
 
 		await generatePayrollSlip(7, '2026-08-01', { db: db as never });
 
-		expect(loadLatestTimesheetSubmission).toHaveBeenCalledWith(
-			7,
-			'2026-08-01',
-			{
-				db,
-			}
-		);
+		expect(loadLatestTimesheetSubmission).toHaveBeenCalledWith(7, '2026-08', {
+			db,
+		});
 		expect(inserted).toHaveLength(1);
 		expect(slipValues(inserted[0])).toMatchObject({
 			pay_basis: 'hourly',
@@ -1227,7 +1223,7 @@ describe('payroll generation — locked terms, recorded provenance and durable u
 			db: db as never,
 		});
 
-		expect(loadMonthTimesheetSubmissions).toHaveBeenCalledWith('2026-08-01', {
+		expect(loadMonthTimesheetSubmissions).toHaveBeenCalledWith('2026-08', {
 			db,
 		});
 		expect(inserted).toHaveLength(1);
