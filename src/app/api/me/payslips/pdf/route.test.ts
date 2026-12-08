@@ -127,7 +127,9 @@ describe('my Payroll Slip PDF API — session identity and the publish rule (iss
 		expect(slipSql).toContain('LEFT JOIN payroll_runs pr');
 		expect(slipSql).toContain('pr.id IS NULL');
 		expect(slipSql).toContain('ps.submitted_at IS NOT NULL');
-		expect(slipSql).not.toContain('pr.status IN');
+		// Historical finalized/paid runs keep their linked slips published even
+		// though #494 left their submission timestamps NULL.
+		expect(slipSql).toContain("pr.status IN ('finalized', 'paid')");
 	});
 
 	it('ignores an employee_id in the query string and never renders another employee’s slip', async () => {

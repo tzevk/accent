@@ -676,6 +676,18 @@ export function payrollGenerationRefusal(member, employeeId, month) {
 		);
 	}
 
+	if (salaryIssue === SALARY_ISSUE.AGREED_TERMS_UNREVIEWED) {
+		return new PayrollGenerationError(
+			`${who} cannot be paid for ${month}: the Salary Profile has no reviewed Pay Basis and agreed amount. Record the agreed terms before generating payroll at or after the cutover month.`,
+			{
+				status: 422,
+				code: 'payroll_agreed_terms_unreviewed',
+				reviewReason: salaryIssue,
+				employeeId,
+			}
+		);
+	}
+
 	if (!member.salary_profile) {
 		return new PayrollGenerationError(
 			`No active salary profile found for ${who}. Please set up salary structure first.`,

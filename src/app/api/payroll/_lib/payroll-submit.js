@@ -38,6 +38,7 @@ import {
 	savePayrollRunRoster,
 } from '@/lib/payroll-run-roster';
 import { loadDraftReview } from '@/lib/payroll-draft-review';
+import { lockPayrollCutover } from '@/lib/payroll-cutover';
 import {
 	loadAllocationFreezeSources,
 	freezeSlipAllocation,
@@ -213,11 +214,9 @@ async function submitOneSlip({
 		});
 		if (!result.ok) {
 			const refusal = TIMESHEET_REFUSAL[result.reason];
-			throw new SlipSubmissionFailure(
-				refusal.reason,
-				refusal.label,
-				{ timesheet_reason: result.reason }
-			);
+			throw new SlipSubmissionFailure(refusal.reason, refusal.label, {
+				timesheet_reason: result.reason,
+			});
 		}
 	}
 
@@ -322,6 +321,11 @@ export async function submitPayrollRun({
 			body: { success: false, error: 'Month is required (format: YYYY-MM-01)' },
 		};
 	}
+
+	// Settings before the run row: a cutover selection either commits before
+	// this submission reads eligibility or waits for this shared lock. The roster
+	// below then resolves every member from the same boundary.
+	await lockPayrollCutover(db, { shared: true });
 
 	const run = await findPayrollRun(db, period, { forUpdate: true });
 	if (!run) {
@@ -499,8 +503,7 @@ export async function submitPayrollRun({
 	submitted.sort(order);
 	unsubmitted.sort(order);
 
-	const complete =
-		partition.eligible.length > 0 && unsubmitted.length === 0;
+	const complete = partition.eligible.length > 0 && unsubmitted.length === 0;
 	const nextStatus = complete ? 'finalized' : 'processing';
 	const summary = summarizeSlipRows(slips, period.month);
 
@@ -547,12 +550,7 @@ export async function submitPayrollRun({
 	if (complete) {
 		// The complete run saves the exact roster it submitted, so a later read
 		// can prove coverage even after today's profiles change.
-		const saved = await savePayrollRunRoster(
-			db,
-			run.id,
-			roster,
-			actorId
-		);
+		const saved = await savePayrollRunRoster(db, run.id, roster, actorId);
 		rosterVersion = saved.version;
 	}
 

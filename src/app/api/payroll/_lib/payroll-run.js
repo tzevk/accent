@@ -12,6 +12,7 @@ import { R, add, sub, toNumber } from '@/lib/money';
 import { ptAdjustmentFor, slipFigures } from '@/lib/payroll';
 import { withTransaction } from '@/utils/database';
 import { SALARY_WRITE_ISOLATION } from '@/lib/salary-write-isolation';
+import { lockPayrollCutover } from '@/lib/payroll-cutover';
 import {
 	loadFrozenPayrollRunRoster,
 	loadPayrollRunRoster,
@@ -77,6 +78,7 @@ export const SALARY_ISSUE = Object.freeze({
 	MISSING_CTC: 'salary_ctc_missing',
 	INVALID_CTC: 'salary_ctc_invalid',
 	AGREED_AMOUNT_MISSING: 'salary_agreed_amount_missing',
+	AGREED_TERMS_UNREVIEWED: 'salary_agreed_terms_unreviewed',
 });
 
 /**
@@ -102,6 +104,8 @@ export function salaryIssueLabel(issue) {
 			return 'the Salary Profile monthly CTC is invalid';
 		case SALARY_ISSUE.AGREED_AMOUNT_MISSING:
 			return 'the agreement has no agreed amount for its Pay Basis';
+		case SALARY_ISSUE.AGREED_TERMS_UNREVIEWED:
+			return 'the agreement has no reviewed Pay Basis and agreed amount for the agreed-pay cutover';
 		default:
 			return 'the Salary Profile cannot price the month';
 	}
@@ -392,12 +396,19 @@ export function isRunLocked(run) {
 
 /**
  * SQL for the self-service publish rule (ADR-0008, #494): a Payroll Slip is
- * visible to its Employee when the slip itself is submitted, or when its month
- * has no Payroll Run row at all — the grandfathered historical slips, which
- * predate per-slip submission and stay visible without invented evidence.
+ * visible to its Employee when the slip itself is submitted, when its month has
+ * no Payroll Run row at all (the grandfathered historical slips), or when it is
+ * linked to a finalized/paid run from before per-slip submission. Those
+ * historical rows have `submitted_at IS NULL` and stay visible without inventing
+ * submission evidence.
  *
- * Publication is per slip, not per run: a partial `processing` run publishes
- * exactly the slips that were submitted, and a failed draft stays private.
+ * The finalized/paid fallback is safe because #494's completion rule finalizes
+ * only when every eligible roster member has a submitted slip and no draft slip
+ * is left in the month. A new finalized/paid run therefore cannot contain an
+ * unsubmitted slip; the fallback reaches only rows recorded before per-slip
+ * submission. Publication is per slip, not per run: a partial `processing` run
+ * publishes exactly the slips that were submitted, and a failed draft stays
+ * private.
  *
  * `join` and `where` are used together: the predicate reads the joined run
  * alias, and `params` are the bindings the caller appends after its own. The
@@ -405,13 +416,36 @@ export function isRunLocked(run) {
  * because `payroll_slips.month` is a DATE; that also holds when a caller sends
  * 'YYYY-MM', since a stored slip month is always the first of its month.
  */
+const RECORDED_RUN_STATUSES_SQL = `'finalized', 'paid'`;
+
 export const SLIP_VISIBILITY = {
 	join: `LEFT JOIN payroll_runs pr
               ON pr.month = MONTH(ps.month) AND pr.year = YEAR(ps.month)
              AND pr.run_number = 1`,
-	where: `(ps.submitted_at IS NOT NULL OR pr.id IS NULL)`,
+	where: `(ps.submitted_at IS NOT NULL OR pr.id IS NULL OR pr.status IN (${RECORDED_RUN_STATUSES_SQL}))`,
 	params: [],
 };
+
+/**
+ * Correlated SQL form of `isSlipPublished` for a slip UPDATE guard.
+ *
+ * Kept beside `SLIP_VISIBILITY` so the self-service read, the per-slip payment
+ * write, and the bulk payment write decide publication from the same facts:
+ * submitted, no run row, or a finalized/paid historical run. The same
+ * finalization invariant (no new finalized run can contain an unsubmitted slip)
+ * makes the status fallback historical-only. No `submitted_at`/`submitted_by`
+ * is written for these rows.
+ */
+export const SLIP_RECORDED_SQL = `(ps.submitted_at IS NOT NULL
+  OR NOT EXISTS (
+    SELECT 1 FROM payroll_runs pr
+     WHERE pr.month = MONTH(ps.month) AND pr.year = YEAR(ps.month)
+       AND pr.run_number = 1)
+  OR EXISTS (
+    SELECT 1 FROM payroll_runs pr
+     WHERE pr.month = MONTH(ps.month) AND pr.year = YEAR(ps.month)
+       AND pr.run_number = 1
+       AND pr.status IN (${RECORDED_RUN_STATUSES_SQL})))`;
 
 /**
  * The per-slip publication predicate in JavaScript, for a write that must
@@ -420,9 +454,10 @@ export const SLIP_VISIBILITY = {
  * A submitted slip is published. A slip with no Payroll Run row is a
  * grandfathered historical slip and stays published. A slip linked to a
  * finalized or paid run published before per-slip submission (#494) keeps that
- * publication even though its `submitted_at` is NULL; the cutover slice owns
- * backfilling/visibility for those rows, and this shared hook is where #495
- * reads the same rule. Keep this in lockstep with `SLIP_VISIBILITY`.
+ * publication even though its `submitted_at` is NULL. The finalization
+ * invariant keeps this fallback historical: a new finalized/paid run cannot
+ * contain an unsubmitted slip. Keep this in lockstep with `SLIP_VISIBILITY` and
+ * `SLIP_RECORDED_SQL`; no submission actor or time is invented for the row.
  */
 export function isSlipPublished(slip, run) {
 	if (slip?.submitted_at) return true;
@@ -492,6 +527,10 @@ export async function withPayrollRunWriteLock(month, fn) {
 
 	return withTransaction(
 		async (db) => {
+			// Settings before the run row: the cutover command validates the unused
+			// month under an exclusive lock, so this shared lock makes a concurrent
+			// selection either land before pricing or wait for it.
+			await lockPayrollCutover(db, { shared: true });
 			let run = await findPayrollRun(db, period, { forUpdate: true });
 			if (isRunLocked(run)) {
 				throw Object.assign(
@@ -645,9 +684,16 @@ function submissionEntry(slip, member, outcome = {}) {
  * `roster` is null for a legacy run with no saved roster; then the state is
  * derived from the slips alone and `eligible_count` is null because the
  * original membership cannot be proven.
+ *
+ * `legacyRecorded` is set for a finalized/paid run whose slips predate per-slip
+ * submission. Their `submitted_at` is NULL, but the run status is their recorded
+ * publication (the same rule as `isSlipPublished`); they are listed as recorded
+ * with `legacy_recorded: true` and no invented submission actor or time. #494's
+ * completion rule guarantees a new finalized/paid run has no such slip.
  */
 export function payrollSubmissionState(roster, slips, options = {}) {
 	const staleBySlip = options.staleBySlip ?? new Map();
+	const legacyRecorded = options.legacyRecorded === true;
 	const submitted = [];
 	const unsubmitted = [];
 	const eligibleById = options.eligibleMembers
@@ -658,11 +704,18 @@ export function payrollSubmissionState(roster, slips, options = {}) {
 				])
 			)
 		: null;
+	const recorded = (slip) => isSlipSubmitted(slip) || legacyRecorded;
 
 	if (!roster && !eligibleById) {
 		for (const slip of slips) {
-			if (isSlipSubmitted(slip)) {
-				submitted.push(submissionEntry(slip, null));
+			if (recorded(slip)) {
+				submitted.push(
+					submissionEntry(
+						slip,
+						null,
+						isSlipSubmitted(slip) ? {} : { legacy_recorded: true }
+					)
+				);
 			} else {
 				unsubmitted.push(
 					submissionEntry(slip, null, {
@@ -705,8 +758,14 @@ export function payrollSubmissionState(roster, slips, options = {}) {
 			);
 			continue;
 		}
-		if (isSlipSubmitted(slip)) {
-			submitted.push(submissionEntry(slip, member));
+		if (recorded(slip)) {
+			submitted.push(
+				submissionEntry(
+					slip,
+					member,
+					isSlipSubmitted(slip) ? {} : { legacy_recorded: true }
+				)
+			);
 			continue;
 		}
 
@@ -759,8 +818,14 @@ export function payrollSubmissionState(roster, slips, options = {}) {
 	}
 
 	for (const slip of partition.unexpected) {
-		if (isSlipSubmitted(slip)) {
-			submitted.push(submissionEntry(slip, null));
+		if (recorded(slip)) {
+			submitted.push(
+				submissionEntry(
+					slip,
+					null,
+					isSlipSubmitted(slip) ? {} : { legacy_recorded: true }
+				)
+			);
 			continue;
 		}
 		unsubmitted.push(

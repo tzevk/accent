@@ -163,9 +163,12 @@ describe('payroll mark-paid API — bulk payment for a finalized month (issue #2
 		expect(auditRows()).toHaveLength(0);
 	});
 
-	it('refuses a finalized month that still has an unsubmitted slip', async () => {
-		// A legacy finalized run can hold drafts that #494 never submitted;
-		// paying them would send money for a slip the Employee never received.
+	it('pays a historical finalized run whose slips predate per-slip submission', async () => {
+		// #494's migration leaves historical submission timestamps NULL. The
+		// finalized run status is their recorded publication, so the batch stays
+		// payable without inventing a submission actor or time. A new finalized
+		// run cannot contain an unsubmitted slip (completion requires every
+		// eligible slip to be submitted).
 		monthOf(FINALIZED_RUN, [
 			slip({ id: 1, employee_id: 11 }),
 			slip({ id: 2, employee_id: 12, submitted_at: null, submitted_by: null }),
@@ -175,12 +178,16 @@ describe('payroll mark-paid API — bulk payment for a finalized month (issue #2
 			jsonRequest({ month: '2026-08-01', payment_date: '2026-08-31' })
 		);
 
-		expect(res.status).toBe(409);
+		expect(res.status).toBe(200);
 		const body = await res.json();
-		expect(body.error).toMatch(/not been submitted/i);
-		expect(body.unsubmitted_slips).toBe(1);
-		expect(updates()).toHaveLength(0);
-		expect(auditRows()).toHaveLength(0);
+		expect(body.data).toEqual({
+			updated: 2,
+			already_paid: 0,
+			total_slips: 2,
+			is_paid: true,
+		});
+		expect(updates()).toHaveLength(1);
+		expect(auditRows()).toHaveLength(2);
 	});
 
 	it('marks every slip of the month paid in one action, auditing each one', async () => {

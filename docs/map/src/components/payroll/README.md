@@ -6,12 +6,13 @@ Both components render server-produced payroll facts. Neither calculates pay, an
 
 ## Entry points
 
-| File                                                                                                       | Role                                                                                                                                                  |
-| ---------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [PayrollCompanySheetGrid.tsx](../../../../../src/components/payroll/PayrollCompanySheetGrid.tsx)           | The Payroll stream's 51-column company sheet, with frozen identity columns, expandable current-attendance and deduction details, and monetary totals. |
-| [PayrollSlipDocument.jsx](../../../../../src/components/payroll/PayrollSlipDocument.jsx)                   | The single printable rendering of one month's Payroll Slip: company banner, employee facts, earnings/deductions, totals, and net pay.                 |
-| [PayrollDraftReview.tsx](../../../../../src/components/payroll/PayrollDraftReview.tsx)                     | Draft review on the Payroll Run: Pay Basis, Payable Hours, recorded work, priced lines, stale state, line edit and recalculation with a reason (#493). |
-| [PayrollCompanySheetGrid.test.tsx](../../../../../src/components/payroll/PayrollCompanySheetGrid.test.tsx) | Proves column set, slip link, keyboard expansion, attendance-unavailable behavior, and footer totals.                                                 |
+| File                                                                                                       | Role                                                                                                                                                    |
+| ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [PayrollCompanySheetGrid.tsx](../../../../../src/components/payroll/PayrollCompanySheetGrid.tsx)           | The Payroll stream's 51-column company sheet, with frozen identity columns, expandable current-attendance and deduction details, and monetary totals.   |
+| [PayrollSlipDocument.jsx](../../../../../src/components/payroll/PayrollSlipDocument.jsx)                   | The single printable rendering of one month's Payroll Slip: company banner, employee facts, earnings/deductions, totals, and net pay.                   |
+| [PayrollDraftReview.tsx](../../../../../src/components/payroll/PayrollDraftReview.tsx)                     | Draft review on the Payroll Run: Pay Basis, Payable Hours, recorded work, priced lines, stale state, line edit and recalculation with a reason (#493).  |
+| [PayrollCutoverPanel.tsx](../../../../../src/components/payroll/PayrollCutoverPanel.tsx)                   | Selects, moves, or clears the agreed-pay cutover month with a required reason; shows the next unused month, server blockers, and review history (#486). |
+| [PayrollCompanySheetGrid.test.tsx](../../../../../src/components/payroll/PayrollCompanySheetGrid.test.tsx) | Proves column set, slip link, keyboard expansion, attendance-unavailable behavior, and footer totals.                                                   |
 
 ## Boundaries and decisions
 
