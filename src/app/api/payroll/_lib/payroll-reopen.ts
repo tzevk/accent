@@ -37,6 +37,8 @@ import {
 	recordPayrollAudit,
 } from '@/app/api/payroll/_lib/payroll-audit';
 
+type Row = Record<string, unknown>;
+
 /**
  * Run statuses a super-admin may reopen.
  *
@@ -67,8 +69,15 @@ export const CLEARED_ON_REOPEN = {
  * that preceded it, then send `status`/`body` to the client.
  */
 export class PayrollReopenConflict extends Error {
-	constructor(status, body) {
-		super(body?.error ?? 'The Payroll Run changed while it was being reopened');
+	status: number;
+	body: Record<string, unknown>;
+
+	constructor(status: number, body: Record<string, unknown>) {
+		super(
+			String(
+				body?.error ?? 'The Payroll Run changed while it was being reopened'
+			)
+		);
 		this.name = 'PayrollReopenConflict';
 		this.status = status;
 		this.body = body;
@@ -92,7 +101,7 @@ function paidSlipsRefusal(paidSlips, monthLabel) {
  * snapshotted Employee identity. `FOR UPDATE` establishes the slip locks
  * before payment can move one, and makes the paid check the rows later deleted.
  */
-async function loadSlipsForReopen(db, month) {
+async function loadSlipsForReopen(db, month): Promise<Row[]> {
 	const [slips] = await db.execute(
 		`SELECT ps.*,
             e.employee_id AS employee_code,
@@ -342,13 +351,7 @@ export async function deleteReopenedSlips(context) {
  * throws `PayrollReopenConflict`, which the caller must let escape so the
  * transaction rolls back.
  */
-export async function reopenPayrollRun({
-	db,
-	month,
-	actorId,
-	reason,
-	now = new Date(),
-}) {
+export async function reopenPayrollRun({ db, month, actorId, reason }) {
 	const period = payrollPeriod(month);
 	if (!period) {
 		return {
@@ -487,8 +490,7 @@ export async function reopenPayrollRun({
 			...auditSnapshot(slip),
 			allocation_uid: latest?.allocation_uid ?? null,
 			allocation_version: latest?.version ?? null,
-			additional_salaries:
-				additionalSalariesBySlip.get(Number(slip.id)) ?? [],
+			additional_salaries: additionalSalariesBySlip.get(Number(slip.id)) ?? [],
 		};
 	});
 
@@ -521,13 +523,16 @@ export async function reopenPayrollRun({
 		required: true,
 	});
 
-	const unpayrolled = [];
+	const unpayrolled: Array<{
+		slip_id: number;
+		submission_id: number;
+		previous_status: string | null;
+	}> = [];
 	for (const { slipId, submissionId } of unpayrolledPlan) {
-		const slip = slipById.get(slipId) ?? {};
+		const slip: Row = slipById.get(slipId) ?? {};
 		const transition = await unpayrollForSlip({
 			submissionId,
 			payrollSlipId: slipId,
-			now,
 			db,
 		});
 		if (!transition.ok) {

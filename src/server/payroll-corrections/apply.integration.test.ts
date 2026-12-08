@@ -11,6 +11,7 @@ import {
 import { submitPayrollRun } from '@/app/api/payroll/_lib/payroll-submit';
 import { reopenPayrollRun } from '@/app/api/payroll/_lib/payroll-reopen';
 import { recordPayrollCorrection } from '@/server/payroll-corrections/store';
+import { releaseReopenedAdditionalSalaries } from '@/server/payroll-corrections/apply';
 import { parsePricedFrom } from '@/lib/payroll-slip-provenance';
 import { slipComponentTotals } from '@/lib/payroll-slip-lines';
 
@@ -42,6 +43,8 @@ const MONTHS = {
 	negative: { source: '2043-01-01', destination: '2043-02-01', year: 2043 },
 	left: { source: '2044-01-01', destination: '2044-02-01', year: 2044 },
 	reopen: { source: '2045-01-01', destination: '2045-02-01', year: 2045 },
+	plain: { source: '2046-01-01', destination: '2046-02-01', year: 2046 },
+	draftDelete: { source: '2048-01-01', destination: '2048-02-01', year: 2048 },
 };
 
 let userId = 0;
@@ -70,7 +73,13 @@ async function insertEmployee(code: string, year: number) {
         employee_type, joining_date, hire_date, exit_date)
      VALUES (?, 'Apply', 'Fixture', ?, 'active', 0, 'Payroll',
              ?, ?, ?)`,
-		[code, `${code}@example.com`, `${year}-01-01`, `${year}-01-01`, `${year}-12-31`]
+		[
+			code,
+			`${code}@example.com`,
+			`${year}-01-01`,
+			`${year}-01-01`,
+			`${year}-12-31`,
+		]
 	);
 	const [row] = await run(
 		'SELECT id FROM employees WHERE employee_id = ? LIMIT 1',
@@ -89,14 +98,7 @@ async function insertMonthlyProfile(
        (employee_id, effective_from, effective_to, da_year, is_active,
         pay_basis, agreed_monthly_gross, gross, employer_cost, salary_type)
      VALUES (?, ?, ?, 2026, 1, 'monthly', ?, ?, ?, 'monthly')`,
-		[
-			employeeId,
-			`${year}-01-01`,
-			`${year}-12-31`,
-			gross,
-			gross,
-			gross,
-		]
+		[employeeId, `${year}-01-01`, `${year}-12-31`, gross, gross, gross]
 	);
 }
 
@@ -108,7 +110,7 @@ async function insertPublishedSlip(employeeId: number, month: string) {
         payment_status, pay_basis, submitted_at, submitted_by)
      VALUES (?, ?, '1000.00', '600.00', '200.00', '100.00', '100.00',
              '1000.00', '0.00', '1000.00', '1000.00',
-             'pending', 'monthly', '2040-12-01 09:00:00', ?)`,
+             'paid', 'monthly', '2040-12-01 09:00:00', ?)`,
 		[month, employeeId, userId]
 	);
 	const [row] = await run(
@@ -192,9 +194,10 @@ describeDb('Additional Salary application (#496)', () => {
        VALUES (?, 'x', ?, 'Apply Fixture', 'active', 1, 0, 1)`,
 			[`t496-${suffix}`, `t496-${suffix}@example.com`]
 		);
-		const [user] = await run('SELECT id FROM users WHERE username = ? LIMIT 1', [
-			`t496-${suffix}`,
-		]);
+		const [user] = await run(
+			'SELECT id FROM users WHERE username = ? LIMIT 1',
+			[`t496-${suffix}`]
+		);
 		userId = Number(user.id);
 
 		for (const [key, entry] of Object.entries(MONTHS)) {
@@ -258,7 +261,10 @@ describeDb('Additional Salary application (#496)', () => {
 			// Source slips are included above through their Employee; delete any
 			// leftovers defensively so a failed test cannot poison a rerun.
 			const list = sourceSlipIds.map(() => '?').join(',');
-			await run(`DELETE FROM payroll_slips WHERE id IN (${list})`, sourceSlipIds);
+			await run(
+				`DELETE FROM payroll_slips WHERE id IN (${list})`,
+				sourceSlipIds
+			);
 		}
 		const runYears = Object.values(MONTHS).map((entry) => entry.year);
 		await run(
@@ -416,9 +422,9 @@ describeDb('Additional Salary application (#496)', () => {
 		const recalculated = await recalc(Number(draft!.id));
 		expect(recalculated.ok).toBe(true);
 		const priced = await slipByEmployeeMonth(employeeId, destination);
-		expect(parsePricedFrom(priced!.priced_from)?.additional_salaries).toHaveLength(
-			2
-		);
+		expect(
+			parsePricedFrom(priced!.priced_from)?.additional_salaries
+		).toHaveLength(2);
 		const base = slipComponentTotals(priced!);
 		expect(Number(priced!.total_earnings)).toBe(base.total_earnings + 300);
 
@@ -483,10 +489,7 @@ describeDb('Additional Salary application (#496)', () => {
 		expect(edited.ok).toBe(true);
 		const afterEdit = await slipByEmployeeMonth(employeeId, destination);
 		expect(Number(afterEdit!.net_pay)).toBeLessThan(0);
-		expect(
-			Number(afterEdit!.net_pay) -
-				Number(draft!.net_pay)
-		).toBe(100);
+		expect(Number(afterEdit!.net_pay) - Number(draft!.net_pay)).toBe(100);
 
 		const recalculated = await recalc(Number(draft!.id));
 		expect(recalculated.ok).toBe(true);
@@ -506,11 +509,7 @@ describeDb('Additional Salary application (#496)', () => {
 	it('drops a departed Employee line on recalculation and refuses it at submission', async () => {
 		const { destination, year } = MONTHS.left;
 		const employeeId = employees.left;
-		const recorded = await recordCorrection(
-			sourceSlips.left,
-			'250.00',
-			'left'
-		);
+		const recorded = await recordCorrection(sourceSlips.left, '250.00', 'left');
 		expect(recorded.ok).toBe(true);
 		await insertDraftRun(destination, year);
 		await generate(employeeId, destination);
@@ -569,6 +568,75 @@ describeDb('Additional Salary application (#496)', () => {
 		expect(line.status).toBe('pending');
 	});
 
+	it('releases a draft deletion’s reservation so regeneration prices it once', async () => {
+		const { destination, year } = MONTHS.draftDelete;
+		const employeeId = employees.draftDelete;
+		const recorded = await recordCorrection(
+			sourceSlips.draftDelete,
+			'300.00',
+			'draft-delete'
+		);
+		expect(recorded.ok).toBe(true);
+		await insertDraftRun(destination, year);
+		await generate(employeeId, destination);
+		const first = await slipByEmployeeMonth(employeeId, destination);
+		expect(first).not.toBeNull();
+		let [line] = await linesForEmployee(employeeId);
+		expect(line.status).toBe('reserved');
+		expect(Number(line.reserved_slip_id)).toBe(Number(first!.id));
+
+		// The route's draft DELETE releases reservations and removes the slip in
+		// one caller transaction.
+		await withTransaction(async (db) => {
+			await releaseReopenedAdditionalSalaries(db, [Number(first!.id)]);
+			await db.execute('DELETE FROM payroll_slips WHERE id = ?', [first!.id]);
+		});
+		[line] = await linesForEmployee(employeeId);
+		expect(line.status).toBe('pending');
+		expect(line.reserved_slip_id).toBeNull();
+
+		// A regenerated draft picks the same line up exactly once.
+		await generate(employeeId, destination);
+		const second = await slipByEmployeeMonth(employeeId, destination);
+		expect(second).not.toBeNull();
+		const base = slipComponentTotals(second!);
+		expect(Number(second!.total_earnings)).toBe(base.total_earnings + 300);
+		[line] = await linesForEmployee(employeeId);
+		expect(line.status).toBe('reserved');
+		expect(Number(line.reserved_slip_id)).toBe(Number(second!.id));
+	});
+
+	it('submits a leaver final slip that has no Additional Salary line', async () => {
+		const { destination, year } = MONTHS.plain;
+		const employeeId = employees.plain;
+
+		// The leaver overlaps the month but is inactive; with no correction
+		// recorded, the normal final slip must still price and submit.
+		await run(
+			`UPDATE employees
+			    SET status = 'inactive', exit_date = ?
+			  WHERE id = ?`,
+			[`${destination.slice(0, 7)}-20`, employeeId]
+		);
+		await insertDraftRun(destination, year);
+		await generate(employeeId, destination);
+		const draft = await slipByEmployeeMonth(employeeId, destination);
+		expect(draft).not.toBeNull();
+
+		const outcome = await submit(destination);
+		expect(outcome.status).toBe(200);
+		const submitted = await slipByEmployeeMonth(employeeId, destination);
+		expect(submitted!.submitted_at).not.toBeNull();
+		expect(
+			await count(
+				'SELECT COUNT(*) AS total FROM payroll_slip_adjustments WHERE payroll_slip_id = ?',
+				[submitted!.id]
+			)
+		).toBe(0);
+		const [line] = await linesForEmployee(employeeId);
+		expect(line).toBeUndefined();
+	});
+
 	it('releases an applied line through reopen so the redone month applies it again', async () => {
 		const { destination, year } = MONTHS.reopen;
 		const employeeId = employees.reopen;
@@ -621,8 +689,9 @@ describeDb('Additional Salary application (#496)', () => {
 				[recorded.additional_salary.id]
 			)
 		).toBe(0);
-		expect(await run('SELECT * FROM payroll_slips WHERE id = ?', [sourceSlipId]))
-			.toEqual(before);
+		expect(
+			await run('SELECT * FROM payroll_slips WHERE id = ?', [sourceSlipId])
+		).toEqual(before);
 
 		// The redone month prices and applies the same pending line once.
 		await generate(employeeId, destination);

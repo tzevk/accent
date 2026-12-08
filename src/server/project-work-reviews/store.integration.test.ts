@@ -29,9 +29,11 @@ const describeDb = enabled ? describe : describe.skip;
 
 const suffix = randomUUID().slice(0, 8);
 const EMPLOYEE_CODE = `T499${suffix}`;
+const OTHER_EMPLOYEE_CODE = `${EMPLOYEE_CODE}B`;
 const USERNAME = `t499-${suffix}`;
 const EMAIL = `t499-${suffix}@example.com`;
 const ASSIGNMENT_ID = randomUUID();
+const OTHER_ASSIGNMENT_ID = randomUUID();
 
 let employeeId = 0;
 let otherEmployeeId = 0;
@@ -75,11 +77,11 @@ describeDb('Project Lead review persistence (#499)', () => {
 			`INSERT INTO employees
 			 (employee_id, first_name, last_name, email, status, isDelete)
 			 VALUES (?, 'Other', 'Fixture', ?, 'active', 0)`,
-			[`${EMPLOYEE_CODE}B`, `${suffix}-b@example.com`]
+			[OTHER_EMPLOYEE_CODE, `${suffix}-b@example.com`]
 		);
 		const [otherEmployee] = await run(
 			'SELECT id FROM employees WHERE employee_id = ? LIMIT 1',
-			[`${EMPLOYEE_CODE}B`]
+			[OTHER_EMPLOYEE_CODE]
 		);
 		otherEmployeeId = Number(otherEmployee.id);
 		await run(
@@ -126,12 +128,27 @@ describeDb('Project Lead review persistence (#499)', () => {
 				JSON.stringify([{ date: '2026-05-04', hours: '8.5' }]),
 			]
 		);
+		await run(
+			`INSERT INTO user_activity_assignments
+			 (id, user_id, employee_id, project_id, activity_name, status, daily_entries)
+			 VALUES (?, ?, ?, ?, 'Development', 'In Progress', ?)`,
+			[
+				OTHER_ASSIGNMENT_ID,
+				userId,
+				otherEmployeeId,
+				projectId,
+				JSON.stringify([{ date: '2026-05-05', hours: '7.5' }]),
+			]
+		);
 	});
 
 	afterAll(async () => {
 		await run('DELETE FROM project_work_reviews WHERE employee_id IN (?, ?)', [
 			employeeId,
 			otherEmployeeId,
+		]);
+		await run('DELETE FROM user_activity_assignments WHERE id = ?', [
+			OTHER_ASSIGNMENT_ID,
 		]);
 		await run('DELETE FROM user_activity_assignments WHERE id = ?', [
 			ASSIGNMENT_ID,
@@ -173,6 +190,13 @@ describeDb('Project Lead review persistence (#499)', () => {
 			readProjectWorkReviewRoster(db, projectId, '2026-05')
 		);
 		expect(roster).toEqual([
+			{
+				employee_id: otherEmployeeId,
+				employee_code: OTHER_EMPLOYEE_CODE,
+				name: 'Other Fixture',
+				hours: 7.5,
+				review: null,
+			},
 			{
 				employee_id: employeeId,
 				employee_code: EMPLOYEE_CODE,
@@ -230,7 +254,10 @@ describeDb('Project Lead review persistence (#499)', () => {
 		expect(await countVersions()).toBe(2);
 		const current = await readEmployeeProjectWorkReviews(employeeId, '2026-05');
 		expect(current).toHaveLength(1);
-		expect(current[0]).toMatchObject({ version: 2, note: 'Checked the corrected log' });
+		expect(current[0]).toMatchObject({
+			version: 2,
+			note: 'Checked the corrected log',
+		});
 	});
 
 	it('withdraws with a new version and refuses a second withdrawal', async () => {
@@ -271,17 +298,52 @@ describeDb('Project Lead review persistence (#499)', () => {
 		const roster = await withDb((db) =>
 			readProjectWorkReviewRoster(db, projectId, '2026-05')
 		);
-		expect(roster).toEqual([
-			expect.objectContaining({
-				employee_id: employeeId,
-				hours: 0,
-				review: expect.objectContaining({ status: 'withdrawn' }),
-			}),
-		]);
+		expect(roster).toHaveLength(2);
+		expect(roster).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					employee_id: employeeId,
+					hours: 0,
+					review: expect.objectContaining({ status: 'withdrawn' }),
+				}),
+			])
+		);
 		await run(
 			`UPDATE user_activity_assignments SET daily_entries = ? WHERE id = ?`,
 			[JSON.stringify([{ date: '2026-05-04', hours: '8.5' }]), ASSIGNMENT_ID]
 		);
+	});
+
+	it('keeps each Employee current review on one Project roster', async () => {
+		const other = await recordProjectWorkReview({
+			projectId,
+			employeeId: otherEmployeeId,
+			userId,
+			month: '2026-05',
+			action: 'review',
+			note: 'Second employee checked',
+		});
+		expect(other.ok).toBe(true);
+
+		const roster = await withDb((db) =>
+			readProjectWorkReviewRoster(db, projectId, '2026-05')
+		);
+		expect(roster.map((row) => row.employee_id).sort()).toEqual(
+			[employeeId, otherEmployeeId].sort()
+		);
+		const byEmployee = new Map(roster.map((row) => [row.employee_id, row]));
+		expect(byEmployee.get(employeeId)).toMatchObject({
+			hours: 8.5,
+			review: { status: 'withdrawn', version: 3 },
+		});
+		expect(byEmployee.get(otherEmployeeId)).toMatchObject({
+			hours: 7.5,
+			review: {
+				status: 'reviewed',
+				version: 1,
+				note: 'Second employee checked',
+			},
+		});
 	});
 
 	it('keeps each Project review separate for the same Employee and month', async () => {

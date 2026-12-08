@@ -432,12 +432,12 @@ every payroll API additionally checks `RESOURCES.PAYROLL` (generate needs
      Generate and draft edits are then closed. A `processing` run still accepts
      **Generate Missing Slips** and **Submit Remaining Slips**, so fix the named
      input, generate that Employee's missing draft, and submit again.
-   Eligibility follows employment dates for the selected month, across both
-   pay streams. A November joiner is excluded from October, even with a
-   backdated Salary Profile. Employees who left during October remain eligible
-   for October, even if now inactive. Joining Date takes precedence over Hire
-   Date; Exit Date includes the final employed day. Select the Salary Profile
-   covering the later of employment start and the month's first day.
+     Eligibility follows employment dates for the selected month, across both
+     pay streams. A November joiner is excluded from October, even with a
+     backdated Salary Profile. Employees who left during October remain eligible
+     for October, even if now inactive. Joining Date takes precedence over Hire
+     Date; Exit Date includes the final employed day. Select the Salary Profile
+     covering the later of employment start and the month's first day.
 5. **Pay** — per-slip `pending/processed/paid/hold` + date + reference from
    `/reports`, or the dashboard's **Mark month paid** with a payment date for
    the whole month. A slip can be paid only after it is submitted, and a paid
@@ -451,7 +451,9 @@ every payroll API additionally checks `RESOURCES.PAYROLL` (generate needs
    scoped to its employee.
 7. **Correct a locked month** — a super-admin may **Reopen** a `processing` or
    `finalized` run while no slip in the month is paid and the financial month is
-   open. A reason is required and audit-logged. Reopen is a cancel-and-redo:
+   open. A reason is required and audit-logged. An unpaid submitted month is
+   always reopened and redone, never corrected: a Payroll Correction is refused
+   until the slip is paid. Reopen is a cancel-and-redo:
    each linked Timesheet version returns to `submitted`, the frozen Project
    allocation is journaled as `reopened` and removed, and the month's slips are
    deleted, so employee publication ends with them. The run returns to `draft`
@@ -459,8 +461,12 @@ every payroll API additionally checks `RESOURCES.PAYROLL` (generate needs
    corrected Generate. A closed financial month refuses the reopen until finance
    revises the close; a paid month is permanent.
    Deleting an unsubmitted draft slip is refused while the month's run is
-   locked. Deletion does not remove durable use evidence, so the month stays
-   protected against current-month salary rewrites. Every run transition,
+   locked. An unlocked draft's deletion releases its reserved Additional Salary
+   lines first, so a regenerated draft can price them again. Deletion does not
+   remove durable use evidence, so the month stays protected against
+   current-month salary rewrites. Once a slip is paid it is permanent: record a
+   Payroll Correction (one signed component, reason and evidence) for the next
+   open month instead; the source slip is never edited or deleted. Every run transition,
    submission, payment change, slip deletion, salary creation, correction,
    revision, cancellation and Component Rate edit is written to
    `payroll_audit_logs` with performer and old → new values.
@@ -551,28 +557,28 @@ Review it with the payroll owner; paid runs cannot reopen, so pay corrections be
 
 ## Where the code lives
 
-| Concern                                                     | File                                                                                                           |
-| ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| Pay formula, earnings split, statutory math                 | `src/utils/payroll-calculation.js`                                                                             |
-| Server orchestration: hours fetch, batch/insert, generation | `src/utils/payroll-calculator.js`                                                                              |
-| Run lock, completeness gates, paid derivation               | `src/app/api/payroll/_lib/payroll-run.js`, `_lib/payroll-submit.js`, `runs/{submit,reopen,mark-paid}/route.js` |
-| Monthly employment eligibility and saved Payroll Run Roster | `src/lib/payroll-run-roster.ts`, `drizzle/history/20261109120000_payroll_run_rosters.ts`                       |
-| Generate / preview API                                      | `src/app/api/payroll/generate/route.js`                                                                        |
-| Slips listing + payment update                              | `src/app/api/payroll/slips/route.js`                                                                           |
-| Company-sheet pure read model                               | `src/lib/payroll-company-sheet.ts`                                                                             |
-| Company-sheet listing projection                            | `src/app/api/payroll/_lib/company-sheet-projection.ts`                                                         |
-| Company-sheet grid (Payroll stream)                         | `src/components/payroll/PayrollCompanySheetGrid.tsx`                                                           |
-| Slip figures shared by every reader                         | `src/lib/payroll.js`                                                                                           |
-| Slip document (screen) / PDF                                | `src/components/payroll/PayrollSlipDocument.jsx`, `src/lib/slip-pdf.js`                                        |
-| Salary directory, batch and resolve reads                   | `src/lib/salary-profile-directory.ts`                                                                          |
-| Salary command core (create/correct/revise/cancel)          | `src/lib/salary-profile-commands/`                                                                             |
-| Timeline/use store and serialization                        | `src/lib/salary-profile-store.ts`, `src/lib/salary-profile-timeline.ts`                                        |
-| CTC resolution shared by payroll and reports                | `src/lib/salary-ctc.ts`                                                                                        |
-| Workspace UI                                                | `src/components/salary-profiles/`                                                                              |
-| Salary Profile route                                        | `src/app/api/payroll/salary-profile/route.ts`                                                                  |
-| Salary schema, use ledger and conservative backfill         | `drizzle/history/20261115140000_salary_profile_revisions.ts`                                                   |
-| Salary-use rollout audit CLI                                | `scripts/payroll/salary-use-backfill.ts`                                                                       |
-| Hours-basis slip columns (ADR-0010)                         | `drizzle/history/20260925120000_add_slip_hours_basis_columns.ts`                                               |
+| Concern                                                     | File                                                                                                                                                                     |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Pay formula, earnings split, statutory math                 | `src/utils/payroll-calculation.js`                                                                                                                                       |
+| Server orchestration: hours fetch, batch/insert, generation | `src/utils/payroll-calculator.js`                                                                                                                                        |
+| Run lock, completeness gates, paid derivation               | `src/app/api/payroll/_lib/payroll-run.js`, `_lib/payroll-submit.ts`, `_lib/payroll-reopen.ts`, `runs/submit/route.ts`, `runs/reopen/route.js`, `runs/mark-paid/route.js` |
+| Monthly employment eligibility and saved Payroll Run Roster | `src/lib/payroll-run-roster.ts`, `drizzle/history/20261109120000_payroll_run_rosters.ts`                                                                                 |
+| Generate / preview API                                      | `src/app/api/payroll/generate/route.js`                                                                                                                                  |
+| Slips listing + payment update                              | `src/app/api/payroll/slips/route.js`                                                                                                                                     |
+| Company-sheet pure read model                               | `src/lib/payroll-company-sheet.ts`                                                                                                                                       |
+| Company-sheet listing projection                            | `src/app/api/payroll/_lib/company-sheet-projection.ts`                                                                                                                   |
+| Company-sheet grid (Payroll stream)                         | `src/components/payroll/PayrollCompanySheetGrid.tsx`                                                                                                                     |
+| Slip figures shared by every reader                         | `src/lib/payroll.js`                                                                                                                                                     |
+| Slip document (screen) / PDF                                | `src/components/payroll/PayrollSlipDocument.jsx`, `src/lib/slip-pdf.js`                                                                                                  |
+| Salary directory, batch and resolve reads                   | `src/lib/salary-profile-directory.ts`                                                                                                                                    |
+| Salary command core (create/correct/revise/cancel)          | `src/lib/salary-profile-commands/`                                                                                                                                       |
+| Timeline/use store and serialization                        | `src/lib/salary-profile-store.ts`, `src/lib/salary-profile-timeline.ts`                                                                                                  |
+| CTC resolution shared by payroll and reports                | `src/lib/salary-ctc.ts`                                                                                                                                                  |
+| Workspace UI                                                | `src/components/salary-profiles/`                                                                                                                                        |
+| Salary Profile route                                        | `src/app/api/payroll/salary-profile/route.ts`                                                                                                                            |
+| Salary schema, use ledger and conservative backfill         | `drizzle/history/20261115140000_salary_profile_revisions.ts`                                                                                                             |
+| Salary-use rollout audit CLI                                | `scripts/payroll/salary-use-backfill.ts`                                                                                                                                 |
+| Hours-basis slip columns (ADR-0010)                         | `drizzle/history/20260925120000_add_slip_hours_basis_columns.ts`                                                                                                         |
 
 The historical manifest orders `20261109120000_payroll_run_rosters.ts`
 before `20261115140000_salary_profile_revisions.ts`. On a fresh database,

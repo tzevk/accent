@@ -113,7 +113,8 @@ interface FakeDb {
 		linkedSubmissions: Row[];
 		roster: Row | null;
 	};
-	execute: (sql: string, params?: unknown[]) => Promise<[Row[], unknown]>;
+	execute: (sql: unknown, params?: unknown[]) => Promise<[Row[], unknown]>;
+	query: (sql: unknown, params?: unknown[]) => Promise<[Row[], unknown]>;
 }
 
 function fakeDb(
@@ -154,8 +155,11 @@ function fakeDb(
 	const db = {
 		calls,
 		state,
-		async execute(sql: string, params: unknown[] = []) {
-			const text = String(sql);
+		async execute(sql: unknown, params: unknown[] = []) {
+			const text =
+				typeof sql === 'string'
+					? sql
+					: String((sql as { sql?: unknown })?.sql ?? '');
 			calls.push({ sql: text, params });
 			if (
 				text.trim().startsWith('SELECT') &&
@@ -211,6 +215,9 @@ function fakeDb(
 					undefined,
 				];
 			}
+			if (text.includes('FROM payroll_additional_salaries')) {
+				return [[], undefined];
+			}
 			if (text.includes('UPDATE payroll_runs')) {
 				if (
 					state.runUpdateAffected === 0 &&
@@ -249,7 +256,7 @@ function fakeDb(
 			return [[], undefined];
 		},
 	};
-	return db;
+	return { ...db, query: db.execute };
 }
 
 const writes = (db: FakeDb) =>

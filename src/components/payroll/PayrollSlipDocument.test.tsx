@@ -73,6 +73,28 @@ describe('PayrollSlipDocument — recorded Pay Basis evidence', () => {
 		expect(text).not.toContain('PAYABLE HOURS');
 	});
 
+	it('prints recorded zero proration days instead of blank cells', () => {
+		const { container } = render(
+			<PayrollSlipDocument
+				slip={{
+					...BASE_SLIP,
+					pay_basis: 'monthly',
+					agreed_monthly_gross: '52000.00',
+					month_working_days: '24.00',
+					employment_working_days: '24.00',
+					unpaid_leave_days: '0.00',
+					paid_working_days: '24.00',
+				}}
+			/>
+		);
+
+		const text = container.textContent ?? '';
+		expect(text).toMatch(/MONTH WORKING DAYS :24/);
+		expect(text).toMatch(/PAID WORKING DAYS :24/);
+		expect(text).toMatch(/EMPLOYMENT WORKING DAYS :24/);
+		expect(text).toMatch(/UNPAID LEAVE DAYS :0(?:\D|$)/);
+	});
+
 	it('shows a genuine zero-wage hourly draft as zero, not blank', () => {
 		const { container } = render(
 			<PayrollSlipDocument

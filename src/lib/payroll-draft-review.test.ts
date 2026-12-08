@@ -146,7 +146,8 @@ const recordedMonthly = (overrides: Record<string, unknown> = {}) =>
 		...overrides,
 	});
 
-const dbHandle = () => ({ execute: mocks.mockExecute }) as never;
+const dbHandle = () =>
+	({ execute: mocks.mockExecute, query: mocks.mockExecute }) as never;
 
 function scriptedDb({ slip: slipRow, run = DRAFT_RUN }: DbScript) {
 	const execute = mocks.mockExecute;

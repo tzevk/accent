@@ -5,6 +5,7 @@ import {
 	recordPayrollCorrection,
 	selectCorrectionDestinationMonth,
 } from '@/server/payroll-corrections/store';
+import { reopenPayrollRun } from '@/app/api/payroll/_lib/payroll-reopen';
 
 /**
  * Real MariaDB proof for #495: a correction against a published slip creates a
@@ -39,6 +40,7 @@ let userId = 0;
 let activePublishedSlipId = 0;
 let activeLegacyPublishedSlipId = 0;
 let activeDraftSlipId = 0;
+let activeUnpaidSlipId = 0;
 let formerPublishedSlipId = 0;
 
 async function run(sql: string, params: unknown[] = []) {
@@ -59,16 +61,17 @@ const count = async (sql: string, params: unknown[] = []): Promise<number> => {
 async function insertSlip(
 	employeeId: number,
 	month: string,
-	submittedAt: string | null
+	submittedAt: string | null,
+	paymentStatus: 'pending' | 'paid' = 'paid'
 ): Promise<number> {
 	const rows = await run(
 		`INSERT INTO payroll_slips
 		 (month, employee_id, gross, basic, hra, conveyance, call_allowance,
 		  total_earnings, total_deductions, net_pay, employer_cost,
-		  submitted_at, submitted_by)
+		  payment_status, submitted_at, submitted_by)
 		 VALUES (?, ?, '1000.00', '600.00', '200.00', '100.00', '100.00',
-		         '1000.00', '0.00', '1000.00', '1000.00', ?, ?)`,
-		[month, employeeId, submittedAt, submittedAt ? userId : null]
+		         '1000.00', '0.00', '1000.00', '1000.00', ?, ?, ?)`,
+		[month, employeeId, paymentStatus, submittedAt, submittedAt ? userId : null]
 	);
 	return Number(rows.insertId);
 }
@@ -126,17 +129,27 @@ describeDb('Payroll Correction persistence (#495)', () => {
 		);
 		// A draft in a draft-run month is not published.
 		activeDraftSlipId = await insertSlip(activeEmployeeId, '2026-08-01', null);
+		// A recorded but unpaid slip in a finalized run. Its month can still be
+		// reopened, so a correction must not link to it.
+		activeUnpaidSlipId = await insertSlip(
+			activeEmployeeId,
+			'2026-09-01',
+			'2026-12-01 09:00:00',
+			'pending'
+		);
 		formerPublishedSlipId = await insertSlip(
 			formerEmployeeId,
 			'2026-05-01',
 			'2026-12-01 09:00:00'
 		);
 
-		// June is finalized (not open); July is financially closed; August has a
-		// draft run, which remains open for an Additional Salary line.
+		// June and September are finalized (not open); July is financially
+		// closed; August has a draft run, which remains open for an Additional
+		// Salary line.
 		await run(
 			`INSERT INTO payroll_runs (month, year, run_number, status)
-			 VALUES (6, 2026, 1, 'finalized'), (8, 2026, 1, 'draft')`
+			 VALUES (6, 2026, 1, 'finalized'), (8, 2026, 1, 'draft'),
+			        (9, 2026, 1, 'finalized')`
 		);
 		await run(
 			`INSERT INTO financial_close_snapshots (month, close_uid)
@@ -326,6 +339,53 @@ describeDb('Payroll Correction persistence (#495)', () => {
 		expect(result.ok).toBe(true);
 		if (!result.ok) return;
 		expect(result.correction.destination_month).toBe('2026-08-01');
+	});
+
+	it('refuses an unpaid recorded slip so its month can still be reopened', async () => {
+		const before = await count(
+			'SELECT COUNT(*) AS total FROM payroll_corrections WHERE payroll_slip_id = ?',
+			[activeUnpaidSlipId]
+		);
+
+		const result = await withTransaction((db) =>
+			recordPayrollCorrection({
+				db,
+				slipId: activeUnpaidSlipId,
+				component: 'basic',
+				amount: '100.00',
+				reason: 'Should wait for payment',
+				evidence: 'Unpaid month is reopenable',
+				idempotencyKey: `t495-unpaid-${suffix}`,
+				performedBy: userId,
+			})
+		);
+
+		expect(result.ok).toBe(false);
+		if (result.ok) return;
+		expect(result.problem).toBe('slip_not_paid');
+		expect(
+			await count(
+				'SELECT COUNT(*) AS total FROM payroll_corrections WHERE payroll_slip_id = ?',
+				[activeUnpaidSlipId]
+			)
+		).toBe(before);
+
+		// The refusal is what keeps this revert reachable: the unpaid submitted
+		// slip is removed normally, with no correction foreign key to release.
+		const reopened = await withTransaction((db) =>
+			reopenPayrollRun({
+				db,
+				month: '2026-09-01',
+				actorId: userId,
+				reason: 'Unpaid month redone',
+			})
+		);
+		expect(reopened.status).toBe(200);
+		expect(
+			await count('SELECT COUNT(*) AS total FROM payroll_slips WHERE id = ?', [
+				activeUnpaidSlipId,
+			])
+		).toBe(0);
 	});
 
 	it('refuses a draft slip and writes nothing', async () => {

@@ -51,17 +51,19 @@ The admin Reports edit form sends `{ id, payment_status, remarks }` only. That i
 
 Permission: `payroll:delete`.
 
-- `?all=true` first checks `findAnyLockedRun`. If any month is finalized/paid, it refuses rather than strip a signed-off month.
-- If no month is locked, it reads every slip before deleting, deletes all, and audits each deleted row.
-- `?id=` reads the slip, resolves its month's run, and refuses with `409` if the run is locked. A missing slip is `404`.
-- Single deletion reads the row before deleting; the audit snapshot is the only remaining record.
+- Both paths run in one `withTransaction`. Before the DELETE they release the doomed slips' reserved Additional Salary lines and slip adjustments on the same connection; audit rows are written inside the transaction.
+- `?all=true` first checks `findAnyLockedRun`. If any month is processing/finalized/paid, it refuses rather than strip a signed-off month. It also refuses if any doomed slip is the source of a Payroll Correction.
+- If no month is locked, it reads every slip `FOR UPDATE`, deletes all, and audits each deleted row.
+- `?id=` reads the slip `FOR UPDATE`, resolves its month's run, and refuses with `409` if the run is locked. A missing slip is `404`.
+- A slip named by a Payroll Correction is refused: that paid source is evidence and is never deleted or detached.
 - The delete itself is physical. `payroll_slips` has no soft-delete column in this path.
 
 ## Workarounds and traps
 
 - The company-sheet projection is not a general listing mode. `include=company-sheet` without a month is `400`, even though an ordinary listing allows an omitted month.
 - `basic_plus_da_source` is the normalized Basic+DA the reader should use. Do not re-derive it from the raw row after normalization.
-- The route does not use a transaction around `PUT` or `DELETE`. Concurrency protection comes from the locked-run read and the row's own state, not a row lock across read and write.
+- `PUT` is not transactional; `DELETE` is, because the reservation release, slip removal, and audit rows must land together.
+- A reserved Additional Salary line must never outlive its draft slip: regeneration would otherwise skip it with no refusal.
 - Bulk delete is destructive and guarded only by "no locked month anywhere". If a month is unlocked but a run exists as draft, the delete is allowed.
 - Audit records are best effort. A failed audit does not roll back the payment or deletion.
 - `salary_type` filtering happens in memory after the read. It is not an SQL `EXISTS` subquery.

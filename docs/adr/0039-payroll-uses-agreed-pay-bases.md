@@ -1,6 +1,6 @@
 # Payroll uses agreed Pay Bases and a Frappe-shaped monthly lifecycle
 
-**Status: accepted design decisions; Timesheet submission implemented (#491); the remaining lifecycle is not implemented.**
+**Status: accepted; implemented through #497 (agreed pay terms #489/#490, Timesheet submission #491/#492, draft review #493, per-slip submission #494, corrections #495/#496, reopen #497).**
 
 Accent remains the only writer of Salary Profiles, Work Periods, Payroll Runs, and Payroll Slips. The monthly lifecycle follows Frappe HR: build a roster, create draft Payroll Slips, review and edit the drafts, submit them, then pay. Keep Accent's sources of truth: dated Salary Profiles supply the terms, and Timesheets supply Payable Hours. Do not add a second payroll system or copy Frappe's source.
 
@@ -36,7 +36,7 @@ Accent remains the only writer of Salary Profiles, Work Periods, Payroll Runs, a
 
 - While nothing is paid, a super-admin may reopen the run. Reopen cancels the linked draft and submitted slips, withdraws employee publication, reverses the frozen allocation, and returns the month to draft. The audit record keeps the prior run summary, roster version, and each removed slip's recorded figures and provenance. Salary Use Protection survives.
 - Reopen is refused once any slip is paid. If an Accent financial close blocks the allocation reversal, the reopen is refused until that close is revised; Accent does not cancel a financial close to repaint payroll.
-- After payment, the month is never reopened or repriced. An authorized payroll operator records a Payroll Correction against one published slip and component. It creates a linked Additional Salary line for a later payroll month, applied once, shown separately with its source month. A correction never edits the original slip, its Timesheet, or its published figures.
+- After payment, the month is never reopened or repriced. An authorized payroll operator records a Payroll Correction against one **published, paid** slip and component. It creates a linked Additional Salary line for a later payroll month, applied once, shown separately with its source month. A correction never edits the original slip, its Timesheet, or its published figures. An unpaid submitted slip is still withdrawable by reopening its run, so it is corrected by reopening, not by a correction; this also keeps the correction's source foreign key out of the reopen path.
 - A corrected addition may post as an extra earning; a recovery posts as a negative line. A slip whose net pay would be negative is not submitted, so an uncollected recovery stays pending with a named reason instead of paying a negative amount.
 - Frappe validates a Salary Slip against an active Employee, so a former Employee's correction is not paid through a later payroll slip. It stays a pending finance-settled correction until Accent has a decided path for it.
 
@@ -56,7 +56,6 @@ Excel show the agreed wage and Payable Hours instead of the legacy CTC row.
 Hourly readiness requires the agreed wage (not CTC); a legacy agreement keeps
 CTC. Draft creation never marks a submission payrolled — the transition belongs
 to per-slip submission (#494).
-
 
 ## Implementation (2026-12-08, #493)
 
@@ -135,14 +134,19 @@ DELETE. This migration widens the allocation-event command enum with `reopened`.
 
 ## Implementation (2026-12-08, #495)
 
-A Payroll Correction is recorded against one **published** Payroll Slip and one
-supported earning/deduction column, with a required reason and evidence.
+A Payroll Correction is recorded against one **published, paid** Payroll Slip and
+one supported earning/deduction column, with a required reason and evidence.
 Publication uses the shared `isSlipPublished(slip, run)` seam: a submitted
 slip, a grandfathered slip with no Payroll Run, or a legacy slip linked to a
 finalized/paid run published before #494 (whose `submitted_at` is NULL). The
-command locks only the source slip, reads (never writes) the Employee, and never
-touches the slip's figures, Timesheet, attendance, Salary Profile, allocation,
-or run.
+`payment_status = 'paid'` check is separate and required: a submitted but unpaid
+slip belongs to a run a super-admin may still reopen, which deletes the slip,
+and `payroll_corrections.payroll_slip_id` is RESTRICT. The command therefore
+refuses an unpaid slip with `slip_not_paid`; the UI offers the form only for a
+paid slip. The command locks only the source slip, reads (never writes) the
+Employee, and never touches the slip's figures, Timesheet, attendance, Salary
+Profile, allocation, or run. A correction source is never deleted or detached:
+slip deletion refuses it.
 
 `POST /api/payroll/corrections` (`payroll:update`) creates `payroll_corrections`
 and its one `payroll_additional_salaries` line in the same transaction, under a
@@ -160,12 +164,18 @@ the destination month) still gets the correction and line, but the line is
 `settlement_state = 'finance_settlement'` with a named reason and stays
 `pending`; no later payroll run may reserve or attach it. A correction against
 a draft slip is refused, and the source month is never reopened or repriced.
-#496 owns reservation/application: it must select only lines with
-`status = 'pending'` and `settlement_state = 'payroll'`, reserve
-`reserved_slip_id` exactly once while drafting, and on submission insert
-`payroll_slip_adjustments`, set `status = 'applied'` with `applied_slip_id`
-(non-unique: one destination slip may carry several corrections), update the
-correction to `applied`, and audit `apply_additional_salary` atomically.
+#496 selects only lines with `status = 'pending'` and
+`settlement_state = 'payroll'`, reserves `reserved_slip_id` exactly once while
+drafting, and on submission inserts `payroll_slip_adjustments`, sets
+`status = 'applied'` with `applied_slip_id` (one destination slip may carry
+several corrections), updates the correction to `applied`, and audits
+`apply_additional_salary` atomically. Reservation rebuilds the draft's totals
+from its component columns plus the recorded lines, so retries and
+recalculations cannot double-add. Reopen and slip deletion release the
+reservations/applications on the caller's transaction before the slip is
+removed. The inactive-Employee guard applies only to a line the slip includes or
+should have included; a leaver's normal final slip still submits. A line whose
+net effect would make the slip negative stays unsubmitted with a named reason.
 
 ## Implementation (2026-12-08, #486 partial recovery)
 

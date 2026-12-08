@@ -394,9 +394,9 @@ export default function PayrollSlipDocument({ slip }) {
 							{payBasis.basis === 'monthly' ? (
 								<>
 									<InfoLabel>MONTH WORKING DAYS :</InfoLabel>
-									<InfoValue>{payBasis.monthWorkingDays || ''}</InfoValue>
+									<InfoValue>{payBasis.monthWorkingDays ?? ''}</InfoValue>
 									<InfoLabel>PAID WORKING DAYS :</InfoLabel>
-									<InfoValue>{payBasis.paidWorkingDays || ''}</InfoValue>
+									<InfoValue>{payBasis.paidWorkingDays ?? ''}</InfoValue>
 								</>
 							) : (
 								<>
@@ -415,9 +415,9 @@ export default function PayrollSlipDocument({ slip }) {
 					{payBasis?.basis === 'monthly' && (
 						<tr>
 							<InfoLabel>EMPLOYMENT WORKING DAYS :</InfoLabel>
-							<InfoValue>{payBasis.employmentWorkingDays || ''}</InfoValue>
+							<InfoValue>{payBasis.employmentWorkingDays ?? ''}</InfoValue>
 							<InfoLabel>UNPAID LEAVE DAYS :</InfoLabel>
-							<InfoValue>{payBasis.unpaidLeaveDays || ''}</InfoValue>
+							<InfoValue>{payBasis.unpaidLeaveDays ?? ''}</InfoValue>
 							<InfoLabel />
 							<InfoValue />
 							<InfoLabel />
@@ -453,16 +453,28 @@ export default function PayrollSlipDocument({ slip }) {
 						<table className="w-full border-collapse text-[10px]">
 							<thead>
 								<tr style={{ background: '#faf5ff', color: '#64126D' }}>
-									<th className="px-2 py-1 text-left" style={{ border: '1px solid #e9d5ff' }}>
+									<th
+										className="px-2 py-1 text-left"
+										style={{ border: '1px solid #e9d5ff' }}
+									>
 										Employee
 									</th>
-									<th className="px-2 py-1 text-left" style={{ border: '1px solid #e9d5ff' }}>
+									<th
+										className="px-2 py-1 text-left"
+										style={{ border: '1px solid #e9d5ff' }}
+									>
 										Source month
 									</th>
-									<th className="px-2 py-1 text-left" style={{ border: '1px solid #e9d5ff' }}>
+									<th
+										className="px-2 py-1 text-left"
+										style={{ border: '1px solid #e9d5ff' }}
+									>
 										Component
 									</th>
-									<th className="px-2 py-1 text-right" style={{ border: '1px solid #e9d5ff' }}>
+									<th
+										className="px-2 py-1 text-right"
+										style={{ border: '1px solid #e9d5ff' }}
+									>
 										Amount
 									</th>
 								</tr>
@@ -470,17 +482,31 @@ export default function PayrollSlipDocument({ slip }) {
 							<tbody>
 								{slip.additional_salaries.map((line) => (
 									<tr key={line.id}>
-										<td className="px-2 py-1" style={{ border: '1px solid #e9d5ff' }}>
+										<td
+											className="px-2 py-1"
+											style={{ border: '1px solid #e9d5ff' }}
+										>
 											{line.employee_name || slip.employee_name || 'Employee'}
 										</td>
-										<td className="px-2 py-1" style={{ border: '1px solid #e9d5ff' }}>
+										<td
+											className="px-2 py-1"
+											style={{ border: '1px solid #e9d5ff' }}
+										>
 											{formatMonth(line.source_month)}
 										</td>
-										<td className="px-2 py-1" style={{ border: '1px solid #e9d5ff' }}>
+										<td
+											className="px-2 py-1"
+											style={{ border: '1px solid #e9d5ff' }}
+										>
 											{additionalSalaryComponentLabel(line.component)}
-											{line.component_kind === 'deduction' ? ' (deduction)' : ''}
+											{line.component_kind === 'deduction'
+												? ' (deduction)'
+												: ''}
 										</td>
-										<td className="px-2 py-1 text-right font-mono" style={{ border: '1px solid #e9d5ff' }}>
+										<td
+											className="px-2 py-1 text-right font-mono"
+											style={{ border: '1px solid #e9d5ff' }}
+										>
 											{formatCurrency(line.amount)}
 										</td>
 									</tr>

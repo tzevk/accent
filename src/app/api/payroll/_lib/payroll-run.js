@@ -700,6 +700,7 @@ function submissionEntry(slip, member, outcome = {}) {
  * submission handles it separately so an eligible Employee without a draft is
  * directed to Generate rather than to a source screen.
  */
+/** @param {Record<string, unknown> | null} [person] */
 export function submissionBlocker(member, person = null) {
 	const reason =
 		person?.reason ?? member.issue ?? salaryIssueOf(member) ?? null;

@@ -192,6 +192,35 @@ describe('salary-sheet export — recorded salary context (#441)', () => {
 		expect(row.getCell(42).value).toBe(0.5);
 	});
 
+	it('keeps an agreed February slip’s stored PT and totals', async () => {
+		grant('payroll:read');
+		mockDb({
+			slips: [
+				{
+					...SLIP,
+					month: '2026-02-01',
+					pay_basis: 'monthly',
+					agreed_monthly_gross: '50000.00',
+					total_earnings: '50000.00',
+					total_deductions: '2000.00',
+					net_pay: '48000.00',
+					pt: '200.00',
+				},
+			],
+		});
+
+		const res = await get('?month=2026-02-01');
+
+		expect(res.status).toBe(200);
+		const sheet = await workbookSheet(res);
+		const row = sheet.getRow(7);
+		// The legacy February PT rule (₹300) must not replace the stored snapshot.
+		expect(row.getCell(26).value).toBe(50000);
+		expect(row.getCell(29).value).toBe(200);
+		expect(row.getCell(35).value).toBe(2000);
+		expect(row.getCell(36).value).toBe(48000);
+	});
+
 	it('shows an hourly slip’s agreed wage and Payable Hours', async () => {
 		grant('payroll:read');
 		mockDb({

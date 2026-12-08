@@ -29,7 +29,8 @@ const { GET: getBulkPdf } = await import('@/app/api/payroll/bulk-pdf/route');
 const { renderSlipsPdf, slipSalaryContextNotice } =
 	await import('@/lib/slip-pdf');
 const { slipPayBasis } = await import('@/lib/payroll');
-const { slipFigures, normalizedSlipFigures } = await import('@/lib/payroll');
+const { slipFigures, normalizedSlipFigures, ptAdjustmentFor } =
+	await import('@/lib/payroll');
 
 const grant = grantFor(mocks.mockEnsurePermission);
 
@@ -189,7 +190,10 @@ const FIXED_DA = [
  */
 const stubQueries = (daRows: unknown[]) => {
 	mocks.mockExecute.mockImplementation(async (sql: unknown) => {
-		const text = String(sql);
+		const text =
+			typeof sql === 'string'
+				? sql
+				: String((sql as { sql?: unknown })?.sql ?? '');
 		if (text.includes('FROM payroll_schedules')) return [daRows, undefined];
 		if (text.includes('FROM employee_salary_profile'))
 			return [PROFILES, undefined];
@@ -335,6 +339,7 @@ describe('Payroll Slip figures are derived once (issue #251)', () => {
 		vi.clearAllMocks();
 		mocks.mockDbConnect.mockResolvedValue({
 			execute: mocks.mockExecute,
+			query: mocks.mockExecute,
 			release: vi.fn(),
 		});
 		stubQueries(PERCENTAGE_DA);

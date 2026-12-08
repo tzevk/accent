@@ -1,4 +1,6 @@
 import type { PoolConnection } from 'mysql2/promise';
+import { sql, type SQL } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/mysql2';
 import {
 	findPayrollRun,
 	isSlipPublished,
@@ -23,12 +25,16 @@ import {
 	nextCorrectionMonth,
 	parseCorrectionAmount,
 } from '@/lib/payroll-corrections';
+import { payrollAdditionalSalaries, payrollCorrections } from './db-schema';
 
 /**
  * Payroll Correction persistence (#495, ADR-0039).
  *
- * A correction is recorded against one **published** Payroll Slip and one
- * supported earning/deduction component. It inserts the `payroll_corrections`
+ * A correction is recorded against one **published, paid** Payroll Slip and one
+ * supported earning/deduction component. Payment is required because an unpaid
+ * submitted slip can still be withdrawn by reopening its run; a correction
+ * linked to it would make that revert refuse or fail on the source foreign key.
+ * It inserts the `payroll_corrections`
  * row plus the linked `payroll_additional_salaries` line in one transaction; the
  * source slip row is only read (and locked) and is never updated. The line
  * targets the first later payroll month that has no run or a draft run and no
@@ -52,6 +58,7 @@ export type CorrectionProblem =
 	| 'missing_performer'
 	| 'slip_not_found'
 	| 'slip_not_published'
+	| 'slip_not_paid'
 	| 'no_open_payroll_month';
 
 export interface CorrectionRefusal {
@@ -158,7 +165,7 @@ function isDuplicateKey(error: unknown): boolean {
 	return record.code === 'ER_DUP_ENTRY' || record.errno === 1062;
 }
 
-const CORRECTION_SELECT = `
+const CORRECTION_SELECT = sql`
 	SELECT c.id, c.payroll_slip_id, c.employee_id,
 	       DATE_FORMAT(c.source_month, '%Y-%m-%d') AS source_month,
 	       c.component, c.component_kind, c.amount, c.currency, c.reason,
@@ -263,24 +270,20 @@ export async function listPayrollCorrections(
 	options: ListCorrectionsOptions = {}
 ): Promise<CorrectionRecord[]> {
 	const status = options.status ?? 'pending';
-	const where: string[] = [];
-	const params: string[] = [];
-	if (status !== 'all') {
-		where.push('c.status = ?');
-		params.push(status);
-	}
+	const conditions: SQL[] = [];
+	if (status !== 'all') conditions.push(sql`c.status = ${status}`);
 	const destination = correctionMonth(options.destinationMonth);
 	if (destination) {
-		where.push('c.destination_month = ?');
-		params.push(destination);
+		conditions.push(sql`c.destination_month = ${destination}`);
 	}
-	const [rows] = await db.execute(
-		`${CORRECTION_SELECT}
-		  ${where.length > 0 ? `WHERE ${where.join(' AND ')}` : ''}
-		  ORDER BY c.created_at ASC, c.id ASC`,
-		params
+	const where =
+		conditions.length > 0
+			? sql`WHERE ${sql.join(conditions, sql` AND `)}`
+			: sql``;
+	const result = await drizzle({ client: db }).execute(
+		sql`${CORRECTION_SELECT} ${where} ORDER BY c.created_at ASC, c.id ASC`
 	);
-	return rowsOf(rows).map(mapCorrectionRow);
+	return rowsOf(result).map(mapCorrectionRow);
 }
 
 /** The corrections recorded against each of the given Payroll Slips. */
@@ -298,13 +301,15 @@ export async function loadSlipCorrections(
 	const bySlip = new Map<number, CorrectionRecord[]>();
 	if (ids.length === 0) return bySlip;
 
-	const [rows] = await db.execute(
-		`${CORRECTION_SELECT}
-		  WHERE c.payroll_slip_id IN (${ids.map(() => '?').join(',')})
-		  ORDER BY c.id ASC`,
-		ids
+	const result = await drizzle({ client: db }).execute(
+		sql`${CORRECTION_SELECT}
+		  WHERE c.payroll_slip_id IN (${sql.join(
+				ids.map((id) => sql`${id}`),
+				sql`, `
+			)})
+		  ORDER BY c.id ASC`
 	);
-	for (const row of rowsOf(rows)) {
+	for (const row of rowsOf(result)) {
 		const correction = mapCorrectionRow(row);
 		const list = bySlip.get(correction.payroll_slip_id) ?? [];
 		list.push(correction);
@@ -317,11 +322,10 @@ async function loadCorrectionByKey(
 	db: Db,
 	idempotencyKey: string
 ): Promise<CorrectionRecord | null> {
-	const [rows] = await db.execute(
-		`${CORRECTION_SELECT} WHERE c.idempotency_key = ? LIMIT 1`,
-		[idempotencyKey]
+	const result = await drizzle({ client: db }).execute(
+		sql`${CORRECTION_SELECT} WHERE c.idempotency_key = ${idempotencyKey} LIMIT 1`
 	);
-	const row = rowsOf(rows)[0];
+	const row = rowsOf(result)[0];
 	return row ? mapCorrectionRow(row) : null;
 }
 
@@ -329,11 +333,10 @@ async function loadCorrectionById(
 	db: Db,
 	id: number
 ): Promise<CorrectionRecord | null> {
-	const [rows] = await db.execute(
-		`${CORRECTION_SELECT} WHERE c.id = ? LIMIT 1`,
-		[id]
+	const result = await drizzle({ client: db }).execute(
+		sql`${CORRECTION_SELECT} WHERE c.id = ${id} LIMIT 1`
 	);
-	const row = rowsOf(rows)[0];
+	const row = rowsOf(result)[0];
 	return row ? mapCorrectionRow(row) : null;
 }
 
@@ -523,15 +526,14 @@ export async function recordPayrollCorrection(
 	// Lock only the source slip. The Employee row is read separately and is never
 	// locked, so a correction does not join the Employee lock order used by
 	// generation/finalization.
-	const [slipRows] = await db.execute(
-		`SELECT id, month, employee_id, submitted_at
+	const slipResult = await drizzle({ client: db }).execute(
+		sql`SELECT id, month, employee_id, submitted_at, payment_status
 		   FROM payroll_slips
-		  WHERE id = ?
+		  WHERE id = ${slipId}
 		  LIMIT 1
-		  FOR UPDATE`,
-		[slipId]
+		  FOR UPDATE`
 	);
-	const slip = rowsOf(slipRows)[0];
+	const slip = rowsOf(slipResult)[0];
 	if (!slip) {
 		return {
 			ok: false,
@@ -557,13 +559,26 @@ export async function recordPayrollCorrection(
 			status: 409,
 		};
 	}
+	// An unpaid submitted slip is still withdrawable: its run can be reopened
+	// while no slip is paid, and the reopen deletes the slip. The correction's
+	// source foreign key is RESTRICT, so recording it here would either block
+	// that revert or fail it. A paid month is the permanent, correctable state;
+	// an unpaid mistake is fixed by reopening and redoing the run.
+	if (slip.payment_status !== 'paid') {
+		return {
+			ok: false,
+			problem: 'slip_not_paid',
+			detail:
+				'A Payroll Correction can only be recorded against a paid Payroll Slip. This slip is recorded but not paid yet — reopen and redo the unpaid month instead.',
+			status: 409,
+		};
+	}
 
 	const employeeId = Number(slip.employee_id);
-	const [employeeRows] = await db.execute(
-		`SELECT status, exit_date, isDelete FROM employees WHERE id = ? LIMIT 1`,
-		[employeeId]
+	const employeeResult = await drizzle({ client: db }).execute(
+		sql`SELECT status, exit_date, isDelete FROM employees WHERE id = ${employeeId} LIMIT 1`
 	);
-	const employee = rowsOf(employeeRows)[0];
+	const employee = rowsOf(employeeResult)[0];
 	if (!employee) {
 		throw new Error(
 			`Employee ${employeeId} for Payroll Slip ${slipId} not found`
@@ -581,27 +596,24 @@ export async function recordPayrollCorrection(
 
 	let correctionId: number;
 	try {
-		const [inserted] = await db.execute(
-			`INSERT INTO payroll_corrections
-			 (payroll_slip_id, employee_id, source_month, component, component_kind,
-			  amount, currency, reason, evidence, status, destination_month,
-			  idempotency_key, created_by, created_at)
-			 VALUES (?, ?, ?, ?, ?, ?, 'INR', ?, ?, 'pending', ?, ?, ?, ?)`,
-			[
-				slipId,
+		const [inserted] = await drizzle({ client: db })
+			.insert(payrollCorrections)
+			.values({
+				payrollSlipId: slipId,
 				employeeId,
 				sourceMonth,
-				component.key,
-				component.kind,
-				parsedAmount.amount,
+				component: component.key,
+				componentKind: component.kind,
+				amount: parsedAmount.amount,
+				currency: 'INR',
 				reason,
 				evidence,
+				status: CORRECTION_STATUS.PENDING,
 				destinationMonth,
 				idempotencyKey,
-				performedBy,
-				now,
-			]
-		);
+				createdBy: performedBy,
+				createdAt: now,
+			});
 		correctionId = insertIdOf(inserted);
 	} catch (error) {
 		if (!isDuplicateKey(error)) throw error;
@@ -615,24 +627,21 @@ export async function recordPayrollCorrection(
 		};
 	}
 
-	const [salaryInserted] = await db.execute(
-		`INSERT INTO payroll_additional_salaries
-		 (payroll_correction_id, employee_id, destination_month, component,
-		  component_kind, amount, currency, status, settlement_state,
-		  settlement_reason, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, 'INR', 'pending', ?, ?, ?)`,
-		[
-			correctionId,
+	const [salaryInserted] = await drizzle({ client: db })
+		.insert(payrollAdditionalSalaries)
+		.values({
+			payrollCorrectionId: correctionId,
 			employeeId,
 			destinationMonth,
-			component.key,
-			component.kind,
-			parsedAmount.amount,
-			settlement.settlement_state,
-			settlement.settlement_reason,
-			now,
-		]
-	);
+			component: component.key,
+			componentKind: component.kind,
+			amount: parsedAmount.amount,
+			currency: 'INR',
+			status: ADDITIONAL_SALARY_STATUS.PENDING,
+			settlementState: settlement.settlement_state,
+			settlementReason: settlement.settlement_reason,
+			createdAt: now,
+		});
 	const additionalSalaryId = insertIdOf(salaryInserted);
 
 	await recordPayrollAudit(db, {

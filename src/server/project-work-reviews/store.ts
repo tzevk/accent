@@ -87,12 +87,22 @@ const REVIEW_SUMMARY_SELECT = sql`
 	LEFT JOIN projects p ON p.project_id = pwr.project_id
 `;
 
-function latestByProject(rows: Row[]): Map<number, ProjectWorkReviewSummary> {
+/**
+ * The highest-version row per key wins. A caller reading across Projects keys
+ * by Project; a Project roster keys by Employee, because all its rows share
+ * the one Project.
+ */
+function latestBy(
+	rows: Row[],
+	keyOf: (review: ProjectWorkReviewSummary) => number
+): Map<number, ProjectWorkReviewSummary> {
 	const latest = new Map<number, ProjectWorkReviewSummary>();
 	for (const row of rows) {
 		const review = mapProjectWorkReviewRow(row);
-		if (!review || latest.has(review.project_id)) continue;
-		latest.set(review.project_id, review);
+		if (!review) continue;
+		const key = keyOf(review);
+		if (latest.has(key)) continue;
+		latest.set(key, review);
 	}
 	return latest;
 }
@@ -118,7 +128,9 @@ export async function readEmployeeProjectWorkReviews(
 			  AND pwr.month = ${`${normalized}-01`}
 			ORDER BY pwr.project_id, pwr.version DESC
 		`);
-		return [...latestByProject(rowsOf(result)).values()];
+		return [
+			...latestBy(rowsOf(result), (review) => review.project_id).values(),
+		];
 	});
 }
 
@@ -161,7 +173,12 @@ export async function readProjectWorkReviewRoster(
 
 	const employees = new Map<
 		number,
-		{ employee_id: number; employee_code: string; name: string; payloads: unknown[] }
+		{
+			employee_id: number;
+			employee_code: string;
+			name: string;
+			payloads: unknown[];
+		}
 	>();
 	for (const row of rowsOf(assignmentResult)) {
 		const employeeId = Number(row.employee_id);
@@ -180,11 +197,10 @@ export async function readProjectWorkReviewRoster(
 		});
 	}
 
-	const reviews = latestByProject(rowsOf(reviewResult));
-	const reviewByEmployee = new Map<number, ProjectWorkReviewSummary>();
-	for (const review of reviews.values()) {
-		reviewByEmployee.set(review.employee_id, review);
-	}
+	const reviewByEmployee = latestBy(
+		rowsOf(reviewResult),
+		(review) => review.employee_id
+	);
 	return [...employees.values()]
 		.map((employee) => ({
 			employee_id: employee.employee_id,
@@ -299,7 +315,8 @@ export async function recordProjectWorkReview(
 			LIMIT 1
 		`);
 		const review = mapProjectWorkReviewRow(rowsOf(result)[0] ?? {});
-		if (!review) throw new Error('Recorded Project work review could not be read back.');
+		if (!review)
+			throw new Error('Recorded Project work review could not be read back.');
 		return { ok: true, review } as const;
 	});
 }

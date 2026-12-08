@@ -55,7 +55,7 @@ export async function POST(request) {
 			{
 				success: false,
 				error: 'Failed to submit the Payroll Run',
-				details: error.message,
+				details: error instanceof Error ? error.message : String(error),
 			},
 			{ status: 500 }
 		);

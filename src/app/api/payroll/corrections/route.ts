@@ -9,6 +9,7 @@ import {
 import {
 	listPayrollCorrections,
 	recordPayrollCorrection,
+	type ListCorrectionsStatus,
 } from '@/server/payroll-corrections/store';
 
 /**
@@ -25,7 +26,12 @@ import {
  *
  * The performer is always the authenticated session user, never a body field.
  */
-const LIST_STATUSES = new Set(['pending', 'applied', 'cancelled', 'all']);
+const LIST_STATUSES = new Set<ListCorrectionsStatus>([
+	'pending',
+	'applied',
+	'cancelled',
+	'all',
+]);
 
 export async function GET(request) {
 	const authResult = await ensurePermission(
@@ -37,7 +43,9 @@ export async function GET(request) {
 	if (!authResult.authorized) return authResult.response;
 
 	const { searchParams } = new URL(request.url);
-	const status = String(searchParams.get('status') ?? 'pending');
+	const status = String(
+		searchParams.get('status') ?? 'pending'
+	) as ListCorrectionsStatus;
 	if (!LIST_STATUSES.has(status)) {
 		return NextResponse.json(
 			{

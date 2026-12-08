@@ -1,4 +1,6 @@
 import type { PoolConnection } from 'mysql2/promise';
+import { sql, type SQL } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/mysql2';
 import { R, toNumber } from '@/lib/money';
 import {
 	ADDITIONAL_SALARY_SETTLEMENT,
@@ -21,6 +23,7 @@ import {
 	PAYROLL_AUDIT_ENTITY,
 	recordPayrollAudit,
 } from '@/app/api/payroll/_lib/payroll-audit';
+import { payrollSlipAdjustments } from './db-schema';
 
 /**
  * Additional Salary application (#496, ADR-0039).
@@ -39,15 +42,6 @@ import {
 
 type Db = PoolConnection;
 type Row = Record<string, unknown>;
-type SqlValue =
-	| string
-	| number
-	| bigint
-	| boolean
-	| Date
-	| null
-	| Buffer
-	| Uint8Array;
 
 const rowsOf = (result: unknown): Row[] => {
 	if (Array.isArray(result)) {
@@ -82,7 +76,7 @@ function databaseDateTime(date: Date): string {
 	return date.toISOString().slice(0, 19).replace('T', ' ');
 }
 
-const LINE_SELECT = `
+const LINE_SELECT = sql`
 	SELECT a.id, a.payroll_correction_id, a.employee_id,
 	       DATE_FORMAT(a.destination_month, '%Y-%m-%d') AS destination_month,
 	       a.component, a.component_kind, a.amount, a.currency, a.status,
@@ -126,21 +120,23 @@ function mapLine(row: Row): AdditionalSalaryLine {
 
 async function linesWhere(
 	db: Db,
-	where: string,
-	params: SqlValue[],
+	where: SQL,
 	forUpdate = false
 ): Promise<AdditionalSalaryLine[]> {
-	const [result] = await db.execute(
-		`${LINE_SELECT}
+	const result = await drizzle({ client: db }).execute(
+		sql`${LINE_SELECT}
 		  WHERE ${where}
-		  ORDER BY a.id${forUpdate ? ' FOR UPDATE' : ''}`,
-		params
+		  ORDER BY a.id${forUpdate ? sql` FOR UPDATE` : sql``}`
 	);
 	return rowsOf(result).map(mapLine);
 }
 
-const placeholders = (values: readonly unknown[]): string =>
-	values.map(() => '?').join(',');
+/** A bound SQL list for `IN (...)`; callers own the non-empty guard. */
+const sqlList = (values: readonly unknown[]): SQL =>
+	sql.join(
+		values.map((value) => sql`${value}`),
+		sql`, `
+	);
 
 const numericIds = (values: readonly unknown[]): number[] => [
 	...new Set(
@@ -174,18 +170,14 @@ export async function loadAdditionalSalaryLinesForSlips(
 	}
 	if (slipIds.length === 0) return bySlip;
 
-	const clauses: string[] = [];
-	const params: SqlValue[] = [];
+	const clauses: SQL[] = [];
 	if (recordedIds.length > 0) {
-		clauses.push(`a.id IN (${placeholders(recordedIds)})`);
-		params.push(...recordedIds);
+		clauses.push(sql`a.id IN (${sqlList(recordedIds)})`);
 	}
-	clauses.push(`a.reserved_slip_id IN (${placeholders(slipIds)})`);
-	params.push(...slipIds);
-	clauses.push(`a.applied_slip_id IN (${placeholders(slipIds)})`);
-	params.push(...slipIds);
+	clauses.push(sql`a.reserved_slip_id IN (${sqlList(slipIds)})`);
+	clauses.push(sql`a.applied_slip_id IN (${sqlList(slipIds)})`);
 
-	const lines = await linesWhere(db, clauses.join(' OR '), params);
+	const lines = await linesWhere(db, sql.join(clauses, sql` OR `));
 	for (const line of lines) {
 		const direct =
 			line.applied_slip_id !== null
@@ -194,7 +186,7 @@ export async function loadAdditionalSalaryLinesForSlips(
 		const slipId =
 			direct !== null && slipIds.includes(direct)
 				? direct
-				: snapshotByLine.get(Number(line.id)) ?? null;
+				: (snapshotByLine.get(Number(line.id)) ?? null);
 		if (slipId === null) continue;
 		const list = bySlip.get(slipId) ?? [];
 		list.push(line);
@@ -226,10 +218,9 @@ export async function loadAdditionalSalaryLinesForMonth(
 	if (ids.length === 0) return byEmployee;
 	const lines = await linesWhere(
 		db,
-		`a.employee_id IN (${placeholders(ids)})
-		  AND a.destination_month = ?
-		  AND a.status IN ('pending','reserved','applied')`,
-		[...ids, month]
+		sql`a.employee_id IN (${sqlList(ids)})
+		  AND a.destination_month = ${month}
+		  AND a.status IN ('pending','reserved','applied')`
 	);
 	for (const line of lines) {
 		const list = byEmployee.get(line.employee_id) ?? [];
@@ -251,9 +242,8 @@ async function currentSettlement(
 	employeeId: number,
 	month: string
 ): Promise<AdditionalSalaryEligibility> {
-	const [result] = await db.execute(
-		`SELECT status, exit_date, isDelete FROM employees WHERE id = ? LIMIT 1`,
-		[employeeId]
+	const result = await drizzle({ client: db }).execute(
+		sql`SELECT status, exit_date, isDelete FROM employees WHERE id = ${employeeId} LIMIT 1`
 	);
 	const employee = rowsOf(result)[0];
 	if (!employee) {
@@ -302,9 +292,8 @@ export async function syncDraftAdditionalSalaries(
 	const now = databaseDateTime(input.now ?? new Date());
 	let slip = input.slip ?? null;
 	if (!slip) {
-		const [slipResult] = await db.execute(
-			`SELECT * FROM payroll_slips WHERE id = ? LIMIT 1 FOR UPDATE`,
-			[input.slipId]
+		const slipResult = await drizzle({ client: db }).execute(
+			sql`SELECT * FROM payroll_slips WHERE id = ${input.slipId} LIMIT 1 FOR UPDATE`
 		);
 		slip = rowsOf(slipResult)[0] ?? null;
 		if (!slip) {
@@ -315,10 +304,9 @@ export async function syncDraftAdditionalSalaries(
 	const recordedRows = recorded?.additional_salaries ?? [];
 	const current = await linesWhere(
 		db,
-		`a.employee_id = ?
-		  AND a.destination_month = ?
+		sql`a.employee_id = ${input.employeeId}
+		  AND a.destination_month = ${input.month}
 		  AND a.status IN ('pending','reserved','applied')`,
-		[input.employeeId, input.month],
 		true
 	);
 	if (recordedRows.length === 0 && current.length === 0) {
@@ -330,11 +318,7 @@ export async function syncDraftAdditionalSalaries(
 			changed: false,
 		};
 	}
-	const settlement = await currentSettlement(
-		db,
-		input.employeeId,
-		input.month
-	);
+	const settlement = await currentSettlement(db, input.employeeId, input.month);
 	const reservedToSlip = current.filter(
 		(line) =>
 			line.status === ADDITIONAL_SALARY_STATUS.RESERVED &&
@@ -343,8 +327,7 @@ export async function syncDraftAdditionalSalaries(
 	const applicable = settlement.eligible
 		? current.filter(
 				(line) =>
-					line.settlement_state ===
-						ADDITIONAL_SALARY_SETTLEMENT.PAYROLL &&
+					line.settlement_state === ADDITIONAL_SALARY_SETTLEMENT.PAYROLL &&
 					(line.status === ADDITIONAL_SALARY_STATUS.PENDING ||
 						(line.status === ADDITIONAL_SALARY_STATUS.RESERVED &&
 							Number(line.reserved_slip_id) === Number(input.slipId)))
@@ -357,8 +340,7 @@ export async function syncDraftAdditionalSalaries(
 		(!settlement.eligible &&
 			current.some(
 				(line) =>
-					line.settlement_state ===
-						ADDITIONAL_SALARY_SETTLEMENT.PAYROLL &&
+					line.settlement_state === ADDITIONAL_SALARY_SETTLEMENT.PAYROLL &&
 					line.status === ADDITIONAL_SALARY_STATUS.PENDING
 			));
 
@@ -374,45 +356,37 @@ export async function syncDraftAdditionalSalaries(
 	}
 
 	if (!settlement.eligible) {
-		await db.execute(
-			`UPDATE payroll_additional_salaries
+		await drizzle({ client: db }).execute(
+			sql`UPDATE payroll_additional_salaries
 			    SET status = 'pending',
 			        reserved_slip_id = NULL,
 			        reserved_at = NULL,
-			        settlement_state = ?,
-			        settlement_reason = ?
-			  WHERE employee_id = ?
-			    AND destination_month = ?
+			        settlement_state = ${ADDITIONAL_SALARY_SETTLEMENT.FINANCE_SETTLEMENT},
+			        settlement_reason = ${settlement.settlement_reason}
+			  WHERE employee_id = ${input.employeeId}
+			    AND destination_month = ${input.month}
 			    AND status IN ('pending','reserved')
-			    AND settlement_state = 'payroll'`,
-			[
-				ADDITIONAL_SALARY_SETTLEMENT.FINANCE_SETTLEMENT,
-				settlement.settlement_reason,
-				input.employeeId,
-				input.month,
-			]
+			    AND settlement_state = 'payroll'`
 		);
 	} else {
-		await db.execute(
-			`UPDATE payroll_additional_salaries
+		await drizzle({ client: db }).execute(
+			sql`UPDATE payroll_additional_salaries
 			    SET status = 'pending',
 			        reserved_slip_id = NULL,
 			        reserved_at = NULL
-			  WHERE reserved_slip_id = ?
-			    AND status = 'reserved'`,
-			[input.slipId]
+			  WHERE reserved_slip_id = ${input.slipId}
+			    AND status = 'reserved'`
 		);
 		for (const line of applicable) {
-			const [updated] = await db.execute(
-				`UPDATE payroll_additional_salaries
+			const [updated] = await drizzle({ client: db }).execute(
+				sql`UPDATE payroll_additional_salaries
 				    SET status = 'reserved',
-				        reserved_slip_id = ?,
-				        reserved_at = ?
-				  WHERE id = ?
+				        reserved_slip_id = ${input.slipId},
+				        reserved_at = ${now}
+				  WHERE id = ${line.id}
 				    AND settlement_state = 'payroll'
 				    AND status IN ('pending','reserved')
-				    AND (reserved_slip_id IS NULL OR reserved_slip_id = ?)`,
-				[input.slipId, now, line.id, input.slipId]
+				    AND (reserved_slip_id IS NULL OR reserved_slip_id = ${input.slipId})`
 			);
 			if (
 				Number((updated as { affectedRows?: number })?.affectedRows ?? 0) !== 1
@@ -430,31 +404,32 @@ export async function syncDraftAdditionalSalaries(
 		slip.priced_from,
 		applicable
 	);
-	await db.execute(
-		`UPDATE payroll_slips
-		    SET total_earnings = ?,
-		        total_deductions = ?,
-		        net_pay = ?,
-		        employer_cost = ?,
-		        priced_from = ?
-		  WHERE id = ?`,
-		[
-			R(totals.total_earnings).toFixed(2),
-			R(totals.total_deductions).toFixed(2),
-			R(totals.net_pay).toFixed(2),
-			R(totals.employer_cost).toFixed(2),
-			pricedFrom,
-			input.slipId,
-		]
+	await drizzle({ client: db }).execute(
+		sql`UPDATE payroll_slips
+		    SET total_earnings = ${R(totals.total_earnings).toFixed(2)},
+		        total_deductions = ${R(totals.total_deductions).toFixed(2)},
+		        net_pay = ${R(totals.net_pay).toFixed(2)},
+		        employer_cost = ${R(totals.employer_cost).toFixed(2)},
+		        priced_from = ${pricedFrom}
+		  WHERE id = ${input.slipId}`
 	);
-	return { lines: applicable, snapshot, totals, priced_from: pricedFrom, changed: true };
+	return {
+		lines: applicable,
+		snapshot,
+		totals,
+		priced_from: pricedFrom,
+		changed: true,
+	};
 }
 
 export type AdditionalSalaryApplyResult =
 	| { ok: true; lines: AdditionalSalaryLine[] }
 	| { ok: false; code: string; label: string };
 
-const applyFailure = (code: string, label: string): AdditionalSalaryApplyResult => ({
+const applyFailure = (
+	code: string,
+	label: string
+): AdditionalSalaryApplyResult => ({
 	ok: false,
 	code,
 	label,
@@ -488,20 +463,11 @@ export async function applyAdditionalSalariesOnSubmission(
 	const recordedIds = new Set(snapshotIds(historical));
 	const current = await linesWhere(
 		db,
-		`a.employee_id = ?
-		  AND a.destination_month = ?
+		sql`a.employee_id = ${employeeId}
+		  AND a.destination_month = ${input.month}
 		  AND a.status IN ('pending','reserved','applied')`,
-		[employeeId, input.month],
 		true
 	);
-	const settlement = await currentSettlement(db, employeeId, input.month);
-	if (!settlement.eligible) {
-		return applyFailure(
-			'additional_salary_employee_ineligible',
-			`${input.slip.name ?? 'The Employee'} is no longer active, so the Additional Salary line stays pending for finance settlement.`
-		);
-	}
-
 	const byId = new Map(current.map((line) => [Number(line.id), line]));
 	const added = current.filter(
 		(line) =>
@@ -515,8 +481,21 @@ export async function applyAdditionalSalariesOnSubmission(
 			Number(line.reserved_slip_id) === slipId &&
 			!recordedIds.has(Number(line.id))
 	);
-	if (added.length > 0 || unrecordedReserved.length > 0) {
-		const unrecorded = [...added, ...unrecordedReserved];
+	const unrecorded = [...added, ...unrecordedReserved];
+	// The inactive-Employee refusal belongs to the correction this slip would
+	// actually pay. A normal final slip for a leaver with no recorded line must
+	// still submit; only lines the draft included (or should have) are gated.
+	if (recorded.length === 0 && unrecorded.length === 0) {
+		return { ok: true, lines: [] };
+	}
+	const settlement = await currentSettlement(db, employeeId, input.month);
+	if (!settlement.eligible) {
+		return applyFailure(
+			'additional_salary_employee_ineligible',
+			`${input.slip.name ?? 'The Employee'} is no longer active, so the Additional Salary line stays pending for finance settlement.`
+		);
+	}
+	if (unrecorded.length > 0) {
 		return applyFailure(
 			'additional_salary_added',
 			`An Additional Salary line was added after this draft was priced (${unrecorded
@@ -563,15 +542,14 @@ export async function applyAdditionalSalariesOnSubmission(
 	const now = databaseDateTime(input.now ?? new Date());
 	for (const line of lines) {
 		if (line.status === ADDITIONAL_SALARY_STATUS.PENDING) {
-			const [reserved] = await db.execute(
-				`UPDATE payroll_additional_salaries
+			const [reserved] = await drizzle({ client: db }).execute(
+				sql`UPDATE payroll_additional_salaries
 				    SET status = 'reserved',
-				        reserved_slip_id = ?,
-				        reserved_at = ?
-				  WHERE id = ?
+				        reserved_slip_id = ${slipId},
+				        reserved_at = ${now}
+				  WHERE id = ${line.id}
 				    AND status = 'pending'
-				    AND settlement_state = 'payroll'`,
-				[slipId, now, line.id]
+				    AND settlement_state = 'payroll'`
 			);
 			if (
 				Number((reserved as { affectedRows?: number })?.affectedRows ?? 0) !== 1
@@ -585,30 +563,23 @@ export async function applyAdditionalSalariesOnSubmission(
 			}
 		}
 
-		await db.execute(
-			`INSERT INTO payroll_slip_adjustments
-			 (payroll_slip_id, additional_salary_id, component, component_kind,
-			  amount, source_month, applied_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			[
-				slipId,
-				line.id,
-				line.component,
-				line.component_kind,
-				line.amount,
-				line.source_month,
-				now,
-			]
-		);
-		const [applied] = await db.execute(
-			`UPDATE payroll_additional_salaries
+		await drizzle({ client: db }).insert(payrollSlipAdjustments).values({
+			payrollSlipId: slipId,
+			additionalSalaryId: line.id,
+			component: line.component,
+			componentKind: line.component_kind,
+			amount: line.amount,
+			sourceMonth: line.source_month,
+			appliedAt: now,
+		});
+		const [applied] = await drizzle({ client: db }).execute(
+			sql`UPDATE payroll_additional_salaries
 			    SET status = 'applied',
-			        applied_slip_id = ?,
-			        applied_at = ?
-			  WHERE id = ?
+			        applied_slip_id = ${slipId},
+			        applied_at = ${now}
+			  WHERE id = ${line.id}
 			    AND status = 'reserved'
-			    AND reserved_slip_id = ?`,
-			[slipId, now, line.id, slipId]
+			    AND reserved_slip_id = ${slipId}`
 		);
 		if (
 			Number((applied as { affectedRows?: number })?.affectedRows ?? 0) !== 1
@@ -620,13 +591,12 @@ export async function applyAdditionalSalariesOnSubmission(
 				)} changed while the Payroll Slip was being submitted. Refresh the run and submit it again.`
 			);
 		}
-		const [corrected] = await db.execute(
-			`UPDATE payroll_corrections
+		const [corrected] = await drizzle({ client: db }).execute(
+			sql`UPDATE payroll_corrections
 			    SET status = 'applied',
-			        applied_at = ?
-			  WHERE id = ?
-			    AND status = 'pending'`,
-			[now, line.payroll_correction_id]
+			        applied_at = ${now}
+			  WHERE id = ${line.payroll_correction_id}
+			    AND status = 'pending'`
 		);
 		if (
 			Number((corrected as { affectedRows?: number })?.affectedRows ?? 0) !== 1
@@ -672,14 +642,13 @@ export async function releaseAdditionalSalaryReservations(
 	db: Db,
 	slipId: number
 ): Promise<void> {
-	await db.execute(
-		`UPDATE payroll_additional_salaries
+	await drizzle({ client: db }).execute(
+		sql`UPDATE payroll_additional_salaries
 		    SET status = 'pending',
 		        reserved_slip_id = NULL,
 		        reserved_at = NULL
-		  WHERE reserved_slip_id = ?
-		    AND status = 'reserved'`,
-		[slipId]
+		  WHERE reserved_slip_id = ${slipId}
+		    AND status = 'reserved'`
 	);
 }
 
@@ -696,9 +665,9 @@ export async function releaseReopenedAdditionalSalaries(
 ): Promise<AdditionalSalaryLine[]> {
 	const ids = numericIds(slipIds);
 	if (ids.length === 0) return [];
-	const list = placeholders(ids);
-	const [result] = await db.execute(
-		`SELECT DISTINCT a.id
+	const list = sqlList(ids);
+	const result = await drizzle({ client: db }).execute(
+		sql`SELECT DISTINCT a.id
 		   FROM payroll_additional_salaries a
 		   LEFT JOIN payroll_slip_adjustments adj
 		     ON adj.additional_salary_id = a.id
@@ -706,44 +675,36 @@ export async function releaseReopenedAdditionalSalaries(
 		    AND (a.reserved_slip_id IN (${list})
 		      OR a.applied_slip_id IN (${list})
 		      OR adj.payroll_slip_id IN (${list}))
-		  FOR UPDATE`,
-		[...ids, ...ids, ...ids]
+		  FOR UPDATE`
 	);
 	const lineIds = numericIds(rowsOf(result).map((row) => row.id));
 	if (lineIds.length === 0) return [];
-	const lines = await linesWhere(
-		db,
-		`a.id IN (${placeholders(lineIds)})`,
-		lineIds
-	);
+	const lines = await linesWhere(db, sql`a.id IN (${sqlList(lineIds)})`);
 	const corrections = numericIds(
 		lines.map((line) => line.payroll_correction_id)
 	);
-	await db.execute(
-		`UPDATE payroll_additional_salaries
+	await drizzle({ client: db }).execute(
+		sql`UPDATE payroll_additional_salaries
 		    SET status = 'pending',
 		        reserved_slip_id = NULL,
 		        reserved_at = NULL,
 		        applied_slip_id = NULL,
 		        applied_at = NULL
-		  WHERE id IN (${placeholders(lineIds)})`,
-		lineIds
+		  WHERE id IN (${sqlList(lineIds)})`
 	);
 	if (corrections.length > 0) {
-		await db.execute(
-			`UPDATE payroll_corrections
+		await drizzle({ client: db }).execute(
+			sql`UPDATE payroll_corrections
 			    SET status = 'pending',
 			        applied_at = NULL
-			  WHERE id IN (${placeholders(corrections)})
-			    AND status = 'applied'`,
-			corrections
+			  WHERE id IN (${sqlList(corrections)})
+			    AND status = 'applied'`
 		);
 	}
-	await db.execute(
-		`DELETE FROM payroll_slip_adjustments
+	await drizzle({ client: db }).execute(
+		sql`DELETE FROM payroll_slip_adjustments
 		  WHERE payroll_slip_id IN (${list})
-		     OR additional_salary_id IN (${placeholders(lineIds)})`,
-		[...ids, ...lineIds]
+		     OR additional_salary_id IN (${sqlList(lineIds)})`
 	);
 	return lines;
 }
@@ -780,11 +741,10 @@ export async function loadAdditionalSalaryEligibility(
 	const ids = numericIds(employeeIds);
 	const outcome = new Map<number, AdditionalSalaryEligibility>();
 	if (ids.length === 0) return outcome;
-	const [result] = await db.execute(
-		`SELECT id, status, exit_date, isDelete
+	const result = await drizzle({ client: db }).execute(
+		sql`SELECT id, status, exit_date, isDelete
 		   FROM employees
-		  WHERE id IN (${placeholders(ids)})`,
-		ids
+		  WHERE id IN (${sqlList(ids)})`
 	);
 	const byId = new Map(
 		rowsOf(result).map((row) => [Number(row.id), row] as const)
@@ -794,8 +754,7 @@ export async function loadAdditionalSalaryEligibility(
 		if (!employee) {
 			outcome.set(id, {
 				eligible: false,
-				settlement_state:
-					ADDITIONAL_SALARY_SETTLEMENT.FINANCE_SETTLEMENT,
+				settlement_state: ADDITIONAL_SALARY_SETTLEMENT.FINANCE_SETTLEMENT,
 				settlement_reason: 'former_employee',
 			});
 			continue;
@@ -803,8 +762,7 @@ export async function loadAdditionalSalaryEligibility(
 		const settlement = correctionSettlement(employee, month);
 		outcome.set(id, {
 			eligible:
-				settlement.settlement_state ===
-				ADDITIONAL_SALARY_SETTLEMENT.PAYROLL,
+				settlement.settlement_state === ADDITIONAL_SALARY_SETTLEMENT.PAYROLL,
 			settlement_state: settlement.settlement_state,
 			settlement_reason: settlement.settlement_reason,
 		});
@@ -820,15 +778,14 @@ export async function hasPendingAdditionalSalaries(
 ): Promise<boolean> {
 	const ids = numericIds(employeeIds);
 	if (ids.length === 0) return false;
-	const [result] = await db.execute(
-		`SELECT 1 AS found
+	const result = await drizzle({ client: db }).execute(
+		sql`SELECT 1 AS found
 		   FROM payroll_additional_salaries
-		  WHERE employee_id IN (${placeholders(ids)})
-		    AND destination_month = ?
+		  WHERE employee_id IN (${sqlList(ids)})
+		    AND destination_month = ${month}
 		    AND status = 'pending'
 		    AND settlement_state = 'payroll'
-		  LIMIT 1`,
-		[...ids, month]
+		  LIMIT 1`
 	);
 	return rowsOf(result).length > 0;
 }

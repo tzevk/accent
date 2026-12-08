@@ -126,8 +126,10 @@ export async function GET(request) {
 				slipMatchesSalaryTypeFilter(slip.salary_context, streamFilter)
 			);
 
-		const additionalSalariesBySlip =
-			await loadAdditionalSalaryLinesForSlips(db, slips);
+		const additionalSalariesBySlip = await loadAdditionalSalaryLinesForSlips(
+			db,
+			slips
+		);
 		const adjustmentBySlip = new Map(
 			slips.map((slip) => [
 				Number(slip.id),
@@ -588,6 +590,8 @@ export async function GET(request) {
 				// the same numbers the Payroll Slip document and both PDFs print, so
 				// this sheet cannot split one slip two ways. The rest of the money
 				// rows are the slip's own stored columns for that same reason.
+				const agreedPay =
+					slip.pay_basis === 'monthly' || slip.pay_basis === 'hourly';
 				const slipMoney = slipFigures(slip, { scheduledDA });
 				const basicFull = slipMoney.basic;
 				const daFull = slipMoney.da;
@@ -612,7 +616,7 @@ export async function GET(request) {
 				const otRate = otRateFull;
 				// Gross = the slip's own earnings: Basic+DA plus the allowance
 				// columns, exactly as the Payroll Slip stores them.
-				const gross =
+				const computedGross =
 					basicPlusDa +
 					hra +
 					conveyance +
@@ -622,13 +626,21 @@ export async function GET(request) {
 					bonus +
 					otRate +
 					incentive;
+				// An agreed slip prints the totals payroll recorded; its legacy
+				// component computation is kept for pre-cutover rows only.
+				const gross = agreedPay ? slipMoney.gross : computedGross;
 
 				// Deductions read the slip's snapshot for the same reason.
 				const pfEmployee = safeNum(slip.pf_employee);
 				const esicEmployee = safeNum(slip.esic_employee);
-				// PT is a flat FEBRUARY_PT in February (src/lib/payroll.js).
+				// PT is a flat FEBRUARY_PT in February for legacy slips
+				// (src/lib/payroll.js); an agreed slip keeps the PT it stored.
 				const isFebruary = isFebruaryMonth(month);
-				const pt = isFebruary ? FEBRUARY_PT : safeNum(slip.pt);
+				const pt = agreedPay
+					? safeNum(slip.pt)
+					: isFebruary
+						? FEBRUARY_PT
+						: safeNum(slip.pt);
 				const empLoanAdvance = loanAdvanceBySlip.get(slip.id) || {
 					loan: 0,
 					advance: 0,
@@ -641,7 +653,10 @@ export async function GET(request) {
 				// Recalculate total_deductions from pro-rated components
 				const baseDeductions =
 					pfEmployee + esicEmployee + pt + mlwf + retention;
-				const totalDeductions = baseDeductions + loan + advance;
+				const computedDeductions = baseDeductions + loan + advance;
+				const totalDeductions = agreedPay
+					? safeNum(slip.total_deductions)
+					: computedDeductions;
 				const adjustment = adjustmentBySlip.get(Number(slip.id)) ?? {
 					net_effect: 0,
 					source_months: [],
@@ -650,7 +665,9 @@ export async function GET(request) {
 				const sourceMonths = adjustment.source_months
 					.map((value) => String(value).slice(0, 7))
 					.join(', ');
-				const netPay = gross - totalDeductions + additionalNet;
+				const netPay = agreedPay
+					? safeNum(slip.net_pay)
+					: gross - totalDeductions + additionalNet;
 				const otHours = safeNum(slip.overtime_hours);
 
 				const row = sheet.getRow(7 + idx);
@@ -754,9 +771,7 @@ export async function GET(request) {
 			const totalsRow = sheet.getRow(totalsRowNum);
 			const totalsValues = ['', '', 'TOTAL'];
 			for (let c = 4; c <= colCount; c++) {
-				totalsValues.push(
-					(c >= 8 && c <= 36) || c === 43 ? totals[c - 1] : ''
-				);
+				totalsValues.push((c >= 8 && c <= 36) || c === 43 ? totals[c - 1] : '');
 			}
 			totalsRow.values = totalsValues;
 			totalsRow.getCell(3).font = { bold: true, size: 10 };

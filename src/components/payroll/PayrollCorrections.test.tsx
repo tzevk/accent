@@ -17,6 +17,7 @@ const SLIP = {
 	id: 55,
 	month: '2026-08-01',
 	submitted_at: '2026-09-01 10:00:00',
+	payment_status: 'paid',
 	corrections: [
 		{
 			id: 12,
@@ -69,6 +70,29 @@ describe('PayrollCorrections — published slip and finance queue (#495)', () =>
 
 		expect(container.textContent).toContain('Corrections become available');
 		expect(queryByRole('button', { name: 'Record correction' })).toBeNull();
+	});
+
+	it('refuses the form on a submitted but unpaid slip', () => {
+		const { container, queryByRole } = render(
+			<PayrollCorrections
+				slip={{
+					id: 57,
+					submitted_at: '2026-09-01 10:00:00',
+					payment_status: 'pending',
+				}}
+			/>
+		);
+
+		expect(container.textContent).toContain('reopened and redone');
+		expect(queryByRole('button', { name: 'Record correction' })).toBeNull();
+	});
+
+	it('keeps a pre-#494 paid slip correctable without submitted_at', () => {
+		const { queryByRole } = render(
+			<PayrollCorrections slip={{ id: 58, payment_status: 'paid' }} />
+		);
+
+		expect(queryByRole('button', { name: 'Record correction' })).not.toBeNull();
 	});
 
 	it('shows recorded corrections and their finance-settlement state', () => {

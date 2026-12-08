@@ -33,8 +33,13 @@ export const isFebruaryMonth = (month) => String(month).slice(5, 7) === '02';
  * its deductions. The Excel sheet keeps its own pro-rated PT value instead —
  * that sheet prorates the month, it does not report the slip as stored.
  */
-export const ptAdjustmentFor = (slip, month) =>
-	isFebruaryMonth(month) ? sub(FEBRUARY_PT, slip.pt) : R(0);
+export const ptAdjustmentFor = (slip, month) => {
+	// An agreed-pay slip stores the PT it was priced with. February's flat
+	// correction is a legacy reader rule; applying it here would make the run
+	// summary and net pay disagree with the slip the PDF prints.
+	const agreed = slip?.pay_basis === 'monthly' || slip?.pay_basis === 'hourly';
+	return !agreed && isFebruaryMonth(month) ? sub(FEBRUARY_PT, slip.pt) : R(0);
+};
 
 /** A numeric read of a column that may be a DECIMAL string, null or missing. */
 export const safeNum = (v) => {
@@ -73,6 +78,19 @@ export const safeNum = (v) => {
 export function slipFigures(row, { scheduledDA = 0 } = {}) {
 	const storedDa = safeNum(row.da_used) || safeNum(row.da);
 	const storedBasic = safeNum(row.basic);
+	// An agreed-pay slip is the exact snapshot of what payroll priced from its
+	// agreement. Its Basic/DA split and its three totals are not re-derived from
+	// a later DA rate, a legacy gross column, or a fallback chain.
+	if (row.pay_basis === 'monthly' || row.pay_basis === 'hourly') {
+		return {
+			basic: storedBasic,
+			da: storedDa,
+			basicPlusDa: toNumber(add(R(storedBasic), R(storedDa))),
+			gross: safeNum(row.total_earnings),
+			deductions: safeNum(row.total_deductions),
+			net: safeNum(row.net_pay),
+		};
+	}
 	// Salary figures go through the money library, never float arithmetic
 	// (AGENTS.md): drift from a `+` here would reach every reader at once.
 	//
@@ -120,11 +138,17 @@ export function slipFigures(row, { scheduledDA = 0 } = {}) {
  * Readers of a normalized row use this; readers of a raw row use `slipFigures`.
  */
 export function normalizedSlipFigures(row) {
+	const agreed = row.pay_basis === 'monthly' || row.pay_basis === 'hourly';
 	return {
 		basic: safeNum(row.basic),
 		da: safeNum(row.da),
 		basicPlusDa: safeNum(row.basic_plus_da_source),
-		gross: safeNum(row.total_earnings) || safeNum(row.gross),
+		// An agreed slip's total is the recorded snapshot even when it is zero;
+		// the legacy `gross` column is the full-month contractual figure, not the
+		// month's earnings.
+		gross: agreed
+			? safeNum(row.total_earnings)
+			: safeNum(row.total_earnings) || safeNum(row.gross),
 		deductions: safeNum(row.total_deductions),
 		net: safeNum(row.net_pay),
 	};

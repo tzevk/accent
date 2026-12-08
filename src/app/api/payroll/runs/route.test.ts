@@ -412,6 +412,34 @@ describe('payroll runs API — month status, totals and derived paid indicator (
 		expect(body.data.summary.total_net_pay).toBe(51900);
 	});
 
+	it('keeps an agreed February slip’s recorded PT and totals', async () => {
+		grant('payroll:read');
+		state = {
+			run: { ...DRAFT_RUN, month: 2 },
+			slips: [
+				{
+					...monthSlips([11])[0],
+					pay_basis: 'monthly',
+					agreed_monthly_gross: '50000.00',
+					gross: '50000.00',
+					total_earnings: '50000.00',
+					total_deductions: '2000.00',
+					net_pay: '48000.00',
+					total_employer_contributions: '3250.00',
+					pt: '200.00',
+				},
+			],
+		};
+
+		const res = await GET(runRequest('2026-02-01'));
+
+		const body = await res.json();
+		// Agreed slips record the PT they priced; the legacy flat-February rule
+		// applies only to rows with no Pay Basis.
+		expect(body.data.summary.total_deductions).toBe(2000);
+		expect(body.data.summary.total_net_pay).toBe(48000);
+	});
+
 	it('reports a draft as ready only when the live roster has no gap', async () => {
 		grant('payroll:read');
 		state = { run: DRAFT_RUN, slips: monthSlips([11, 12]) };

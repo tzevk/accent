@@ -60,14 +60,31 @@ import {
 	recordPayrollAudit,
 } from '@/app/api/payroll/_lib/payroll-audit';
 
+type Row = Record<string, unknown>;
+
 /** The UTC DATETIME value a submission writes. */
-function databaseDateTime(date) {
+function databaseDateTime(date: Date): string {
 	return date.toISOString().slice(0, 19).replace('T', ' ');
 }
 
 /** A slip-local refusal that rolls back only its savepoint. */
+interface SlipFailureDetails {
+	detail?: unknown;
+	fix?: unknown;
+	stale_reasons?: Array<{ code: string }>;
+	[key: string]: unknown;
+}
+
 class SlipSubmissionFailure extends Error {
-	constructor(reason, reasonLabel, details = {}) {
+	reason: string;
+	reasonLabel: string;
+	details: SlipFailureDetails;
+
+	constructor(
+		reason: string,
+		reasonLabel: string,
+		details: SlipFailureDetails = {}
+	) {
 		super(reasonLabel);
 		this.name = 'SlipSubmissionFailure';
 		this.reason = reason;
@@ -378,7 +395,7 @@ export async function submitPayrollRun({
 	const roster = await loadPayrollRunRoster(db, period.month, {
 		forUpdate: true,
 	});
-	const slips = await findMonthSlips(db, period.month);
+	const slips = (await findMonthSlips(db, period.month)) as Row[];
 	const partition = reviewPayrollRoster(roster, slips);
 
 	// Staleness is computed once for the drafts that could be attempted; a
@@ -397,7 +414,7 @@ export async function submitPayrollRun({
 		{ liveRoster: roster }
 	);
 
-	const byEmployee = new Map(
+	const byEmployee = new Map<number, Row>(
 		slips.map((slip) => [Number(slip.employee_id), slip])
 	);
 	const eligibleIds = new Set(
@@ -406,8 +423,8 @@ export async function submitPayrollRun({
 	const peopleById = new Map(
 		partition.people.map((person) => [Number(person.employee_id), person])
 	);
-	const submitted = [];
-	const unsubmitted = [];
+	const submitted: Row[] = [];
+	const unsubmitted: Row[] = [];
 	let attempted = 0;
 
 	for (const member of roster.members) {
@@ -512,7 +529,7 @@ export async function submitPayrollRun({
 	// A draft slip that belongs to nobody the roster expects cannot be submitted
 	// (there is no eligible member behind it) and must not be hidden from a
 	// complete run: name it and keep the month partial.
-	for (const slip of partition.unexpected) {
+	for (const slip of partition.unexpected as Row[]) {
 		if (isSlipSubmitted(slip)) {
 			submitted.push(alreadySubmittedEntry(slip, null));
 			continue;
@@ -582,7 +599,7 @@ export async function submitPayrollRun({
 		};
 	}
 
-	let rosterVersion = null;
+	let rosterVersion: number | null = null;
 	if (complete) {
 		// The complete run saves the exact roster it submitted, so a later read
 		// can prove coverage even after today's profiles change.

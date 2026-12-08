@@ -9,11 +9,12 @@ import { SLIP_LINE_COMPONENTS } from '@/lib/payroll-slip-lines';
 /**
  * Payroll Corrections (#495).
  *
- * On a published Payroll Slip this renders the corrections recorded against it
- * and the form that records one: one earning/deduction component, a signed
- * amount, a required reason, and evidence. A draft slip refuses the form
- * because corrections can only be recorded after submission. Without a slip it
- * renders finance's pending-corrections queue across months.
+ * On a published, paid Payroll Slip this renders the corrections recorded
+ * against it and the form that records one: one earning/deduction component, a
+ * signed amount, a required reason, and evidence. A draft or an unpaid
+ * submitted slip refuses the form: an unpaid month is still reopenable, so it
+ * is fixed by reopening rather than by a correction. Without a slip it renders
+ * finance's pending-corrections queue across months.
  *
  * The server owns authorization and destination selection. The form keeps one
  * idempotency key until the request succeeds, so a network retry cannot record
@@ -53,6 +54,7 @@ interface SlipWithCorrections {
 	id: number;
 	month?: string | null;
 	submitted_at?: string | null;
+	payment_status?: string | null;
 	employee_name?: string | null;
 	employee_code?: string | null;
 	corrections?: Correction[];
@@ -229,7 +231,10 @@ export default function PayrollCorrections({
 	if (!slip) return <PendingCorrections />;
 
 	const corrections = slip.corrections ?? [];
-	const published = Boolean(slip.submitted_at);
+	// Payment is the permanent state: a paid slip can no longer be reopened, so
+	// a correction against it cannot collide with a withdrawn source row. This
+	// also keeps a pre-#494 paid slip (no `submitted_at`) correctable.
+	const correctable = slip.payment_status === 'paid';
 
 	const submit = async (event: React.FormEvent<HTMLFormElement>) => {
 		event.preventDefault();
@@ -297,10 +302,11 @@ export default function PayrollCorrections({
 				</ul>
 			)}
 
-			{!published ? (
+			{!correctable ? (
 				<p className="mt-4 rounded-lg bg-gray-50 p-3 text-sm text-gray-600">
-					Corrections become available after the Payroll Slip is submitted. A
-					draft is never corrected; edit or recalculate it instead.
+					Corrections become available after the Payroll Slip is paid. A draft
+					is edited or recalculated instead, and an unpaid submitted month is
+					reopened and redone rather than corrected.
 				</p>
 			) : (
 				<form className="mt-4 space-y-3" onSubmit={submit}>

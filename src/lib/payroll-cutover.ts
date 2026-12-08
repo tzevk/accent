@@ -292,12 +292,14 @@ async function isPayrollMonthClosed(
 	db: PayrollCutoverDb,
 	month: string
 ): Promise<boolean> {
+	// The close ledger keys a month as CHAR(7) `YYYY-MM`; a payroll month is
+	// the first day (`YYYY-MM-01`), so bind the ledger's own shape.
 	const [rows] = await db.execute(
 		`SELECT 1
        FROM financial_close_snapshots
       WHERE month = ? AND status = 'closed' AND isDelete = 0
       LIMIT 1`,
-		[month]
+		[month.slice(0, 7)]
 	);
 	return Array.isArray(rows) && rows.length > 0;
 }

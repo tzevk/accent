@@ -6,14 +6,14 @@ These are not HTTP routes. Their callers are the payroll handlers and tests.
 
 ## Files
 
-| File                                                                                                     | Contract                                                                                    |
-| -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| [payroll-run.js](../../../../../../../src/app/api/payroll/_lib/payroll-run.js)                           | Period parsing, run lookup, lock predicates, visibility SQL, slip summary, and readiness.   |
-| [payroll-submit.js](../../../../../../../src/app/api/payroll/_lib/payroll-submit.js) | Per-slip submit service: savepoints, publication, allocation freeze, use evidence, required audit, run status. |
-| [payroll-reopen.js](../../../../../../../src/app/api/payroll/_lib/payroll-reopen.js) | Cancel-and-redo service: required snapshot, Timesheet un-payroll, `reopened` allocation events, slip deletion seam, draft reset. |
-| [payroll-audit.js](../../../../../../../src/app/api/payroll/_lib/payroll-audit.js)                       | One audit writer for Payroll Run, Payroll Slip, Salary Profile, and Component Rate changes. |
-| [payroll-audit.test.ts](../../../../../../../src/app/api/payroll/_lib/payroll-audit.test.ts)             | Required-versus-best-effort audit behavior.                                                 |
-| [company-sheet-projection.ts](../../../../../../../src/app/api/payroll/_lib/company-sheet-projection.ts) | Batched employee, attendance, and holiday evidence for the company-sheet listing.           |
+| File                                                                                                     | Contract                                                                                                                         |
+| -------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| [payroll-run.js](../../../../../../../src/app/api/payroll/_lib/payroll-run.js)                           | Period parsing, run lookup, lock predicates, visibility SQL, slip summary, and readiness.                                        |
+| [payroll-submit.ts](../../../../../../../src/app/api/payroll/_lib/payroll-submit.ts)                     | Per-slip submit service: savepoints, publication, allocation freeze, use evidence, required audit, run status.                   |
+| [payroll-reopen.ts](../../../../../../../src/app/api/payroll/_lib/payroll-reopen.ts)                     | Cancel-and-redo service: required snapshot, Timesheet un-payroll, `reopened` allocation events, slip deletion seam, draft reset. |
+| [payroll-audit.js](../../../../../../../src/app/api/payroll/_lib/payroll-audit.js)                       | One audit writer for Payroll Run, Payroll Slip, Salary Profile, and Component Rate changes.                                      |
+| [payroll-audit.test.ts](../../../../../../../src/app/api/payroll/_lib/payroll-audit.test.ts)             | Required-versus-best-effort audit behavior.                                                                                      |
+| [company-sheet-projection.ts](../../../../../../../src/app/api/payroll/_lib/company-sheet-projection.ts) | Batched employee, attendance, and holiday evidence for the company-sheet listing.                                                |
 
 ## Run lock helpers
 
@@ -24,10 +24,10 @@ These are not HTTP routes. Their callers are the payroll handlers and tests.
 - `isRunLocked` is true for `processing`, `finalized`, and `paid`; `isRunSubmittable` is true for `draft` and `processing`. `isRunClosed` is true only for `finalized`/`paid`: a `processing` month still accepts generation of missing drafts.
 - `withPayrollRunWriteLock` creates the draft on first write, takes `FOR UPDATE`, refuses a closed (`finalized`/`paid`) run with a `409`-shaped error, and hands the locked connection to the writer. A `processing` run is allowed because generators skip or refuse an existing slip.
 - `findAnyLockedRun` protects operations that are not month-scoped, such as deleting every slip.
-- `SLIP_VISIBILITY` publishes a slip when the slip itself is submitted (`submitted_at IS NOT NULL`) or its month has no run row. Draft slips and other runs' drafts stay internal.
+- `SLIP_VISIBILITY` publishes a slip when the slip itself is submitted (`submitted_at IS NOT NULL`), its month has no run row (grandfathered history), or its run is a legacy `finalized`/`paid` run published before #494. Draft slips and other runs' drafts stay internal; `SLIP_RECORDED_SQL` is the correlated form used by payment writes.
 - `findMonthSlips` joins employee identity so a leaver or a soft-deleted employee can still be named during finalize or reopen.
 - `payrollSubmissionState` builds the submitted/unsubmitted lists and `complete` flag from a roster and the month's slips. It names every expected member who is not submitted, including one whose employment dates or pay agreement still need review (`submissionBlocker`); only roster `excluded` people are truly not expected and never block completion.
-- `summarizeSlipRows` sums the slips' own `slipFigures`, not the contractual `gross` column. It applies the February PT correction. `is_paid` is derived: true only when every slip is paid and at least one slip exists.
+- `summarizeSlipRows` sums the slips' own `slipFigures`, not the contractual `gross` column. It applies the February PT correction for legacy rows; `is_paid` is derived: true only when every slip is paid and at least one slip exists.
 - `loadPayrollRunReadiness` returns `basis: 'live' | 'frozen' | 'legacy'`. `live` reads the current roster; `frozen` reads the saved finalization roster; `legacy` refuses to promise an eligible count. `can_finalize` is a preflight, not the final gate.
 - `reviewPayrollRoster` is the one server-owned review. It partitions members and slips into the finalize buckets and builds `people` (every expected Employee as `ready`/`excluded` with `reason`, `reason_label`, and `fix`) plus `slips_outside_roster`. Finalize destructures the same result, so the panel and the refusal name the same people. A member without a slip is `missing_slip`; `ready_count` is what Finalize would accept as-is.
 

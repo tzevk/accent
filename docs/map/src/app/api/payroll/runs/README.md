@@ -9,16 +9,16 @@ The run row is the month's mutex. Slips carry no foreign key to it; every action
 | File                                                                                             | Contract                                                                                                                                     |
 | ------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | [route.js](../../../../../../../src/app/api/payroll/runs/route.js)                               | `GET ?month=` returns `run`, `summary`, `readiness`, and per-slip `submission`.                                                              |
-| [submit/route.js](../../../../../../../src/app/api/payroll/runs/submit/route.js)                 | `POST { month }` attempts every eligible draft slip in its own savepoint and sets `processing`/`finalized`.                                  |
+| [submit/route.ts](../../../../../../../src/app/api/payroll/runs/submit/route.ts)                 | `POST { month }` attempts every eligible draft slip in its own savepoint and sets `processing`/`finalized`.                                  |
 | [submit/route.test.ts](../../../../../../../src/app/api/payroll/runs/submit/route.test.ts)       | Mixed success, stale and negative refusals, savepoint rollback, Timesheet refusal, already-submitted, missing slip, audit failure, and lock. |
 | [mark-paid/route.js](../../../../../../../src/app/api/payroll/runs/mark-paid/route.js)           | `POST { month, payment_date, payment_reference? }` pays every submitted slip of a completed finalized month.                                 |
 | [mark-paid/route.test.ts](../../../../../../../src/app/api/payroll/runs/mark-paid/route.test.ts) | Date validation, finalized-and-all-submitted gate, per-slip audit, idempotent replay, and race refusal.                                      |
 | [reopen/route.js](../../../../../../../src/app/api/payroll/runs/reopen/route.js)                 | `POST { month, reason }` cancels a `processing`/`finalized` run: un-payrolls Timesheets, reverses allocations, deletes slips, returns draft. |
 | [reopen/route.test.ts](../../../../../../../src/app/api/payroll/runs/reopen/route.test.ts)       | Super-admin, required reason, validation, mapped refusals, and transaction ownership.                                                        |
-| [_lib/payroll-reopen.js](../../../../../../../src/app/api/payroll/_lib/payroll-reopen.js)        | The cancel-and-redo command: snapshots, un-payroll, `reopened` event, slip deletion, and the #496 release seam.                              |
+| [_lib/payroll-reopen.ts](../../../../../../../src/app/api/payroll/_lib/payroll-reopen.ts)        | The cancel-and-redo command: snapshots, un-payroll, `reopened` event, slip deletion, and the #496 release seam.                              |
 | [route.test.ts](../../../../../../../src/app/api/payroll/runs/route.test.ts)                     | Readiness bases, per-slip submission lists, derived paid state, totals, and February PT.                                                     |
 
-The submit implementation lives in [_lib/payroll-submit.js](../../../../../../../src/app/api/payroll/_lib/payroll-submit.js); the route owns auth and the transaction.
+The submit implementation lives in [_lib/payroll-submit.ts](../../../../../../../src/app/api/payroll/_lib/payroll-submit.ts); the route owns auth and the transaction.
 
 ## Read (`GET /runs`)
 
@@ -95,7 +95,7 @@ Permission: `payroll:update` **and** `session.user.is_super_admin`; a non-blank 
 
 - The super-admin check runs before the month is parsed; `month` and `reason` are validated before any transaction opens.
 - Reopenable statuses are `processing`, `finalized`, and legacy `paid`. A `draft`/`cancelled` run has nothing to cancel.
-- Refused while any slip in the month is paid. The message says the month is permanent.
+- Refused while any slip in the month is paid. The message says the month is permanent. An unpaid submitted month is the correct path; a Payroll Correction is refused until the slip is paid.
 - Refused while the financial month is closed (`409 month_closed`): the allocation reversal would rewrite closed figures, so finance must revise the close first.
 - The guarded `UPDATE` includes `status IN (...)` and `NOT EXISTS (paid slip)`. Both guards are needed: one for a competing reopen, one for a payment landing in the window.
 - `affectedRows = 0` re-reads the run to say which guard failed: paid slip or another request.
@@ -106,7 +106,7 @@ Permission: `payroll:update` **and** `session.user.is_super_admin`; a non-blank 
   4. Un-payroll each linked Timesheet version through `unpayrollForSlip` on the same connection, audited per slip, so the RESTRICT FK allows deletion.
   5. Insert one `reopened` `payroll_allocation_events` row per slip with its full allocation/share snapshot, then delete the shares and allocations.
   6. `deleteReopenedSlips` deletes the month's slips (withdrawing publication) and the run returns to a cleared draft: `processed_*`, `finalized_*`, and all five totals cleared.
-- `deleteReopenedSlips(context)` is the stable #496 seam: Additional Salary application/status and any correction linkage release belongs at its top, before the DELETE, on the same connection.
+- `deleteReopenedSlips(context)` is the #496 seam: it releases the removed slips' Additional Salary reservations/applied links and slip adjustments before the DELETE, on the same connection. A paid correction source cannot exist here because corrections require payment and a paid slip refuses reopen.
 - Saved rosters and Salary Use Protection are not deleted. A later complete submit appends a new roster version; older versions remain immutable.
 
 ## Workarounds and traps

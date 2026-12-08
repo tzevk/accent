@@ -14,7 +14,7 @@ interface FakeState {
 	cutover: Record<string, unknown> | null;
 	runs: Array<{ year: number; month: number; status?: string }>;
 	slips: string[];
-	closed: boolean;
+	closedMonths: string[];
 	updates: Array<{ sql: string; params: unknown[] }>;
 	history: Array<{ sql: string; params: unknown[] }>;
 }
@@ -29,7 +29,7 @@ function fakeState(overrides: Partial<FakeState> = {}): FakeState {
 		},
 		runs: [],
 		slips: [],
-		closed: false,
+		closedMonths: [],
 		updates: [],
 		history: [],
 		...overrides,
@@ -61,7 +61,11 @@ function fakeDb(state: FakeState): PayrollCutoverDb {
 				return [{ affectedRows: 1 }, undefined];
 			}
 			if (text.includes('FROM financial_close_snapshots')) {
-				return [state.closed ? [{ closed: 1 }] : [], undefined];
+				const month = String(params[0]);
+				return [
+					state.closedMonths.includes(month) ? [{ closed: 1 }] : [],
+					undefined,
+				];
 			}
 			if (text.includes('COUNT(*)')) {
 				const month = String(params[0]);
@@ -212,13 +216,26 @@ describe('reviewPayrollCutoverMonth', () => {
 		);
 	});
 
-	it('refuses a financially closed month', async () => {
+	it('refuses a financially closed month using the ledger YYYY-MM key', async () => {
+		// `financial_close_snapshots.month` is CHAR(7); a YYYY-MM-01 bind would
+		// never match a real closed month.
 		const review = await reviewPayrollCutoverMonth(
-			fakeDb(fakeState({ closed: true })),
+			fakeDb(fakeState({ closedMonths: ['2026-12'] })),
 			'2026-12-01'
 		);
 
 		expect(review.blockers.map((blocker) => blocker.code)).toContain(
+			'payroll_cutover_month_closed'
+		);
+	});
+
+	it('does not treat another month close as this candidate being closed', async () => {
+		const review = await reviewPayrollCutoverMonth(
+			fakeDb(fakeState({ closedMonths: ['2026-11'] })),
+			'2026-12-01'
+		);
+
+		expect(review.blockers.map((blocker) => blocker.code)).not.toContain(
 			'payroll_cutover_month_closed'
 		);
 	});

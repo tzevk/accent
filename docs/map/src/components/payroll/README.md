@@ -12,6 +12,9 @@ Both components render server-produced payroll facts. Neither calculates pay, an
 | [PayrollSlipDocument.jsx](../../../../../src/components/payroll/PayrollSlipDocument.jsx)                   | The single printable rendering of one month's Payroll Slip: company banner, employee facts, earnings/deductions, totals, and net pay.                   |
 | [PayrollDraftReview.tsx](../../../../../src/components/payroll/PayrollDraftReview.tsx)                     | Draft review on the Payroll Run: Pay Basis, Payable Hours, recorded work, priced lines, stale state, line edit and recalculation with a reason (#493).  |
 | [PayrollCutoverPanel.tsx](../../../../../src/components/payroll/PayrollCutoverPanel.tsx)                   | Selects, moves, or clears the agreed-pay cutover month with a required reason; shows the next unused month, server blockers, and review history (#486). |
+| [PayrollCompleteness.tsx](../../../../../src/components/payroll/PayrollCompleteness.tsx)                   | The run's expected-roster panel: ready and excluded Employees, named reasons and fix links, and outside-roster slips (#486).                            |
+| [PayrollSubmissionStatus.tsx](../../../../../src/components/payroll/PayrollSubmissionStatus.tsx)           | Submitted and unsubmitted lists with named reasons, the partial-run badge, and the submit/remaining actions (#486/#494).                                |
+| [PayrollCorrections.tsx](../../../../../src/components/payroll/PayrollCorrections.tsx)                     | On a published, paid slip: recorded corrections and the record form; otherwise finance's pending queue (#495).                                          |
 | [PayrollCompanySheetGrid.test.tsx](../../../../../src/components/payroll/PayrollCompanySheetGrid.test.tsx) | Proves column set, slip link, keyboard expansion, attendance-unavailable behavior, and footer totals.                                                   |
 
 ## Boundaries and decisions
@@ -22,6 +25,7 @@ Both components render server-produced payroll facts. Neither calculates pay, an
 - The footer totals only the supported monetary columns listed in `TOTAL_COLUMNS`. A missing row value makes that column show "Not available"; it does not hide totals for other columns.
 - `PayrollSlipDocument` takes GROSS, DEDUCTION, and NET from `normalizedSlipFigures(slip)` in [src/lib/payroll.js](../../../../../src/lib/payroll.js), so the screen, listing, and PDF share one derivation. Stored decimal strings remain the source for the component rows.
 - A missing or ambiguous salary context adds a notice above the slip figures. The figures stay the recorded snapshot; the document does not offer a repair.
+- `PayrollCorrections` offers the form only when `payment_status === 'paid'`. A pre-#494 paid slip with no `submitted_at` stays correctable; a draft or an unpaid submitted slip is not. The server re-checks publication and payment.
 - The slip page at [src/app/admin/payroll/slips/[id]/page.jsx](../../../../../src/app/admin/payroll/slips/[id]/page.jsx) is the only renderer, so one slip has one presentation.
 - [ADR-0009](../../../../adr/0009-payroll-slip-figures-are-the-snapshot.md) owns the snapshot rule; [ADR-0010](../../../../adr/0010-hours-logged-pay-basis.md) owns the logged-hours basis visible in the slip header.
 
