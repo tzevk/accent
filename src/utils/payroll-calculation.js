@@ -746,7 +746,9 @@ export function calculatePayroll(
 				call_allowance: callAllowance,
 				other_allowances: otherAllowances,
 			};
-	const basicPlusDaTotal = money(add(base.basic, base.da));
+	const basicPlusDaTotal = monthlyTerms
+		? money2(add(base.basic, base.da))
+		: money(add(base.basic, base.da));
 
 	const bonusSchedule = scheduleComponent(
 		schedule,
