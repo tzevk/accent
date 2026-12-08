@@ -265,6 +265,11 @@ as arrears ([ADR-0008](../../adr/0008-payroll-run-lock-and-route-tree.md)).
 | My Payroll Slips                               | `/user/payslips`                                  | employee                   | own finalized slips + PDF                                                                                         |
 | Daily hours entry                              | project → Edit → **My Activities** tab            | employee / PM              | the pay numerator (`daily_entries`)                                                                               |
 
+Payroll Run, Salary Profiles, Contract Pay, Component Rates, and DA Rates are
+reached from the header's **HR** group, which is also present on mobile. The
+same group lists My Payroll Slips for every Employee. The routes themselves
+keep their existing authorization.
+
 > **Status (2026-10-06):** the **Payroll Slips** card on `/user/dashboard` is
 > hidden because the feature is not final
 > ([PR #303](https://github.com/tzevk/accent/pull/303)); the `/user/payslips`
@@ -306,7 +311,7 @@ every payroll API additionally checks `RESOURCES.PAYROLL` (generate needs
 3. **Review**: the **Payroll** stream opens the company sheet grid described
    below; the **Contract** stream keeps its existing
    `Days / Present / Hrs Logged / Rate/Hr / Basic … Gross / PF … Deductions /
-Net Pay / Status` table, totals and Payment tile. Click a Full Name or
+   Net Pay / Status` table, totals and Payment tile. Click a Full Name or
    Employee name for the slip document. This is where a ₹0 or short month must
    be caught — after Finalize it is frozen.
 4. **Finalize Payroll Run** — review the **Payroll completeness** section before confirming.

@@ -60,7 +60,7 @@ function openMasters() {
 	if (toggle) fireEvent.click(toggle);
 }
 
-describe('Sidebar employee master children', () => {
+describe('Sidebar navigation groups', () => {
 	beforeEach(() => {
 		route.pathname = '/employees';
 		vi.stubGlobal('matchMedia', () => ({
@@ -124,63 +124,37 @@ describe('Sidebar employee master children', () => {
 		expect(sidebar).toHaveAttribute('data-state', 'collapsed');
 	});
 
-	it('links the merged hub as the employee list entry', () => {
-		renderSidebar();
-		expect(screen.getByRole('link', { name: 'Employees' })).toHaveAttribute(
-			'href',
-			'/employees'
-		);
-	});
-
-	it('keeps the attendance and leave children next to the hub link', () => {
+	it('keeps the HR destinations out of the Masters list', () => {
 		renderSidebar();
 
-		expect(screen.getByRole('link', { name: 'Attendance' })).toHaveAttribute(
-			'href',
-			'/employees/attendance'
-		);
-		expect(
-			screen.getByRole('link', { name: 'Leave Requests' })
-		).toHaveAttribute('href', '/employees/leaves');
-	});
-
-	it('requires leave approve as well as leave read for the review queue', () => {
-		route.pathname = '/user/dashboard';
-		rbac.grants = { 'employees:read': true, 'leaves:read': true };
-		renderSidebar();
-		openMasters();
-
-		expect(screen.queryByRole('link', { name: 'Leave Requests' })).toBeNull();
-	});
-
-	it('hides the review queue when only leave approve is granted', () => {
-		route.pathname = '/user/dashboard';
-		rbac.grants = { 'leaves:approve': true };
-		renderSidebar();
-		openMasters();
-
-		expect(screen.queryByRole('link', { name: 'Leave Requests' })).toBeNull();
-	});
-
-	it('does not reveal the review queue from an admin route alone', () => {
-		route.pathname = '/admin/dashboard';
-		rbac.grants = {};
-		renderSidebar();
-		openMasters();
-
-		expect(screen.queryByRole('link', { name: 'Leave Requests' })).toBeNull();
-	});
-
-	it('shows the review queue from leave grants without employee master access', () => {
-		route.pathname = '/user/dashboard';
-		rbac.grants = { 'leaves:read': true, 'leaves:approve': true };
-		renderSidebar();
-		openMasters();
-
-		expect(
-			screen.getByRole('link', { name: 'Leave Requests' })
-		).toHaveAttribute('href', '/employees/leaves');
 		expect(screen.queryByRole('link', { name: 'Employees' })).toBeNull();
+		expect(screen.queryByRole('link', { name: 'Attendance' })).toBeNull();
+		expect(screen.queryByRole('link', { name: 'Leave Requests' })).toBeNull();
+		expect(screen.queryByRole('link', { name: 'Holiday Master' })).toBeNull();
+		expect(screen.queryByRole('link', { name: 'My Timesheet' })).toBeNull();
+		expect(screen.queryByRole('link', { name: 'My Payroll Slips' })).toBeNull();
+		expect(
+			screen.getByRole('link', { name: 'Edit Role Permissions' })
+		).toHaveAttribute('href', '/employees/role-permissions');
+	});
+
+	it('does not repeat the Timesheet link outside the header HR group', () => {
+		renderSidebar();
+
+		expect(screen.queryByRole('link', { name: 'Timesheet' })).toBeNull();
+	});
+
+	it('keeps the non-HR masters beside the retained navigation links', () => {
+		renderSidebar();
+
+		expect(screen.getByRole('link', { name: 'User Master' })).toHaveAttribute(
+			'href',
+			'/masters/users'
+		);
+		expect(screen.getByRole('link', { name: 'Vendor Master' })).toHaveAttribute(
+			'href',
+			'/vendors'
+		);
 	});
 
 	it('offers role permission management under the employee master', () => {
@@ -251,17 +225,23 @@ describe('Sidebar employee master children', () => {
 		expect(screen.queryByRole('link', { name: 'Vendor Master' })).toBeNull();
 	});
 
-	it('lets a super admin see every master link without grants', () => {
+	it('lets a super admin see every non-HR master link without grants', () => {
 		route.pathname = '/user/dashboard';
 		session.is_super_admin = 1;
 		rbac.grants = {};
 		renderSidebar();
 		openMasters();
 
-		expect(screen.getByRole('link', { name: 'Employees' })).toBeTruthy();
-		expect(screen.getByRole('link', { name: 'Leave Requests' })).toBeTruthy();
+		expect(
+			screen.getByRole('link', { name: 'Edit Role Permissions' })
+		).toBeTruthy();
 		expect(screen.getByRole('link', { name: 'User Master' })).toBeTruthy();
 		expect(screen.getByRole('link', { name: 'Vendor Master' })).toBeTruthy();
+		expect(screen.queryByRole('link', { name: 'Employees' })).toBeNull();
+		expect(screen.queryByRole('link', { name: 'Attendance' })).toBeNull();
+		expect(screen.queryByRole('link', { name: 'Leave Requests' })).toBeNull();
+		expect(screen.queryByRole('link', { name: 'Holiday Master' })).toBeNull();
+		expect(screen.queryByRole('link', { name: 'Timesheet' })).toBeNull();
 	});
 
 	it('hides master links while RBAC is loading outside admin routes', () => {
@@ -279,8 +259,8 @@ describe('Sidebar employee master children', () => {
 		renderSidebar();
 		openMasters();
 
-		expect(screen.getByRole('link', { name: 'Employees' })).toBeTruthy();
 		expect(screen.getByRole('link', { name: 'User Master' })).toBeTruthy();
+		expect(screen.queryByRole('link', { name: 'Employees' })).toBeNull();
 	});
 
 	it('keeps admin-only rows off the user dashboard', () => {
