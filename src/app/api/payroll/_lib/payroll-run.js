@@ -26,6 +26,7 @@ export const SALARY_ISSUE = Object.freeze({
 	AMBIGUOUS_PROFILE: 'salary_profile_ambiguous',
 	MISSING_CTC: 'salary_ctc_missing',
 	INVALID_CTC: 'salary_ctc_invalid',
+	AGREED_AMOUNT_MISSING: 'salary_agreed_amount_missing',
 });
 
 /**
@@ -49,6 +50,8 @@ export function salaryIssueLabel(issue) {
 			return 'the Salary Profile has no monthly CTC';
 		case SALARY_ISSUE.INVALID_CTC:
 			return 'the Salary Profile monthly CTC is invalid';
+		case SALARY_ISSUE.AGREED_AMOUNT_MISSING:
+			return 'the monthly agreement has no Agreed Monthly Gross';
 		default:
 			return 'the Salary Profile cannot price the month';
 	}

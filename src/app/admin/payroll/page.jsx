@@ -12,6 +12,7 @@ import {
 	isFebruaryMonth,
 	normalizedSlipFigures,
 	ptAdjustmentFor,
+	slipPayBasis,
 } from '@/lib/payroll';
 import { PAYMENT_STATUS, paymentStatusBadge } from '@/lib/payment-status';
 import { apiGet, apiPost } from '@/lib/api-client';
@@ -31,6 +32,13 @@ import {
 	ExclamationCircleIcon,
 	UsersIcon,
 } from '@heroicons/react/24/outline';
+
+/** The recorded Pay Basis of one row: the formula it was priced with. */
+const payBasisSummary = (slip) => {
+	const basis = slipPayBasis(slip);
+	if (!basis) return 'CTC × hours';
+	return `${basis.label} · ${formatCurrency(basis.amount)}`;
+};
 
 /**
  * Payroll Run — the one dashboard for a month's Payroll Slips (issue #241).
@@ -771,6 +779,9 @@ export default function PayrollRunDashboard() {
 										<th className="px-3 py-3 text-left font-semibold text-gray-700 min-w-[100px]">
 											Department
 										</th>
+										<th className="px-3 py-3 text-left font-semibold text-gray-700 min-w-[150px]">
+											Basis
+										</th>
 										<th className="px-3 py-3 text-right font-semibold text-gray-700 min-w-[80px]">
 											Days
 										</th>
@@ -862,6 +873,9 @@ export default function PayrollRunDashboard() {
 											<td className="px-3 py-3 text-gray-600">
 												{slip.department || '-'}
 											</td>
+											<td className="px-3 py-3 text-gray-600">
+												{payBasisSummary(slip)}
+											</td>
 											<td className="px-3 py-3 text-right text-gray-600">
 												{slip.standard_working_days || 0}
 											</td>
@@ -943,7 +957,7 @@ export default function PayrollRunDashboard() {
 								<tfoot className="bg-gray-50 border-t-2 border-gray-200">
 									<tr className="font-bold">
 										<td
-											colSpan="3"
+											colSpan="4"
 											className="px-3 py-3 text-right text-gray-700 sticky left-0 bg-gray-50 z-10"
 										>
 											TOTALS:

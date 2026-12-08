@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
 	calculatePayroll,
 	getSalaryProfileOverrides,
+	monthlyProration,
 	normalizeSalaryProfile,
 } from '@/utils/payroll-calculation';
 
@@ -284,6 +285,259 @@ describe('calculatePayroll', () => {
 		expect(result.gross).toBe(30_000);
 		expect(result.basic).toBe(14_000);
 		expect(result.tds).toBe(2_000);
+	});
+});
+
+describe('calculatePayroll — Agreed Monthly Gross (#490)', () => {
+	const monthlyProfile = (overrides = {}) => ({
+		pay_basis: 'monthly',
+		agreed_monthly_gross: 52_000,
+		// CTC is unrelated to a monthly agreement; a missing value must not block it.
+		pf_applicable: 0,
+		esic_applicable: 0,
+		pt_applicable: 0,
+		mlwf_applicable: 0,
+		retention_applicable: 0,
+		bonus_applicable: 0,
+		incentive_applicable: 0,
+		insurance_applicable: 0,
+		other_allowances: 0,
+		...overrides,
+	});
+	const prorated = (overrides = {}) => {
+		const employmentWorkingDays =
+			overrides.employment_working_days ?? overrides.employmentWorkingDays ?? 22;
+		const unpaidLeaveDays =
+			overrides.unpaid_leave_days ?? overrides.unpaidLeaveDays ?? 0;
+		return {
+			month_working_days: 22,
+			employment_working_days: employmentWorkingDays,
+			unpaid_leave_days: unpaidLeaveDays,
+			paid_working_days: Math.max(
+				0,
+				employmentWorkingDays - unpaidLeaveDays
+			),
+			...overrides,
+		};
+	};
+
+	it('prices a full eligible month from Agreed Monthly Gross with no Project hours', () => {
+		const result = calculatePayroll({
+			employeeId: 7,
+			month: '2026-06-01',
+			salaryProfile: monthlyProfile(),
+			attendance: {
+				...attendance,
+				loggedHours: 0,
+				proration: prorated(),
+			},
+		});
+
+		expect(result.pay_basis).toBe('monthly');
+		expect(result.agreed_monthly_gross).toBe(52_000);
+		expect(result.gross).toBe(52_000);
+		expect(result.total_earnings).toBe(52_000);
+		expect(result.net_pay).toBe(52_000);
+		expect(result.basic).toBe(31_200);
+		expect(result.hra).toBe(10_400);
+		expect(result.conveyance).toBe(5_200);
+		expect(result.call_allowance).toBe(5_200);
+		expect(result.proration).toMatchObject(prorated());
+	});
+
+	it('prorates a mid-month joiner by the employment window working days', () => {
+		const result = calculatePayroll({
+			month: '2026-06-01',
+			salaryProfile: monthlyProfile(),
+			attendance: {
+				...attendance,
+				loggedHours: 0,
+				proration: prorated({ employment_working_days: 11 }),
+			},
+		});
+
+		expect(result.gross).toBe(26_000);
+		expect(result.total_earnings).toBe(26_000);
+		expect(result.basic).toBe(15_600);
+	});
+
+	it('prorates a leaver by the inclusive employment window', () => {
+		const result = calculatePayroll({
+			month: '2026-06-01',
+			salaryProfile: monthlyProfile(),
+			attendance: {
+				...attendance,
+				loggedHours: 0,
+				proration: prorated({ employment_working_days: 13 }),
+			},
+		});
+
+		expect(result.gross).toBe(30_727.27);
+		expect(result.total_earnings).toBe(30_727.27);
+	});
+
+	it('prorates a half-day of confirmed unpaid leave and never an absent punch', () => {
+		const halfDay = calculatePayroll({
+			month: '2026-06-01',
+			salaryProfile: monthlyProfile(),
+			attendance: {
+				...attendance,
+				daysAbsent: 5,
+				loggedHours: 0,
+				proration: prorated({
+					unpaid_leave_days: 0.5,
+					paid_working_days: 21.5,
+				}),
+			},
+		});
+		const missingPunch = calculatePayroll({
+			month: '2026-06-01',
+			salaryProfile: monthlyProfile(),
+			attendance: {
+				...attendance,
+				daysAbsent: 5,
+				hasAttendanceData: true,
+				loggedHours: 0,
+				proration: prorated(),
+			},
+		});
+
+		expect(halfDay.gross).toBe(50_818.18);
+		expect(missingPunch.gross).toBe(52_000);
+	});
+
+	it('counts a recurring allowance once inside the agreed total', () => {
+		const result = calculatePayroll({
+			month: '2026-06-01',
+			salaryProfile: monthlyProfile({ other_allowances: 5_000 }),
+			attendance: {
+				...attendance,
+				loggedHours: 0,
+				proration: prorated(),
+			},
+		});
+
+		expect(result.gross).toBe(52_000);
+		expect(result.other_allowances).toBe(5_000);
+		expect(result.total_earnings).toBe(52_000);
+	});
+
+	it('keeps gross, employee deductions, net pay and employer contributions separate', () => {
+		const result = calculatePayroll({
+			month: '2026-06-01',
+			salaryProfile: monthlyProfile({
+				pf_applicable: 1,
+				pt_applicable: 1,
+			}),
+			attendance: {
+				...attendance,
+				loggedHours: 0,
+				proration: prorated(),
+			},
+		});
+
+		expect(result.total_earnings).toBe(52_000);
+		expect(result.total_deductions).toBeGreaterThan(0);
+		expect(result.net_pay).toBe(
+			result.total_earnings - result.total_deductions
+		);
+		expect(result.total_employer_contributions).toBeGreaterThan(0);
+		expect(result.employer_cost).toBe(
+			result.total_earnings + result.total_employer_contributions
+		);
+	});
+
+	it('keeps the legacy CTC × Logged Hours formula for an agreement without pay terms', () => {
+		const result = calculatePayroll({
+			month: '2026-06-01',
+			salaryProfile: {
+				employer_cost: 26_000,
+				pf_applicable: 0,
+				esic_applicable: 0,
+				pt_applicable: 0,
+			},
+			attendance: { ...attendance, loggedHours: 0 },
+		});
+
+		expect(result.pay_basis).toBeNull();
+		expect(result.agreed_monthly_gross).toBeNull();
+		expect(result.gross).toBe(0);
+	});
+
+	it('keeps an hourly agreement on the legacy formula in this ticket', () => {
+		const result = calculatePayroll({
+			month: '2026-06-01',
+			salaryProfile: {
+				pay_basis: 'hourly',
+				agreed_hourly_wage: 300,
+				employer_cost: 26_000,
+				pf_applicable: 0,
+				esic_applicable: 0,
+				pt_applicable: 0,
+			},
+			attendance: { ...attendance, loggedHours: 104 },
+		});
+
+		expect(result.pay_basis).toBe('hourly');
+		expect(result.agreed_hourly_wage).toBe(300);
+		expect(result.hourly_rate).toBe(125);
+		expect(result.gross).toBe(13_000);
+	});
+});
+
+describe('monthlyProration', () => {
+	it('counts HR working days across the employment window and unpaid fractions', () => {
+		const result = monthlyProration({
+			month: '2026-06-01',
+			holidayDates: ['2026-06-16'],
+			employmentStart: '2026-06-15',
+			employmentEnd: null,
+			unpaidLeave: [{ date: '2026-06-22', days: 0.5 }],
+		});
+
+		// June 2026: 30 days − 4 Sundays − the 2nd/4th Saturdays (13, 27)
+		// − the 16 June holiday = 23 working days. From 15 June, excluding the
+		// 16 holiday and 21/28 Sundays and the 27 Saturday = 12. A confirmed
+		// half day leaves 11.5.
+		expect(result).toEqual({
+			month_working_days: 23,
+			employment_working_days: 12,
+			unpaid_leave_days: 0.5,
+			paid_working_days: 11.5,
+		});
+	});
+
+	it('ignores missing punches and unpaid leave on non-working days', () => {
+		const result = monthlyProration({
+			month: '2026-06-01',
+			holidayDates: [],
+			employmentStart: '2026-06-01',
+			employmentEnd: '2026-06-30',
+			unpaidLeave: [
+				{ date: '2026-06-21', days: 1 }, // Sunday
+				{ date: '2026-06-19', days: 0 }, // zero is not a deduction
+			],
+		});
+
+		expect(result?.unpaid_leave_days).toBe(0);
+		expect(result?.paid_working_days).toBe(24);
+	});
+
+	it('caps confirmed unpaid leave inside the employment window', () => {
+		const result = monthlyProration({
+			month: '2026-06-01',
+			holidayDates: [],
+			employmentStart: '2026-06-29',
+			employmentEnd: '2026-06-30',
+			unpaidLeave: [
+				{ date: '2026-06-29', days: 1 },
+				{ date: '2026-06-01', days: 5 }, // outside the window
+			],
+		});
+
+		expect(result?.employment_working_days).toBe(2);
+		expect(result?.unpaid_leave_days).toBe(1);
+		expect(result?.paid_working_days).toBe(1);
 	});
 });
 

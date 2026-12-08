@@ -152,6 +152,52 @@ describe('salary-sheet export — recorded salary context (#441)', () => {
 		expect(sheet.getRow(8).getCell(3).value).toBe('TOTAL');
 	});
 
+	it('shows the recorded Pay Basis, agreed amount and proration evidence', async () => {
+		grant('payroll:read');
+		mockDb({
+			slips: [
+				{
+					...SLIP,
+					pay_basis: 'monthly',
+					agreed_monthly_gross: '52000.00',
+					month_working_days: '24.00',
+					employment_working_days: '24.00',
+					unpaid_leave_days: '0.50',
+					paid_working_days: '23.50',
+				},
+			],
+		});
+
+		const res = await get(`?month=${MONTH}`);
+
+		expect(res.status).toBe(200);
+		const sheet = await workbookSheet(res);
+		const header = sheet.getRow(6);
+		expect(header.getCell(37).value).toBe('PAY BASIS');
+		expect(header.getCell(38).value).toBe('AGREED AMOUNT');
+		expect(header.getCell(39).value).toBe('MONTH WORKING DAYS');
+		expect(header.getCell(40).value).toBe('PAID WORKING DAYS');
+		expect(header.getCell(41).value).toBe('UNPAID LEAVE DAYS');
+		const row = sheet.getRow(7);
+		expect(row.getCell(37).value).toBe('Monthly salary');
+		expect(row.getCell(38).value).toBe(52000);
+		expect(row.getCell(39).value).toBe(24);
+		expect(row.getCell(40).value).toBe(23.5);
+		expect(row.getCell(41).value).toBe(0.5);
+	});
+
+	it('leaves the Pay Basis columns blank on a legacy slip', async () => {
+		grant('payroll:read');
+		mockDb({});
+
+		const res = await get(`?month=${MONTH}`);
+
+		const sheet = await workbookSheet(res);
+		const row = sheet.getRow(7);
+		expect(row.getCell(37).value).toBe('');
+		expect(row.getCell(38).value).toBe('');
+	});
+
 	it('keeps a recorded Contract slip out of the Payroll sheet and in the Contract sheet', async () => {
 		grant('payroll:read');
 		mockDb({

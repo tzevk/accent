@@ -651,7 +651,9 @@ function draftSalaryEvidence(
 					? 'ctc_missing'
 					: member.salary_issue === 'salary_ctc_invalid'
 						? 'ctc_invalid'
-						: 'available';
+						: member.salary_issue === 'salary_agreed_amount_missing'
+							? 'unavailable'
+							: 'available';
 	// A roster row that claims availability without selected terms is not
 	// priceable; disclose the gap instead of deriving an estimate from null.
 	const availability: PayrollSalaryAvailability =

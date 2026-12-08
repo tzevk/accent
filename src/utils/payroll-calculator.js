@@ -14,6 +14,7 @@ import PAYROLL_CONFIG from './payroll-config';
 import { dbConnect } from './database';
 import {
 	calculatePayroll,
+	monthlyProration,
 	normalizeSalaryProfile,
 } from './payroll-calculation';
 import { sumLoggedHoursForMonth } from '@/lib/logged-hours';
@@ -25,6 +26,7 @@ import {
 } from '@/lib/salary-profile-store';
 import {
 	withPayrollRunWriteLock,
+	reviewPayrollRoster,
 	salaryIssueOf,
 	salaryIssueLabel,
 	SALARY_ISSUE,
@@ -373,6 +375,48 @@ function addAttendanceRecord(counts, record) {
 }
 
 /**
+ * The month's confirmed unpaid leave as dated working-day fractions: an
+ * Unpaid Leave / Leave Without Pay Record by its application fraction (a
+ * legacy full-day row is 1), and a Half Day by its authored unpaid fraction —
+ * a legacy Half Day with no authored fraction keeps its half day. Ordinary
+ * attendance, a missing punch and a failed read contribute nothing: payroll
+ * never invents an absence.
+ * @param {Array<object>} records
+ * @returns {Array<{date: string, days: number}>}
+ */
+function unpaidLeaveOf(records) {
+	const evidence = [];
+	for (const record of records || []) {
+		const rawDate = record?.attendance_date;
+		const date =
+			rawDate instanceof Date
+				? rawDate.toISOString().slice(0, 10)
+				: String(rawDate ?? '').slice(0, 10);
+		if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+		const leaveDays = applicationLeaveDays(record);
+		const status = String(record.status || '').toUpperCase();
+		let days = 0;
+		if (status === 'UL' || status === 'LWP') days = leaveDays ?? 1;
+		else if (status === 'HD') days = leaveDays && leaveDays > 0 ? leaveDays : 0.5;
+		if (days > 0) evidence.push({ date, days });
+	}
+	return evidence;
+}
+
+/** The employment-window proration of one monthly member's attendance. */
+function attendanceWithProration(member, month, attendance) {
+	if (!attendance) return attendance;
+	const proration = monthlyProration({
+		month,
+		holidayDates: (attendance.holidayList || []).map((holiday) => holiday.date),
+		employmentStart: member?.employment_start ?? null,
+		employmentEnd: member?.employment_end ?? null,
+		unpaidLeave: attendance.unpaidLeave || [],
+	});
+	return proration ? { ...attendance, proration } : attendance;
+}
+
+/**
  * Get employee's attendance summary for a given month
  * Integrates with holiday_master for official holidays
  * @param {number} employeeId - Employee ID
@@ -400,7 +444,8 @@ export async function getEmployeeAttendance(
         status,
         overtime_hours,
         is_weekly_off,
-        leave_days
+        leave_days,
+        attendance_date
        FROM employee_attendance 
        WHERE employee_id = ? 
          AND DATE_FORMAT(attendance_date, '%Y-%m') = ?`,
@@ -438,6 +483,9 @@ export async function getEmployeeAttendance(
 			halfDays: counts.halfDays,
 			totalOvertimeHours: counts.totalOvertimeHours,
 			hasAttendanceData,
+			// Dated confirmed unpaid fractions for the Agreed Monthly Gross
+			// proration; ordinary presence and missing punches are not evidence.
+			unpaidLeave: unpaidLeaveOf(records),
 			// Payable days = standard working days minus only explicit absences
 			payableDays,
 			// Loss of Pay days
@@ -600,6 +648,18 @@ export function payrollGenerationRefusal(member, employeeId, month) {
 		);
 	}
 
+	if (salaryIssue === SALARY_ISSUE.AGREED_AMOUNT_MISSING) {
+		return new PayrollGenerationError(
+			`${who} cannot be paid for ${month}: the monthly agreement has no Agreed Monthly Gross. Enter the agreed amount before generating payroll.`,
+			{
+				status: 422,
+				code: 'payroll_agreed_amount_missing',
+				reviewReason: salaryIssue,
+				employeeId,
+			}
+		);
+	}
+
 	if (!member.salary_profile) {
 		return new PayrollGenerationError(
 			`No active salary profile found for ${who}. Please set up salary structure first.`,
@@ -655,10 +715,13 @@ export async function calculateEmployeePayroll(
 
 	try {
 		let profile = options.salaryProfile ?? null;
+		let member = options.member ?? null;
 		if (!profile) {
 			const roster = options.roster || (await loadPayrollRunRoster(db, month));
-			const member = findRosterMember(roster, employeeId);
+			member = findRosterMember(roster, employeeId);
 			profile = member && !member.issue ? member.salary_profile : null;
+		} else if (!member && options.roster) {
+			member = findRosterMember(options.roster, employeeId);
 		}
 
 		if (!profile) return null;
@@ -673,12 +736,17 @@ export async function calculateEmployeePayroll(
 				: getEmployeeLoggedHours(employeeId, month, db),
 		]);
 
+		const snapshot = attendanceWithProration(member, month, {
+			...attendance,
+			loggedHours: Number(loggedHours) || 0,
+		});
+
 		return computePayroll(
 			employeeId,
 			month,
 			profile,
 			undefined,
-			{ ...attendance, loggedHours: Number(loggedHours) || 0 },
+			snapshot,
 			includeBonus,
 			payrollSchedule,
 			options.overrides || options.manualOverrides || {}
@@ -762,6 +830,15 @@ const SLIP_INSERT_COLUMNS = [
 	'salary_profile_id',
 	'salary_profile_source',
 	'salary_type',
+	// The agreed Pay Basis the slip was priced from and its proration evidence
+	// (#490, ADR-0039). NULL means the legacy CTC × Logged Hours formula.
+	'pay_basis',
+	'agreed_monthly_gross',
+	'agreed_hourly_wage',
+	'month_working_days',
+	'employment_working_days',
+	'unpaid_leave_days',
+	'paid_working_days',
 ];
 
 const SLIP_PLACEHOLDER = `(${SLIP_INSERT_COLUMNS.map(() => '?').join(', ')})`;
@@ -826,7 +903,60 @@ function payrollToParams(payroll, member = null) {
 		n(member?.profile_id),
 		member?.profile_source ?? null,
 		member?.salary_type ?? null,
+		n(payroll.pay_basis),
+		n(payroll.agreed_monthly_gross),
+		n(payroll.agreed_hourly_wage),
+		n(payroll.proration?.month_working_days),
+		n(payroll.proration?.employment_working_days),
+		n(payroll.proration?.unpaid_leave_days),
+		n(payroll.proration?.paid_working_days),
 	];
+}
+
+/**
+ * The month's creation result lists, partitioned by the same readiness review
+ * the run panel and Finalize use, so Generate cannot name different people
+ * (stories 34–35). `created` and `failed` are supplied by the writer; these
+ * are the already-existing and excluded halves.
+ */
+function creationPartition(roster, existingEmployeeIds) {
+	const review = reviewPayrollRoster(
+		roster,
+		[...existingEmployeeIds].map((employee_id) => ({ employee_id }))
+	);
+	const summarize = (person) => ({
+		employee_id: person.employee_id,
+		employee_code: person.employee_code,
+		name: person.name,
+		reason: person.reason,
+		reason_label: person.reason_label,
+		detail: person.detail,
+		fix: person.fix,
+	});
+	return {
+		already_existing: review.people
+			.filter((person) => person.has_slip)
+			.map(summarize),
+		excluded: review.people
+			.filter(
+				(person) =>
+					!person.has_slip &&
+					person.state === 'excluded' &&
+					person.reason !== 'missing_slip'
+			)
+			.map(summarize),
+	};
+}
+
+/** One created Payroll Slip as the creation result names it. */
+function createdEntry(payroll, member) {
+	return {
+		employee_id: payroll.employee_id,
+		employee_code: member?.employee_code ?? null,
+		name: member?.name ?? null,
+		gross: payroll.gross,
+		net_pay: payroll.net_pay,
+	};
 }
 
 /**
@@ -998,6 +1128,7 @@ async function batchGetAttendance(db, employeeIds, month) {
 		halfDays: 0,
 		totalOvertimeHours: 0,
 		hasAttendanceData: false,
+		unpaidLeave: [],
 		payableDays: standardWorkingDays,
 		lopDays: 0,
 		holidayList: workingDaysInfo.holidayList,
@@ -1009,7 +1140,8 @@ async function batchGetAttendance(db, employeeIds, month) {
 	const monthPrefix = month.substring(0, 7);
 
 	const [records] = await db.execute(
-		`SELECT employee_id, status, overtime_hours, is_weekly_off, leave_days
+		`SELECT employee_id, status, overtime_hours, is_weekly_off, leave_days,
+            attendance_date
      FROM employee_attendance
      WHERE employee_id IN (${placeholders})
        AND DATE_FORMAT(attendance_date, '%Y-%m') = ?`,
@@ -1045,6 +1177,7 @@ async function batchGetAttendance(db, employeeIds, month) {
 			halfDays: counts.halfDays,
 			totalOvertimeHours: counts.totalOvertimeHours,
 			hasAttendanceData: true,
+			unpaidLeave: unpaidLeaveOf(empRecords),
 			// Payable days = standard working days - explicit absences - half day
 			// deductions. An application-backed unpaid HD already contributed its
 			// fraction to daysAbsent, so only a legacy HD is deducted again here.
@@ -1263,6 +1396,8 @@ export async function generateMonthlyPayroll(
 			failed: 0,
 			skipped: 0,
 			errors: [],
+			created: [],
+			...creationPartition(roster, []),
 		};
 	}
 
@@ -1293,7 +1428,11 @@ export async function generateMonthlyPayroll(
 	};
 
 	if (newIds.length === 0) {
-		return results;
+		return {
+			...results,
+			created: [],
+			...creationPartition(roster, existingSet),
+		};
 	}
 
 	// ── 3. Batch-fetch effective schedules, attendance and logged hours ──
@@ -1331,10 +1470,10 @@ export async function generateMonthlyPayroll(
 			payableDays: PAYROLL_CONFIG.STANDARD_WORKING_DAYS || 26,
 			lopDays: 0,
 		};
-		const attendance = {
+		const attendance = attendanceWithProration(member, roster.month, {
 			...(attendanceMap.get(empId) || defaultAtt),
 			loggedHours: hoursMap.get(empId) || 0,
-		};
+		});
 
 		try {
 			// If bonusEmployeeIds is provided, only include bonus for those specific employees
@@ -1415,7 +1554,13 @@ export async function generateMonthlyPayroll(
 		await recordGenerationUse(db, entry.member, roster.month, options);
 	}
 
-	return results;
+	return {
+		...results,
+		created: inserted.map(({ payroll, member }) =>
+			createdEntry(payroll, member)
+		),
+		...creationPartition(roster, existingSet),
+	};
 }
 
 /**
@@ -1450,7 +1595,15 @@ export async function generatePayrollSlipsBatch(
 	options = {}
 ) {
 	if (!employeeIds || employeeIds.length === 0) {
-		return { success: 0, failed: 0, skipped: 0, errors: [] };
+		return {
+			success: 0,
+			failed: 0,
+			skipped: 0,
+			errors: [],
+			created: [],
+			already_existing: [],
+			excluded: [],
+		};
 	}
 
 	// Called without the route's transaction: own the month's write lock here so
@@ -1510,6 +1663,9 @@ export async function generatePayrollSlipsBatch(
 		failed: 0,
 		skipped: existingSet.size,
 		errors: [],
+		created: [],
+		already_existing: [],
+		excluded: [],
 	};
 
 	// Validate before reading the month's attendance/hours, so an ineligible
@@ -1543,7 +1699,10 @@ export async function generatePayrollSlipsBatch(
 	}
 
 	if (pendingIds.length === 0) {
-		return results;
+		return {
+			...results,
+			...creationPartition(roster, existingSet),
+		};
 	}
 
 	// The loader locked these Employees ascending; keep inserts and use
@@ -1581,10 +1740,10 @@ export async function generatePayrollSlipsBatch(
 			payableDays: PAYROLL_CONFIG.STANDARD_WORKING_DAYS || 26,
 			lopDays: 0,
 		};
-		const attendance = {
+		const attendance = attendanceWithProration(member, rosterMonth, {
 			...(attendanceMap.get(empId) || defaultAtt),
 			loggedHours: hoursMap.get(empId) || 0,
-		};
+		});
 
 		let payroll;
 		try {
@@ -1612,12 +1771,16 @@ export async function generatePayrollSlipsBatch(
 		}
 
 		results.success++;
+		results.created.push(createdEntry(payroll, member));
 		// Same transaction as the insert: a failure here must abort the batch so
 		// neither the slip nor a partial protection set is committed.
 		await recordGenerationUse(db, member, rosterMonth, options);
 	}
 
-	return results;
+	return {
+		...results,
+		...creationPartition(roster, existingSet),
+	};
 }
 
 const payrollCalculator = {
