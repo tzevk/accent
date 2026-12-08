@@ -89,12 +89,24 @@ The pay-agreement category: monthly, hourly, daily, contract, lumpsum, or custom
 _Avoid_: Employee Type, Employment status, Pay type
 
 **Pay Basis**:
-The agreed method for earning pay, such as monthly salary or pay per payable hour. It is independent of Employment Term and Client Deployment.
+The agreed method for earning base pay: a monthly salary or a wage per Payable Hour. It is independent of Employment Term and Client Deployment.
 _Avoid_: Employee Type, Contract (when meaning a pay formula)
+
+**Agreed Monthly Gross**:
+The Employee's agreed earnings for a full payable month, including recurring allowances and before employee deductions. It excludes employer contributions and is not take-home pay.
+_Avoid_: CTC, Net Pay, Basic
+
+**Agreed Hourly Wage**:
+The amount the Employee earns per Payable Hour under the Salary Profile. It is not derived from CTC or the rate billed to a client.
+_Avoid_: Client billing rate, CTC-based Hourly Rate
 
 **Payable Hours**:
 Hours that earn pay under the person's agreement after the required review. They may differ from Logged Hours and customer-billable hours.
 _Avoid_: Logged Hours (when meaning hours approved for pay), Billable hours
+
+**Timesheet Approval**:
+A payroll reviewer's sign-off on one Employee's Payable Hours for one month. It distinguishes a confirmed zero from missing or unavailable hours.
+_Avoid_: Attendance approval, Logged Hours, Payroll Run finalization
 
 **Employment Term**:
 Whether employment is ongoing or limited to an agreed period. A fixed term does not determine the Pay Basis.

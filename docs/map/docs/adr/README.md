@@ -1,6 +1,6 @@
 # docs/adr/
 
-**Scope:** 37 architecture decision records under [`docs/adr/`](../../../../docs/adr/). Numbering runs 0001–0036 plus 0038; 0037 is absent.
+**Scope:** architecture decision records under [`docs/adr/`](../../../../docs/adr/).
 
 Decision records own accepted choices and their stated tradeoffs. They are not task status.
 The current code can be ahead of or behind a record; [docs/README.md](../../../../docs/README.md) marks the ones known to be designs rather than shipped behavior.
@@ -36,6 +36,7 @@ Read the record's own status sentence before treating it as implemented.
 | [0033 Presence silence](../../../../docs/adr/0033-presence-silence-counted-from-activity-evidence.md)   | Work Session staleness uses `last_active_seen`; later dashboard presentation sections supersede earlier ones.                                                  |
 | [0036 Dated salary revisions](../../../../docs/adr/0036-effective-dated-salary-revisions.md)            | Accepted. The Salary Profiles workspace, commands, and migration are present in current source; production migration and deployment are not established.       |
 | [0038 Recorded Work Periods](../../../../docs/adr/0038-timesheets-use-recorded-work-periods.md)         | Accepted and present in current code (`work_periods`, `src/app/api/work-periods/route.ts`). The docs index still calls it "not implemented"; trust the source. |
+| [0039 Agreed Pay Bases](../../../../docs/adr/0039-payroll-uses-agreed-pay-bases.md)                     | Accepted, not implemented. Future cutover to monthly gross or hourly wage, reviewed time, and audited draft recalculation.                                     |
 
 ## Financial recognition and close
 

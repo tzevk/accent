@@ -9,7 +9,7 @@ This is the root of the documentation map. The repository mirror stops here: [do
 | Area                 | Purpose                                                                                                           | Guide                                   |
 | -------------------- | ----------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
 | Root index and audit | The published guide index and the dated security audit                                                            | this page                               |
-| `adr/`               | 37 accepted decision records, including amendments and unimplemented designs                                      | [adr/](adr/README.md)                   |
+| `adr/`               | Accepted decision records, including amendments and unimplemented designs                                         | [adr/](adr/README.md)                   |
 | `agents/`            | Contributor workflow: domain reading, issue tracker, local database, reliability checks, triage, verification map | [agents/](agents/README.md)             |
 | `app/`               | Product guides and feature contracts for Leads, Payroll, Projects, Reports, and Tickets                           | [app/](app/README.md)                   |
 | `explanations/`      | System references, dated audits, change logs, and external research                                               | [explanations/](explanations/README.md) |
