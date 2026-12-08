@@ -186,6 +186,17 @@ describe('payroll runs API — month status, totals and derived paid indicator (
 			total_employer_contribution: 0,
 			paid_slips: 0,
 			is_paid: false,
+			submitted_slips: 0,
+			unsubmitted_slips: 0,
+		});
+		// Nothing is recorded, published, or payable yet.
+		expect(body.data.submission).toMatchObject({
+			complete: false,
+			eligible_count: 0,
+			submitted_count: 0,
+			unsubmitted_count: 0,
+			submitted: [],
+			unsubmitted: [],
 		});
 		expect(body.data.readiness).toMatchObject({
 			basis: 'live',
@@ -203,6 +214,68 @@ describe('payroll runs API — month status, totals and derived paid indicator (
 			slips_outside_roster: [],
 			can_finalize: false,
 		});
+	});
+
+	it('reports per-slip submission for a processing run from the live roster', async () => {
+		grant('payroll:read');
+		state = {
+			run: { ...DRAFT_RUN, status: 'processing' },
+			slips: [
+				{
+					...monthSlips([11])[0],
+					submitted_at: '2026-09-01 10:00:00',
+					submitted_by: 5,
+				},
+				{ ...monthSlips([12])[0], id: 2, net_pay: '-50.00' },
+			],
+		};
+
+		const res = await GET(runRequest('2026-08-01'));
+
+		const body = await res.json();
+		expect(body.data.summary).toMatchObject({
+			submitted_slips: 1,
+			unsubmitted_slips: 1,
+		});
+		expect(body.data.submission).toMatchObject({
+			complete: false,
+			eligible_count: 2,
+			submitted_count: 1,
+			unsubmitted_count: 1,
+		});
+		expect(body.data.submission.submitted[0].slip_id).toBe(1);
+		expect(body.data.submission.unsubmitted[0]).toMatchObject({
+			slip_id: 2,
+			reason: 'negative_net_pay',
+		});
+		// A processing month is still reviewable and submittable, so it reads the
+		// live roster rather than claiming a frozen one.
+		expect(body.data.readiness.basis).toBe('live');
+	});
+
+	it('reads a finalized run submission against its saved roster', async () => {
+		grant('payroll:read');
+		state = {
+			run: { ...DRAFT_RUN, status: 'finalized' },
+			slips: monthSlips([11, 12]).map((slip) => ({
+				...slip,
+				submitted_at: '2026-09-01 10:00:00',
+				submitted_by: 5,
+			})),
+		};
+		mocks.mockLoadFrozenPayrollRunRoster.mockResolvedValue(frozenRoster());
+
+		const res = await GET(runRequest('2026-08-01'));
+
+		const body = await res.json();
+		expect(body.data.submission).toMatchObject({
+			complete: true,
+			eligible_count: 2,
+			submitted_count: 2,
+			unsubmitted_count: 0,
+			unsubmitted: [],
+		});
+		expect(body.data.readiness.basis).toBe('frozen');
 	});
 
 	it('reports the run as paid only once every slip of the month is paid', async () => {

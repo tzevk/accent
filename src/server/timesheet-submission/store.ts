@@ -402,7 +402,11 @@ export async function loadMonthTimesheetSubmissions(
 /**
  * Record that a submitted Timesheet version's wages reached a Payroll Slip.
  *
- * Payroll (#492) must call this in the same transaction that submits the slip.
+ * Payroll (#494) must call this in the same transaction or savepoint that
+ * submits the slip. Pass `{ db }` with the caller's connection for that; with no
+ * connection the transition opens its own transaction, which is only safe when
+ * nothing else is in flight.
+ *
  * A payrolled row is never updated again: retrying with the same slip is
  * idempotent, a different slip is refused, and a superseded row cannot be
  * payrolled.
@@ -411,6 +415,7 @@ export async function markTimesheetPayrolled(input: {
 	submissionId: number;
 	payrollSlipId: number;
 	now?: Date;
+	db?: PoolConnection;
 }): Promise<MarkTimesheetPayrolledResult> {
 	if (
 		!Number.isSafeInteger(input.submissionId) ||
@@ -421,7 +426,7 @@ export async function markTimesheetPayrolled(input: {
 		return { ok: false, reason: 'not_found' };
 	}
 	const payrolledAt = databaseDateTime(input.now ?? new Date());
-	return withTransaction(async (db) => {
+	const transition = async (db: PoolConnection) => {
 		const ddb = drizzle({ client: db });
 		const rows = await ddb
 			.select()
@@ -475,5 +480,6 @@ export async function markTimesheetPayrolled(input: {
 				payrolled_at: payrolledAt,
 			},
 		} as const;
-	});
+	};
+	return input.db ? transition(input.db) : withTransaction(transition);
 }

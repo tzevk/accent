@@ -9,7 +9,7 @@ Read [ADR-0008](../../../../../../docs/adr/0008-payroll-run-lock-and-route-tree.
 
 | Area                                                 | Guide or file                                                                                                                              |
 | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| Run lifecycle: read, finalize, mark paid, reopen     | [runs/](runs/README.md)                                                                                                                    |
+| Run lifecycle: read, submit, mark paid, reopen      | [runs/](runs/README.md)                                                                                                                    |
 | Shared run lock, audit, company-sheet projection     | [_lib/](_lib/README.md)                                                                                                                    |
 | Slip listing, payment edits, deletion, company sheet | [slips/](slips/README.md)                                                                                                                  |
 | Draft review: read, edit one line, recalculate       | [slips/draft/route.js](../../../../../../src/app/api/payroll/slips/draft/route.js)                                                         |
@@ -39,18 +39,18 @@ Do not copy the session check as a resource grant. The manual super-admin check 
 ## Month lifecycle
 
 1. **Generate** creates the month's `payroll_runs` row as `draft` on first use, then re-reads it with `FOR UPDATE`. Generate, finalize, and reopen serialize on that row.
-2. **Finalize** validates the shared monthly roster, names every gap, flips `draft → finalized` with a guarded update, saves the validated roster, freezes employer-cost allocations, records payroll use, and audits the transition in one transaction.
-3. **Mark paid** is allowed only on a finalized run. It updates every unpaid/differently-paid slip and audits each changed slip. The run's paid state is derived from its slips, never stored.
+2. **Submit** attempts every eligible draft slip in its own savepoint, publishes each successful slip, freezes only its allocation, records use, and sets `processing` or `finalized`; a complete run saves the validated roster.
+3. **Mark paid** is allowed only on a finalized run with every slip submitted. It updates every unpaid/differently-paid slip and audits each changed slip. The run's paid state is derived from its slips, never stored.
 4. **Reopen** is super-admin-only and refused while any slip is paid. It clears the signed-off totals and returns the run to `draft`; saved rosters remain as history.
 
-Locked statuses are `finalized` and `paid`. A locked month refuses slip generation and slip deletion until reopened.
+Locked statuses are `processing`, `finalized`, and `paid`. A locked month refuses slip generation and slip deletion until reopened.
 
 ## Snapshot boundaries
 
 - A Payroll Slip's own columns are its money snapshot. Readers use `slipFigures` / `normalizedSlipFigures` from `src/lib/payroll.js`; they do not re-price a past month from today's Salary Profile ([ADR-0009](../../../../../../docs/adr/0009-payroll-slip-figures-are-the-snapshot.md)).
 - `employee_salary_profile` is canonical; `salary_structures` is a read-only period fallback ([ADR-0001](../../../../../../docs/adr/0001-payroll-salary-profile-canonical.md)).
 - Salary writes use dated revisions and a payroll-use ledger; a used agreement cannot be edited in place ([ADR-0036](../../../../../../docs/adr/0036-effective-dated-salary-revisions.md)).
-- Finalize stores the validated roster and freezes allocations. A later master-data change cannot add salary cost to the locked month.
+- A complete submission stores the validated roster and freezes each submitted slip allocation. A later master-data change cannot add salary cost to the locked month.
 - The month's DA Component Rate may re-split Basic/DA, but Basic+DA stays the snapshot's amount.
 
 There is no payroll import route in this subtree. The PDF and Excel downloads are the output edges; salary and employee imports live outside these handlers.

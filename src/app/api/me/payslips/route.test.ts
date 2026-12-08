@@ -172,16 +172,18 @@ describe('my Payroll Slips API — the publish rule is a SQL predicate (issue #2
 		expect(slipSql).toContain('pr.id IS NULL');
 	});
 
-	it('publishes a run that is finalized or paid, and never a draft one', async () => {
+	it('publishes only a submitted slip, never another employee or a draft', async () => {
 		await GET(new Request('http://localhost/api/me/payslips'));
 
 		const [slipSql, slipParams] = slipQuery();
-		expect(slipSql).toContain('pr.status IN (?, ?)');
-		expect(slipParams).toContain('finalized');
-		expect(slipParams).toContain('paid');
-		// Provisional numbers must never reach an employee.
-		expect(slipParams).not.toContain('draft');
-		expect(slipParams).not.toContain('processing');
-		expect(slipParams).not.toContain('cancelled');
+		// Per-slip publication (#494): the slip's own submission is the
+		// predicate; run status no longer publishes a whole month.
+		expect(slipSql).toContain('ps.submitted_at IS NOT NULL');
+		expect(slipSql).not.toContain('pr.status IN');
+		// The employee identity is bound from the session, never a query string.
+		expect(slipParams).toContain(SESSION_USER.employee_id);
+		// Historical slips with no run row stay visible without invented
+		// submission evidence.
+		expect(slipSql).toContain('pr.id IS NULL');
 	});
 });

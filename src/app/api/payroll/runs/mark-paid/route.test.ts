@@ -42,6 +42,8 @@ const slip = (overrides: Record<string, unknown>) => ({
 	payment_status: 'pending',
 	payment_date: null,
 	payment_reference: null,
+	submitted_at: '2026-09-01 10:00:00',
+	submitted_by: 12,
 	...overrides,
 });
 
@@ -157,6 +159,26 @@ describe('payroll mark-paid API — bulk payment for a finalized month (issue #2
 		const body = await res.json();
 		expect(body.success).toBe(false);
 		expect(body.error).toMatch(/not finalized/i);
+		expect(updates()).toHaveLength(0);
+		expect(auditRows()).toHaveLength(0);
+	});
+
+	it('refuses a finalized month that still has an unsubmitted slip', async () => {
+		// A legacy finalized run can hold drafts that #494 never submitted;
+		// paying them would send money for a slip the Employee never received.
+		monthOf(FINALIZED_RUN, [
+			slip({ id: 1, employee_id: 11 }),
+			slip({ id: 2, employee_id: 12, submitted_at: null, submitted_by: null }),
+		]);
+
+		const res = await POST(
+			jsonRequest({ month: '2026-08-01', payment_date: '2026-08-31' })
+		);
+
+		expect(res.status).toBe(409);
+		const body = await res.json();
+		expect(body.error).toMatch(/not been submitted/i);
+		expect(body.unsubmitted_slips).toBe(1);
 		expect(updates()).toHaveLength(0);
 		expect(auditRows()).toHaveLength(0);
 	});
