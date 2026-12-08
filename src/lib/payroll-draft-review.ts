@@ -4,7 +4,6 @@ import { R, toNumber } from '@/lib/money';
 import {
 	payrollPeriod,
 	findPayrollRun,
-	isRunLocked,
 } from '@/app/api/payroll/_lib/payroll-run';
 import {
 	PAYROLL_AUDIT_ACTION,
@@ -378,8 +377,10 @@ export async function readDraftSlipDetail(db: Db, slipId: number) {
 		? await loadDraftReview(db, period.month, [slip])
 		: emptyReview();
 	const stale = review.slips[0] ?? null;
+	// A `processing` run still exposes its unsubmitted drafts for review (#494);
+	// only a finalized/paid run closes them.
 	const draft =
-		!isRunLocked(run) &&
+		(!run || run.status === 'draft' || run.status === 'processing') &&
 		slip.payment_status !== 'paid' &&
 		(slip.submitted_at === null || slip.submitted_at === undefined);
 
@@ -498,7 +499,11 @@ async function lockDraftMonth(
 		};
 	}
 	const run = await findPayrollRun(db as never, period, { forUpdate: true });
-	if (isRunLocked(run)) {
+	// A `processing` run is locked against regeneration but still has
+	// unsubmitted drafts (#494): refusing review would make a failed slip
+	// impossible to recalculate before the next submit attempt. Only a
+	// finalized/paid run closes draft review.
+	if (run && (run.status === 'finalized' || run.status === 'paid')) {
 		return {
 			period,
 			refusal: {

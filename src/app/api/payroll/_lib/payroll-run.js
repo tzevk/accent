@@ -17,8 +17,53 @@ import {
 	loadPayrollRunRoster,
 } from '@/lib/payroll-run-roster';
 
-/** Run statuses that lock the month against regenerating its Payroll Slips. */
-const LOCKED_STATUSES = ['finalized', 'paid'];
+/**
+ * Run statuses that lock the month against regenerating its Payroll Slips.
+ *
+ * `processing` is a partial submission (#494): some slips are recorded and
+ * published, so regenerating would silently replace a submitted figure. It
+ * still accepts another submit for the slips that are left.
+ */
+const LOCKED_STATUSES = ['processing', 'finalized', 'paid'];
+
+/** Run statuses whose slip set is final and has a saved roster. */
+const CLOSED_STATUSES = ['finalized', 'paid'];
+
+/** Run statuses a submit may still add slips to. */
+const SUBMITTABLE_STATUSES = ['draft', 'processing'];
+
+/**
+ * Named per-slip submission outcomes (#494). #495/#497 consume these codes as
+ * the published/unsubmitted vocabulary; they are never stored on a slip.
+ */
+export const SUBMISSION_REASON = Object.freeze({
+	MISSING_SLIP: 'missing_slip',
+	NOT_SUBMITTED: 'not_submitted',
+	STALE_DRAFT: 'stale_draft',
+	NEGATIVE_NET_PAY: 'negative_net_pay',
+	SLIP_ALREADY_PAID: 'slip_already_paid',
+	SLIP_ON_HOLD: 'slip_on_hold',
+	SLIP_OUTSIDE_ROSTER: 'slip_outside_roster',
+	TIMESHEET_MISSING: 'timesheet_submission_missing',
+	TIMESHEET_ALREADY_PAYROLLED: 'timesheet_already_payrolled',
+	TIMESHEET_SUPERSEDED: 'timesheet_superseded',
+	SUBMISSION_FAILED: 'submission_failed',
+});
+
+/** True when the run still accepts a submit attempt. */
+export function isRunSubmittable(run) {
+	return !!run && SUBMITTABLE_STATUSES.includes(run.status);
+}
+
+/** True when the slip is the recorded, published Payroll Slip (#494). */
+export function isSlipSubmitted(slip) {
+	return (
+		!!slip &&
+		slip.submitted_at !== null &&
+		slip.submitted_at !== undefined &&
+		slip.submitted_at !== ''
+	);
+}
 
 /** Salary-readiness issue codes mirrored from `payroll-run-roster.ts`. */
 export const SALARY_ISSUE = Object.freeze({
@@ -342,27 +387,26 @@ export function isRunLocked(run) {
 }
 
 /**
- * SQL for the self-service publish rule (ADR-0008): a Payroll Slip is visible to
- * its employee when its month has no Payroll Run row at all — the ~3.2k
- * grandfathered historical slips — or when that month's run is finalized/paid.
- * A draft, processing, or cancelled run keeps the month's provisional numbers
- * internal.
+ * SQL for the self-service publish rule (ADR-0008, #494): a Payroll Slip is
+ * visible to its Employee when the slip itself is submitted, or when its month
+ * has no Payroll Run row at all — the grandfathered historical slips, which
+ * predate per-slip submission and stay visible without invented evidence.
+ *
+ * Publication is per slip, not per run: a partial `processing` run publishes
+ * exactly the slips that were submitted, and a failed draft stays private.
  *
  * `join` and `where` are used together: the predicate reads the joined run
  * alias, and `params` are the bindings the caller appends after its own. The
  * join compares the run's integer month/year against YEAR()/MONTH() of the slip
  * because `payroll_slips.month` is a DATE; that also holds when a caller sends
  * 'YYYY-MM', since a stored slip month is always the first of its month.
- *
- * Publishing follows the lock: the transition that locks a month against
- * regenerating its slips is the one that publishes them.
  */
 export const SLIP_VISIBILITY = {
 	join: `LEFT JOIN payroll_runs pr
               ON pr.month = MONTH(ps.month) AND pr.year = YEAR(ps.month)
              AND pr.run_number = 1`,
-	where: `(pr.id IS NULL OR pr.status IN (${LOCKED_STATUSES.map(() => '?').join(', ')}))`,
-	params: LOCKED_STATUSES,
+	where: `(ps.submitted_at IS NOT NULL OR pr.id IS NULL)`,
+	params: [],
 };
 
 /**
@@ -431,7 +475,7 @@ export async function withPayrollRunWriteLock(month, fn) {
 			if (isRunLocked(run)) {
 				throw Object.assign(
 					new Error(
-						`The Payroll Run for ${period.month} is finalized — the month is locked, so Payroll Slips cannot be regenerated.`
+						`The Payroll Run for ${period.month} is locked — at least one Payroll Slip has been submitted, so Payroll Slips cannot be regenerated.`
 					),
 					{ code: 'payroll_run_locked', status: 409 }
 				);
@@ -443,7 +487,7 @@ export async function withPayrollRunWriteLock(month, fn) {
 				if (isRunLocked(run)) {
 					throw Object.assign(
 						new Error(
-							`The Payroll Run for ${period.month} is finalized — the month is locked, so Payroll Slips cannot be regenerated.`
+							`The Payroll Run for ${period.month} is locked — at least one Payroll Slip has been submitted, so Payroll Slips cannot be regenerated.`
 						),
 						{ code: 'payroll_run_locked', status: 409 }
 					);
@@ -479,7 +523,9 @@ export async function findMonthSlips(db, month) {
 		`SELECT ps.id, ps.employee_id, ps.payment_status, ps.payment_date,
               ps.payment_reference, ps.gross, ps.total_earnings,
               ps.total_deductions, ps.net_pay, ps.pt,
-              ps.total_employer_contributions, ps.pay_basis, ps.priced_from,
+              ps.total_employer_contributions, ps.employer_cost,
+              ps.pay_basis, ps.priced_from, ps.submitted_at, ps.submitted_by,
+              ps.timesheet_submission_id,
               e.employee_id AS employee_code,
               CONCAT(e.first_name, ' ', e.last_name) AS name
        FROM payroll_slips ps
@@ -511,6 +557,7 @@ export function summarizeSlipRows(slips, month) {
 	const paidSlips = slips.filter(
 		(slip) => slip.payment_status === 'paid'
 	).length;
+	const submittedSlips = slips.filter(isSlipSubmitted).length;
 
 	// The month's money is the Payroll Slips' own figures (src/lib/payroll.js) —
 	// the same ones the run dashboard, the Payroll Slip document and both PDFs
@@ -537,12 +584,187 @@ export function summarizeSlipRows(slips, month) {
 		),
 		paid_slips: paidSlips,
 		is_paid: slips.length > 0 && paidSlips === slips.length,
+		// Submission progress of the slips that exist. Completeness against the
+		// eligible roster is `payrollSubmissionState`, because a missing slip is
+		// not visible here at all.
+		submitted_slips: submittedSlips,
+		unsubmitted_slips: slips.length - submittedSlips,
 	};
 }
 
 /** Headcount, money totals and payment progress of the month's Payroll Slips. */
 export async function summarizeMonthSlips(db, month) {
 	return summarizeSlipRows(await findMonthSlips(db, month), month);
+}
+
+/** One named person's submission outcome, as the run read and UI publish it. */
+function submissionEntry(slip, member, outcome = {}) {
+	return {
+		slip_id: slip?.id ?? null,
+		employee_id: member?.employee_id ?? slip?.employee_id ?? null,
+		employee_code: member?.employee_code ?? slip?.employee_code ?? null,
+		name: member?.name ?? slip?.name ?? null,
+		net_pay: slip?.net_pay ?? null,
+		submitted_at: slip?.submitted_at ?? null,
+		...outcome,
+	};
+}
+
+/**
+ * The per-slip submission state of a month (#494).
+ *
+ * `submitted` lists the recorded slips — every slip already submitted, whether
+ * earlier or in this attempt — and `unsubmitted` names every eligible member
+ * who was not submitted, with one reason. A draft that has not been attempted
+ * yet is `not_submitted`; a stale, negative, paid, held, or Timesheet-blocked
+ * draft keeps its precise reason. A slip outside the roster is named too: the
+ * run is complete only when the eligible roster is submitted and no hidden
+ * draft slip is left in the month.
+ *
+ * `roster` is null for a legacy run with no saved roster; then the state is
+ * derived from the slips alone and `eligible_count` is null because the
+ * original membership cannot be proven.
+ */
+export function payrollSubmissionState(roster, slips, options = {}) {
+	const staleBySlip = options.staleBySlip ?? new Map();
+	const submitted = [];
+	const unsubmitted = [];
+	const eligibleById = options.eligibleMembers
+		? new Map(
+				options.eligibleMembers.map((member) => [
+					Number(member.employee_id),
+					member,
+				])
+			)
+		: null;
+
+	if (!roster && !eligibleById) {
+		for (const slip of slips) {
+			if (isSlipSubmitted(slip)) {
+				submitted.push(submissionEntry(slip, null));
+			} else {
+				unsubmitted.push(
+					submissionEntry(slip, null, {
+						reason: SUBMISSION_REASON.NOT_SUBMITTED,
+						reason_label: 'Draft Payroll Slip not submitted',
+					})
+				);
+			}
+		}
+		return {
+			complete: slips.length > 0 && unsubmitted.length === 0,
+			eligible_count: null,
+			submitted_count: submitted.length,
+			unsubmitted_count: unsubmitted.length,
+			submitted,
+			unsubmitted,
+		};
+	}
+
+	const partition = eligibleById
+		? {
+				eligible: [...eligibleById.values()],
+				unexpected: slips.filter(
+					(slip) => !eligibleById.has(Number(slip.employee_id))
+				),
+			}
+		: reviewPayrollRoster(roster, slips);
+	const byEmployee = new Map(
+		slips.map((slip) => [Number(slip.employee_id), slip])
+	);
+
+	for (const member of partition.eligible) {
+		const slip = byEmployee.get(Number(member.employee_id)) ?? null;
+		if (!slip) {
+			unsubmitted.push(
+				submissionEntry(null, member, {
+					reason: SUBMISSION_REASON.MISSING_SLIP,
+					reason_label: 'No Payroll Slip for the month',
+				})
+			);
+			continue;
+		}
+		if (isSlipSubmitted(slip)) {
+			submitted.push(submissionEntry(slip, member));
+			continue;
+		}
+
+		const stale = staleBySlip.get(slip.id) ?? null;
+		if (stale?.stale) {
+			unsubmitted.push(
+				submissionEntry(slip, member, {
+					reason: SUBMISSION_REASON.STALE_DRAFT,
+					reason_label: `Stale draft: ${(stale.reasons ?? [])
+						.map((entry) => entry.label)
+						.join('; ')}`,
+					stale_reasons: stale.reasons ?? [],
+				})
+			);
+			continue;
+		}
+		if (Number(slip.net_pay) < 0) {
+			unsubmitted.push(
+				submissionEntry(slip, member, {
+					reason: SUBMISSION_REASON.NEGATIVE_NET_PAY,
+					reason_label: `Net pay is negative (${slip.net_pay})`,
+				})
+			);
+			continue;
+		}
+		if (slip.payment_status === 'paid') {
+			unsubmitted.push(
+				submissionEntry(slip, member, {
+					reason: SUBMISSION_REASON.SLIP_ALREADY_PAID,
+					reason_label: 'Payroll Slip is already paid',
+				})
+			);
+			continue;
+		}
+		if (slip.payment_status === 'hold') {
+			unsubmitted.push(
+				submissionEntry(slip, member, {
+					reason: SUBMISSION_REASON.SLIP_ON_HOLD,
+					reason_label: 'Payroll Slip is on hold',
+				})
+			);
+			continue;
+		}
+		unsubmitted.push(
+			submissionEntry(slip, member, {
+				reason: SUBMISSION_REASON.NOT_SUBMITTED,
+				reason_label: 'Draft Payroll Slip not submitted',
+			})
+		);
+	}
+
+	for (const slip of partition.unexpected) {
+		if (isSlipSubmitted(slip)) {
+			submitted.push(submissionEntry(slip, null));
+			continue;
+		}
+		unsubmitted.push(
+			submissionEntry(slip, null, {
+				reason: SUBMISSION_REASON.SLIP_OUTSIDE_ROSTER,
+				reason_label:
+					'Payroll Slip belongs to no expected member for the month',
+			})
+		);
+	}
+
+	const order = (left, right) =>
+		Number(left.employee_id ?? 0) - Number(right.employee_id ?? 0) ||
+		Number(left.slip_id ?? 0) - Number(right.slip_id ?? 0);
+	submitted.sort(order);
+	unsubmitted.sort(order);
+
+	return {
+		complete: partition.eligible.length > 0 && unsubmitted.length === 0,
+		eligible_count: partition.eligible.length,
+		submitted_count: submitted.length,
+		unsubmitted_count: unsubmitted.length,
+		submitted,
+		unsubmitted,
+	};
 }
 
 /**
@@ -587,7 +809,9 @@ export async function loadPayrollRunReadiness(
 	);
 	const slipCount = slips.length;
 
-	if (isRunLocked(run)) {
+	// A `processing` run is locked against regeneration but is still an open
+	// submission: its membership comes from the live roster, not a saved one.
+	if (run && CLOSED_STATUSES.includes(run.status)) {
 		const frozen = await loadFrozenPayrollRunRoster(db, period.month);
 		if (frozen) {
 			const memberIds = new Set(
@@ -659,7 +883,7 @@ export async function loadPayrollRunReadiness(
 		slips_outside_roster: monthReview.slips_outside_roster,
 		can_finalize:
 			!!run &&
-			run.status === 'draft' &&
+			SUBMITTABLE_STATUSES.includes(run.status) &&
 			monthReview.eligible.length > 0 &&
 			missingSlipCount === 0 &&
 			monthReview.withoutProfiles.length === 0 &&

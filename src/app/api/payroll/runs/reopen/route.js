@@ -206,6 +206,19 @@ export async function POST(request) {
 				};
 			}
 
+			// Withdraw employee publication (#494): the month is a draft again, so
+			// no slip of it may stay visible or payable as a recorded statement.
+			// The full cancel-and-redo — un-payrolling each Timesheet version,
+			// reversing the frozen allocation, and deleting the slips — is #497;
+			// this route only restores the pre-submission publication state.
+			const [withdrawn] = await db.execute(
+				`UPDATE payroll_slips
+            SET submitted_at = NULL,
+                submitted_by = NULL
+          WHERE month = ? AND submitted_at IS NOT NULL`,
+				[period.month]
+			);
+
 			// The row read before the transition is the snapshot: it still holds the
 			// signed-off totals and who finalized them, which is exactly what a
 			// dispute about the reopened month needs.
@@ -218,7 +231,11 @@ export async function POST(request) {
 				year: period.year,
 				performedBy: reopenedBy,
 				oldValues: auditSnapshot(run),
-				newValues: { status: 'draft', ...CLEARED_ON_REOPEN },
+				newValues: {
+					status: 'draft',
+					...CLEARED_ON_REOPEN,
+					withdrawn_slips: withdrawn.affectedRows,
+				},
 			});
 
 			return {
@@ -228,7 +245,12 @@ export async function POST(request) {
 					message: `Payroll Run for ${formatMonth(
 						period.month
 					)} reopened — the month is a draft again and Payroll Slips can be regenerated.`,
-					data: { ...run, status: 'draft', ...CLEARED_ON_REOPEN },
+					data: {
+						...run,
+						status: 'draft',
+						...CLEARED_ON_REOPEN,
+						withdrawn_slips: withdrawn.affectedRows,
+					},
 				},
 			};
 		});

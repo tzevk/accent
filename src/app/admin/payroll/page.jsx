@@ -21,6 +21,7 @@ import { InlineSpinner } from '@/components/LoadingSpinner';
 import { PayrollCompanySheetGrid } from '@/components/payroll/PayrollCompanySheetGrid';
 import PayrollCompleteness from '@/components/payroll/PayrollCompleteness';
 import PayrollDraftReview from '@/components/payroll/PayrollDraftReview';
+import PayrollSubmissionStatus from '@/components/payroll/PayrollSubmissionStatus';
 import {
 	ArrowDownTrayIcon,
 	ArrowPathIcon,
@@ -60,8 +61,10 @@ const payBasisSummary = (slip) => {
  */
 const RUN_STATUSES = {
 	draft: { label: 'Draft', badge: 'bg-slate-100 text-slate-700' },
+	processing: { label: 'Processing', badge: 'bg-amber-100 text-amber-800' },
 	finalized: { label: 'Finalized', badge: 'bg-green-100 text-green-700' },
 	paid: { label: 'Paid', badge: 'bg-emerald-100 text-emerald-700' },
+	cancelled: { label: 'Cancelled', badge: 'bg-red-100 text-red-700' },
 };
 
 const runStatus = (run) =>
@@ -99,8 +102,9 @@ const readRun = async (month) => {
 				run: data.data?.run ?? null,
 				summary: data.data?.summary ?? null,
 				readiness: data.data?.readiness ?? null,
+				submission: data.data?.submission ?? null,
 			}
-		: { run: null, summary: null, readiness: null };
+		: { run: null, summary: null, readiness: null, submission: null };
 };
 
 export default function PayrollRunDashboard() {
@@ -143,6 +147,7 @@ export default function PayrollRunDashboard() {
 	const run = runQuery.data?.run ?? null;
 	const summary = runQuery.data?.summary ?? null;
 	const readiness = runQuery.data?.readiness ?? null;
+	const submission = runQuery.data?.submission ?? null;
 	const slips = slipsQuery.data?.rows || [];
 	// "Loading" has always meant "a slips read is in flight": the first one, the
 	// one a month or stream change starts, and the refetch a write triggers.
@@ -174,15 +179,21 @@ export default function PayrollRunDashboard() {
 	const currentStream = STREAMS.find((s) => s.value === stream) || STREAMS[0];
 	const streamLabel = currentStream.label;
 	const monthSlug = month.substring(0, 7);
+	const isProcessing = run?.status === 'processing';
 	const isFinalized = run?.status === 'finalized';
+	// A processing or finalized month is locked against generation; only a
+	// processing month still accepts another submit for its remaining drafts.
+	const isLocked = isProcessing || isFinalized || run?.status === 'paid';
+	const canSubmit = !!run && !isFinalized && run.status !== 'paid';
 	// Derived from the month's slips, never stored on the run: paid means every
 	// slip is paid, so it drops off the moment one slip leaves `paid`.
 	const isPaid = !!summary?.is_paid;
 	const runBadge = isPaid ? RUN_STATUSES.paid : runStatus(run);
-	// Bulk payment belongs to a locked month, and reopening is for the
+	// Full-month payment belongs to a complete month, and reopening is for the
 	// super-admin who has to unlock it — and only while no slip is paid, since
 	// a paid month is permanent.
-	const canMarkPaid = isFinalized && !isPaid;
+	const canMarkPaid =
+		isFinalized && !isPaid && (submission?.complete ?? true);
 	const canReopen =
 		isFinalized && summary?.paid_slips === 0 && !!user?.is_super_admin;
 
@@ -209,9 +220,9 @@ export default function PayrollRunDashboard() {
 		onSuccess: (_data, variables) => invalidateRunAndSlips(variables.month),
 	});
 
-	const finalizeMutation = useMutation({
+	const submitMutation = useMutation({
 		mutationFn: ({ month: runMonth }) =>
-			apiPost('/api/payroll/runs/finalize', { month: runMonth }),
+			apiPost('/api/payroll/runs/submit', { month: runMonth }),
 		onSuccess: (_data, variables) => invalidateRunAndSlips(variables.month),
 	});
 
@@ -258,7 +269,12 @@ export default function PayrollRunDashboard() {
 		}
 	};
 
-	const finalizeRun = async () => {
+	/**
+	 * Submit every eligible draft slip. Each slip records itself in its own
+	 * savepoint, so a failed slip is named while the others submit; the month is
+	 * complete only when every eligible employee has a submitted slip.
+	 */
+	const submitRun = async () => {
 		try {
 			setError('');
 			setSuccess('');
@@ -271,6 +287,7 @@ export default function PayrollRunDashboard() {
 				run: monthRun,
 				summary: monthSummary,
 				readiness: monthReadiness,
+				submission: monthSubmission,
 			} = await queryClient.fetchQuery({
 				queryKey: ['payroll', 'run', month],
 				queryFn: () => readRun(month),
@@ -284,25 +301,35 @@ export default function PayrollRunDashboard() {
 				return;
 			}
 
+			const remaining = monthSubmission
+				? Math.max(
+						0,
+						Number(monthSubmission.eligible_count ?? 0) -
+							Number(monthSubmission.submitted_count ?? 0)
+					)
+				: monthSummary.headcount;
+
 			if (
 				!confirm(
-					`Finalize the Payroll Run for ${formatMonth(month)}?\n\n` +
+					`Submit the Payroll Run for ${formatMonth(month)}?\n\n` +
 						`Eligible employees: ${formatNumber(monthReadiness?.eligible_count)}\n` +
 						`Payroll Slips: ${formatNumber(monthSummary.headcount)}\n` +
+						`Remaining drafts: ${formatNumber(remaining)}\n` +
 						`Total Gross: ${formatCurrency(monthSummary.total_gross)}\n` +
 						`Total Deductions: ${formatCurrency(monthSummary.total_deductions)}\n` +
 						`Net Pay: ${formatCurrency(monthSummary.total_net_pay)}\n\n` +
-						'Finalizing saves the validated employee roster and freezes cost allocation. Payroll Slips can no longer be generated.'
+						'Each successful slip is recorded, published to its Employee, and freezes its Project cost allocation. A failed slip stays a draft with a named reason. Payroll Slips can no longer be generated once any slip is submitted.'
 				)
 			)
 				return;
 
 			// The mutation refetches the run and the slips on success, so the
-			// locked month and its summary land in the cache the dialog read.
-			const data = await finalizeMutation.mutateAsync({ month });
+			// submitted/unsubmitted lists and the month's status land in the cache
+			// the dialog read.
+			const data = await submitMutation.mutateAsync({ month });
 			setSuccess(data.message);
 		} catch (err) {
-			setError(err.message || 'Failed to finalize the Payroll Run');
+			setError(err.message || 'Failed to submit the Payroll Run');
 		}
 	};
 
@@ -315,20 +342,32 @@ export default function PayrollRunDashboard() {
 			setError('');
 			setSuccess('');
 
-			// Re-read the run before asking, the way Finalize does: the
-			// confirmation names the number of slips this batch will touch, so it
-			// must not quote a summary the month has already moved past. Through
-			// the cache, so the badge above cannot quote a different one.
-			const { run: monthRun, summary: monthSummary } =
-				await queryClient.fetchQuery({
-					queryKey: ['payroll', 'run', month],
-					queryFn: () => readRun(month),
-					staleTime: 0,
-				});
+			// Re-read the run before asking, the way Submit does: the confirmation
+			// names the number of slips this batch will touch, so it must not quote
+			// a summary the month has already moved past. Through the cache, so the
+			// badge above cannot quote a different one.
+			const {
+				run: monthRun,
+				summary: monthSummary,
+				submission: monthSubmission,
+			} = await queryClient.fetchQuery({
+				queryKey: ['payroll', 'run', month],
+				queryFn: () => readRun(month),
+				staleTime: 0,
+			});
 
 			if (!monthRun || monthRun.status !== 'finalized') {
 				setError(
-					`${formatMonth(month)} has no finalized Payroll Run — finalize the month before marking it paid.`
+					`${formatMonth(month)} is not a complete Payroll Run — submit every eligible slip before marking it paid.`
+				);
+				return;
+			}
+
+			if (monthSubmission && !monthSubmission.complete) {
+				setError(
+					`${formatMonth(month)} is not complete: ${monthSubmission.unsubmitted_count} Payroll Slip${
+						monthSubmission.unsubmitted_count === 1 ? ' is' : 's are'
+					} still unsubmitted.`
 				);
 				return;
 			}
@@ -474,7 +513,7 @@ export default function PayrollRunDashboard() {
 								</span>
 							</h1>
 							<p className="text-sm text-gray-500 mt-0.5">
-								Review the month&apos;s Payroll Slips, generate, finalize and
+								Review the month&apos;s Payroll Slips, generate, submit and
 								export
 							</p>
 						</div>
@@ -493,10 +532,10 @@ export default function PayrollRunDashboard() {
 
 							<button
 								onClick={generateSlips}
-								disabled={generateMutation.isPending || isFinalized}
+								disabled={generateMutation.isPending || isLocked}
 								title={
-									isFinalized
-										? 'The month is locked by its finalized Payroll Run'
+									isLocked
+										? 'The month is locked because at least one Payroll Slip has been submitted'
 										: undefined
 								}
 								className="inline-flex items-center px-4 py-2 bg-[#64126D] text-white rounded-lg hover:bg-[#52105a] disabled:opacity-50 transition-colors text-sm font-medium"
@@ -510,19 +549,25 @@ export default function PayrollRunDashboard() {
 							</button>
 
 							<button
-								onClick={finalizeRun}
-								disabled={finalizeMutation.isPending || isFinalized}
+								onClick={submitRun}
+								disabled={submitMutation.isPending || !canSubmit}
 								title={
-									isFinalized ? 'This month is already finalized' : undefined
+									!run
+										? 'Generate Payroll Slips before submitting the run'
+										: !canSubmit
+											? 'Every submitted slip is recorded and the run is locked'
+											: isProcessing
+												? 'Attempt the drafts that are still unsubmitted'
+												: undefined
 								}
 								className="inline-flex items-center px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 disabled:opacity-50 transition-colors text-sm font-medium"
 							>
-								{finalizeMutation.isPending ? (
+								{submitMutation.isPending ? (
 									<InlineSpinner className="w-4 h-4 mr-2" />
 								) : (
 									<CheckCircleIcon className="w-4 h-4 mr-2" />
 								)}
-								Finalize Payroll Run
+								{isProcessing ? 'Submit Remaining Slips' : 'Submit Payroll Run'}
 							</button>
 
 							{canMarkPaid && (
@@ -665,6 +710,13 @@ export default function PayrollRunDashboard() {
 				</div>
 
 				<PayrollCompleteness readiness={readiness} error={runQuery.isError} />
+
+				{run && (
+					<PayrollSubmissionStatus
+						submission={submission}
+						error={runQuery.isError}
+					/>
+				)}
 
 				<PayrollDraftReview
 					month={month}

@@ -85,3 +85,25 @@ before/after amounts. Neither writes to `employee_timesheet_submissions`,
 `employee_attendance`, or `employee_salary_profile`. The #493 migration adds
 `payroll_slips.priced_from` and widens the audit enums for the actions and
 entities #493–#497 share.
+
+## Implementation (2026-12-08, #494)
+
+Per-slip submission replaces Finalize. `POST /api/payroll/runs/submit { month }`
+(`payroll:update`) takes the month's run lock, re-reads the roster and slips,
+and attempts every eligible draft slip in its own `SAVEPOINT`. A successful
+slip sets `payroll_slips.submitted_at/submitted_by`, freezes only its own
+Project allocation through `freezeSlipAllocation`, records Salary Use
+Protection, marks its submitted Timesheet version `payrolled` on the caller's
+connection (`markTimesheetPayrolled({ ..., db })`), and writes a required
+`submit` audit row. Any postcondition failure rolls that savepoint back and
+names the slip; other slips still submit.
+
+The run is `processing` while any eligible slip is unsubmitted and `finalized`
+only when every eligible roster member has a submitted slip and no draft slip
+is left in the month; completion saves the validated roster. Publication is
+per slip (`submitted_at IS NOT NULL OR no run row`), so drafts stay private and
+historical no-run slips stay visible. Per-slip payment requires submission and
+a finalized run; bulk payment requires every slip submitted. Reopen still
+accepts only a finalized/paid run with no paid slip and clears submission so
+publication is withdrawn; full cancel-and-redo with un-payrolling, allocation
+reversal, and slip deletion is #497.

@@ -311,7 +311,7 @@ export async function POST(request) {
 							success: false,
 							error: `The Payroll Run for ${formatMonth(
 								periodMonth
-							)} is finalized — the month is locked, so Payroll Slips cannot be regenerated.`,
+							)} is locked — at least one Payroll Slip has been submitted, so Payroll Slips cannot be regenerated.`,
 						},
 					};
 				}
@@ -328,7 +328,7 @@ export async function POST(request) {
 								success: false,
 								error: `The Payroll Run for ${formatMonth(
 									periodMonth
-								)} is finalized — the month is locked, so Payroll Slips cannot be regenerated.`,
+								)} is locked — at least one Payroll Slip has been submitted, so Payroll Slips cannot be regenerated.`,
 							},
 						};
 					}

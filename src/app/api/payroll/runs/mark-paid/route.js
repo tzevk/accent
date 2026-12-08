@@ -10,6 +10,7 @@ import {
 	payrollPeriod,
 	findPayrollRun,
 	findMonthSlips,
+	isSlipSubmitted,
 } from '@/app/api/payroll/_lib/payroll-run';
 import {
 	PAYROLL_AUDIT_ACTION,
@@ -143,6 +144,25 @@ export async function POST(request) {
 		// The whole month, both Employee Type streams — one run pays both.
 		const slips = await findMonthSlips(db, period.month);
 
+		// A complete run has submitted every slip. A legacy finalized run may
+		// still hold drafts that were never submitted; paying them would send
+		// money for a slip the Employee never received as a recorded statement.
+		const unsubmitted = slips.filter((slip) => !isSlipSubmitted(slip));
+		if (unsubmitted.length > 0) {
+			return NextResponse.json(
+				{
+					success: false,
+					error: `Cannot mark ${formatMonth(
+						period.month
+					)} paid: ${unsubmitted.length} Payroll Slip${
+						unsubmitted.length === 1 ? ' has' : 's have'
+					} not been submitted. Submit the remaining slips first.`,
+					unsubmitted_slips: unsubmitted.length,
+				},
+				{ status: 409 }
+			);
+		}
+
 		const changed = slips.filter(
 			(slip) =>
 				slip.payment_status !== 'paid' ||
@@ -164,6 +184,7 @@ export async function POST(request) {
                 ps.payment_date = ?,
                 ps.payment_reference = COALESCE(?, ps.payment_reference)
           WHERE ps.month = ?
+            AND ps.submitted_at IS NOT NULL
             AND EXISTS (
               SELECT 1 FROM payroll_runs r
                WHERE r.month = MONTH(ps.month) AND r.year = YEAR(ps.month)

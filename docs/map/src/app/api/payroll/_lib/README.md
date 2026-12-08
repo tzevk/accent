@@ -9,6 +9,7 @@ These are not HTTP routes. Their callers are the payroll handlers and tests.
 | File                                                                                                     | Contract                                                                                    |
 | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
 | [payroll-run.js](../../../../../../../src/app/api/payroll/_lib/payroll-run.js)                           | Period parsing, run lookup, lock predicates, visibility SQL, slip summary, and readiness.   |
+| [payroll-submit.js](../../../../../../../src/app/api/payroll/_lib/payroll-submit.js) | Per-slip submit service: savepoints, publication, allocation freeze, use evidence, required audit, run status. |
 | [payroll-audit.js](../../../../../../../src/app/api/payroll/_lib/payroll-audit.js)                       | One audit writer for Payroll Run, Payroll Slip, Salary Profile, and Component Rate changes. |
 | [payroll-audit.test.ts](../../../../../../../src/app/api/payroll/_lib/payroll-audit.test.ts)             | Required-versus-best-effort audit behavior.                                                 |
 | [company-sheet-projection.ts](../../../../../../../src/app/api/payroll/_lib/company-sheet-projection.ts) | Batched employee, attendance, and holiday evidence for the company-sheet listing.           |
@@ -19,11 +20,12 @@ These are not HTTP routes. Their callers are the payroll handlers and tests.
 - One run covers both Employee Type streams. There are no off-cycle runs; arrears flow into the next month.
 - `payrollPeriod` accepts `YYYY-MM` or `YYYY-MM-01` and returns the normalized first-of-month date. It rejects a month outside 01–12.
 - `findPayrollRun(db, period, { forUpdate: true })` is the month mutex. Use it only on the connection that owns the write transaction.
-- `isRunLocked` is true for `finalized` and `paid`.
+- `isRunLocked` is true for `processing`, `finalized`, and `paid`; `isRunSubmittable` is true for `draft` and `processing`.
 - `withPayrollRunWriteLock` creates the draft on first write, takes `FOR UPDATE`, refuses a locked run with a `409`-shaped error, and hands the locked connection to the writer.
 - `findAnyLockedRun` protects operations that are not month-scoped, such as deleting every slip.
-- `SLIP_VISIBILITY` publishes a slip when its month has no run, or the run is locked. Draft months stay internal.
+- `SLIP_VISIBILITY` publishes a slip when the slip itself is submitted (`submitted_at IS NOT NULL`) or its month has no run row. Draft slips and other runs' drafts stay internal.
 - `findMonthSlips` joins employee identity so a leaver or a soft-deleted employee can still be named during finalize or reopen.
+- `payrollSubmissionState` builds the submitted/unsubmitted lists and `complete` flag from a roster and the month's slips.
 - `summarizeSlipRows` sums the slips' own `slipFigures`, not the contractual `gross` column. It applies the February PT correction. `is_paid` is derived: true only when every slip is paid and at least one slip exists.
 - `loadPayrollRunReadiness` returns `basis: 'live' | 'frozen' | 'legacy'`. `live` reads the current roster; `frozen` reads the saved finalization roster; `legacy` refuses to promise an eligible count. `can_finalize` is a preflight, not the final gate.
 - `reviewPayrollRoster` is the one server-owned review. It partitions members and slips into the finalize buckets and builds `people` (every expected Employee as `ready`/`excluded` with `reason`, `reason_label`, and `fix`) plus `slips_outside_roster`. Finalize destructures the same result, so the panel and the refusal name the same people. A member without a slip is `missing_slip`; `ready_count` is what Finalize would accept as-is.
@@ -62,7 +64,7 @@ These are not HTTP routes. Their callers are the payroll handlers and tests.
 
 [payroll-audit.test.ts](../../../../../../../src/app/api/payroll/_lib/payroll-audit.test.ts) covers required failures, invalid performers, valid writes, and both best-effort paths.
 There is no direct test for `company-sheet-projection.ts`; the slips route test exercises it through a mocked connection.
-Run-lock behavior is covered by the route suites under [runs](../runs/README.md).
+[payroll-submit.integration.test.ts](../../../../../../../src/app/api/payroll/_lib/payroll-submit.integration.test.ts) proves per-slip savepoint rollback on MariaDB; route suites under [runs](../runs/README.md) cover the rest.
 
 ## Related context
 

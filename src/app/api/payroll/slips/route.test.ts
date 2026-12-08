@@ -383,6 +383,15 @@ describe('payroll slips API — payment changes are audited (issue #243)', () =>
 			body: JSON.stringify(body),
 		});
 
+	/** The complete run a paid slip must belong to (#494). */
+	const FINALIZED_RUN = {
+		id: 7,
+		month: 8,
+		year: 2026,
+		run_number: 1,
+		status: 'finalized',
+	};
+
 	/** The slip as it stood before the payment change. */
 	const PENDING_SLIP = {
 		id: 42,
@@ -392,6 +401,8 @@ describe('payroll slips API — payment changes are audited (issue #243)', () =>
 		payment_date: null,
 		payment_reference: null,
 		remarks: null,
+		submitted_at: '2026-09-01 10:00:00',
+		submitted_by: 12,
 		created_at: '2026-08-02 10:00:00',
 		updated_at: '2026-08-02 10:00:00',
 	};
@@ -401,6 +412,7 @@ describe('payroll slips API — payment changes are audited (issue #243)', () =>
 		signedInAs(12);
 		mocks.mockExecute
 			.mockResolvedValueOnce(slipped([PENDING_SLIP]))
+			.mockResolvedValueOnce(slipped([FINALIZED_RUN]))
 			.mockResolvedValueOnce(affected(1));
 
 		const res = await PUT(
@@ -433,6 +445,8 @@ describe('payroll slips API — payment changes are audited (issue #243)', () =>
 			payment_date: null,
 			payment_reference: null,
 			remarks: null,
+			submitted_at: '2026-09-01 10:00:00',
+			submitted_by: 12,
 		});
 		expect(audit.newValues).toEqual({
 			payment_status: 'paid',
@@ -457,18 +471,58 @@ describe('payroll slips API — payment changes are audited (issue #243)', () =>
 		expect(auditRows()).toHaveLength(0);
 	});
 
-	it('still updates the slip when the audit write fails', async () => {
+	it('refuses to change payment state on a draft that was not submitted', async () => {
+		grant('payroll:update');
+		signedInAs(12);
+		mocks.mockExecute.mockResolvedValueOnce(
+			slipped([{ ...PENDING_SLIP, submitted_at: null, submitted_by: null }])
+		);
+
+		const res = await PUT(putRequest({ id: 42, payment_status: 'paid' }));
+
+		expect(res.status).toBe(409);
+		const body = await res.json();
+		expect(body.error).toMatch(/has not been submitted/i);
+		// No UPDATE and no audit entry: a draft is not a payable slip.
+		expect(
+			statements().filter((sql) => sql.includes('UPDATE payroll_slips'))
+		).toHaveLength(0);
+		expect(auditRows()).toHaveLength(0);
+	});
+
+	it('refuses to mark a submitted slip paid before the run is complete', async () => {
 		grant('payroll:update');
 		signedInAs(12);
 		mocks.mockExecute
 			.mockResolvedValueOnce(slipped([PENDING_SLIP]))
-			.mockResolvedValueOnce(affected(1));
+			.mockResolvedValueOnce(
+				slipped([{ ...FINALIZED_RUN, status: 'processing' }])
+			);
+
+		const res = await PUT(putRequest({ id: 42, payment_status: 'paid' }));
+
+		expect(res.status).toBe(409);
+		const body = await res.json();
+		expect(body.error).toMatch(/is not complete/i);
+		expect(
+			statements().filter((sql) => sql.includes('UPDATE payroll_slips'))
+		).toHaveLength(0);
+	});
+
+	it('still updates the slip when the audit write fails', async () => {
+		grant('payroll:update');
+		signedInAs(12);
 		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		mocks.mockExecute.mockImplementation(async (sql: string) =>
-			String(sql).includes('INSERT INTO payroll_audit_logs')
-				? Promise.reject(new Error('payroll_audit_logs is missing'))
-				: [[], undefined]
-		);
+		mocks.mockExecute.mockImplementation(async (sql: string) => {
+			const text = String(sql);
+			if (text.includes('INSERT INTO payroll_audit_logs')) {
+				throw new Error('payroll_audit_logs is missing');
+			}
+			if (text.includes('UPDATE payroll_slips')) return affected(1);
+			if (text.includes('FROM payroll_slips')) return slipped([PENDING_SLIP]);
+			if (text.includes('FROM payroll_runs')) return slipped([FINALIZED_RUN]);
+			return [[], undefined];
+		});
 
 		const res = await PUT(putRequest({ id: 42, payment_status: 'paid' }));
 
@@ -494,6 +548,7 @@ describe('payroll slips API — payment changes are audited (issue #243)', () =>
 		signedInAs(12);
 		mocks.mockExecute
 			.mockResolvedValueOnce(slipped([PENDING_SLIP]))
+			.mockResolvedValueOnce(slipped([FINALIZED_RUN]))
 			.mockResolvedValueOnce(affected(1));
 
 		const res = await PUT(

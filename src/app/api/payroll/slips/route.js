@@ -16,6 +16,7 @@ import {
 	findPayrollRun,
 	isRunLocked,
 	findAnyLockedRun,
+	isSlipSubmitted,
 	runMonthDate,
 } from '@/app/api/payroll/_lib/payroll-run';
 import {
@@ -257,13 +258,45 @@ export async function PUT(request) {
 		// state this change displaced, not what the caller claims it was.
 		const [priorRows] = await db.execute(
 			`SELECT id, employee_id, month, payment_status, payment_date,
-              payment_reference, remarks
+              payment_reference, remarks, submitted_at
          FROM payroll_slips
         WHERE id = ?
         LIMIT 1`,
 			[id]
 		);
 		const slip = priorRows[0] || null;
+
+		// Payment is recorded only against the recorded Payroll Slip (#494). A
+		// draft is still provisional and stays private; it has no payable state.
+		if (slip && !isSlipSubmitted(slip)) {
+			return NextResponse.json(
+				{
+					success: false,
+					error: `Cannot update Payroll Slip ${id}: it has not been submitted. Submit the Payroll Run before recording payment.`,
+				},
+				{ status: 409 }
+			);
+		}
+
+		// Marking a slip paid is a money movement, so the run must be complete.
+		// A submitted slip in a `processing` month is recorded but not yet a
+		// payable batch; the bulk action refuses for the same reason.
+		const markingPaid = payment_status === 'paid';
+		if (slip && markingPaid) {
+			const period = payrollPeriod(slip.month);
+			const run = period ? await findPayrollRun(db, period) : null;
+			if (!run || run.status !== 'finalized') {
+				return NextResponse.json(
+					{
+						success: false,
+						error: `Cannot mark Payroll Slip ${id} paid: the Payroll Run for ${formatMonth(
+							slip.month
+						)} is not complete. Submit every eligible slip first.`,
+					},
+					{ status: 409 }
+				);
+			}
+		}
 
 		// Only allow updating payment-related fields (slip data is immutable).
 		//
@@ -283,7 +316,17 @@ export async function PUT(request) {
            payment_date = COALESCE(?, payment_date),
            payment_reference = COALESCE(?, payment_reference),
            remarks = COALESCE(?, remarks)
-       WHERE id = ?`,
+       WHERE id = ?
+         AND submitted_at IS NOT NULL${
+					markingPaid
+						? ` AND EXISTS (
+                 SELECT 1 FROM payroll_runs r
+                  WHERE r.month = MONTH(payroll_slips.month)
+                    AND r.year = YEAR(payroll_slips.month)
+                    AND r.run_number = 1 AND r.status = 'finalized'
+               )`
+						: ''
+				}`,
 			[
 				payment_status ?? null,
 				payment_date ?? null,
@@ -292,6 +335,18 @@ export async function PUT(request) {
 				id,
 			]
 		);
+
+		// A submitted slip that no longer matches the guard lost a race with a
+		// reopen or a concurrent payment; it did not change, so report that.
+		if (slip && result.affectedRows === 0) {
+			return NextResponse.json(
+				{
+					success: false,
+					error: `Payroll Slip ${id} changed while its payment was being recorded. Refresh before retrying.`,
+				},
+				{ status: 409 }
+			);
+		}
 
 		// A slip id that matched nothing changed nothing, so there is nobody to
 		// attribute. Payment is tracked per slip, so this is the entry that says
@@ -367,7 +422,7 @@ export async function DELETE(request) {
 						success: false,
 						error: `Cannot delete all Payroll Slips: ${formatMonth(
 							runMonthDate(lockedRun)
-						)} is locked by its finalized Payroll Run.`,
+						)} is locked by its submitted Payroll Run.`,
 					},
 					{ status: 409 }
 				);
@@ -436,7 +491,7 @@ export async function DELETE(request) {
 					success: false,
 					error: `Cannot delete this Payroll Slip: ${formatMonth(
 						period.month
-					)} is locked by its finalized Payroll Run.`,
+					)} is locked by its submitted Payroll Run.`,
 				},
 				{ status: 409 }
 			);

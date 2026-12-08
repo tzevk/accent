@@ -389,16 +389,22 @@ export { COST_BUDGET_SCOPES, isCostBudgetScope } from './types';
 export {
 	allocateEmployerCost,
 	freezeMonthAllocations,
+	freezeSlipAllocation,
+	loadAllocationFreezeSources,
 	loadMonthAllocatedProjectCost,
 	loadPayrollMonth,
 	PAYROLL_CURRENCY,
 	summarizePayroll,
 } from './payroll';
 export type {
+	AllocatableSlip,
+	AllocationFreezeMember,
+	AllocationFreezeSources,
 	AllocationLine,
 	AllocationOutcome,
 	FreezeSummary,
 	PayrollMonthInterpretation,
+	SlipFreezeResult,
 } from './payroll';
 export {
 	loadReconstructionSummaries,
