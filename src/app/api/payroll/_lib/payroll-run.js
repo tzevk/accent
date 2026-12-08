@@ -229,8 +229,7 @@ export function reviewPayrollRoster(roster, slips) {
 			slip_id: slipsById.get(Number(member.employee_id))?.id ?? null,
 			slip_payment_status:
 				slipsById.get(Number(member.employee_id))?.payment_status ?? null,
-			pay_basis:
-				slipsById.get(Number(member.employee_id))?.pay_basis ?? null,
+			pay_basis: slipsById.get(Number(member.employee_id))?.pay_basis ?? null,
 			stale: false,
 			stale_reasons: [],
 			state: 'excluded',
@@ -338,7 +337,7 @@ function frozenReviewPeople(frozen, slips) {
 /** Every run read returns these columns, so route responses share one shape. */
 const RUN_COLUMNS = `id, month, year, run_number, status, total_employees, total_gross,
        total_deductions, total_net_pay, total_employer_contribution,
-       finalized_by, finalized_at`;
+       processed_by, processed_at, finalized_by, finalized_at`;
 
 /**
  * Parse a Payroll Slip month into the run's period columns.

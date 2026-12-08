@@ -107,3 +107,25 @@ a finalized run; bulk payment requires every slip submitted. Reopen still
 accepts only a finalized/paid run with no paid slip and clears submission so
 publication is withdrawn; full cancel-and-redo with un-payrolling, allocation
 reversal, and slip deletion is #497.
+
+## Implementation (2026-12-08, #497)
+
+`POST /api/payroll/runs/reopen { month, reason }` (`payroll:update` plus
+super-admin) is the cancel-and-redo. It accepts a `processing` or `finalized`
+run (and a legacy stored `paid` row) while no slip is paid and the financial
+month is open. A blank reason is a `400`; a paid slip and a closed month are
+`409` refusals before any write.
+
+Inside one transaction under the run row lock the command snapshots the slips
+`FOR UPDATE`, then writes a **required** `reopen` audit row carrying the prior
+run, its latest saved roster version, and every removed slip's full figures and
+provenance. It un-payrolls each linked Timesheet version back to `submitted`
+through `unpayrollForSlip({ ..., db })` (audited per slip) so the RESTRICT
+foreign key allows deletion. It appends one `reopened`
+`payroll_allocation_events` row per slip with the full allocation/share
+snapshot and removes those rows. `deleteReopenedSlips` then deletes the month's
+slips — withdrawing publication — and the run returns to a cleared draft
+(`processed_*`, `finalized_*`, all five totals). Salary Use Protection and saved
+rosters survive. `deleteReopenedSlips` is the stable seam where #496 releases
+Additional Salary application rows before the DELETE. This migration widens the
+allocation-event command enum with `reopened`.
