@@ -6,9 +6,7 @@ import { useEffect, useState } from 'react';
 import toast from 'react-hot-toast';
 import {
 	Building2,
-	CalendarDays,
 	ChevronDown,
-	Fingerprint,
 	FileText,
 	Landmark,
 	LayoutDashboard,
@@ -19,7 +17,6 @@ import {
 	ShieldCheck,
 	Tags,
 	Ticket,
-	Users,
 	Wallet,
 } from 'lucide-react';
 import {
@@ -154,33 +151,11 @@ export default function Sidebar() {
 		adminRouteOverride ||
 		(!rbacLoading &&
 			(user?.is_super_admin || can(RESOURCES.VENDORS, PERMISSIONS.READ)));
-	// The review queue is company-wide and its API needs both grants, so it
-	// does not inherit the admin-route visibility override used by the masters.
-	const canReviewLeaves =
-		!rbacLoading &&
-		(Boolean(user?.is_super_admin) ||
-			(can(RESOURCES.LEAVES, PERMISSIONS.READ) &&
-				can(RESOURCES.LEAVES, PERMISSIONS.APPROVE)));
 
+	// The header's HR group owns the people, time, leave, timesheet, and
+	// payroll destinations. Repeating them in Masters would leave two ways to
+	// the same page, so the sidebar keeps only the non-HR masters.
 	const masterLinks = [
-		canViewEmployees && {
-			icon: Users,
-			label: 'Employees',
-			href: '/employees',
-			active: pathname === '/employees',
-		},
-		canViewEmployees && {
-			icon: Fingerprint,
-			label: 'Attendance',
-			href: '/employees/attendance',
-			active: pathname === '/employees/attendance',
-		},
-		canReviewLeaves && {
-			icon: CalendarDays,
-			label: 'Leave Requests',
-			href: '/employees/leaves',
-			active: pathname === '/employees/leaves',
-		},
 		canViewEmployees &&
 			canViewRolePermissions && {
 				icon: ShieldCheck,
@@ -247,12 +222,6 @@ export default function Sidebar() {
 			label: 'Expense Category Master',
 			href: '/masters/categories',
 			active: pathname.startsWith('/masters/categories'),
-		},
-		isAdmin && {
-			icon: CalendarDays,
-			label: 'Holiday Master',
-			href: '/masters/holidays',
-			active: pathname.startsWith('/masters/holidays'),
 		},
 		isAdmin && {
 			icon: Wallet,
@@ -322,12 +291,6 @@ export default function Sidebar() {
 								active={
 									pathname === '/tickets' || pathname.startsWith('/tickets/')
 								}
-							/>
-							<NavButton
-								icon={CalendarDays}
-								label="Timesheet"
-								href="/user/timesheet"
-								active={pathname.startsWith('/user/timesheet')}
 							/>
 							{isAdmin && (
 								<NavButton
