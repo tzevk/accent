@@ -64,6 +64,7 @@ Two report families have their own guides because their gates and command surfac
 - Several routes answer 500 with the raw database message. Do not surface those messages to end users.
 - The timesheet download builds a workbook even when the employee or month has no data; it does not 404.
 - The timesheet report read attaches the selected Employee's current Timesheet submission. It does not block when no submission exists; `null` means no submitted version, never zero.
+- The same read attaches the selected Employee's current Project Lead reviews per Project. A failed review read returns `project_work_reviews_unavailable: true` with an empty list instead of failing the Timesheet or implying "not reviewed". Reviews never gate payroll and carry no pay figures.
 - Report pages live under `src/app/reports/`; the API route and the page often share one data-source module. Change the projection there, not in a second SQL copy.
 
 ## Test evidence

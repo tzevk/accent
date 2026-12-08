@@ -9,6 +9,8 @@ import {
 } from '@/app/reports/timesheet-report/data-source';
 import { toSubmissionSummary } from '@/lib/timesheet-submission';
 import { loadLatestTimesheetSubmission } from '@/server/timesheet-submission/store';
+import { readEmployeeProjectWorkReviews } from '@/server/project-work-reviews/store';
+import type { ProjectWorkReviewSummary } from '@/lib/project-work-reviews';
 
 /**
  * GET /api/reports/timesheet-report
@@ -88,11 +90,26 @@ export async function GET(request: Request) {
 		// Submitted state and the frozen hours beside the Employee's row. The
 		// grid's live hours stay separate so a source correction is visible.
 		const submission = await loadLatestTimesheetSubmission(employeeId, month);
+		// Project Lead review is optional evidence. A failed read must not hide
+		// the Timesheet or read as "not reviewed", so the payload names it.
+		let projectWorkReviews: ProjectWorkReviewSummary[] = [];
+		let projectWorkReviewsUnavailable = false;
+		try {
+			projectWorkReviews = await readEmployeeProjectWorkReviews(
+				employeeId,
+				month
+			);
+		} catch (reviewError) {
+			console.error('[timesheet-report] review read failed', reviewError);
+			projectWorkReviewsUnavailable = true;
+		}
 		return NextResponse.json({
 			success: true,
 			data: {
 				...data,
 				submission: submission ? toSubmissionSummary(submission) : null,
+				project_work_reviews: projectWorkReviews,
+				project_work_reviews_unavailable: projectWorkReviewsUnavailable,
 			},
 		});
 	} catch (error: unknown) {

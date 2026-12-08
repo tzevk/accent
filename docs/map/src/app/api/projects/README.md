@@ -18,6 +18,7 @@ Most handlers resolve the target through one shared access helper, then enforce 
 | [`[id]/followups/route.js`](../../../../../../src/app/api/projects/%5Bid%5D/followups/route.js)                 | Project discussion rows.                                                     |
 | [`[id]/member-details/route.ts`](../../../../../../src/app/api/projects/%5Bid%5D/member-details/route.ts)       | Member assumptions, query log, lessons learnt, and discussion contributions. |
 | [`[id]/work-logs/route.js`](../../../../../../src/app/api/projects/%5Bid%5D/work-logs/route.js)                 | Day-wise effective logged work, grouped by user.                             |
+| [`[id]/work-reviews/route.ts`](../../../../../../src/app/api/projects/%5Bid%5D/work-reviews/route.ts)           | Project Lead review of one Employee + month; optional payroll evidence.      |
 | [`[id]/team/route.ts`](../../../../../../src/app/api/projects/%5Bid%5D/team/route.ts)                           | Named team operation under a row lock.                                       |
 | [`[id]/status/route.js`](../../../../../../src/app/api/projects/%5Bid%5D/status/route.js)                       | Lifecycle or board-column status move.                                       |
 | [`[id]/invoice/route.js`](../../../../../../src/app/api/projects/%5Bid%5D/invoice/route.js)                     | Project invoices and ATS/I numbering.                                        |
@@ -30,6 +31,7 @@ Most handlers resolve the target through one shared access helper, then enforce 
 - `requireProjectAccess` in [`server.ts`](../../../../../../src/lib/project-rights/server.ts) resolves the session user, finds the project by `project_id`, `id`, or `project_code`, loads the stored Lead policy, and computes `ProjectRights`. Unknown, out-of-scope, and deleted targets all return the same 403 body so existence stays hidden. A missing session is 401.
 - The browser consumers live under `src/app/projects/` (list, detail, edit form), `src/components/ProjectActivityTab.jsx`, `src/components/ActivityAssignmentModal.jsx`, and `src/components/projects/ProjectMemberDetails.tsx`.
 - Project Team membership opens the workspace. Activity assignment alone does not. Explicit `projects:*` grants carry `led`, `assigned`, or `all` scopes.
+- Project work reviews require the Lead role and an editable `project_activity` section; a broad Update grant, membership, or payroll grant cannot record one. The route also refuses an Employee + month with no recorded work on this Project. See [`project-work-reviews`](../../../server/project-work-reviews/README.md).
 - The response carries `rights`; `filterProjectForRights` removes unreadable sections and all five protected commercial columns (`budget`, `project_value`, `cost_to_company`, `profitability_estimate`, `actual_profit_loss`) as absent keys.
 - `GET /api/projects` and `/api/projects/list` use `getCurrentUser`, then filter rows through `resolveProjectRights`. They do not require a global `projects:read`; a relationship or scoped grant is enough.
 - Financial document routes require both the document resource grant and the matching `rights.financialAreas` flag. A denied area and a denied project share the same 403.
@@ -73,7 +75,7 @@ Most handlers resolve the target through one shared access helper, then enforce 
 
 ## Test evidence
 
-Route tests sit beside each handler: collection, list, mom-upload, detail, activities, followups, work logs, assignments, invoice, quotation, purchase-order, item route, status, team, and member-details. They assert 401/403 bodies, absent commercial keys, typed conflicts, row-lock refusal, and unchanged data after denial. `init-data` has no route test in this folder.
+Route tests sit beside each handler: collection, list, mom-upload, detail, activities, followups, work logs, work reviews, assignments, invoice, quotation, purchase-order, item route, status, team, and member-details. They assert 401/403 bodies, absent commercial keys, typed conflicts, row-lock refusal, and unchanged data after denial. `init-data` has no route test in this folder.
 
 ## Related context
 
