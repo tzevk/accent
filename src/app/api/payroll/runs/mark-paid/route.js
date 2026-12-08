@@ -10,7 +10,8 @@ import {
 	payrollPeriod,
 	findPayrollRun,
 	findMonthSlips,
-	isSlipSubmitted,
+	isSlipPublished,
+	SLIP_RECORDED_SQL,
 } from '@/app/api/payroll/_lib/payroll-run';
 import {
 	PAYROLL_AUDIT_ACTION,
@@ -144,10 +145,12 @@ export async function POST(request) {
 		// The whole month, both Employee Type streams — one run pays both.
 		const slips = await findMonthSlips(db, period.month);
 
-		// A complete run has submitted every slip. A legacy finalized run may
-		// still hold drafts that were never submitted; paying them would send
-		// money for a slip the Employee never received as a recorded statement.
-		const unsubmitted = slips.filter((slip) => !isSlipSubmitted(slip));
+		// A complete run has submitted every slip. A legacy finalized run's
+		// historical slips carry no `submitted_at`; `isSlipPublished` treats its
+		// finalized/paid status as their recorded publication, so they stay
+		// payable without inventing a submission actor or time. A draft added to
+		// a finalized run is impossible under #494's completion rule.
+		const unsubmitted = slips.filter((slip) => !isSlipPublished(slip, run));
 		if (unsubmitted.length > 0) {
 			return NextResponse.json(
 				{
@@ -184,7 +187,7 @@ export async function POST(request) {
                 ps.payment_date = ?,
                 ps.payment_reference = COALESCE(?, ps.payment_reference)
           WHERE ps.month = ?
-            AND ps.submitted_at IS NOT NULL
+            AND ${SLIP_RECORDED_SQL}
             AND EXISTS (
               SELECT 1 FROM payroll_runs r
                WHERE r.month = MONTH(ps.month) AND r.year = YEAR(ps.month)

@@ -23,6 +23,7 @@ import PayrollCompleteness from '@/components/payroll/PayrollCompleteness';
 import PayrollDraftReview from '@/components/payroll/PayrollDraftReview';
 import PayrollCorrections from '@/components/payroll/PayrollCorrections';
 import PayrollSubmissionStatus from '@/components/payroll/PayrollSubmissionStatus';
+import PayrollCutoverPanel from '@/components/payroll/PayrollCutoverPanel';
 import {
 	ArrowDownTrayIcon,
 	ArrowPathIcon,
@@ -104,8 +105,15 @@ const readRun = async (month) => {
 				summary: data.data?.summary ?? null,
 				readiness: data.data?.readiness ?? null,
 				submission: data.data?.submission ?? null,
+				pricing: data.data?.pricing ?? null,
 			}
-		: { run: null, summary: null, readiness: null, submission: null };
+		: {
+				run: null,
+				summary: null,
+				readiness: null,
+				submission: null,
+				pricing: null,
+			};
 };
 
 export default function PayrollRunDashboard() {
@@ -149,6 +157,7 @@ export default function PayrollRunDashboard() {
 	const summary = runQuery.data?.summary ?? null;
 	const readiness = runQuery.data?.readiness ?? null;
 	const submission = runQuery.data?.submission ?? null;
+	const pricing = runQuery.data?.pricing ?? null;
 	const slips = slipsQuery.data?.rows || [];
 	// "Loading" has always meant "a slips read is in flight": the first one, the
 	// one a month or stream change starts, and the refetch a write triggers.
@@ -686,6 +695,29 @@ export default function PayrollRunDashboard() {
 							/>
 						</div>
 
+						{pricing && (
+							<span
+								title={
+									pricing.rule === 'agreed'
+										? 'Months from the cutover require reviewed Pay Basis and agreed amounts'
+										: 'This month is before the agreed-pay cutover and keeps the historical CTC × Logged Hours formula'
+								}
+								className={`inline-flex rounded-full px-2.5 py-1 text-xs font-medium ${
+									pricing.rule === 'agreed'
+										? 'bg-purple-100 text-purple-800'
+										: 'bg-slate-100 text-slate-700'
+								}`}
+							>
+								{pricing.rule === 'agreed'
+									? `Agreed terms${
+											pricing.cutover_label
+												? ` since ${pricing.cutover_label}`
+												: ''
+										}`
+									: 'Historical CTC formula'}
+							</span>
+						)}
+
 						<fieldset className="flex items-center gap-2">
 							<legend className="sr-only">Pay stream</legend>
 							<div className="inline-flex rounded-lg border border-gray-300 bg-gray-100 p-0.5">
@@ -708,6 +740,8 @@ export default function PayrollRunDashboard() {
 						</fieldset>
 					</div>
 				</div>
+
+				<PayrollCutoverPanel />
 
 				<PayrollCompleteness readiness={readiness} error={runQuery.isError} />
 

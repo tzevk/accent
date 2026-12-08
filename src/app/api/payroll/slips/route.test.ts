@@ -474,9 +474,11 @@ describe('payroll slips API — payment changes are audited (issue #243)', () =>
 	it('refuses to change payment state on a draft that was not submitted', async () => {
 		grant('payroll:update');
 		signedInAs(12);
-		mocks.mockExecute.mockResolvedValueOnce(
-			slipped([{ ...PENDING_SLIP, submitted_at: null, submitted_by: null }])
-		);
+		mocks.mockExecute
+			.mockResolvedValueOnce(
+				slipped([{ ...PENDING_SLIP, submitted_at: null, submitted_by: null }])
+			)
+			.mockResolvedValueOnce(slipped([{ ...FINALIZED_RUN, status: 'draft' }]));
 
 		const res = await PUT(putRequest({ id: 42, payment_status: 'paid' }));
 
@@ -488,6 +490,32 @@ describe('payroll slips API — payment changes are audited (issue #243)', () =>
 			statements().filter((sql) => sql.includes('UPDATE payroll_slips'))
 		).toHaveLength(0);
 		expect(auditRows()).toHaveLength(0);
+	});
+
+	it('records payment on a historical finalized slip with no submission timestamp', async () => {
+		grant('payroll:update');
+		signedInAs(12);
+		mocks.mockExecute
+			.mockResolvedValueOnce(
+				slipped([{ ...PENDING_SLIP, submitted_at: null, submitted_by: null }])
+			)
+			.mockResolvedValueOnce(slipped([FINALIZED_RUN]))
+			.mockResolvedValueOnce(affected(1));
+
+		const res = await PUT(
+			putRequest({
+				id: 42,
+				payment_status: 'paid',
+				payment_date: '2026-09-05',
+			})
+		);
+
+		expect(res.status).toBe(200);
+		// The recorded publication is the finalized run, not invented evidence:
+		// the row keeps its NULL submission columns and only the payment changes.
+		const [audit] = auditRows();
+		expect(audit.oldValues.submitted_at).toBeNull();
+		expect(audit.newValues).toMatchObject({ payment_status: 'paid' });
 	});
 
 	it('refuses to mark a submitted slip paid before the run is complete', async () => {
@@ -569,9 +597,11 @@ describe('payroll slips API — payment changes are audited (issue #243)', () =>
 		).toEqual([]);
 		// An omitted field must mean "leave it alone". Binding NULL without the
 		// COALESCE would wipe a recorded payment_date on a status-only edit.
-		expect(String(sql)).toContain('payment_date = COALESCE(?, payment_date)');
 		expect(String(sql)).toContain(
-			'payment_reference = COALESCE(?, payment_reference)'
+			'ps.payment_date = COALESCE(?, ps.payment_date)'
+		);
+		expect(String(sql)).toContain(
+			'ps.payment_reference = COALESCE(?, ps.payment_reference)'
 		);
 		expect((params as unknown[])[1]).toBeNull();
 		expect((params as unknown[])[2]).toBeNull();

@@ -22,6 +22,12 @@ export interface PayrollSubmissionEntry {
 	name: string | null;
 	net_pay: string | number | null;
 	submitted_at?: string | null;
+	/**
+	 * A finalized/paid run from before per-slip submission records this slip;
+	 * its documented status is the publication, and no submission actor or time
+	 * is invented for it.
+	 */
+	legacy_recorded?: boolean;
 	reason?: string | null;
 	reason_label?: string | null;
 	stale_reasons?: readonly PayrollSubmissionStaleReason[];
@@ -81,9 +87,9 @@ export default function PayrollSubmissionStatus({
 							? 'Complete — every eligible employee has a submitted slip'
 							: `Partial — ${formatNumber(
 									submission.submitted_count
-							  )} of ${formatNumber(
+								)} of ${formatNumber(
 									submission.eligible_count
-							  )} eligible slips submitted`}
+								)} eligible slips submitted`}
 					</p>
 
 					<div className="mt-4 grid gap-4 md:grid-cols-2">
@@ -113,8 +119,16 @@ export default function PayrollSubmissionStatus({
 													{entry.employee_code}
 												</span>
 											)}
-											<span className="text-xs text-green-700">
-												Submitted
+											<span
+												className={`text-xs ${
+													entry.legacy_recorded
+														? 'text-slate-600'
+														: 'text-green-700'
+												}`}
+											>
+												{entry.legacy_recorded
+													? 'Recorded by finalized run'
+													: 'Submitted'}
 											</span>
 											{entry.net_pay !== null && (
 												<span className="text-xs text-gray-600">

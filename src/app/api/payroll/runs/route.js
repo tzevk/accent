@@ -19,6 +19,11 @@ import {
 	loadPayrollRunRoster,
 } from '@/lib/payroll-run-roster';
 import { loadDraftReview } from '@/lib/payroll-draft-review';
+import {
+	loadPayrollCutover,
+	payrollMonthLabel,
+	payrollPricingRule,
+} from '@/lib/payroll-cutover';
 
 /**
  * GET - Read a month's Payroll Run, its totals and the completeness preflight.
@@ -77,16 +82,18 @@ export async function GET(request) {
 		const run = await findPayrollRun(db, period);
 		const slips = await findMonthSlips(db, period.month);
 		const summary = summarizeSlipRows(slips, period.month);
+		// The same boundary the roster prices from, returned so the run page can
+		// say whether this month requires reviewed agreed terms or keeps history.
+		const cutover = await loadPayrollCutover(db);
 
 		// Draft review text and staleness are read while the run still accepts a
 		// submit — draft or processing. A finalized/paid run has no editable
 		// drafts and never consults today's salary or Timesheet sources. One
 		// roster snapshot answers both the completeness panel and the staleness
 		// pass; a submitted slip is already recorded and is not reviewed again.
-		const live =
-			!run || run.status === 'draft' || run.status === 'processing';
+		const live = !run || run.status === 'draft' || run.status === 'processing';
 		const roster = live
-			? await loadPayrollRunRoster(db, period.month)
+			? await loadPayrollRunRoster(db, period.month, { cutover })
 			: null;
 		const readiness = await loadPayrollRunReadiness(
 			db,
@@ -103,9 +110,7 @@ export async function GET(request) {
 			draftReview.slips.map((entry) => [entry.slip_id, entry])
 		);
 		const people = (readiness.people ?? []).map((person) => {
-			const review = person.slip_id
-				? staleBySlip.get(person.slip_id)
-				: null;
+			const review = person.slip_id ? staleBySlip.get(person.slip_id) : null;
 			return {
 				...person,
 				stale: review?.stale ?? false,
@@ -121,15 +126,18 @@ export async function GET(request) {
 		// cannot rewrite who the run expected; a legacy run with no saved roster
 		// derives the lists from its slips and reports an unknown eligible count.
 		const frozen =
-			!live && run
-				? await loadFrozenPayrollRunRoster(db, period.month)
-				: null;
+			!live && run ? await loadFrozenPayrollRunRoster(db, period.month) : null;
 		const submission = payrollSubmissionState(
 			roster ?? (frozen ? { members: frozen.members, excluded: [] } : null),
 			slips,
 			{
 				staleBySlip,
 				...(frozen ? { eligibleMembers: frozen.members } : {}),
+				// A historical finalized/paid run's NULL submission timestamps are
+				// its recorded publication; list those slips as recorded without
+				// inventing an actor or time.
+				legacyRecorded:
+					!!run && (run.status === 'finalized' || run.status === 'paid'),
 			}
 		);
 
@@ -140,6 +148,13 @@ export async function GET(request) {
 				summary,
 				readiness,
 				submission,
+				pricing: {
+					rule: payrollPricingRule(cutover.month, period.month),
+					cutover_month: cutover.month,
+					cutover_label: cutover.month
+						? payrollMonthLabel(cutover.month)
+						: null,
+				},
 				draft_review: {
 					slip_count: draftReview.slip_count,
 					stale_count: draftReview.stale_count,

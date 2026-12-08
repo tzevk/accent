@@ -65,6 +65,26 @@ export function payTermsOf(
 }
 
 /**
+ * Project an agreement as the historical pricing rule sees it (#486).
+ *
+ * A month before the agreed-pay cutover keeps its existing rules even when a
+ * later-dated edit added explicit terms to the covering agreement. Pricing such
+ * a month from those terms would reprice history, so the three agreed fields are
+ * cleared to NULL — the exact shape of a legacy agreement. The stored profile is
+ * never mutated; this is a read projection for one month's roster.
+ */
+export function withoutAgreedPayTerms(
+	profile: Record<string, unknown>
+): Record<string, unknown> {
+	return {
+		...profile,
+		pay_basis: null,
+		agreed_monthly_gross: null,
+		agreed_hourly_wage: null,
+	};
+}
+
+/**
  * Cross-field rule for one agreement's terms.
  *
  * - no Pay Basis and no amounts is the legacy agreement;

@@ -16,6 +16,15 @@ vi.mock('@/lib/payroll-run-roster', () => ({
 	loadPayrollRunRoster: mocks.mockLoadPayrollRunRoster,
 	loadFrozenPayrollRunRoster: vi.fn(),
 }));
+vi.mock('@/lib/payroll-cutover', () => ({
+	lockPayrollCutover: vi.fn().mockResolvedValue({
+		configured: false,
+		month: null,
+		reviewed_by: null,
+		reviewed_at: null,
+		reason: null,
+	}),
+}));
 vi.mock('@/lib/salary-profile-store', () => ({
 	lockSalaryEmployees: mocks.mockLockSalaryEmployees,
 	recordSalaryAgreementUse: mocks.mockRecordSalaryAgreementUse,
@@ -33,11 +42,8 @@ vi.mock('@/utils/payroll-calculator', async (importOriginal) => {
 	};
 });
 
-const {
-	editDraftSlip,
-	loadDraftReview,
-	recalculateDraftSlip,
-} = await import('@/lib/payroll-draft-review');
+const { editDraftSlip, loadDraftReview, recalculateDraftSlip } =
+	await import('@/lib/payroll-draft-review');
 
 const member = (overrides: Record<string, unknown> = {}) => ({
 	employee_id: 7,
@@ -306,9 +312,7 @@ describe('draft slip line edit (issue #493)', () => {
 			code: 'payroll_slip_stale',
 		});
 		if (!outcome.ok) {
-			expect(outcome.stale_reasons?.[0]?.code).toBe(
-				'salary_agreement_changed'
-			);
+			expect(outcome.stale_reasons?.[0]?.code).toBe('salary_agreement_changed');
 		}
 		expect(updateStatements()).toHaveLength(0);
 		expect(payrollAuditRows(mocks.mockExecute)).toHaveLength(0);
@@ -444,7 +448,9 @@ describe('draft slip recalculation (issue #493)', () => {
 			}),
 		});
 		mocks.mockBatchGetAttendance.mockResolvedValue(
-			new Map([[7, { standardWorkingDays: 22, holidayList: [], unpaidLeave: [] }]])
+			new Map([
+				[7, { standardWorkingDays: 22, holidayList: [], unpaidLeave: [] }],
+			])
 		);
 		mocks.mockCalculateEmployeePayroll.mockResolvedValue(payroll);
 
@@ -505,13 +511,15 @@ describe('draft slip recalculation (issue #493)', () => {
 	it('propagates a named generation refusal from the current sources', async () => {
 		scriptedDb({ slip: slip() });
 		mocks.mockCalculateEmployeePayroll.mockRejectedValue(
-			new PayrollGenerationError(
-				'Timesheet version 2 is already payrolled.',
-				{ status: 422, code: 'payroll_timesheet_payrolled' }
-			)
+			new PayrollGenerationError('Timesheet version 2 is already payrolled.', {
+				status: 422,
+				code: 'payroll_timesheet_payrolled',
+			})
 		);
 		mocks.mockBatchGetAttendance.mockResolvedValue(
-			new Map([[7, { standardWorkingDays: 22, holidayList: [], unpaidLeave: [] }]])
+			new Map([
+				[7, { standardWorkingDays: 22, holidayList: [], unpaidLeave: [] }],
+			])
 		);
 
 		const outcome = await recalculateDraftSlip(dbHandle(), {
@@ -600,9 +608,7 @@ describe('draft staleness isolation (issue #493)', () => {
 				slip_id: 55,
 				employee_id: 7,
 				stale: true,
-				reasons: [
-					expect.objectContaining({ code: 'timesheet_resubmitted' }),
-				],
+				reasons: [expect.objectContaining({ code: 'timesheet_resubmitted' })],
 			}),
 			expect.objectContaining({
 				slip_id: 56,

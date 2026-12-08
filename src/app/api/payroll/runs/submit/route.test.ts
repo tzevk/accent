@@ -38,6 +38,15 @@ vi.mock('@/lib/payroll-run-roster', () => ({
 vi.mock('@/lib/payroll-draft-review', () => ({
 	loadDraftReview: mocks.mockLoadDraftReview,
 }));
+vi.mock('@/lib/payroll-cutover', () => ({
+	lockPayrollCutover: vi.fn().mockResolvedValue({
+		configured: false,
+		month: null,
+		reviewed_by: null,
+		reviewed_at: null,
+		reason: null,
+	}),
+}));
 vi.mock('@/lib/company-expenditure', () => ({
 	loadAllocationFreezeSources: mocks.mockLoadAllocationFreezeSources,
 	freezeSlipAllocation: mocks.mockFreezeSlipAllocation,
@@ -122,7 +131,10 @@ const slip = (
 	...overrides,
 });
 
-const roster = (members: readonly unknown[], excluded: readonly unknown[] = []) => ({
+const roster = (
+	members: readonly unknown[],
+	excluded: readonly unknown[] = []
+) => ({
 	month: '2026-08-01',
 	members,
 	excluded,
@@ -171,7 +183,10 @@ describe('payroll submit API — per-slip submission (issue #494)', () => {
 			async (sql: string, params?: unknown[]) => dispatch(sql, params)
 		);
 		mocks.mockLoadPayrollRunRoster.mockResolvedValue(
-			roster([member(11, 'EMP011', 'Asha Rao'), member(12, 'EMP012', 'Ravi Kumar')])
+			roster([
+				member(11, 'EMP011', 'Asha Rao'),
+				member(12, 'EMP012', 'Ravi Kumar'),
+			])
 		);
 		mocks.mockSavePayrollRunRoster.mockResolvedValue({
 			version: 3,
@@ -331,15 +346,17 @@ describe('payroll submit API — per-slip submission (issue #494)', () => {
 		const res = await POST(jsonRequest({ month: '2026-08-01' }));
 
 		const body = await res.json();
-		expect(body.data.submitted.map((entry: { slip_id: number }) => entry.slip_id)).toEqual([
-			1,
-		]);
+		expect(
+			body.data.submitted.map((entry: { slip_id: number }) => entry.slip_id)
+		).toEqual([1]);
 		expect(body.data.unsubmitted[0]).toMatchObject({
 			slip_id: 2,
 			reason: 'stale_draft',
 			stale_reasons: [{ code: 'salary_terms_changed' }],
 		});
-		expect(body.data.unsubmitted[0].reason_label).toMatch(/Salary terms changed/);
+		expect(body.data.unsubmitted[0].reason_label).toMatch(
+			/Salary terms changed/
+		);
 	});
 
 	it('rolls a slip back when its Timesheet version was already payrolled', async () => {
