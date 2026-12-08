@@ -107,3 +107,37 @@ a finalized run; bulk payment requires every slip submitted. Reopen still
 accepts only a finalized/paid run with no paid slip and clears submission so
 publication is withdrawn; full cancel-and-redo with un-payrolling, allocation
 reversal, and slip deletion is #497.
+
+## Implementation (2026-12-08, #495)
+
+A Payroll Correction is recorded against one **published** Payroll Slip and one
+supported earning/deduction column, with a required reason and evidence.
+Publication uses the shared `isSlipPublished(slip, run)` seam: a submitted
+slip, a grandfathered slip with no Payroll Run, or a legacy slip linked to a
+finalized/paid run published before #494 (whose `submitted_at` is NULL). The
+command locks only the source slip, reads (never writes) the Employee, and never
+touches the slip's figures, Timesheet, attendance, Salary Profile, allocation,
+or run.
+
+`POST /api/payroll/corrections` (`payroll:update`) creates `payroll_corrections`
+and its one `payroll_additional_salaries` line in the same transaction, under a
+unique idempotency key; replaying the key returns the original correction. The
+amount is a signed delta to the named component, so an earning `-500` recovers
+₹500 and a deduction `-500` refunds ₹500; `correctionNetEffect` converts it to a
+net-pay effect for #496. The line targets the earliest calendar month strictly
+after the source month with no run or a draft run and no financial close, and
+that month is recorded on both rows. `GET /api/payroll/corrections`
+(`payroll:read`, default `status=pending`) is finance's queue, and the admin
+slip listing carries each slip's `corrections` array.
+
+A former/inactive Employee (soft-deleted, non-active status, or exited before
+the destination month) still gets the correction and line, but the line is
+`settlement_state = 'finance_settlement'` with a named reason and stays
+`pending`; no later payroll run may reserve or attach it. A correction against
+a draft slip is refused, and the source month is never reopened or repriced.
+#496 owns reservation/application: it must select only lines with
+`status = 'pending'` and `settlement_state = 'payroll'`, reserve
+`reserved_slip_id` exactly once while drafting, and on submission insert
+`payroll_slip_adjustments`, set `status = 'applied'` with `applied_slip_id`
+(non-unique: one destination slip may carry several corrections), update the
+correction to `applied`, and audit `apply_additional_salary` atomically.

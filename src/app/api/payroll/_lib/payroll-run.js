@@ -229,8 +229,7 @@ export function reviewPayrollRoster(roster, slips) {
 			slip_id: slipsById.get(Number(member.employee_id))?.id ?? null,
 			slip_payment_status:
 				slipsById.get(Number(member.employee_id))?.payment_status ?? null,
-			pay_basis:
-				slipsById.get(Number(member.employee_id))?.pay_basis ?? null,
+			pay_basis: slipsById.get(Number(member.employee_id))?.pay_basis ?? null,
 			stale: false,
 			stale_reasons: [],
 			state: 'excluded',
@@ -408,6 +407,23 @@ export const SLIP_VISIBILITY = {
 	where: `(ps.submitted_at IS NOT NULL OR pr.id IS NULL)`,
 	params: [],
 };
+
+/**
+ * The per-slip publication predicate in JavaScript, for a write that must
+ * decide whether one already-read slip is published before it acts.
+ *
+ * A submitted slip is published. A slip with no Payroll Run row is a
+ * grandfathered historical slip and stays published. A slip linked to a
+ * finalized or paid run published before per-slip submission (#494) keeps that
+ * publication even though its `submitted_at` is NULL; the cutover slice owns
+ * backfilling/visibility for those rows, and this shared hook is where #495
+ * reads the same rule. Keep this in lockstep with `SLIP_VISIBILITY`.
+ */
+export function isSlipPublished(slip, run) {
+	if (slip?.submitted_at) return true;
+	if (!run) return true;
+	return run.status === 'finalized' || run.status === 'paid';
+}
 
 /**
  * The most recent locked run, or null when no month is locked.

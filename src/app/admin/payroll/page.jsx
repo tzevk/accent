@@ -21,6 +21,7 @@ import { InlineSpinner } from '@/components/LoadingSpinner';
 import { PayrollCompanySheetGrid } from '@/components/payroll/PayrollCompanySheetGrid';
 import PayrollCompleteness from '@/components/payroll/PayrollCompleteness';
 import PayrollDraftReview from '@/components/payroll/PayrollDraftReview';
+import PayrollCorrections from '@/components/payroll/PayrollCorrections';
 import PayrollSubmissionStatus from '@/components/payroll/PayrollSubmissionStatus';
 import {
 	ArrowDownTrayIcon,
@@ -192,8 +193,7 @@ export default function PayrollRunDashboard() {
 	// Full-month payment belongs to a complete month, and reopening is for the
 	// super-admin who has to unlock it — and only while no slip is paid, since
 	// a paid month is permanent.
-	const canMarkPaid =
-		isFinalized && !isPaid && (submission?.complete ?? true);
+	const canMarkPaid = isFinalized && !isPaid && (submission?.complete ?? true);
 	const canReopen =
 		isFinalized && summary?.paid_slips === 0 && !!user?.is_super_admin;
 
@@ -723,6 +723,10 @@ export default function PayrollRunDashboard() {
 					readiness={readiness}
 					onChanged={() => invalidateRunAndSlips(month)}
 				/>
+
+				<div className="mb-6">
+					<PayrollCorrections />
+				</div>
 
 				{/* Stats Cards */}
 				<div className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5 lg:gap-4">
