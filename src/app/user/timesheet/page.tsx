@@ -13,7 +13,8 @@ import Navbar from '@/components/Navbar';
 import LoadingSpinner from '@/components/LoadingSpinner';
 import { Button } from '@/components/ui/button';
 import { useSession } from '@/context/SessionContext';
-import { apiGet } from '@/lib/api-client';
+import { apiGet, apiPost } from '@/lib/api-client';
+import { formatDateTime, formatNumber } from '@/lib/format.js';
 import TimesheetGrid, {
 	monthLabel,
 	type TimesheetGridData,
@@ -42,6 +43,29 @@ interface MyTimesheetResponse {
 	data: TimesheetGridData | null;
 }
 
+/**
+ * The API's `problem`-named refusal message, without exposing a stack trace.
+ * A work read failure says what could not be read; the Employee never sees a
+ * zero substituted for it.
+ */
+function submissionErrorMessage(error: unknown): string {
+	if (error && typeof error === 'object' && 'details' in error) {
+		const details = error.details;
+		if (
+			details &&
+			typeof details === 'object' &&
+			'error' in details &&
+			typeof details.error === 'string' &&
+			details.error.trim()
+		) {
+			return details.error.trim();
+		}
+	}
+	return error instanceof Error && error.message
+		? error.message
+		: 'Could not submit this month for payroll.';
+}
+
 function UserTimesheetPageInner() {
 	const router = useRouter();
 	const searchParams = useSearchParams();
@@ -54,6 +78,8 @@ function UserTimesheetPageInner() {
 	const [requestedMonth, setRequestedMonth] = useState(
 		() => searchParams.get('month') ?? ''
 	);
+	const [submitting, setSubmitting] = useState(false);
+	const [submitError, setSubmitError] = useState('');
 
 	// Session gate — proxy.ts checks cookie presence only.
 	useEffect(() => {
@@ -89,6 +115,29 @@ function UserTimesheetPageInner() {
 	// Months arrive newest first, so the previous month is the next entry.
 	const previousMonth = monthIndex >= 0 ? months[monthIndex + 1] : undefined;
 	const nextMonth = monthIndex > 0 ? months[monthIndex - 1] : undefined;
+
+	const submission = data?.submission ?? null;
+	// The grid falls back to attendance hours when no Project work is logged.
+	// Payroll does not: submission records Project-logged Daily Entries only.
+	const currentProjectHours =
+		data?.hours.source === 'project' ? data.hours.total : 0;
+	const hoursChanged =
+		!!submission &&
+		Math.abs(submission.payable_hours - currentProjectHours) > 0.00005;
+
+	const handleSubmit = async () => {
+		if (!data?.month || submitting) return;
+		setSubmitting(true);
+		setSubmitError('');
+		try {
+			await apiPost('/api/me/timesheet', { month: data.month });
+			await timesheetQuery.refetch();
+		} catch (error: unknown) {
+			setSubmitError(submissionErrorMessage(error));
+		} finally {
+			setSubmitting(false);
+		}
+	};
 
 	// A month the endpoint does not offer (a stale deep link) falls back to
 	// the current month rather than showing another month's data.
@@ -186,6 +235,84 @@ function UserTimesheetPageInner() {
 												Next month
 												<ChevronRightIcon className="h-4 w-4" aria-hidden />
 											</Button>
+										</div>
+										<div
+											className="mb-4 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2.5"
+											data-testid="my-timesheet-submission"
+										>
+											<div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+												<span className="text-xs font-semibold tracking-wide text-gray-500 uppercase">
+													Payroll submission
+												</span>
+												{submission ? (
+													<>
+														<span
+															className={
+																submission.status === 'payrolled'
+																	? 'rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-800'
+																	: 'rounded-full bg-[#64126D]/10 px-2 py-0.5 text-xs font-semibold text-[#64126D]'
+															}
+														>
+															{submission.status === 'payrolled'
+																? 'Payrolled'
+																: 'Submitted'}
+														</span>
+														<span className="text-sm font-medium text-gray-900 tabular-nums">
+															{formatNumber(submission.payable_hours)} h
+															submitted
+														</span>
+														<span className="text-xs text-gray-500">
+															Version {submission.version} ·{' '}
+															{formatDateTime(submission.submitted_at, {
+																timeZone: 'Asia/Kolkata',
+															})}
+														</span>
+													</>
+												) : (
+													<span className="text-sm font-medium text-amber-700">
+														Not submitted for payroll
+													</span>
+												)}
+												<Button
+													size="sm"
+													className="ml-auto bg-[#64126D] text-white hover:bg-[#52105a]"
+													onClick={handleSubmit}
+													disabled={submitting || !data.month}
+												>
+													{submitting
+														? 'Submitting…'
+														: submission
+															? 'Submit a corrected version'
+															: 'Submit for payroll'}
+												</Button>
+											</div>
+											<p className="mt-1.5 text-xs text-gray-500">
+												Submission records the Project-logged hours for this
+												month for payroll. Later edits do not change a submitted
+												version; submit again to record a new one.
+											</p>
+											{!submission && currentProjectHours === 0 ? (
+												<p className="mt-1 text-xs font-medium text-amber-700">
+													No Project hours are recorded for this month.
+													Submitting records a confirmed zero.
+												</p>
+											) : null}
+											{hoursChanged ? (
+												<p className="mt-1 text-xs font-medium text-amber-700">
+													Recorded Project hours are now{' '}
+													{formatNumber(currentProjectHours)} h, different from
+													the {formatNumber(submission.payable_hours)} h
+													submitted. Submit again to record a new version.
+												</p>
+											) : null}
+											{submitError ? (
+												<p
+													role="alert"
+													className="mt-1 text-xs font-medium text-red-700"
+												>
+													{submitError}
+												</p>
+											) : null}
 										</div>
 										<div className="overflow-x-auto">
 											<TimesheetGrid data={data} />
