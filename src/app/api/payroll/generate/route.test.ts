@@ -200,7 +200,7 @@ describe('payroll generate API — roster eligibility and Payroll Run lock (issu
 		expect(res.status).toBe(409);
 		const body = await res.json();
 		expect(body.success).toBe(false);
-		expect(body.error).toMatch(/finalized/i);
+		expect(body.error).toMatch(/locked/i);
 		expect(mocks.mockGenerateMonthlyPayroll).not.toHaveBeenCalled();
 	});
 
