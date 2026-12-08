@@ -341,7 +341,7 @@ function frozenReviewPeople(frozen, slips) {
 /** Every run read returns these columns, so route responses share one shape. */
 const RUN_COLUMNS = `id, month, year, run_number, status, total_employees, total_gross,
        total_deductions, total_net_pay, total_employer_contribution,
-       finalized_by, finalized_at`;
+       processed_by, processed_at, finalized_by, finalized_at`;
 
 /**
  * Parse a Payroll Slip month into the run's period columns.

@@ -223,8 +223,10 @@ saving salary terms never writes that usage.
 **The saved Payroll Slip is the recorded snapshot.** Saving salary terms never
 regenerates or reprices an existing slip, including a draft. A slip keeps the
 amounts recorded when it was generated. The editor shows no hourly estimate;
-payroll pricing happens in the Payroll run, and use the explicit reopen →
-delete → generate flow when recorded pay must change.
+payroll pricing happens in the Payroll run. Use the explicit reopen flow when
+recorded pay must change: a super-admin reopens the unpaid run, which removes
+its slips after capturing the audit snapshot, then Generate builds the
+corrected run. In a draft month, delete the affected draft slip instead.
 
 **Payroll-use protection is permanent.** Committed generation (including a
 draft slip) and committed finalization record durable Employee/month/agreement
@@ -366,8 +368,9 @@ every payroll API additionally checks `RESOURCES.PAYROLL` (generate needs
    (`results.already_existing`), never overwritten.
    The response separates `created`, `already_existing`, `excluded` (with the
    readiness reason and fixing link) and `failed`, so a partial outcome cannot
-   read as a completed run. To recompute, reopen an unpaid finalized run if
-   needed, then delete the affected draft slip and generate again.
+   read as a completed run. To recompute a finalized run, reopen it if it is
+   still unpaid — reopen removes its slips — then generate again. In a draft
+   month, delete the affected draft slip.
    `{ employee_id, preview: true }` checks the same eligibility and calculates one
    slip without saving it. `{ preview: true }` without an employee previews the
    whole month: each ready Employee's priced figures and the excluded people,
@@ -434,13 +437,15 @@ every payroll API additionally checks `RESOURCES.PAYROLL` (generate needs
    the 5-column contract sheet) and **Download All PDFs**
    (`/api/payroll/bulk-pdf`). A single slip's PDF goes through the same endpoint
    scoped to its employee.
-7. **Correct a locked month** — a super-admin may **Reopen** a `finalized` run
-   while no slip in the month is paid. Reopen returns the run to `draft` and
-   withdraws publication: each slip's `submitted_at`/`submitted_by` is cleared,
-   so no confirmed slip stays visible to its Employee. The full cancel-and-redo
-   — un-payrolling each Timesheet version, reversing the frozen allocation, and
-   deleting the slips after an audit snapshot — is issue #497; until it lands,
-   treat a reopened month as requiring payroll follow-up before it is redone.
+7. **Correct a locked month** — a super-admin may **Reopen** a `processing` or
+   `finalized` run while no slip in the month is paid and the financial month is
+   open. A reason is required and audit-logged. Reopen is a cancel-and-redo:
+   each linked Timesheet version returns to `submitted`, the frozen Project
+   allocation is journaled as `reopened` and removed, and the month's slips are
+   deleted, so employee publication ends with them. The run returns to `draft`
+   with its processing/finalization fields and totals cleared, ready for a
+   corrected Generate. A closed financial month refuses the reopen until finance
+   revises the close; a paid month is permanent.
    Deleting an unsubmitted draft slip is refused while the month's run is
    locked. Deletion does not remove durable use evidence, so the month stays
    protected against current-month salary rewrites. Every run transition,

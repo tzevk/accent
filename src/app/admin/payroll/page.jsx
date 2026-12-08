@@ -204,7 +204,9 @@ export default function PayrollRunDashboard() {
 	// a paid month is permanent.
 	const canMarkPaid = isFinalized && !isPaid && (submission?.complete ?? true);
 	const canReopen =
-		isFinalized && summary?.paid_slips === 0 && !!user?.is_super_admin;
+		(isFinalized || isProcessing) &&
+		summary?.paid_slips === 0 &&
+		!!user?.is_super_admin;
 
 	/**
 	 * A write moved the month's Payroll Run and the slips behind it, so both
@@ -245,8 +247,8 @@ export default function PayrollRunDashboard() {
 	});
 
 	const reopenMutation = useMutation({
-		mutationFn: ({ month: runMonth }) =>
-			apiPost('/api/payroll/runs/reopen', { month: runMonth }),
+		mutationFn: ({ month: runMonth, reason }) =>
+			apiPost('/api/payroll/runs/reopen', { month: runMonth, reason }),
 		onSuccess: (_data, variables) => invalidateRunAndSlips(variables.month),
 	});
 
@@ -408,10 +410,21 @@ export default function PayrollRunDashboard() {
 	 * be corrected and Generate works again.
 	 */
 	const reopenRun = async () => {
+		const reason = window.prompt(
+			`Why is the Payroll Run for ${formatMonth(month)} being reopened?\n\n` +
+				'The reason is audit-logged and required.'
+		);
+		if (reason === null) return;
+		const reasonText = reason.trim();
+		if (reasonText === '') {
+			setError('A reason is required to reopen the Payroll Run.');
+			return;
+		}
+
 		if (
 			!confirm(
-				`Reopen the finalized Payroll Run for ${formatMonth(month)}?\n\n` +
-					'The month returns to draft and its Payroll Slips can be generated again. The reopen is audit-logged.'
+				`Reopen the ${isFinalized ? 'finalized' : 'partially submitted'} Payroll Run for ${formatMonth(month)}?\n\n` +
+					`The month returns to draft. Its Payroll Slips are removed, their Timesheet versions become available again, and the frozen Project allocation is reversed. The reopen is audit-logged.`
 			)
 		)
 			return;
@@ -421,8 +434,11 @@ export default function PayrollRunDashboard() {
 			setSuccess('');
 
 			// The mutation refetches the run and the slips on success: the month is
-			// draft again and its slips are back in play.
-			const data = await reopenMutation.mutateAsync({ month });
+			// draft again, its slips are gone, and Generate can build the corrected run.
+			const data = await reopenMutation.mutateAsync({
+				month,
+				reason: reasonText,
+			});
 			setSuccess(data.message);
 		} catch (err) {
 			setError(err.message || 'Failed to reopen the Payroll Run');
@@ -613,7 +629,7 @@ export default function PayrollRunDashboard() {
 								<button
 									onClick={reopenRun}
 									disabled={reopenMutation.isPending}
-									title="Super-admin only — returns the month to draft so its slips can be regenerated"
+									title="Super-admin only — cancels the unpaid run: restores its Timesheets, reverses allocations, and removes its slips for a corrected run"
 									className="inline-flex items-center px-4 py-2 bg-amber-600 text-white rounded-lg hover:bg-amber-700 disabled:opacity-50 transition-colors text-sm font-medium"
 								>
 									{reopenMutation.isPending ? (
