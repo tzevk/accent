@@ -543,22 +543,21 @@ export async function savePayrollCutover(
 	const reviewedAt = databaseDateTime(input.now ?? new Date());
 	const desired = normalizePayrollCutoverMonth(input.month);
 
-	if (desired === null) {
-		if (!current.configured) {
-			return {
-				ok: true,
-				status: 200,
-				code: null,
-				error: null,
-				changed: false,
-				settings: current,
-				review: null,
-			};
-		}
-		// Clearing turns every future month back to the historical formula.
-		// Refuse while any month from the current boundary carries payroll:
-		// those runs and slips were reviewed under agreed terms.
-		const usage = await findPayrollUsageAtOrAfter(db, current.month as string);
+	if (current.month === desired) {
+		return {
+			ok: true,
+			status: 200,
+			code: null,
+			error: null,
+			changed: false,
+			settings: current,
+			review: null,
+		};
+	}
+	if (current.month !== null) {
+		// Once payroll has used the boundary, moving it or clearing it would
+		// let a reopened month use different pay terms than its original run.
+		const usage = await findPayrollUsageAtOrAfter(db, current.month);
 		if (usage) {
 			return saveFailure(
 				409,
@@ -567,10 +566,10 @@ export async function savePayrollCutover(
 					usage.source === 'run' ? 'a run' : 'slips'
 				} in ${payrollMonthLabel(
 					usage.month
-				)}; the cutover cannot be cleared while a month from it carries payroll.`,
+				)}; the cutover cannot move or be cleared once payroll has used it.`,
 				current,
 				{
-					month: null,
+					month: desired,
 					ok: false,
 					blockers: [
 						{
@@ -584,7 +583,9 @@ export async function savePayrollCutover(
 				}
 			);
 		}
+	}
 
+	if (desired === null) {
 		await db.execute(
 			`UPDATE payroll_cutover
           SET cutover_month = NULL,
@@ -629,18 +630,6 @@ export async function savePayrollCutover(
 			current,
 			review
 		);
-	}
-
-	if (current.month === desired) {
-		return {
-			ok: true,
-			status: 200,
-			code: null,
-			error: null,
-			changed: false,
-			settings: current,
-			review,
-		};
 	}
 
 	await db.execute(

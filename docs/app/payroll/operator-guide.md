@@ -308,10 +308,10 @@ the next unused month, the reviewer/reason and the change history. `payroll:upda
 is required. The server refuses a month that already has a Payroll Run or
 Payroll Slip, a financially closed month, or a month before later payroll
 history (the boundary must come after every used month). Every change requires
-a reason and is appended to the cutover history with its reviewer and time. A
-clear is refused once a month from the boundary carries payroll. The same rule
-is returned by `GET /api/payroll/runs` as `pricing.rule` (`agreed` or `legacy`)
-so the run page says which formula the selected month uses.
+a reason and is appended to the cutover history with its reviewer and time.
+The boundary cannot move or be cleared once a month from it carries payroll.
+`GET /api/payroll/runs` returns `pricing.rule` (`agreed` or `legacy`) so the run
+page says which formula the selected month uses.
 
 ## Entry points
 

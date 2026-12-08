@@ -320,6 +320,7 @@ describe('savePayrollCutover', () => {
 				reviewed_at: '2026-12-08 10:00:00',
 				reason: 'Already set',
 			},
+			runs: [{ year: 2026, month: 12 }],
 		});
 		const result = await savePayrollCutover(fakeDb(state), {
 			month: '2026-12-01',
@@ -367,27 +368,32 @@ describe('savePayrollCutover', () => {
 		]);
 	});
 
-	it('refuses to clear while a month from the boundary carries payroll', async () => {
-		const state = fakeState({
-			cutover: {
-				cutover_month: '2026-12-01',
-				reviewed_by: 9,
-				reviewed_at: '2026-12-08 10:00:00',
-				reason: 'Set',
-			},
-			runs: [{ year: 2026, month: 12 }],
-		});
-		const result = await savePayrollCutover(fakeDb(state), {
-			month: null,
-			reason: 'Too late',
-			actorId: 9,
-		});
+	it.each([null, '2027-01-01'])(
+		'refuses to change a used boundary to %s',
+		async (month) => {
+			const state = fakeState({
+				cutover: {
+					cutover_month: '2026-12-01',
+					reviewed_by: 9,
+					reviewed_at: '2026-12-08 10:00:00',
+					reason: 'Set',
+				},
+				runs: [{ year: 2026, month: 12 }],
+			});
+			const result = await savePayrollCutover(fakeDb(state), {
+				month,
+				reason: 'Too late',
+				actorId: 9,
+			});
 
-		expect(result).toMatchObject({
-			ok: false,
-			status: 409,
-			code: 'payroll_cutover_in_use',
-		});
-		expect(state.updates).toHaveLength(0);
-	});
+			expect(result).toMatchObject({
+				ok: false,
+				status: 409,
+				code: 'payroll_cutover_in_use',
+				settings: { month: '2026-12-01' },
+			});
+			expect(state.updates).toHaveLength(0);
+			expect(state.history).toHaveLength(0);
+		}
+	);
 });
