@@ -25,7 +25,7 @@
  * salary-use evidence, audits and rate rows, and is safe after a partial seed.
  * Ephemeral passwords are never logged or persisted.
  */
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type {
 	Connection,
 	ResultSetHeader,
@@ -90,6 +90,31 @@ export const PAYROLL_OPERATIONS_MONEY = {
 	standardWorkingDays: 26,
 } as const;
 
+/**
+ * Authored money for the #486 HR payroll journey. Three Employees share one
+ * month: a monthly agreement with no Project hours, an hourly agreement with a
+ * submitted Timesheet, and a third Employee whose covering agreement is
+ * missing until the browser creates it.
+ *
+ * Every applicability flag is off, so each slip's deductions are zero and the
+ * recorded gross is the net. Subtracting implementation-derived tax from these
+ * authored figures would make the comparison test the calculator, not the
+ * journey.
+ */
+export const HR_PAYROLL_MONEY = {
+	monthlyGross: 50000,
+	hourlyWage: 275.5,
+	hourlyHours: 10,
+	hourlyGross: 2755,
+	blockerGross: 40000,
+	totalNet: 92755,
+	standardWorkingDays: 26,
+	standardHoursPerDay: 8,
+} as const;
+
+/** The exact UTC value every seeded submitted slip records. */
+export const HR_SUBMITTED_AT = '2038-04-30 09:30:00';
+
 export interface PayrollOperationsEmployee {
 	employeeId: number;
 	employeeCode: string;
@@ -148,9 +173,103 @@ export interface PayrollOperationsFixture extends PayrollFixtureBase {
 
 /** A self-service journey: the Employee owns the login linked to itself. */
 export interface EmployeePayslipFixture extends PayrollFixtureBase {
-	operator: null;
+	operator: JourneyUser;
 	employeeUser: JourneyUser;
 	paymentDate: string;
+	/** The same Employee's unpaid draft month: never published. */
+	draft: {
+		run: PayrollOperationsRun;
+		slip: PayrollOperationsSlip;
+	};
+	/** Another Employee's submitted month: never visible to the caller. */
+	colleague: {
+		employee: PayrollOperationsEmployee;
+		run: PayrollOperationsRun;
+		slip: PayrollOperationsSlip;
+	};
+}
+
+/** One Employee in the #486 HR payroll journey. */
+export interface HrPayrollEmployee {
+	employeeId: number;
+	employeeCode: string;
+	firstName: string;
+	lastName: string;
+	fullName: string;
+	email: string;
+	position: string;
+	department: string;
+	joiningDate: string;
+	role: 'monthly' | 'hourly' | 'blocker';
+	/** Null only for the blocker before its covering agreement exists. */
+	salaryProfileId: number | null;
+	payBasis: 'monthly' | 'hourly' | null;
+	agreedAmount: number | null;
+	timesheetHours: number | null;
+}
+
+/**
+ * The #486 main journey: one draft month with three expected Employees. Two
+ * have covering agreements; the blocker has no covering agreement until the
+ * browser records one.
+ */
+export interface HrPayrollFixture {
+	namespace: string;
+	operator: JourneyUser;
+	employees: {
+		monthly: HrPayrollEmployee;
+		hourly: HrPayrollEmployee;
+		blocker: HrPayrollEmployee;
+	};
+	run: PayrollOperationsRun;
+	dispose(): Promise<void>;
+}
+
+export interface HrPayrollSlipState {
+	id: number;
+	employeeId: number;
+	month: string | null;
+	paymentStatus: string | null;
+	paymentDate: string | null;
+	submittedAt: string | null;
+	submittedBy: number | null;
+	payBasis: string | null;
+	agreedMonthlyGross: number | null;
+	agreedHourlyWage: number | null;
+	payableHours: number | null;
+	timesheetSubmissionId: number | null;
+	totalEarnings: number | null;
+	totalDeductions: number | null;
+	netPay: number | null;
+	employerCost: number | null;
+}
+
+export interface HrPayrollSubmissionState {
+	id: number;
+	employeeId: number;
+	month: string | null;
+	version: number;
+	status: string;
+	payableHours: number;
+	payrollSlipId: number | null;
+	submittedBy: number;
+}
+
+export interface HrPayrollState {
+	run: PayrollRunState['run'];
+	slips: HrPayrollSlipState[];
+	submissions: HrPayrollSubmissionState[];
+	uses: PayrollStoredUse[];
+	allocations: PayrollStoredAllocation[];
+	audits: PayrollStoredAudit[];
+	rosters: PayrollStoredRoster[];
+}
+
+/** The three months an Employee self-service fixture owns. */
+export interface EmployeePayslipState {
+	own: HrPayrollSlipState[];
+	draft: HrPayrollSlipState[];
+	colleague: HrPayrollSlipState[];
 }
 
 export interface PayrollRatesFixture {
@@ -178,6 +297,8 @@ export interface PayrollStoredSlipState {
 	paymentStatus: string | null;
 	paymentDate: string | null;
 	paymentReference: string | null;
+	submittedAt: string | null;
+	submittedBy: number | null;
 	totalEarnings: number | null;
 	totalDeductions: number | null;
 	netPay: number | null;
@@ -262,6 +383,11 @@ interface PayrollOwnedRows {
 	employeeId: number | null;
 	salaryProfileId: number | null;
 	slipId: number | null;
+	/** Multi-row seeds (HR journey, self-service privacy) track every row. */
+	runIds: number[];
+	employeeIds: number[];
+	salaryProfileIds: number[];
+	slipIds: number[];
 	operator: JourneyUser | null;
 	employeeUser: JourneyUser | null;
 }
@@ -293,10 +419,42 @@ interface PayrollSlipRow extends RowDataPacket {
 	payment_status: string | null;
 	payment_date: string | Date | null;
 	payment_reference: string | null;
+	submitted_at: string | Date | null;
+	submitted_by: number | null;
 	total_earnings: string | number | null;
 	total_deductions: string | number | null;
 	net_pay: string | number | null;
 	employer_cost: string | number | null;
+}
+
+interface HrPayrollSlipRow extends RowDataPacket {
+	id: number;
+	employee_id: number;
+	month: string | Date | null;
+	payment_status: string | null;
+	payment_date: string | Date | null;
+	submitted_at: string | Date | null;
+	submitted_by: number | null;
+	pay_basis: string | null;
+	agreed_monthly_gross: string | number | null;
+	agreed_hourly_wage: string | number | null;
+	payable_hours: string | number | null;
+	timesheet_submission_id: number | null;
+	total_earnings: string | number | null;
+	total_deductions: string | number | null;
+	net_pay: string | number | null;
+	employer_cost: string | number | null;
+}
+
+interface HrSubmissionRow extends RowDataPacket {
+	id: number;
+	employee_id: number;
+	month: string | Date | null;
+	version: number;
+	status: string;
+	payable_hours: string | number;
+	payroll_slip_id: number | null;
+	submitted_by: number;
 }
 
 interface PayrollRosterRow extends RowDataPacket {
@@ -378,6 +536,7 @@ export async function seedPayrollRunFixture(
 			operator.userId
 		);
 		owned.runId = slot.id;
+		owned.runIds.push(slot.id);
 
 		const employee = await seedEmployee(
 			connection,
@@ -391,9 +550,18 @@ export async function seedPayrollRunFixture(
 			fixtureNamespace,
 			slot,
 			employee.employeeId,
-			{ paymentStatus: 'pending', paymentDate: null }
+			{
+				paymentStatus: 'pending',
+				paymentDate: null,
+				// A finalized month's slip is a recorded submission; #494 makes
+				// submission the publication boundary, so a finalized fixture
+				// without submitted_at would read as a private draft.
+				submittedAt: status === 'finalized' ? HR_SUBMITTED_AT : null,
+				submittedBy: status === 'finalized' ? operator.userId : null,
+			}
 		);
 		owned.slipId = slip.id;
+		owned.slipIds.push(slip.id);
 
 		return {
 			...makeRunFixture(
@@ -415,9 +583,16 @@ export async function seedPayrollRunFixture(
 }
 
 /**
- * Seed one finalized, fully paid month and the Employee login linked to its
- * Employee. The employee user holds no payroll permission: self-service is the
- * session's own identity, not an admin read.
+ * Seed three owned months for the self-service perimeter:
+ *
+ * - the Employee's own finalized, submitted, paid slip;
+ * - the same Employee's unpaid draft slip (submitted_at NULL), which must stay
+ *   private even though it is their own;
+ * - another Employee's finalized, submitted, paid slip, which must never reach
+ *   the signed-in Employee's list or PDF.
+ *
+ * The employee user holds no payroll permission: self-service is the session's
+ * own identity, not an admin read.
  */
 export async function seedEmployeePayslipFixture(
 	connection: Connection,
@@ -427,6 +602,14 @@ export async function seedEmployeePayslipFixture(
 	const owned: PayrollOwnedRows = emptyOwned();
 
 	try {
+		const payrollOperator = await createJourneyUser(
+			connection,
+			`${fixtureNamespace}-payroll-submitter`,
+			['payroll:update'],
+			{ admin: true }
+		);
+		owned.operator = payrollOperator;
+
 		const employeeUser = await createJourneyUser(
 			connection,
 			`${fixtureNamespace}-payroll-employee`,
@@ -434,19 +617,21 @@ export async function seedEmployeePayslipFixture(
 		);
 		owned.employeeUser = employeeUser;
 
-		const slot = await allocateMonth(
+		const visibleSlot = await allocateMonth(
 			connection,
 			fixtureNamespace,
 			'finalized',
-			null
+			payrollOperator.userId
 		);
-		owned.runId = slot.id;
+		owned.runId = visibleSlot.id;
+		owned.runIds.push(visibleSlot.id);
 
 		const employee = await seedEmployee(
 			connection,
 			fixtureNamespace,
-			slot,
-			owned
+			visibleSlot,
+			owned,
+			{ suffix: 'self' }
 		);
 
 		await connection.execute('UPDATE users SET employee_id = ? WHERE id = ?', [
@@ -454,29 +639,89 @@ export async function seedEmployeePayslipFixture(
 			employeeUser.userId,
 		]);
 
-		const paymentDate = slot.monthEnd;
+		const paymentDate = visibleSlot.monthEnd;
 		const slip = await seedSlip(
 			connection,
 			fixtureNamespace,
-			slot,
+			visibleSlot,
 			employee.employeeId,
-			{ paymentStatus: 'paid', paymentDate }
+			{
+				paymentStatus: 'paid',
+				paymentDate,
+				submittedAt: HR_SUBMITTED_AT,
+				submittedBy: payrollOperator.userId,
+			}
 		);
 		owned.slipId = slip.id;
+		owned.slipIds.push(slip.id);
+
+		const draftSlot = await allocateMonth(
+			connection,
+			fixtureNamespace,
+			'draft',
+			null
+		);
+		owned.runIds.push(draftSlot.id);
+		await seedExtraProfile(connection, employee.employeeId, draftSlot, owned);
+		const draftSlip = await seedSlip(
+			connection,
+			fixtureNamespace,
+			draftSlot,
+			employee.employeeId,
+			{ paymentStatus: 'pending', paymentDate: null }
+		);
+		owned.slipIds.push(draftSlip.id);
+
+		const colleagueSlot = await allocateMonth(
+			connection,
+			fixtureNamespace,
+			'finalized',
+			payrollOperator.userId
+		);
+		owned.runIds.push(colleagueSlot.id);
+		const colleague = await seedEmployee(
+			connection,
+			fixtureNamespace,
+			colleagueSlot,
+			owned,
+			{ suffix: 'colleague' }
+		);
+		const colleagueSlip = await seedSlip(
+			connection,
+			fixtureNamespace,
+			colleagueSlot,
+			colleague.employeeId,
+			{
+				paymentStatus: 'paid',
+				paymentDate: colleagueSlot.monthEnd,
+				submittedAt: HR_SUBMITTED_AT,
+				submittedBy: payrollOperator.userId,
+			}
+		);
+		owned.slipIds.push(colleagueSlip.id);
 
 		return {
 			...makeRunFixture(
 				fixtureNamespace,
 				employee,
-				slot,
+				visibleSlot,
 				slip,
 				'finalized',
 				paymentDate,
 				() => cleanupRunOwned(connection, owned)
 			),
-			operator: null,
+			operator: payrollOperator,
 			employeeUser,
 			paymentDate,
+			draft: {
+				run: runDescriptor(draftSlot, 'draft', draftSlot.monthEnd),
+				slip: draftSlip,
+			},
+			colleague: {
+				employee: colleague,
+				run: runDescriptor(colleagueSlot, 'finalized', colleagueSlot.monthEnd),
+				slip: colleagueSlip,
+			},
 		};
 	} catch (error) {
 		await disposeOwned(connection, owned, error);
@@ -485,10 +730,280 @@ export async function seedEmployeePayslipFixture(
 }
 
 /**
- * Seed the Component/DA rate operator and two unique effective periods. The
- * rows themselves are created through the browser, so cleanup finds them by
- * the exact period and value.
+ * Seed the #486 main journey's draft month. The target month is also the
+ * explicit agreed-pay cutover month, so no earlier payroll history can be
+ * silently repriced by the new rules. The month has no run or slip when the
+ * boundary is recorded, which is the cutover contract's first-unused rule.
+ *
+ * The hourly Employee owns a submitted Timesheet version and the matching
+ * Daily Activity Evidence, so the draft prices 10 Payable Hours. The blocker
+ * has a Payroll Employee Type but no covering agreement, which is the named,
+ * actionable readiness exclusion the browser fixes through Salary Profiles.
  */
+export async function seedHrPayrollFixture(
+	connection: Connection,
+	namespace: string
+): Promise<HrPayrollFixture> {
+	const fixtureNamespace = requireNamespace(namespace);
+	const owned: PayrollOwnedRows = emptyOwned();
+
+	try {
+		const operator = await createJourneyUser(
+			connection,
+			`${fixtureNamespace}-hr-payroll`,
+			['payroll:create', 'payroll:update', 'reports:read'],
+			{ admin: true }
+		);
+		owned.operator = operator;
+
+		const slot = await pickMonthSlot(connection, fixtureNamespace);
+		await seedPayrollCutover(connection, slot.monthDate);
+		const runSlot = await insertRun(
+			connection,
+			fixtureNamespace,
+			slot,
+			'draft',
+			null
+		);
+		owned.runId = runSlot.id;
+		owned.runIds.push(runSlot.id);
+
+		const monthly = await seedHrEmployee(
+			connection,
+			fixtureNamespace,
+			slot,
+			owned,
+			{
+				suffix: 'monthly',
+				role: 'monthly',
+				payBasis: 'monthly',
+				agreedAmount: HR_PAYROLL_MONEY.monthlyGross,
+				salaryType: 'monthly',
+			}
+		);
+		const hourly = await seedHrEmployee(
+			connection,
+			fixtureNamespace,
+			slot,
+			owned,
+			{
+				suffix: 'hourly',
+				role: 'hourly',
+				payBasis: 'hourly',
+				agreedAmount: HR_PAYROLL_MONEY.hourlyWage,
+				salaryType: 'hourly',
+			}
+		);
+		const blocker = await seedHrEmployee(
+			connection,
+			fixtureNamespace,
+			slot,
+			owned,
+			{
+				suffix: 'blocker',
+				role: 'blocker',
+				payBasis: null,
+				agreedAmount: null,
+				salaryType: 'monthly',
+			}
+		);
+		await seedSubmittedHours(
+			connection,
+			fixtureNamespace,
+			slot,
+			hourly.employeeId,
+			operator.userId,
+			HR_PAYROLL_MONEY.hourlyHours
+		);
+		hourly.timesheetHours = HR_PAYROLL_MONEY.hourlyHours;
+
+		return {
+			namespace: fixtureNamespace,
+			operator,
+			employees: { monthly, hourly, blocker },
+			run: runDescriptor(runSlot, 'draft', runSlot.monthEnd),
+			async dispose(): Promise<void> {
+				await cleanupRunOwned(connection, owned);
+			},
+		};
+	} catch (error) {
+		await disposeOwned(connection, owned, error);
+		throw error;
+	}
+}
+
+/**
+ * Record the agreed-pay boundary directly on the singleton row. This is seed
+ * state, not a browser action: the operator never chooses the cutover month in
+ * this journey. A later cutover slice owns the reviewed command surface.
+ */
+async function seedPayrollCutover(
+	connection: Connection,
+	month: string
+): Promise<void> {
+	await connection.execute(
+		`UPDATE payroll_cutover
+        SET cutover_month = ?,
+            reviewed_by = NULL,
+            reviewed_at = UTC_TIMESTAMP(),
+            reason = 'E2E #486 agreed-pay first month'
+      WHERE id = 1`,
+		[month]
+	);
+}
+
+/**
+ * One Employee for the HR journey. `payBasis: null` deliberately creates no
+ * covering agreement: the roster then names that Employee as the expected,
+ * excluded blocker until Salary Profiles records terms.
+ */
+async function seedHrEmployee(
+	connection: Connection,
+	namespace: string,
+	slot: MonthSlot,
+	owned: PayrollOwnedRows,
+	options: {
+		suffix: string;
+		role: HrPayrollEmployee['role'];
+		payBasis: 'monthly' | 'hourly' | null;
+		agreedAmount: number | null;
+		salaryType: string;
+	}
+): Promise<HrPayrollEmployee> {
+	const key = sha256(`${namespace}:hr:${options.suffix}`).slice(0, 8);
+	const employeeCode = fitIdentifier(`${EMPLOYEE_CODE_PREFIX}-${key}`, 20);
+	const firstName = 'E2E';
+	const lastName = fitIdentifier(`HrPay-${key.slice(0, 4)}`, 30);
+	const fullName = `${firstName} ${lastName}`;
+	const email = `${fitIdentifier(
+		`${namespace}-hr-${options.suffix}`,
+		80
+	).toLowerCase()}@e2e.invalid`;
+	const position = 'E2E HR Payroll Analyst';
+	const department = 'Finance';
+
+	const [employeeResult] = await connection.execute<ResultSetHeader>(
+		`INSERT INTO employees (
+        employee_id, first_name, last_name, email, position, department,
+        hire_date, joining_date, exit_date, status, employee_type, grade,
+        designation, company_name, isDelete
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 'active', 'Payroll', 'E2E', ?,
+                'Accent Techno Solutions Pvt Ltd', 0)`,
+		[
+			employeeCode,
+			firstName,
+			lastName,
+			email,
+			position,
+			department,
+			slot.monthDate,
+			slot.monthDate,
+			position,
+		]
+	);
+	const employeeId = Number(employeeResult.insertId);
+	owned.employeeIds.push(employeeId);
+
+	let salaryProfileId: number | null = null;
+	if (options.payBasis !== null && options.agreedAmount !== null) {
+		salaryProfileId = await insertAgreedSalaryProfile(
+			connection,
+			employeeId,
+			slot,
+			owned,
+			{
+				payBasis: options.payBasis,
+				agreedAmount: options.agreedAmount,
+				salaryType: options.salaryType,
+			}
+		);
+	}
+
+	return {
+		employeeId,
+		employeeCode,
+		firstName,
+		lastName,
+		fullName,
+		email,
+		position,
+		department,
+		joiningDate: slot.monthDate,
+		role: options.role,
+		salaryProfileId,
+		payBasis: options.payBasis,
+		agreedAmount: options.agreedAmount,
+		timesheetHours: null,
+	};
+}
+
+/**
+ * The hourly Employee's pay-relevant evidence: one Project Activity day whose
+ * Daily Entry feeds the Timesheet report, and one submitted version whose
+ * Payable Hours feed the draft. Both describe the same authored 10 hours.
+ */
+async function seedSubmittedHours(
+	connection: Connection,
+	namespace: string,
+	slot: MonthSlot,
+	employeeId: number,
+	submittedBy: number,
+	hours: number
+): Promise<void> {
+	const day = `${slot.monthDate.slice(0, 8)}12`;
+	const assignmentId = randomUUID();
+	const activityName = `E2E #486 hourly ${fitIdentifier(namespace, 18)}`;
+	const entries = [{ date: day, hours }];
+	await connection.execute(
+		`INSERT INTO user_activity_assignments (
+        id, user_id, employee_id, project_id, activity_name, status,
+        daily_entries, start_date
+      ) VALUES (?, ?, ?, NULL, ?, 'In Progress', ?, ?)`,
+		[
+			assignmentId,
+			submittedBy,
+			employeeId,
+			activityName,
+			JSON.stringify(entries),
+			slot.monthDate,
+		]
+	);
+
+	const evidence = {
+		source: 'logged_activity_assignments.daily_entries',
+		employee_id: employeeId,
+		month: slot.monthDate.slice(0, 7),
+		payable_hours: hours.toFixed(4),
+		entries,
+		assignments: [
+			{
+				assignment_id: assignmentId,
+				project_id: null,
+				project_code: null,
+				project_name: null,
+				activity_name: activityName,
+				discipline_name: null,
+				entries,
+			},
+		],
+		read_at: new Date().toISOString(),
+	};
+	await connection.execute(
+		`INSERT INTO employee_timesheet_submissions (
+        employee_id, month, version, status, payable_hours, evidence,
+        submitted_by, submitted_at
+      ) VALUES (?, ?, 1, 'submitted', ?, ?, ?, ?)`,
+		[
+			employeeId,
+			slot.monthDate,
+			hours.toFixed(4),
+			JSON.stringify(evidence),
+			submittedBy,
+			HR_SUBMITTED_AT,
+		]
+	);
+}
+
 export async function seedPayrollRatesFixture(
 	connection: Connection,
 	namespace: string
@@ -562,8 +1077,8 @@ export async function readPayrollRunState(
 	);
 	const [slipRows] = await connection.execute<PayrollSlipRow[]>(
 		`SELECT id, employee_id, month, payment_status, payment_date,
-            payment_reference, total_earnings, total_deductions, net_pay,
-            employer_cost
+            payment_reference, submitted_at, submitted_by,
+            total_earnings, total_deductions, net_pay, employer_cost
        FROM payroll_slips
       WHERE id = ?
       LIMIT 1`,
@@ -622,6 +1137,8 @@ export async function readPayrollRunState(
 			paymentStatus: textOrNull(row.payment_status),
 			paymentDate: dateOnly(row.payment_date),
 			paymentReference: textOrNull(row.payment_reference),
+			submittedAt: textOrNull(row.submitted_at),
+			submittedBy: nullableInteger(row.submitted_by),
 			totalEarnings: nullableNumber(row.total_earnings),
 			totalDeductions: nullableNumber(row.total_deductions),
 			netPay: nullableNumber(row.net_pay),
@@ -654,6 +1171,200 @@ export async function readPayrollRunState(
 			employeeId: nullableInteger(row.employee_id),
 			payrollRunId: nullableInteger(row.payroll_run_id),
 		})),
+	};
+}
+
+/**
+ * Every persisted fact the #486 journey asserts after its browser actions.
+ */
+export async function readHrPayrollState(
+	connection: Connection,
+	fixture: HrPayrollFixture
+): Promise<HrPayrollState> {
+	const employeeIds = [
+		fixture.employees.monthly.employeeId,
+		fixture.employees.hourly.employeeId,
+		fixture.employees.blocker.employeeId,
+	];
+	const employeeSlots = placeholders(employeeIds.length);
+
+	const [runRows] = await connection.execute<PayrollRunRow[]>(
+		`SELECT id, status, total_employees, total_gross, total_deductions,
+            total_net_pay, total_employer_contribution, finalized_by, finalized_at
+       FROM payroll_runs
+      WHERE id = ?
+      LIMIT 1`,
+		[fixture.run.id]
+	);
+	const [slipRows] = await connection.execute<HrPayrollSlipRow[]>(
+		`SELECT id, employee_id, month, payment_status, payment_date,
+            submitted_at, submitted_by, pay_basis, agreed_monthly_gross,
+            agreed_hourly_wage, payable_hours, timesheet_submission_id,
+            total_earnings, total_deductions, net_pay, employer_cost
+       FROM payroll_slips
+      WHERE month = ? AND employee_id IN (${employeeSlots})
+      ORDER BY employee_id`,
+		[fixture.run.month, ...employeeIds]
+	);
+	const [submissionRows] = await connection.execute<HrSubmissionRow[]>(
+		`SELECT id, employee_id, month, version, status, payable_hours,
+            payroll_slip_id, submitted_by
+       FROM employee_timesheet_submissions
+      WHERE month = ? AND employee_id IN (${employeeSlots})
+      ORDER BY employee_id, version`,
+		[fixture.run.month, ...employeeIds]
+	);
+	const [rosterRows] = await connection.execute<PayrollRosterRow[]>(
+		`SELECT run_id, month, version, frozen_by, members
+       FROM payroll_run_rosters
+      WHERE run_id = ? AND isDelete = 0
+      ORDER BY version`,
+		[fixture.run.id]
+	);
+	const [useRows] = await connection.execute<PayrollUseRow[]>(
+		`SELECT employee_id, month, agreement_id, agreement_source, evidence
+       FROM employee_salary_payroll_use
+      WHERE employee_id IN (${employeeSlots})
+      ORDER BY employee_id, id`,
+		employeeIds
+	);
+	const [allocationRows] = await connection.execute<PayrollAllocationRow[]>(
+		`SELECT payroll_slip_id, version, recorded_employer_cost, pay_stream
+       FROM payroll_employee_allocations
+      WHERE payroll_slip_id IN (
+        SELECT id FROM payroll_slips
+         WHERE month = ? AND employee_id IN (${employeeSlots})
+      )
+      ORDER BY payroll_slip_id, version`,
+		[fixture.run.month, ...employeeIds]
+	);
+	const [auditRows] = await connection.execute<PayrollAuditRow[]>(
+		`SELECT entity_type, entity_id, action, employee_id, payroll_run_id
+       FROM payroll_audit_logs
+      WHERE payroll_run_id = ? OR employee_id IN (${employeeSlots})
+      ORDER BY id`,
+		[fixture.run.id, ...employeeIds]
+	);
+
+	return {
+		run: mapRunRow(runRows[0]),
+		slips: slipRows.map(mapHrSlipRow),
+		submissions: submissionRows.map((row) => ({
+			id: Number(row.id),
+			employeeId: Number(row.employee_id),
+			month: dateOnly(row.month),
+			version: Number(row.version),
+			status: String(row.status),
+			payableHours: Number(row.payable_hours),
+			payrollSlipId: nullableInteger(row.payroll_slip_id),
+			submittedBy: Number(row.submitted_by),
+		})),
+		rosters: rosterRows.map(mapStoredRosterRow),
+		uses: useRows.map(mapStoredUseRow),
+		allocations: allocationRows.map(mapStoredAllocationRow),
+		audits: auditRows.map(mapStoredAuditRow),
+	};
+}
+
+/** The three rows the self-service fixture asks the database to keep apart. */
+export async function readEmployeePayslipState(
+	connection: Connection,
+	fixture: EmployeePayslipFixture
+): Promise<EmployeePayslipState> {
+	const read = async (slipId: number) => {
+		const [rows] = await connection.execute<HrPayrollSlipRow[]>(
+			`SELECT id, employee_id, month, payment_status, payment_date,
+              submitted_at, submitted_by, pay_basis, agreed_monthly_gross,
+              agreed_hourly_wage, payable_hours, timesheet_submission_id,
+              total_earnings, total_deductions, net_pay, employer_cost
+         FROM payroll_slips
+        WHERE id = ?
+        LIMIT 1`,
+			[slipId]
+		);
+		return rows.map(mapHrSlipRow);
+	};
+	return {
+		own: await read(fixture.slip.id),
+		draft: await read(fixture.draft.slip.id),
+		colleague: await read(fixture.colleague.slip.id),
+	};
+}
+
+function mapRunRow(run: PayrollRunRow | undefined): PayrollRunState['run'] {
+	if (!run) return null;
+	return {
+		id: Number(run.id),
+		status: String(run.status),
+		totalEmployees: nullableInteger(run.total_employees),
+		totalGross: nullableNumber(run.total_gross),
+		totalDeductions: nullableNumber(run.total_deductions),
+		totalNetPay: nullableNumber(run.total_net_pay),
+		totalEmployerContribution: nullableNumber(run.total_employer_contribution),
+		finalizedBy: nullableInteger(run.finalized_by),
+		finalizedAt: textOrNull(run.finalized_at),
+	};
+}
+
+function mapHrSlipRow(row: HrPayrollSlipRow): HrPayrollSlipState {
+	return {
+		id: Number(row.id),
+		employeeId: Number(row.employee_id),
+		month: dateOnly(row.month),
+		paymentStatus: textOrNull(row.payment_status),
+		paymentDate: dateOnly(row.payment_date),
+		submittedAt: textOrNull(row.submitted_at),
+		submittedBy: nullableInteger(row.submitted_by),
+		payBasis: textOrNull(row.pay_basis),
+		agreedMonthlyGross: nullableNumber(row.agreed_monthly_gross),
+		agreedHourlyWage: nullableNumber(row.agreed_hourly_wage),
+		payableHours: nullableNumber(row.payable_hours),
+		timesheetSubmissionId: nullableInteger(row.timesheet_submission_id),
+		totalEarnings: nullableNumber(row.total_earnings),
+		totalDeductions: nullableNumber(row.total_deductions),
+		netPay: nullableNumber(row.net_pay),
+		employerCost: nullableNumber(row.employer_cost),
+	};
+}
+
+function mapStoredRosterRow(row: PayrollRosterRow): PayrollStoredRoster {
+	return {
+		runId: Number(row.run_id),
+		month: dateOnly(row.month),
+		version: Number(row.version),
+		frozenBy: nullableInteger(row.frozen_by),
+		members: parseRosterMembers(row.members),
+	};
+}
+
+function mapStoredUseRow(row: PayrollUseRow): PayrollStoredUse {
+	return {
+		employeeId: Number(row.employee_id),
+		month: dateOnly(row.month),
+		agreementId: nullableInteger(row.agreement_id),
+		agreementSource: textOrNull(row.agreement_source),
+		evidence: String(row.evidence),
+	};
+}
+
+function mapStoredAllocationRow(
+	row: PayrollAllocationRow
+): PayrollStoredAllocation {
+	return {
+		payrollSlipId: Number(row.payroll_slip_id),
+		version: Number(row.version),
+		recordedEmployerCost: Number(row.recorded_employer_cost),
+		payStream: String(row.pay_stream),
+	};
+}
+
+function mapStoredAuditRow(row: PayrollAuditRow): PayrollStoredAudit {
+	return {
+		entityType: String(row.entity_type),
+		entityId: Number(row.entity_id),
+		action: String(row.action),
+		employeeId: nullableInteger(row.employee_id),
+		payrollRunId: nullableInteger(row.payroll_run_id),
 	};
 }
 
@@ -746,6 +1457,23 @@ function makeRunFixture(
 	};
 }
 
+function runDescriptor(
+	slot: MonthSlot,
+	status: 'draft' | 'finalized',
+	paymentDate: string
+): PayrollOperationsRun {
+	return {
+		id: slot.id,
+		month: slot.monthDate,
+		monthSlug: slot.monthDate.slice(0, 7),
+		monthEnd: slot.monthEnd,
+		year: slot.year,
+		monthNumber: slot.monthNumber,
+		status,
+		paymentDate,
+	};
+}
+
 async function allocateMonth(
 	connection: Connection,
 	namespace: string,
@@ -753,38 +1481,10 @@ async function allocateMonth(
 	finalizedBy: number | null
 ): Promise<MonthSlot> {
 	const slots = fixtureMonthSlots(namespace);
-	const totals =
-		status === 'finalized'
-			? {
-					employees: 1,
-					gross: PAYROLL_OPERATIONS_MONEY.totalEarnings,
-					deductions: PAYROLL_OPERATIONS_MONEY.totalDeductions,
-					net: PAYROLL_OPERATIONS_MONEY.netPay,
-				}
-			: { employees: 0, gross: 0, deductions: 0, net: 0 };
-
 	for (const slot of slots) {
+		if (await monthHasPayrollHistory(connection, slot)) continue;
 		try {
-			const [result] = await connection.execute<ResultSetHeader>(
-				`INSERT INTO payroll_runs (
-            month, year, run_number, status, total_employees, total_gross,
-            total_deductions, total_net_pay, total_employer_contribution,
-            finalized_by, finalized_at, remarks
-          ) VALUES (?, ?, 1, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
-				[
-					slot.monthNumber,
-					slot.year,
-					status,
-					totals.employees,
-					totals.gross,
-					totals.deductions,
-					totals.net,
-					status === 'finalized' ? finalizedBy : null,
-					status === 'finalized' ? new Date() : null,
-					`${RUN_REMARK_PREFIX} ${namespace} disposable fixture`,
-				]
-			);
-			return { ...slot, id: Number(result.insertId) };
+			return await insertRun(connection, namespace, slot, status, finalizedBy);
 		} catch (error) {
 			if (isDuplicateKey(error)) continue;
 			throw error;
@@ -795,19 +1495,90 @@ async function allocateMonth(
 	);
 }
 
+/** The first slot with no Payroll Run and no Payroll Slip yet. */
+async function pickMonthSlot(
+	connection: Connection,
+	namespace: string
+): Promise<MonthSlot> {
+	for (const slot of fixtureMonthSlots(namespace)) {
+		if (!(await monthHasPayrollHistory(connection, slot))) return slot;
+	}
+	throw new Error(
+		`[payroll-operations] no free fixture month is available for ${namespace}.`
+	);
+}
+
+async function monthHasPayrollHistory(
+	connection: Connection,
+	slot: MonthSlot
+): Promise<boolean> {
+	const [runRows] = await connection.execute<RowDataPacket[]>(
+		`SELECT 1 FROM payroll_runs
+      WHERE month = ? AND year = ? AND run_number = 1
+      LIMIT 1`,
+		[slot.monthNumber, slot.year]
+	);
+	if (runRows.length > 0) return true;
+	const [slipRows] = await connection.execute<RowDataPacket[]>(
+		`SELECT 1 FROM payroll_slips WHERE month = ? LIMIT 1`,
+		[slot.monthDate]
+	);
+	return slipRows.length > 0;
+}
+
+async function insertRun(
+	connection: Connection,
+	namespace: string,
+	slot: MonthSlot,
+	status: 'draft' | 'finalized',
+	finalizedBy: number | null
+): Promise<MonthSlot> {
+	const totals =
+		status === 'finalized'
+			? {
+					employees: 1,
+					gross: PAYROLL_OPERATIONS_MONEY.totalEarnings,
+					deductions: PAYROLL_OPERATIONS_MONEY.totalDeductions,
+					net: PAYROLL_OPERATIONS_MONEY.netPay,
+				}
+			: { employees: 0, gross: 0, deductions: 0, net: 0 };
+	const [result] = await connection.execute<ResultSetHeader>(
+		`INSERT INTO payroll_runs (
+        month, year, run_number, status, total_employees, total_gross,
+        total_deductions, total_net_pay, total_employer_contribution,
+        finalized_by, finalized_at, remarks
+      ) VALUES (?, ?, 1, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
+		[
+			slot.monthNumber,
+			slot.year,
+			status,
+			totals.employees,
+			totals.gross,
+			totals.deductions,
+			totals.net,
+			status === 'finalized' ? finalizedBy : null,
+			status === 'finalized' ? new Date() : null,
+			`${RUN_REMARK_PREFIX} ${namespace} disposable fixture`,
+		]
+	);
+	return { ...slot, id: Number(result.insertId) };
+}
+
 async function seedEmployee(
 	connection: Connection,
 	namespace: string,
 	slot: MonthSlot,
-	owned: PayrollOwnedRows
+	owned: PayrollOwnedRows,
+	options: { suffix?: string; employeeType?: string } = {}
 ): Promise<PayrollOperationsEmployee> {
-	const key = sha256(namespace).slice(0, 8);
+	const suffix = options.suffix ?? '';
+	const key = sha256(`${namespace}${suffix ? `:${suffix}` : ''}`).slice(0, 8);
 	const employeeCode = fitIdentifier(`${EMPLOYEE_CODE_PREFIX}-${key}`, 20);
 	const firstName = 'E2E';
 	const lastName = fitIdentifier(`PayOps-${key.slice(0, 4)}`, 30);
 	const fullName = `${firstName} ${lastName}`;
 	const email = `${fitIdentifier(
-		`${namespace}-employee`,
+		`${namespace}${suffix ? `-${suffix}` : ''}-employee`,
 		80
 	).toLowerCase()}@e2e.invalid`;
 	const position = 'Payroll Operations Analyst';
@@ -822,7 +1593,7 @@ async function seedEmployee(
         employee_id, first_name, last_name, email, position, department,
         hire_date, joining_date, exit_date, status, employee_type, grade,
         designation, company_name, isDelete
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 'active', 'Permanent', 'E2E', ?, 
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 'active', ?, 'E2E', ?,
                 'Accent Techno Solutions Pvt Ltd', 0)`,
 		[
 			employeeCode,
@@ -833,12 +1604,46 @@ async function seedEmployee(
 			department,
 			slot.monthDate,
 			slot.monthDate,
+			options.employeeType ?? 'Permanent',
 			position,
 		]
 	);
 	const employeeId = Number(employeeResult.insertId);
 	owned.employeeId = employeeId;
+	owned.employeeIds.push(employeeId);
 
+	const salaryProfileId = await insertLegacySalaryProfile(
+		connection,
+		employeeId,
+		slot,
+		owned
+	);
+
+	return {
+		employeeId,
+		employeeCode,
+		firstName,
+		lastName,
+		fullName,
+		email,
+		position,
+		department,
+		joiningDate: slot.monthDate,
+		salaryProfileId,
+	};
+}
+
+/**
+ * One legacy CTC Salary Profile covering only the slot's month. Existing
+ * payment and self-service fixtures keep the pre-cutover formula, so their
+ * amounts remain the authored money and they need no agreed pay terms.
+ */
+async function insertLegacySalaryProfile(
+	connection: Connection,
+	employeeId: number,
+	slot: MonthSlot,
+	owned: PayrollOwnedRows
+): Promise<number> {
 	const money = PAYROLL_OPERATIONS_MONEY;
 	const [profileResult] = await connection.execute<ResultSetHeader>(
 		`INSERT INTO employee_salary_profile (
@@ -879,21 +1684,73 @@ async function seedEmployee(
 			slot.year,
 		]
 	);
-	const salaryProfileId = Number(profileResult.insertId);
-	owned.salaryProfileId = salaryProfileId;
+	return trackSalaryProfile(owned, Number(profileResult.insertId));
+}
 
-	return {
-		employeeId,
-		employeeCode,
-		firstName,
-		lastName,
-		fullName,
-		email,
-		position,
-		department,
-		joiningDate: slot.monthDate,
-		salaryProfileId,
-	};
+/**
+ * One agreed-terms Salary Profile covering only the slot's month. Applicability
+ * is off and no component amounts are stored: the agreed figure is the whole
+ * price, and a zero deduction makes the recorded gross equal the net.
+ */
+async function insertAgreedSalaryProfile(
+	connection: Connection,
+	employeeId: number,
+	slot: MonthSlot,
+	owned: PayrollOwnedRows,
+	terms: {
+		payBasis: 'monthly' | 'hourly';
+		agreedAmount: number;
+		salaryType: string;
+	}
+): Promise<number> {
+	const ctc = terms.payBasis === 'monthly' ? terms.agreedAmount : 0;
+	const [profileResult] = await connection.execute<ResultSetHeader>(
+		`INSERT INTO employee_salary_profile (
+        employee_id, gross, gross_salary, employer_cost, effective_from,
+        effective_to, is_active, salary_type, pay_basis,
+        agreed_monthly_gross, agreed_hourly_wage, other_allowances,
+        other_deductions, pf_applicable, esic_applicable, pt_applicable,
+        mlwf_applicable, retention_applicable, bonus_applicable,
+        incentive_applicable, insurance_applicable, std_hours_per_day,
+        std_working_days, da_year
+      ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, ?, ?, ?)`,
+		[
+			employeeId,
+			ctc,
+			ctc,
+			ctc,
+			slot.monthDate,
+			slot.monthEnd,
+			terms.salaryType,
+			terms.payBasis,
+			terms.payBasis === 'monthly' ? terms.agreedAmount : null,
+			terms.payBasis === 'hourly' ? terms.agreedAmount : null,
+			HR_PAYROLL_MONEY.standardHoursPerDay,
+			HR_PAYROLL_MONEY.standardWorkingDays,
+			slot.year,
+		]
+	);
+	return trackSalaryProfile(owned, Number(profileResult.insertId));
+}
+
+function trackSalaryProfile(
+	owned: PayrollOwnedRows,
+	salaryProfileId: number
+): number {
+	owned.salaryProfileId = salaryProfileId;
+	owned.salaryProfileIds.push(salaryProfileId);
+	return salaryProfileId;
+}
+
+/** A second covering agreement for the same Employee in another month. */
+async function seedExtraProfile(
+	connection: Connection,
+	employeeId: number,
+	slot: MonthSlot,
+	owned: PayrollOwnedRows
+): Promise<void> {
+	await insertLegacySalaryProfile(connection, employeeId, slot, owned);
 }
 
 async function seedSlip(
@@ -904,6 +1761,8 @@ async function seedSlip(
 	payment: {
 		paymentStatus: 'pending' | 'paid';
 		paymentDate: string | null;
+		submittedAt?: string | null;
+		submittedBy?: number | null;
 	}
 ): Promise<PayrollOperationsSlip> {
 	const money = PAYROLL_OPERATIONS_MONEY;
@@ -918,10 +1777,11 @@ async function seedSlip(
         total_employer_contributions, employer_cost, standard_working_days,
         days_present, days_absent, days_leave, payable_days, lop_days,
         lop_deduction, overtime_hours, full_month_gross, pl_total, pl_used,
-        pl_balance, payment_status, payment_date, payment_reference, remarks
+        pl_balance, payment_status, payment_date, payment_reference, remarks,
+        submitted_at, submitted_by
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                 ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		[
 			slot.monthDate,
 			employeeId,
@@ -976,6 +1836,8 @@ async function seedSlip(
 			payment.paymentDate,
 			null,
 			`${RUN_REMARK_PREFIX} ${namespace} disposable fixture`,
+			payment.submittedAt ?? null,
+			payment.submittedBy ?? null,
 		]
 	);
 	const slipId = Number(result.insertId);
@@ -999,6 +1861,10 @@ function emptyOwned(): PayrollOwnedRows {
 		employeeId: null,
 		salaryProfileId: null,
 		slipId: null,
+		runIds: [],
+		employeeIds: [],
+		salaryProfileIds: [],
+		slipIds: [],
 		operator: null,
 		employeeUser: null,
 	};
@@ -1009,11 +1875,21 @@ async function disposeOwned(
 	owned: PayrollOwnedRows,
 	originalError: unknown
 ): Promise<void> {
+	let cleanupError: unknown = null;
+	// Payroll rows reference the owned User Accounts through submitted_by,
+	// finalized_by and Timesheet submitted_by, so they go before the users.
+	try {
+		await cleanupPayrollRows(connection, owned);
+	} catch (error) {
+		cleanupError = error;
+	}
 	try {
 		await owned.operator?.dispose();
 		await owned.employeeUser?.dispose();
-		await cleanupPayrollRows(connection, owned);
-	} catch (cleanupError) {
+	} catch (error) {
+		cleanupError ??= error;
+	}
+	if (cleanupError !== null) {
 		const original =
 			originalError instanceof Error
 				? originalError.message
@@ -1032,9 +1908,19 @@ async function cleanupRunOwned(
 	connection: Connection,
 	owned: PayrollOwnedRows
 ): Promise<void> {
-	await owned.operator?.dispose();
-	await owned.employeeUser?.dispose();
-	await cleanupPayrollRows(connection, owned);
+	let cleanupError: unknown = null;
+	try {
+		await cleanupPayrollRows(connection, owned);
+	} catch (error) {
+		cleanupError = error;
+	}
+	try {
+		await owned.operator?.dispose();
+		await owned.employeeUser?.dispose();
+	} catch (error) {
+		cleanupError ??= error;
+	}
+	if (cleanupError !== null) throw cleanupError;
 }
 
 async function cleanupPayrollRows(
@@ -1045,61 +1931,100 @@ async function cleanupPayrollRows(
 	// concurrent finalizer while cleanup waits on that finalizer's profile lock.
 	await beginSalaryWriteTransaction(connection);
 	try {
-		if (owned.runId !== null) {
+		const runIds = uniqueNumbers([owned.runId, ...owned.runIds]);
+		const employeeIds = uniqueNumbers([owned.employeeId, ...owned.employeeIds]);
+		const trackedSlipIds = uniqueNumbers([owned.slipId, ...owned.slipIds]);
+		const slipIds = uniqueNumbers([
+			...trackedSlipIds,
+			...(await ownedSlipIds(connection, employeeIds)),
+		]);
+
+		if (runIds.length > 0) {
 			await connection.execute(
-				'DELETE FROM payroll_run_rosters WHERE run_id = ?',
-				[owned.runId]
+				`DELETE FROM payroll_run_rosters WHERE run_id IN (${placeholders(runIds.length)})`,
+				runIds
 			);
 		}
-		if (owned.slipId !== null) {
+		if (slipIds.length > 0) {
 			await connection.execute(
 				`DELETE FROM payroll_allocation_events
-          WHERE source_table = 'payroll_slips' AND source_id = ?`,
-				[owned.slipId]
+          WHERE source_table = 'payroll_slips'
+            AND source_id IN (${placeholders(slipIds.length)})`,
+				slipIds
 			);
 			await connection.execute(
 				`DELETE FROM payroll_employee_allocation_shares
           WHERE allocation_id IN (
-            SELECT id FROM payroll_employee_allocations WHERE payroll_slip_id = ?
+            SELECT id FROM payroll_employee_allocations
+             WHERE payroll_slip_id IN (${placeholders(slipIds.length)})
           )`,
-				[owned.slipId]
+				slipIds
 			);
 			await connection.execute(
-				'DELETE FROM payroll_employee_allocations WHERE payroll_slip_id = ?',
-				[owned.slipId]
+				`DELETE FROM payroll_employee_allocations
+          WHERE payroll_slip_id IN (${placeholders(slipIds.length)})`,
+				slipIds
 			);
 		}
 
-		await deleteOwnedAudits(connection, owned);
+		await deleteOwnedAudits(connection, {
+			...owned,
+			runIds,
+			employeeIds,
+			slipIds,
+		});
 
-		if (owned.employeeId !== null) {
+		if (employeeIds.length > 0) {
+			// Timesheet submissions reference the slip and its submitter, so they
+			// go before (or with) both. Everything else is keyed by Employee.
 			await connection.execute(
-				'DELETE FROM employee_salary_payroll_use WHERE employee_id = ?',
-				[owned.employeeId]
+				`DELETE FROM employee_timesheet_submissions
+          WHERE employee_id IN (${placeholders(employeeIds.length)})`,
+				employeeIds
 			);
 			await connection.execute(
-				'DELETE FROM employee_salary_timelines WHERE employee_id = ?',
-				[owned.employeeId]
+				`DELETE FROM user_activity_assignments
+          WHERE employee_id IN (${placeholders(employeeIds.length)})`,
+				employeeIds
 			);
 			await connection.execute(
-				'DELETE FROM employee_salary_profile WHERE employee_id = ?',
-				[owned.employeeId]
+				`DELETE FROM employee_salary_payroll_use
+          WHERE employee_id IN (${placeholders(employeeIds.length)})`,
+				employeeIds
+			);
+			await connection.execute(
+				`DELETE FROM employee_salary_timelines
+          WHERE employee_id IN (${placeholders(employeeIds.length)})`,
+				employeeIds
+			);
+			await connection.execute(
+				`DELETE FROM employee_salary_profile
+          WHERE employee_id IN (${placeholders(employeeIds.length)})`,
+				employeeIds
 			);
 		}
-		if (owned.slipId !== null) {
-			await connection.execute('DELETE FROM payroll_slips WHERE id = ?', [
-				owned.slipId,
-			]);
+		if (slipIds.length > 0) {
+			await connection.execute(
+				`DELETE FROM payroll_slips WHERE id IN (${placeholders(slipIds.length)})`,
+				slipIds
+			);
 		}
-		if (owned.employeeId !== null) {
-			await connection.execute('DELETE FROM employees WHERE id = ?', [
-				owned.employeeId,
-			]);
+		if (employeeIds.length > 0) {
+			await connection.execute(
+				`UPDATE users SET employee_id = NULL
+          WHERE employee_id IN (${placeholders(employeeIds.length)})`,
+				employeeIds
+			);
+			await connection.execute(
+				`DELETE FROM employees WHERE id IN (${placeholders(employeeIds.length)})`,
+				employeeIds
+			);
 		}
-		if (owned.runId !== null) {
-			await connection.execute('DELETE FROM payroll_runs WHERE id = ?', [
-				owned.runId,
-			]);
+		if (runIds.length > 0) {
+			await connection.execute(
+				`DELETE FROM payroll_runs WHERE id IN (${placeholders(runIds.length)})`,
+				runIds
+			);
 		}
 		await connection.commit();
 	} catch (error) {
@@ -1112,31 +2037,75 @@ async function cleanupPayrollRows(
 	}
 }
 
+/** Slip ids that may have been generated after the fixture seeded its rows. */
+async function ownedSlipIds(
+	connection: Connection,
+	employeeIds: readonly number[]
+): Promise<number[]> {
+	if (employeeIds.length === 0) return [];
+	const [rows] = await connection.execute<
+		Array<RowDataPacket & { id: number }>
+	>(
+		`SELECT id FROM payroll_slips
+      WHERE employee_id IN (${placeholders(employeeIds.length)})`,
+		[...employeeIds]
+	);
+	return rows.map((row) => Number(row.id));
+}
+
 async function deleteOwnedAudits(
 	connection: Connection,
-	owned: PayrollOwnedRows
+	owned: PayrollOwnedRows & {
+		runIds: readonly number[];
+		employeeIds: readonly number[];
+		slipIds: readonly number[];
+	}
 ): Promise<void> {
 	const clauses: string[] = [];
 	const params: Array<string | number> = [];
-	if (owned.runId !== null) {
-		clauses.push('payroll_run_id = ?');
-		params.push(owned.runId);
-		clauses.push(`(entity_type = 'payroll_run' AND entity_id = ?)`);
-		params.push(owned.runId);
+	if (owned.runIds.length > 0) {
+		clauses.push(`payroll_run_id IN (${placeholders(owned.runIds.length)})`);
+		params.push(...owned.runIds);
+		clauses.push(
+			`(entity_type = 'payroll_run' AND entity_id IN (${placeholders(
+				owned.runIds.length
+			)}))`
+		);
+		params.push(...owned.runIds);
 	}
-	if (owned.employeeId !== null) {
-		clauses.push('employee_id = ?');
-		params.push(owned.employeeId);
+	if (owned.employeeIds.length > 0) {
+		clauses.push(`employee_id IN (${placeholders(owned.employeeIds.length)})`);
+		params.push(...owned.employeeIds);
 	}
-	if (owned.slipId !== null) {
-		clauses.push(`(entity_type = 'payroll_slip' AND entity_id = ?)`);
-		params.push(owned.slipId);
+	if (owned.slipIds.length > 0) {
+		clauses.push(
+			`(entity_type = 'payroll_slip' AND entity_id IN (${placeholders(
+				owned.slipIds.length
+			)}))`
+		);
+		params.push(...owned.slipIds);
 	}
 	if (clauses.length === 0) return;
 	await connection.execute(
 		`DELETE FROM payroll_audit_logs WHERE ${clauses.join(' OR ')}`,
 		params
 	);
+}
+
+function uniqueNumbers(
+	values: readonly (number | null | undefined)[]
+): number[] {
+	const seen = new Set<number>();
+	for (const value of values) {
+		if (value === null || value === undefined) continue;
+		const number = Number(value);
+		if (Number.isInteger(number) && number > 0) seen.add(number);
+	}
+	return [...seen];
+}
+
+function placeholders(count: number): string {
+	return Array.from({ length: count }, () => '?').join(', ');
 }
 
 async function cleanupOwnedRates(

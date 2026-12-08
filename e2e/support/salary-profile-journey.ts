@@ -625,6 +625,101 @@ export async function createInitialSalaryAgreement(
 }
 
 /**
+ * Open one Employee from the Salary Profiles directory at an exact as-of date.
+ * The row link is the directory's own affordance, so the journey proves the
+ * same workspace a payroll operator reaches from HR.
+ */
+export async function openSalaryEmployeeFromDirectory(
+	page: Page,
+	employee: { fullName: string; employeeCode: string },
+	date: string
+): Promise<void> {
+	// The HR link opens the Payroll stream; an Employee with no covering
+	// agreement is visible under All/Missing Profile, not that stream.
+	await chooseDirectoryStream(page, 'All', 'all');
+	await page.getByLabel('Agreements as of', { exact: true }).fill(date);
+	await page
+		.getByLabel('Search employees', { exact: true })
+		.fill(employee.employeeCode);
+	const link = page.getByRole('link', {
+		name: `Open salary profile for ${employee.fullName} (${employee.employeeCode})`,
+		exact: true,
+	});
+	await expect(link).toBeVisible();
+	await link.click();
+	await expect(
+		page.getByRole('heading', { name: employee.fullName, exact: true })
+	).toBeVisible();
+}
+
+/**
+ * Record the first covering agreement for an Employee who has none, with an
+ * explicit Pay Basis and its agreed amount. This is the source-input fix the
+ * #486 blocker names; it goes through the real editor and command route.
+ *
+ * `ctc` is the editor's required reference amount. Payroll prices an agreed
+ * basis from the agreed figure, so the test authors a matching reference and
+ * never infers pay from it.
+ */
+export async function createAgreedSalaryAgreementInEditor(
+	page: Page,
+	options: {
+		payBasis: 'monthly' | 'hourly';
+		amount: number;
+		ctc: number;
+	}
+): Promise<SalaryCommandResult> {
+	await page
+		.getByRole('button', { name: 'Create Salary Profile', exact: true })
+		.click();
+
+	await page
+		.getByLabel('Pay Basis', { exact: true })
+		.selectOption(options.payBasis);
+	const amountLabel =
+		options.payBasis === 'monthly'
+			? 'Agreed Monthly Gross'
+			: 'Agreed Hourly Wage';
+	await page
+		.getByLabel(amountLabel, { exact: true })
+		.fill(String(options.amount));
+	await page
+		.getByLabel('Monthly CTC', { exact: true })
+		.fill(String(options.ctc));
+	await page.getByLabel('Standard daily hours', { exact: true }).fill('8');
+
+	await page
+		.getByRole('button', { name: 'Review new agreement', exact: true })
+		.click();
+	const review = page.getByRole('region', {
+		name: 'Review new salary agreement',
+	});
+	await expect(review).toBeVisible();
+	await expect(review).toContainText(
+		new Intl.NumberFormat('en-IN', {
+			style: 'currency',
+			currency: 'INR',
+			minimumFractionDigits: 2,
+			maximumFractionDigits: 2,
+		}).format(options.amount)
+	);
+
+	const responsePromise = page.waitForResponse((response) =>
+		isSalaryProfileCommand(response)
+	);
+	await page
+		.getByRole('button', { name: 'Save new agreement', exact: true })
+		.click();
+	const response = await responsePromise;
+	expect(response.status()).toBe(200);
+	const body = (await response.json()) as SalaryCommandBody;
+	expect(body.success).toBe(true);
+	expect(body.data.operation).toBe('create-initial');
+	await expect(page.getByText(/Salary Profile created/)).toBeVisible();
+	return body.data;
+}
+
+/**
  * Two real editors holding the same expected timeline version: the first
  * correction commits, the second receives a stale-version conflict and keeps
  * its entered value. The same agreement identity is proven by the DB read in
