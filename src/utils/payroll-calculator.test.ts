@@ -665,6 +665,52 @@ describe('payroll generation — the shared roster is the only population', () =
 		expect(inserted[0][1]).toBe(12);
 	});
 
+	it('records the priced agreement, employment and attendance evidence on the draft', async () => {
+		const { db, inserted } = generationDb();
+		vi.mocked(loadPayrollRunRoster).mockResolvedValue({
+			month: '2026-08-01',
+			members: [
+				member(7, {
+					salary_profile: makeProfile(30_000, {
+						effective_from: '2026-01-01',
+						pay_basis: 'monthly',
+						agreed_monthly_gross: 30_000,
+					}),
+				}),
+			],
+			excluded: [],
+		} as never);
+
+		await generatePayrollSlip(7, '2026-08-01', { db: db as never });
+
+		expect(inserted).toHaveLength(1);
+		// `priced_from` is the last SLIP_INSERT_COLUMNS binding.
+		const priced = JSON.parse(
+			String(inserted[0][inserted[0].length - 1])
+		);
+		expect(priced).toMatchObject({
+			version: 1,
+			pay_basis: 'monthly',
+			salary: {
+				agreement_id: 7,
+				agreement_source: 'employee_salary_profile',
+				effective_from: '2026-01-01',
+				pay_basis: 'monthly',
+				agreed_monthly_gross: '30000.00',
+			},
+			employment: { start: '2026-01-01', end: null },
+			timesheet: null,
+			attendance: {
+				unpaid_leave: [],
+				holiday_dates: [],
+			},
+		});
+		expect(priced.proration).toMatchObject({
+			month_working_days: expect.any(String),
+			paid_working_days: expect.any(String),
+		});
+	});
+
 	it('refuses a directly requested employee the roster does not cover', async () => {
 		const { db, inserted } = generationDb([]);
 		vi.mocked(dbConnect).mockResolvedValue(db as never);

@@ -9,9 +9,12 @@ import {
 	payrollPeriod,
 	findPayrollRun,
 	findMonthSlips,
+	isRunLocked,
 	summarizeSlipRows,
 	loadPayrollRunReadiness,
 } from '@/app/api/payroll/_lib/payroll-run';
+import { loadPayrollRunRoster } from '@/lib/payroll-run-roster';
+import { loadDraftReview } from '@/lib/payroll-draft-review';
 
 /**
  * GET - Read a month's Payroll Run, its totals and the completeness preflight.
@@ -70,11 +73,52 @@ export async function GET(request) {
 		const run = await findPayrollRun(db, period);
 		const slips = await findMonthSlips(db, period.month);
 		const summary = summarizeSlipRows(slips, period.month);
-		const readiness = await loadPayrollRunReadiness(db, period, run, slips);
+
+		// Draft review text and staleness are read only for a month whose run is
+		// still open; a locked run has no editable drafts and never consults
+		// today's salary or Timesheet sources. One roster snapshot answers both
+		// the completeness panel and the staleness pass.
+		const live = !isRunLocked(run);
+		const roster = live
+			? await loadPayrollRunRoster(db, period.month)
+			: null;
+		const readiness = await loadPayrollRunReadiness(
+			db,
+			period,
+			run,
+			slips,
+			roster ? { roster } : {}
+		);
+		const draftReview = roster
+			? await loadDraftReview(db, period.month, slips, { roster })
+			: { slip_count: 0, stale_count: 0, slips: [] };
+		const staleBySlip = new Map(
+			draftReview.slips.map((entry) => [entry.slip_id, entry])
+		);
+		const people = (readiness.people ?? []).map((person) => {
+			const review = person.slip_id
+				? staleBySlip.get(person.slip_id)
+				: null;
+			return {
+				...person,
+				stale: review?.stale ?? false,
+				stale_reasons: review?.reasons ?? [],
+			};
+		});
+		readiness.people = people;
+		readiness.stale_count = draftReview.stale_count;
 
 		return NextResponse.json({
 			success: true,
-			data: { run, summary, readiness },
+			data: {
+				run,
+				summary,
+				readiness,
+				draft_review: {
+					slip_count: draftReview.slip_count,
+					stale_count: draftReview.stale_count,
+				},
+			},
 		});
 	} catch (error) {
 		console.error('GET /api/payroll/runs error:', error);

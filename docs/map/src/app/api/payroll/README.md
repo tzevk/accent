@@ -12,6 +12,7 @@ Read [ADR-0008](../../../../../../docs/adr/0008-payroll-run-lock-and-route-tree.
 | Run lifecycle: read, finalize, mark paid, reopen     | [runs/](runs/README.md)                                                                                                                    |
 | Shared run lock, audit, company-sheet projection     | [_lib/](_lib/README.md)                                                                                                                    |
 | Slip listing, payment edits, deletion, company sheet | [slips/](slips/README.md)                                                                                                                  |
+| Draft review: read, edit one line, recalculate       | [slips/draft/route.js](../../../../../../src/app/api/payroll/slips/draft/route.js)                                                         |
 | Component-rate CRUD and current values               | [schedules/](schedules/README.md)                                                                                                          |
 | DA schedule facade and current DA                    | [da-schedule/](da-schedule/README.md)                                                                                                      |
 | Salary agreement commands and directory reads        | [salary-profile/](salary-profile/README.md)                                                                                                |
@@ -121,6 +122,7 @@ This subtree has the densest route tests in the API:
 - [runs/mark-paid/route.test.ts](../../../../../../src/app/api/payroll/runs/mark-paid/route.test.ts)
 - [runs/reopen/route.test.ts](../../../../../../src/app/api/payroll/runs/reopen/route.test.ts)
 - [slips/route.test.ts](../../../../../../src/app/api/payroll/slips/route.test.ts)
+- [slips/draft/route.test.ts](../../../../../../src/app/api/payroll/slips/draft/route.test.ts)
 - [slips/salary-context.test.ts](../../../../../../src/app/api/payroll/slips/salary-context.test.ts)
 - [slip-figures.test.ts](../../../../../../src/app/api/payroll/slip-figures.test.ts)
 - Rate, salary-profile, PDF, export, and directory suites linked from their folder guides.

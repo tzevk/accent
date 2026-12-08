@@ -20,6 +20,7 @@ import { downloadFile } from '@/lib/download';
 import { InlineSpinner } from '@/components/LoadingSpinner';
 import { PayrollCompanySheetGrid } from '@/components/payroll/PayrollCompanySheetGrid';
 import PayrollCompleteness from '@/components/payroll/PayrollCompleteness';
+import PayrollDraftReview from '@/components/payroll/PayrollDraftReview';
 import {
 	ArrowDownTrayIcon,
 	ArrowPathIcon,
@@ -664,6 +665,12 @@ export default function PayrollRunDashboard() {
 				</div>
 
 				<PayrollCompleteness readiness={readiness} error={runQuery.isError} />
+
+				<PayrollDraftReview
+					month={month}
+					readiness={readiness}
+					onChanged={() => invalidateRunAndSlips(month)}
+				/>
 
 				{/* Stats Cards */}
 				<div className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5 lg:gap-4">

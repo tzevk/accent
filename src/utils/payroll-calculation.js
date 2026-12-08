@@ -1163,6 +1163,24 @@ export function calculatePayroll(
 			lop_days: lopDays,
 			overtime_hours: overtimeHours,
 			has_attendance_data: hasAttendanceData,
+			// The evidence a monthly proration consumed (#493): dated confirmed
+			// unpaid fractions and the holiday dates behind the HR calendar.
+			// Stored in the draft's provenance so a later source change can be
+			// proven stale without re-deriving last month's inputs.
+			unpaid_leave: (snapshot.unpaidLeave || [])
+				.map((entry) => ({
+					date: evidenceDay(entry),
+					days: Number(entry?.days ?? entry?.leave_days) || 0,
+				}))
+				.filter((entry) => entry.date && entry.days > 0),
+			holiday_dates: (snapshot.holidayList || [])
+				.map((holiday) =>
+					dayKey(
+						holiday && typeof holiday === 'object' ? holiday.date : holiday
+					)
+				)
+				.filter(Boolean)
+				.sort(),
 		},
 		full_month: {
 			// A fully logged month pays exactly the month's CTC; an agreed monthly
