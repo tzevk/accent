@@ -63,6 +63,7 @@ Two report families have their own guides because their gates and command surfac
 - The utilization and attendance reports share payroll's roster and hours rules. Their figures must agree with payroll; see [ADR-0003](../../../../../../docs/adr/0003-employee-utilization-formula-and-source.md), [ADR-0010](../../../../../../docs/adr/0010-hours-logged-pay-basis.md), and [ADR-0029](../../../../../../docs/adr/0029-attendance-report-in-out-first-last-punch.md).
 - Several routes answer 500 with the raw database message. Do not surface those messages to end users.
 - The timesheet download builds a workbook even when the employee or month has no data; it does not 404.
+- The timesheet report read attaches the selected Employee's current Timesheet submission. It does not block when no submission exists; `null` means no submitted version, never zero.
 - Report pages live under `src/app/reports/`; the API route and the page often share one data-source module. Change the projection there, not in a second SQL copy.
 
 ## Test evidence
