@@ -15,7 +15,7 @@ Accent originally recorded only a work date and duration. ERPNext Timesheets nee
 
 ## Dates and totals
 
-- Open the current Monday–Sunday week by default. Previous and Next let Employees browse earlier weeks. Employees can delete, but cannot edit, their older entries.
+- My Project Activities opens on all recorded history and loads more rows as Employees scroll. An IST month or inclusive date range narrows the history. Employees can delete, but cannot edit, their older entries.
 - An existing or manager-recorded overnight period stays one record. Credit elapsed time to each date it covers. For example, Monday 22:00–Tuesday 02:00 gives each day two hours.
-- Show the same row in both weeks when it crosses a week boundary. Each week totals only the time within that week. Keep one quantity on Date Completed, which defaults to the period's end date. Count quantity only in the week of Date Completed.
+- Show a Work Period in each selected range it overlaps. Range totals count only its elapsed time inside that range. Keep one quantity on Date Completed, which defaults to the period's end date. Count that quantity only when Date Completed is inside the range. The Project editor still uses Monday–Sunday weeks.
 - Keep estimates separate. [ADR-0010](0010-hours-logged-pay-basis.md) still governs current Accent payroll. This decision does not rewrite recorded Payroll Slips or decide the Frappe payroll handoff, ID mapping, or sync.

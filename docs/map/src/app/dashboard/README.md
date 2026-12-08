@@ -19,6 +19,7 @@ Separate routing from dashboard content. `/dashboard` decides where a signed-in 
 
 - Attendance comes from one React Query keyed `['users', userId, 'attendance']` and `GET /api/users/:id/attendance`. It refetches on mount and every window focus, but has no polling timer.
 - Project assignments come from a separate `fetch('/api/users/:id/activity-assignments')`. The shell loader waits for both the assignment effect and the attendance query, so neither can leave the spinner running.
+- The activity table reads paged history separately from the shell's assignment snapshot. The snapshot still supplies project choices, document counts, and reminder evidence.
 - Assignment and attendance load states are deliberately separate: `loading`, `ok`, `empty`, `error`. A failed read never renders as “nothing recorded”.
 - Log In is the first app entry for the day and stays fixed across refetches. Log Out is always an em dash because latest app access is not a sign-out.
 - The `app-access-recorded` window event cancels and invalidates the viewed user's attendance query. A stale acknowledgement for another user is ignored.

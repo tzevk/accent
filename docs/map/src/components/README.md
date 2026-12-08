@@ -47,7 +47,7 @@ A file below a feature folder (`leads/`, `payroll/`, and so on) belongs to that 
 
 - `AutoRefresh` captures `isLoading` in its timeout closures. `Cancel` works because the effect re-runs on the state change; a completed `load` also disarms the reload.
 - `ActivityTracker` must report App Router views from `usePathname`; `popstate` does not fire for `pushState` navigation. The close beacon must stay tied to `authenticated`.
-- `ProjectActivityAssignments` merges two sources: canonical Work Periods and legacy `daily_entries`. Legacy rows carry an entry index and a server revision; never derive the index from filtered output. UUIDv7 ids sort by save time, while older ids fall back to work time.
+- `ProjectActivityAssignments` reads Work Periods and legacy Daily Activity Entries from the dashboard history API. It opens on all time, appends pages, and synchronizes the IST month filter with inclusive From/To dates. Search, sorting, and totals cover the full selection, not only the loaded rows. Legacy deletes use the original entry index and revision returned by the server.
 - `ActiveUsersMonitor` and the activity components poll or refetch independently. Do not assume one refresh updates both.
 - `NotificationsBell` polls only for users with both `leaves:read` and `leaves:approve`. It keeps the last approval queue when the server reports `pending_error`, and an older poll must not overwrite a newer one.
 - `LeaveApplications` never retries 401/403/429 responses. Sandwich acknowledgement is tied to the preview signature and resets when dates or type change.
@@ -63,7 +63,7 @@ A file below a feature folder (`leads/`, `payroll/`, and so on) belongs to that 
 | [EmployeeHub.test.tsx](../../../../src/components/EmployeeHub.test.tsx)                                                                                                      | Payroll gating, deep-linked filters, inline salary states, employee saves, linked accounts. |
 | [Navbar.test.jsx](../../../../src/components/Navbar.test.jsx), [Sidebar.test.jsx](../../../../src/components/Sidebar.test.jsx)                                               | Menu filtering, project access, theme switch, mobile sheet, master links.                   |
 | [NotificationsBell.test.tsx](../../../../src/components/NotificationsBell.test.tsx)                                                                                          | Approver-only polling and unread retention after a refused acknowledgement.                 |
-| [ProjectActivityAssignments.test.jsx](../../../../src/components/ProjectActivityAssignments.test.jsx)                                                                        | IST week clipping, legacy deletes, add/edit/delete rules, field validation.                 |
+| [ProjectActivityAssignments.test.jsx](../../../../src/components/ProjectActivityAssignments.test.jsx)                                                                        | Paged history, date filters, legacy deletes, add/edit/delete rules, field validation.       |
 | [ProjectActivityTab.test.jsx](../../../../src/components/ProjectActivityTab.test.jsx), [ProjectWorkPeriods.test.tsx](../../../../src/components/ProjectWorkPeriods.test.tsx) | Assignment entry gating and manager week correction flow.                                   |
 
 These tests identify intended contracts; their presence is not a recorded passing run. See the [verification map](../../../agents/verification-map.md).

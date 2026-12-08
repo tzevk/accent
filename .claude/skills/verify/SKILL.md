@@ -119,7 +119,7 @@ recorded, or the remaining proof is a named pending CI run or a precise gap.
   human decides the next step. Do not retry blindly or weaken the check.
 
 Never edit a test, harness, assertion, or CI workflow to obtain a green result.
-A verification change needs human review before the `test-change` label.
+A verification change needs human review in the pull request.
 Preserve first-failure evidence.
 
 ## 6. Stamp the commit

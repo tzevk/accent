@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
 	requireProjectAccess: vi.fn(),
 	loadLeadPolicy: vi.fn(),
 	readWorkPeriods: vi.fn(),
+	readDashboardHistory: vi.fn(),
 	lockWorkPeriodEmployee: vi.fn(),
 	assertNoWorkPeriodOverlap: vi.fn(),
 	insertWorkPeriod: vi.fn(),
@@ -39,6 +40,9 @@ vi.mock('@/server/work-periods/store', () => ({
 	insertWorkPeriod: mocks.insertWorkPeriod,
 	updateWorkPeriod: mocks.updateWorkPeriod,
 	deleteWorkPeriod: mocks.deleteWorkPeriod,
+}));
+vi.mock('@/server/work-periods/history', () => ({
+	readDashboardHistory: mocks.readDashboardHistory,
 }));
 vi.mock('@/server/work-periods/commands', async (importOriginal) => {
 	const actual = await importOriginal<typeof CommandsModule>();
@@ -696,6 +700,496 @@ describe('work periods route dashboard range contract', () => {
 		});
 		expect(mocks.dbConnect).not.toHaveBeenCalled();
 		expect(mocks.readWorkPeriods).not.toHaveBeenCalled();
+	});
+});
+
+describe('work periods route activity history contract', () => {
+	function emptyHistoryPage(overrides: Record<string, unknown> = {}) {
+		return {
+			rows: [],
+			totalCount: 0,
+			totalManhours: 0,
+			totalQuantity: 0,
+			statusOptions: [],
+			nextOffset: null,
+			...overrides,
+		};
+	}
+
+	function historyPeriodRow() {
+		return {
+			kind: 'period',
+			key: 'period:period-1',
+			period: {
+				id: 'period-1',
+				assignmentId: 'assignment-1',
+				projectId: 7,
+				activityId: 'activity-1',
+				employeeId: 9,
+				userId: 42,
+				start: '2026-11-26T10:00',
+				end: '2026-11-26T11:30',
+				quantity: 2,
+				dateCompleted: '2026-11-26',
+				remarks: '',
+				durationSeconds: 5400,
+				editable: false,
+				deletable: false,
+				status: 'In Progress',
+				projectCode: 'PRJ-007',
+				projectName: 'Project Seven',
+				discipline: 'Engineering',
+				activityName: 'Design',
+				subActivityName: 'Concept',
+				employeeName: 'Employee Forty Two',
+				defaultManhours: 12.5,
+			},
+			assignmentId: null,
+			entryIndex: null,
+			revision: null,
+			deletable: false,
+			entry: null,
+			projectId: 7,
+			projectCode: 'PRJ-007',
+			projectName: 'Project Seven',
+			discipline: 'Engineering',
+			activityName: 'Design',
+			subActivityName: 'Concept',
+			defaultManhours: 12.5,
+			start: '2026-11-26T10:00',
+			end: '2026-11-26T11:30',
+			manhours: 1.5,
+			rangeManhours: 1.5,
+			quantity: 2,
+			rangeQuantity: 2,
+			dateCompleted: '2026-11-26',
+			addedOrder: 1,
+			remarks: '',
+			status: 'In Progress',
+		};
+	}
+
+	function historyLegacyRow() {
+		return {
+			kind: 'legacy',
+			key: 'legacy:assignment-1:0',
+			period: null,
+			assignmentId: 'assignment-1',
+			entryIndex: 0,
+			revision: null,
+			deletable: false,
+			entry: {
+				date: '2026-11-20',
+				start: '09:00',
+				end: '10:00',
+				qty_done: 1,
+				status: 'Completed',
+			},
+			projectId: 7,
+			projectCode: 'PRJ-007',
+			projectName: 'Project Seven',
+			discipline: 'Engineering',
+			activityName: 'Design',
+			subActivityName: '',
+			defaultManhours: 12.5,
+			start: '2026-11-20T09:00',
+			end: '2026-11-20T10:00',
+			manhours: 1,
+			rangeManhours: 1,
+			quantity: 1,
+			rangeQuantity: 1,
+			dateCompleted: '2026-11-20',
+			addedOrder: 2,
+			remarks: '',
+			status: 'Completed',
+		};
+	}
+
+	beforeEach(() => {
+		mocks.readDashboardHistory.mockResolvedValue(emptyHistoryPage());
+	});
+
+	it('returns one bounded normalized history page with global totals for the signed-in user', async () => {
+		const historyRow = {
+			kind: 'period',
+			key: 'period:period-1',
+			period: {
+				id: 'period-1',
+				assignmentId: 'assignment-1',
+				projectId: 7,
+				activityId: 'activity-1',
+				employeeId: 9,
+				userId: 42,
+				start: '2026-11-26T10:00',
+				end: '2026-11-26T11:30',
+				quantity: 2,
+				dateCompleted: '2026-11-26',
+				remarks: 'Checked fabrication drawings against the issued revision.',
+				durationSeconds: 5400,
+				editable: true,
+				deletable: true,
+				status: 'In Progress',
+				projectCode: 'PRJ-007',
+				projectName: 'Project Seven',
+				discipline: 'Engineering',
+				activityName: 'Design',
+				subActivityName: 'Concept',
+				employeeName: 'Employee Forty Two',
+				defaultManhours: 12.5,
+			},
+			assignmentId: null,
+			entryIndex: null,
+			revision: null,
+			deletable: true,
+			entry: null,
+			projectId: 7,
+			projectCode: 'PRJ-007',
+			projectName: 'Project Seven',
+			discipline: 'Engineering',
+			activityName: 'Design',
+			subActivityName: 'Concept',
+			defaultManhours: 12.5,
+			start: '2026-11-26T10:00',
+			end: '2026-11-26T11:30',
+			manhours: 1.5,
+			rangeManhours: 1.5,
+			quantity: 2,
+			rangeQuantity: 2,
+			dateCompleted: '2026-11-26',
+			addedOrder: 1,
+			remarks: 'Checked fabrication drawings against the issued revision.',
+			status: 'In Progress',
+		};
+		mocks.readDashboardHistory.mockResolvedValue({
+			rows: [historyRow],
+			totalCount: 137,
+			totalManhours: 204.75,
+			totalQuantity: 86,
+			statusOptions: ['Completed', 'In Progress'],
+			nextOffset: 50,
+		});
+
+		const response = await GET(
+			request(
+				'GET',
+				undefined,
+				'http://localhost/api/work-periods?history=1&userId=42&offset=0&limit=50&sort=added&direction=desc'
+			)
+		);
+
+		expect(response.status).toBe(200);
+		expect(mocks.readDashboardHistory).toHaveBeenCalledTimes(1);
+		expect(mocks.readDashboardHistory.mock.calls[0][1]).toMatchObject({
+			userId: 42,
+			offset: 0,
+			limit: 50,
+			sort: 'added',
+			direction: 'desc',
+		});
+		expect(mocks.readWorkPeriods).not.toHaveBeenCalled();
+
+		const body = await response.json();
+		expect(body).toMatchObject({
+			success: true,
+			data: {
+				canLog: true,
+				readOnly: false,
+				today: '2026-11-26',
+				rows: [historyRow],
+				totalCount: 137,
+				totalManhours: 204.75,
+				totalQuantity: 86,
+				statusOptions: ['Completed', 'In Progress'],
+				nextOffset: 50,
+			},
+		});
+		expect(body.data.rows).toHaveLength(1);
+		expect(body.data.totalCount).toBeGreaterThan(body.data.rows.length);
+	});
+
+	it('defaults history pagination to offset zero and fifty rows', async () => {
+		const response = await GET(
+			request('GET', undefined, 'http://localhost/api/work-periods?history=1')
+		);
+
+		expect(response.status).toBe(200);
+		expect(mocks.readDashboardHistory).toHaveBeenCalledTimes(1);
+		const options = mocks.readDashboardHistory.mock.calls[0][1];
+		expect(options).toMatchObject({
+			userId: 42,
+			employeeId: 9,
+			offset: 0,
+			limit: 50,
+			sort: 'added',
+			direction: 'desc',
+		});
+		expect(options.fromMs).toBeUndefined();
+		expect(options.toMsExclusive).toBeUndefined();
+		expect(mocks.readWorkPeriods).not.toHaveBeenCalled();
+		expect(await response.json()).toMatchObject({
+			success: true,
+			data: {
+				canLog: true,
+				readOnly: false,
+				today: '2026-11-26',
+				rows: [],
+				totalCount: 0,
+				totalManhours: 0,
+				totalQuantity: 0,
+				statusOptions: [],
+				nextOffset: null,
+			},
+		});
+	});
+
+	it('accepts a hundred-row page and forwards the requested offset', async () => {
+		const response = await GET(
+			request(
+				'GET',
+				undefined,
+				'http://localhost/api/work-periods?history=1&offset=200&limit=100'
+			)
+		);
+
+		expect(response.status).toBe(200);
+		expect(mocks.readDashboardHistory.mock.calls[0][1]).toMatchObject({
+			offset: 200,
+			limit: 100,
+		});
+	});
+
+	it('forwards inclusive dates and trimmed filters to the history reader', async () => {
+		const response = await GET(
+			request(
+				'GET',
+				undefined,
+				'http://localhost/api/work-periods?history=1&from=2026-11-01&to=2026-11-30&search=%20%20design%20%20&status=Completed&sort=qty_completed&direction=asc'
+			)
+		);
+
+		expect(response.status).toBe(200);
+		expect(mocks.readDashboardHistory).toHaveBeenCalledTimes(1);
+		const options = mocks.readDashboardHistory.mock.calls[0][1];
+		expect(options).toMatchObject({
+			userId: 42,
+			employeeId: 9,
+			offset: 0,
+			limit: 50,
+			search: 'design',
+			status: 'Completed',
+			sort: 'qty_completed',
+			direction: 'asc',
+		});
+		expect(options.fromMs).toBe(Date.parse('2026-11-01T00:00:00+05:30'));
+		expect(options.toMsExclusive).toBe(Date.parse('2026-12-01T00:00:00+05:30'));
+		expect(mocks.readWorkPeriods).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		['a negative offset', 'offset=-1'],
+		['a fractional offset', 'offset=1.5'],
+		['a non-numeric offset', 'offset=abc'],
+		['a negative limit', 'limit=-1'],
+		['a zero limit', 'limit=0'],
+		['a fractional limit', 'limit=1.5'],
+		['a non-numeric limit', 'limit=abc'],
+		['a limit above the hundred-row maximum', 'limit=101'],
+	])(
+		'rejects history with %s before opening the database',
+		async (_case, query) => {
+			const response = await GET(
+				request(
+					'GET',
+					undefined,
+					`http://localhost/api/work-periods?history=1&${query}`
+				)
+			);
+
+			expect(response.status).toBe(400);
+			expect(await response.json()).toMatchObject({
+				success: false,
+				code: 'INVALID_WORK_PERIOD',
+			});
+			expect(mocks.dbConnect).not.toHaveBeenCalled();
+			expect(mocks.readDashboardHistory).not.toHaveBeenCalled();
+		}
+	);
+
+	it.each([
+		['a date that does not exist', 'from=2026-11-31&to=2026-12-01'],
+		['a malformed date', 'from=09-11-2026&to=2026-11-30'],
+		['an empty range boundary', 'from=&to=2026-11-30'],
+		['a lone From date', 'from=2026-11-01'],
+		['a lone To date', 'to=2026-11-30'],
+		['reversed bounds', 'from=2026-11-30&to=2026-11-01'],
+	])(
+		'rejects malformed history date input with %s before opening the database',
+		async (_case, query) => {
+			const response = await GET(
+				request(
+					'GET',
+					undefined,
+					`http://localhost/api/work-periods?history=1&${query}`
+				)
+			);
+
+			expect(response.status).toBe(400);
+			expect(await response.json()).toMatchObject({
+				success: false,
+				code: 'INVALID_WORK_PERIOD',
+			});
+			expect(mocks.dbConnect).not.toHaveBeenCalled();
+			expect(mocks.readDashboardHistory).not.toHaveBeenCalled();
+		}
+	);
+
+	it.each([
+		['a week selector', 'week=2026-11-23'],
+		['a project selector', 'projectId=7'],
+	])(
+		'rejects history combined with %s before opening the database',
+		async (_case, query) => {
+			const response = await GET(
+				request(
+					'GET',
+					undefined,
+					`http://localhost/api/work-periods?history=1&${query}`
+				)
+			);
+
+			expect(response.status).toBe(400);
+			expect(await response.json()).toMatchObject({
+				success: false,
+				code: 'INVALID_WORK_PERIOD',
+			});
+			expect(mocks.dbConnect).not.toHaveBeenCalled();
+			expect(mocks.readDashboardHistory).not.toHaveBeenCalled();
+		}
+	);
+
+	it('denies another user’s history to an ordinary user before opening the database', async () => {
+		const response = await GET(
+			request(
+				'GET',
+				undefined,
+				'http://localhost/api/work-periods?history=1&userId=99'
+			)
+		);
+
+		expect(response.status).toBe(403);
+		expect(mocks.dbConnect).not.toHaveBeenCalled();
+		expect(mocks.readDashboardHistory).not.toHaveBeenCalled();
+	});
+
+	it('serves an admin another user’s history as read-only', async () => {
+		mocks.getCurrentUser.mockResolvedValue({
+			...actor,
+			role: { code: 'admin' },
+		});
+		mocks.getLinkedEmployee.mockResolvedValue({
+			employeeId: 18,
+			employeeName: 'Selected Employee',
+		});
+		const canonicalRow = historyPeriodRow();
+		canonicalRow.period.userId = 99;
+		canonicalRow.period.employeeId = 18;
+		mocks.readDashboardHistory.mockResolvedValue(
+			emptyHistoryPage({
+				rows: [canonicalRow, historyLegacyRow()],
+				totalCount: 2,
+				totalManhours: 2.5,
+				totalQuantity: 3,
+				statusOptions: ['Completed', 'In Progress'],
+			})
+		);
+
+		const response = await GET(
+			request(
+				'GET',
+				undefined,
+				'http://localhost/api/work-periods?history=1&userId=99'
+			)
+		);
+
+		expect(response.status).toBe(200);
+		expect(mocks.readDashboardHistory.mock.calls[0][1]).toMatchObject({
+			userId: 99,
+			employeeId: 18,
+			offset: 0,
+			limit: 50,
+			canLog: false,
+		});
+		expect(mocks.readWorkPeriods).not.toHaveBeenCalled();
+		const body = await response.json();
+		expect(body).toMatchObject({
+			success: true,
+			data: {
+				canLog: false,
+				readOnly: true,
+				today: '2026-11-26',
+				totalCount: 2,
+				totalManhours: 2.5,
+				totalQuantity: 3,
+				rows: [
+					{
+						kind: 'period',
+						period: { editable: false, deletable: false },
+					},
+					{
+						kind: 'legacy',
+						deletable: false,
+						revision: null,
+					},
+				],
+			},
+		});
+	});
+
+	it('still serves legacy history read-only when the caller has no Employee link', async () => {
+		mocks.getLinkedEmployee.mockResolvedValue(null);
+		mocks.readDashboardHistory.mockResolvedValue(
+			emptyHistoryPage({
+				rows: [historyLegacyRow()],
+				totalCount: 1,
+				totalManhours: 1,
+				totalQuantity: 1,
+				statusOptions: ['Completed'],
+			})
+		);
+
+		const response = await GET(
+			request('GET', undefined, 'http://localhost/api/work-periods?history=1')
+		);
+
+		expect(response.status).toBe(200);
+		expect(mocks.readDashboardHistory).toHaveBeenCalledTimes(1);
+		expect(mocks.readDashboardHistory.mock.calls[0][1]).toMatchObject({
+			userId: 42,
+			canLog: false,
+		});
+		expect(mocks.readWorkPeriods).not.toHaveBeenCalled();
+		expect(await response.json()).toMatchObject({
+			success: true,
+			data: {
+				canLog: false,
+				readOnly: false,
+				today: '2026-11-26',
+				rows: [
+					{
+						kind: 'legacy',
+						assignmentId: 'assignment-1',
+						entryIndex: 0,
+						revision: null,
+						deletable: false,
+					},
+				],
+				totalCount: 1,
+				totalManhours: 1,
+				totalQuantity: 1,
+				statusOptions: ['Completed'],
+				nextOffset: null,
+			},
+		});
 	});
 });
 

@@ -8,7 +8,7 @@ These routes turn recorded time into the figures the dashboard, Timesheet, and p
 
 | Route                                            | Source                                                                                               | Contract                                                                                               |
 | ------------------------------------------------ | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `GET/POST/PUT/DELETE /api/work-periods`          | [work-periods/route.ts](../../../../../src/app/api/work-periods/route.ts)                            | Weekly dashboard read, project-manager read, self/manager writes, and legacy-entry deletion.           |
+| `GET/POST/PUT/DELETE /api/work-periods`          | [work-periods/route.ts](../../../../../src/app/api/work-periods/route.ts)                            | Paged dashboard history, weekly reads, self/manager writes, and legacy-entry deletion.                 |
 | `GET/POST/PUT/DELETE /api/work-logs`             | [work-logs/route.js](../../../../../src/app/api/work-logs/route.js)                                  | Free-text user work log. Own reads always; others need `work_logs:read`; writes are ownership-checked. |
 | `GET /api/work-summary`                          | [work-summary/route.js](../../../../../src/app/api/work-summary/route.js)                            | `user_daily_summary` rows and aggregate daily stats.                                                   |
 | `GET /api/screen-time`                           | [screen-time/route.js](../../../../../src/app/api/screen-time/route.js)                              | `user_screen_time`, top pages, interaction counts, and averages.                                       |
@@ -25,6 +25,7 @@ GET requires a session but no `work-periods:read` grant. Scope rules come from q
 - `userId`: manager history, allowed only for super admins or `role.code === 'admin'`.
 - `projectId`: manager entry view, allowed only when project rights include `project_activity.edit`.
 - `from` and `to`: one inclusive dashboard range; cannot combine with `week` or `projectId`.
+- `history=1`: dashboard history with bounded pages, optional inclusive dates, search, status, and sort. Totals cover every match. This mode cannot combine with `week` or `projectId`. A missing Employee link permits historical Daily Activity Entry reads, but not logging.
 
 Weeks are IST calendar weeks and must start on Monday. A missing Employee link returns `canLog: false` with an empty week, not an error. Rows include full start/end, duration, `editable`, and `deletable`. Weekly mode adds `weekSeconds` and `weekQuantity`; a period keeps one identity across midnight and is clipped only for the week totals. Quantity is credited once on `dateCompleted`.
 

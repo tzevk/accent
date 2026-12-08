@@ -133,20 +133,23 @@ catalog default, not the assignment's planned hours. Historical duration-only
 rows are read-only and have no start or end times.
 Hover over a column heading or focus it with the keyboard for a short explanation.
 
-### Monday–Sunday weeks
+### Activity history and date filters
 
-My Project Activities opens the current IST Monday–Sunday week. Previous and
-Next browse history without changing write eligibility. A period is visible in
-every week its half-open interval overlaps, with one stable identity and its
-original endpoints. Weekly seconds are the intersection with that week; a
-period ending at Monday 00:00 contributes no time to the new week.
+**My Project Activities** opens on all recorded history, most recently added
+first. Scroll down to load older entries, or select **Load more**. Search,
+status filters, and totals apply to all matching entries, including unloaded rows.
 
-**From** and **To** include both dates and can span multiple weeks. The totals
-include only hours worked within that range. A Work Period also appears if its
-quantity counts toward a date in the range, even if none of its hours do.
-Historical Daily Activity Entries appear on their recorded dates.
-Project Activity assignments without recorded work do not appear as rows, but
-their Projects remain available in **Add**.
+Choose **Month** to fill **From** and **To** with the month's first and last
+dates in IST. Edit either date to use a custom range, or choose **All time**
+to remove the date restriction.
+
+**From** and **To** include both dates. Totals count only hours worked inside
+that range. A Work Period also appears when its quantity counts toward a date
+in the range, even when none of its hours do. Historical Daily Activity
+Entries appear on their recorded dates.
+
+Assignments without recorded work do not appear as rows. Their Projects
+remain available in **Add**.
 
 ### Manager corrections and protected Project saves
 
@@ -166,7 +169,7 @@ work and create a separate assignment for the new assignee.
 
 | Consumer                                  | Source                                             | Meaning                                                                                                                                          |
 | ----------------------------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **My Project Activities**                 | `/api/work-periods` plus legacy assignment history | One row per Work Period; historical duration-only logs remain visible without guessed Start or End                                               |
+| **My Project Activities**                 | `/api/work-periods?history=1`                      | Paged Work Periods and historical duration-only entries without guessed Start or End                                                             |
 | **Activity assignments GET**              | Effective `daily_entries`                          | When merged for the reminder, raw historical JSON is returned separately as `legacy_daily_entries`; derived entries are never rendered as legacy |
 | **Dashboard reminder**                    | Effective entry dated today in IST                 | A successful self-service Work Period save counts as activity evidence                                                                           |
 | **My Timesheet**                          | Shared effective daily attribution                 | Credits overnight and month-crossing time to the dates worked                                                                                    |
