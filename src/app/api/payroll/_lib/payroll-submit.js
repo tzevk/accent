@@ -14,8 +14,11 @@
  *
  * A failure in any of those rolls that slip's savepoint back and leaves it a
  * draft with a named reason; the other slips still submit. The run becomes
- * `finalized` only when every eligible roster member has a submitted slip and
- * no draft slip is left in the month; otherwise it stays `processing`.
+ * `finalized` only when every expected roster member has a submitted slip and
+ * no draft slip is left in the month; an expected member whose employment
+ * dates or pay agreement still need review is named as an unsubmitted blocker
+ * instead of being omitted. Otherwise it stays `processing`, where Generate may
+ * still add the missing drafts after the operator fixes the input (#486).
  *
  * The caller owns the transaction and the run lock (`findPayrollRun` with
  * `forUpdate`), so a concurrent Generate, payment, or reopen serialises against
@@ -30,6 +33,7 @@ import {
 	isRunSubmittable,
 	isSlipSubmitted,
 	reviewPayrollRoster,
+	submissionBlocker,
 	summarizeSlipRows,
 	SUBMISSION_REASON,
 } from '@/app/api/payroll/_lib/payroll-run';
@@ -105,6 +109,21 @@ function submittedEntry(slip, member, freeze, submittedAt) {
 	};
 }
 
+/** A slip that was already recorded before this attempt wrote anything. */
+function alreadySubmittedEntry(slip, member) {
+	return {
+		slip_id: Number(slip.id),
+		employee_id: Number(slip.employee_id ?? member?.employee_id),
+		employee_code: slip.employee_code ?? member?.employee_code ?? null,
+		name: slip.name ?? member?.name ?? null,
+		net_pay: slip.net_pay ?? null,
+		submitted_at: slip.submitted_at,
+		allocation_uid: null,
+		allocation_version: null,
+		recorded_employer_cost: null,
+	};
+}
+
 function unsubmittedEntry(member, slip, failure) {
 	return {
 		slip_id: slip?.id ?? null,
@@ -114,6 +133,8 @@ function unsubmittedEntry(member, slip, failure) {
 		net_pay: slip?.net_pay ?? null,
 		reason: failure.reason,
 		reason_label: failure.reasonLabel,
+		...(failure.details?.detail ? { detail: failure.details.detail } : {}),
+		...(failure.details?.fix ? { fix: failure.details.fix } : {}),
 		...(failure.details?.stale_reasons
 			? { stale_reasons: failure.details.stale_reasons }
 			: {}),
@@ -379,12 +400,47 @@ export async function submitPayrollRun({
 	const byEmployee = new Map(
 		slips.map((slip) => [Number(slip.employee_id), slip])
 	);
+	const eligibleIds = new Set(
+		partition.eligible.map((member) => Number(member.employee_id))
+	);
+	const peopleById = new Map(
+		partition.people.map((person) => [Number(person.employee_id), person])
+	);
 	const submitted = [];
 	const unsubmitted = [];
 	let attempted = 0;
 
-	for (const member of partition.eligible) {
-		const slip = byEmployee.get(Number(member.employee_id)) ?? null;
+	for (const member of roster.members) {
+		const employeeId = Number(member.employee_id);
+		const slip = byEmployee.get(employeeId) ?? null;
+
+		// An expected Employee still blocked on employment dates or a pay
+		// agreement cannot be attempted, and must keep the run partial by name.
+		// Otherwise a missing agreement would disappear from the response and
+		// the run would finalize without ever paying them (#486).
+		if (!eligibleIds.has(employeeId)) {
+			if (isSlipSubmitted(slip)) {
+				submitted.push(alreadySubmittedEntry(slip, member));
+				continue;
+			}
+			const blocked = submissionBlocker(member, peopleById.get(employeeId));
+			unsubmitted.push(
+				unsubmittedEntry(
+					member,
+					slip,
+					new SlipSubmissionFailure(
+						blocked?.reason ?? SUBMISSION_REASON.NOT_SUBMITTED,
+						blocked?.reason_label ?? 'Payroll input still needs review',
+						{
+							detail: blocked?.detail,
+							fix: blocked?.fix,
+						}
+					)
+				)
+			);
+			continue;
+		}
+
 		if (!slip) {
 			unsubmitted.push(
 				unsubmittedEntry(
@@ -399,17 +455,7 @@ export async function submitPayrollRun({
 			continue;
 		}
 		if (isSlipSubmitted(slip)) {
-			submitted.push({
-				slip_id: Number(slip.id),
-				employee_id: Number(slip.employee_id),
-				employee_code: slip.employee_code ?? member.employee_code ?? null,
-				name: slip.name ?? member.name ?? null,
-				net_pay: slip.net_pay ?? null,
-				submitted_at: slip.submitted_at,
-				allocation_uid: null,
-				allocation_version: null,
-				recorded_employer_cost: null,
-			});
+			submitted.push(alreadySubmittedEntry(slip, member));
 			continue;
 		}
 
@@ -468,17 +514,7 @@ export async function submitPayrollRun({
 	// complete run: name it and keep the month partial.
 	for (const slip of partition.unexpected) {
 		if (isSlipSubmitted(slip)) {
-			submitted.push({
-				slip_id: Number(slip.id),
-				employee_id: Number(slip.employee_id),
-				employee_code: slip.employee_code ?? null,
-				name: slip.name ?? null,
-				net_pay: slip.net_pay ?? null,
-				submitted_at: slip.submitted_at,
-				allocation_uid: null,
-				allocation_version: null,
-				recorded_employer_cost: null,
-			});
+			submitted.push(alreadySubmittedEntry(slip, null));
 			continue;
 		}
 		unsubmitted.push(

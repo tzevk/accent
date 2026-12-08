@@ -126,7 +126,10 @@ const linesOf = (detail: DraftDetail | null, kind: DraftLine['kind']) =>
 	(detail?.lines ?? []).filter((line) => line.kind === kind);
 
 const entryHours = (entries: RecordedEntry[] | undefined) =>
-	(entries ?? []).reduce((total, entry) => total + (Number(entry.hours) || 0), 0);
+	(entries ?? []).reduce(
+		(total, entry) => total + (Number(entry.hours) || 0),
+		0
+	);
 
 export default function PayrollDraftReview({
 	month,
@@ -138,6 +141,7 @@ export default function PayrollDraftReview({
 			readiness?.basis === 'live' &&
 			person.has_slip &&
 			person.slip_id &&
+			!person.submitted_at &&
 			person.slip_payment_status !== 'paid'
 	);
 	const [openSlipId, setOpenSlipId] = useState<number | null>(null);
@@ -268,7 +272,10 @@ export default function PayrollDraftReview({
 					) : null}
 				</p>
 			</div>
-			<ul aria-label="Draft Payroll Slips" className="mt-3 divide-y divide-gray-100">
+			<ul
+				aria-label="Draft Payroll Slips"
+				className="mt-3 divide-y divide-gray-100"
+			>
 				{people.map((person) => (
 					<li
 						key={person.slip_id}
@@ -277,7 +284,9 @@ export default function PayrollDraftReview({
 						<span className="text-sm font-medium text-gray-900">
 							{person.name}
 						</span>
-						<span className="text-xs text-gray-500">{person.employee_code}</span>
+						<span className="text-xs text-gray-500">
+							{person.employee_code}
+						</span>
 						{person.pay_basis && (
 							<span className="text-xs text-gray-600">
 								{PAY_BASIS_LABEL[person.pay_basis]}
@@ -322,7 +331,9 @@ export default function PayrollDraftReview({
 								</h3>
 								<p className="text-xs text-gray-600">
 									{detail?.slip.employee_code || ''}{' '}
-									{detail?.slip.month ? `· ${detail.slip.month.slice(0, 7)}` : ''}
+									{detail?.slip.month
+										? `· ${detail.slip.month.slice(0, 7)}`
+										: ''}
 								</p>
 							</div>
 							<button
@@ -334,7 +345,9 @@ export default function PayrollDraftReview({
 							</button>
 						</div>
 
-						{loading && <p className="mt-4 text-sm text-gray-600">Loading draft…</p>}
+						{loading && (
+							<p className="mt-4 text-sm text-gray-600">Loading draft…</p>
+						)}
 						{loadError && (
 							<p role="alert" className="mt-4 text-sm text-red-700">
 								{loadError}
@@ -375,7 +388,9 @@ export default function PayrollDraftReview({
 											Pay basis
 										</h4>
 										<p className="mt-1 text-sm text-gray-900">
-											{basis ? PAY_BASIS_LABEL[basis] : 'Legacy CTC × Logged Hours'}
+											{basis
+												? PAY_BASIS_LABEL[basis]
+												: 'Legacy CTC × Logged Hours'}
 										</p>
 										{basis === 'hourly' && (
 											<p className="text-sm text-gray-700">
@@ -387,9 +402,8 @@ export default function PayrollDraftReview({
 										)}
 										{basis === 'monthly' && proration && (
 											<p className="text-sm text-gray-700">
-												Paid working days{' '}
-												{proration.paid_working_days ?? '—'} of{' '}
-												{proration.month_working_days ?? '—'}
+												Paid working days {proration.paid_working_days ?? '—'}{' '}
+												of {proration.month_working_days ?? '—'}
 												{Number(proration.unpaid_leave_days) > 0
 													? ` · ${proration.unpaid_leave_days} unpaid leave`
 													: ''}
@@ -413,8 +427,8 @@ export default function PayrollDraftReview({
 											<>
 												<p className="mt-1 text-sm text-gray-700">
 													Timesheet version{' '}
-													{detail.recorded_work.version ?? '—'}{' '}
-													({detail.recorded_work.status || 'unknown'}) ·{' '}
+													{detail.recorded_work.version ?? '—'} (
+													{detail.recorded_work.status || 'unknown'}) ·{' '}
 													{detail.recorded_work.payable_hours ?? '—'} Payable
 													Hours
 												</p>
@@ -531,7 +545,9 @@ export default function PayrollDraftReview({
 										</dd>
 									</div>
 									<div>
-										<dt className="text-xs text-gray-600">Employer contributions</dt>
+										<dt className="text-xs text-gray-600">
+											Employer contributions
+										</dt>
 										<dd className="font-semibold text-gray-900">
 											{formatCurrency(
 												detail.totals.total_employer_contributions
@@ -613,7 +629,9 @@ export default function PayrollDraftReview({
 											</label>
 											<button
 												type="submit"
-												disabled={saving || !detail.editable || reason.trim() === ''}
+												disabled={
+													saving || !detail.editable || reason.trim() === ''
+												}
 												className="mt-2 rounded-lg bg-[#64126D] px-3 py-1.5 text-xs font-medium text-white disabled:cursor-not-allowed disabled:opacity-50"
 											>
 												{saving ? 'Saving…' : 'Save line edit'}
@@ -644,7 +662,9 @@ export default function PayrollDraftReview({
 												Reason
 												<textarea
 													value={recalcReason}
-													onChange={(event) => setRecalcReason(event.target.value)}
+													onChange={(event) =>
+														setRecalcReason(event.target.value)
+													}
 													rows={2}
 													className="mt-1 w-full rounded-lg border border-gray-300 px-2 py-1.5 text-sm"
 												/>

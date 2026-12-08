@@ -27,6 +27,7 @@ export interface PayrollReadinessPerson {
 	has_slip?: boolean;
 	slip_id?: number | null;
 	slip_payment_status?: string | null;
+	submitted_at?: string | null;
 	pay_basis?: 'monthly' | 'hourly' | null;
 	/** A draft whose recorded sources have since moved (#493). */
 	stale?: boolean;
@@ -182,9 +183,7 @@ export default function PayrollCompleteness({
 									<dt className="text-gray-600">Stale drafts</dt>
 									<dd
 										className={`font-semibold ${
-											readiness.stale_count
-												? 'text-amber-700'
-												: 'text-gray-900'
+											readiness.stale_count ? 'text-amber-700' : 'text-gray-900'
 										}`}
 									>
 										{formatNumber(readiness.stale_count ?? 0)}

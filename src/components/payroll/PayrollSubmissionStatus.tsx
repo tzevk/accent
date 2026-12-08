@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { formatNumber } from '@/lib/format';
 
 /**
@@ -30,6 +31,8 @@ export interface PayrollSubmissionEntry {
 	legacy_recorded?: boolean;
 	reason?: string | null;
 	reason_label?: string | null;
+	detail?: string | null;
+	fix?: { label: string; href: string } | null;
 	stale_reasons?: readonly PayrollSubmissionStaleReason[];
 }
 
@@ -170,6 +173,14 @@ export default function PayrollSubmissionStatus({
 											<span className="text-sm text-amber-800">
 												{entry.reason_label ?? 'Not submitted'}
 											</span>
+											{entry.fix && (
+												<Link
+													href={entry.fix.href}
+													className="text-xs font-medium text-[#64126D] underline"
+												>
+													{entry.fix.label}
+												</Link>
+											)}
 											{(entry.stale_reasons ?? []).map((staleReason) => (
 												<span
 													key={staleReason.code}

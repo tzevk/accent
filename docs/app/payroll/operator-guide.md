@@ -289,9 +289,12 @@ flowchart LR
 One Payroll Run covers the whole month, both Employee Type streams. There are
 no off-cycle runs: a correction after payment flows into the next month's run
 as arrears ([ADR-0008](../../adr/0008-payroll-run-lock-and-route-tree.md)).
-Submission is per slip: the month is `processing` while any eligible slip is
-unsubmitted, and `finalized` only when every eligible roster member has a
-submitted slip. Only a finalized month can record a full-month payment.
+Submission is per slip: the month is `processing` while any expected slip is
+unsubmitted or blocked, and `finalized` only when every expected roster member
+has a submitted slip. An expected Employee whose employment dates or Salary
+Profile still need review is named in **Unsubmitted**, so the run cannot
+finalize by omitting them. Only a finalized month can record a full-month
+payment.
 
 ## Agreed-pay cutover
 
@@ -368,9 +371,13 @@ every payroll API additionally checks `RESOURCES.PAYROLL` (generate needs
    (`results.already_existing`), never overwritten.
    The response separates `created`, `already_existing`, `excluded` (with the
    readiness reason and fixing link) and `failed`, so a partial outcome cannot
-   read as a completed run. To recompute a finalized run, reopen it if it is
-   still unpaid — reopen removes its slips — then generate again. In a draft
-   month, delete the affected draft slip.
+   read as a completed run. After a partial submission the month is
+   `processing`; the button reads **Generate Missing Slips** and adds only the
+   drafts that are still missing. A submitted slip is always reported as
+   already existing and is never repriced or replaced. To recompute a draft
+   that already exists, use **Draft review** to recalculate it. To redo a
+   finalized run, reopen it while still unpaid — reopen removes its slips —
+   then generate again; in a draft month, delete the affected draft slip.
    `{ employee_id, preview: true }` checks the same eligibility and calculates one
    slip without saving it. `{ preview: true }` without an employee previews the
    whole month: each ready Employee's priced figures and the excluded people,
@@ -415,17 +422,22 @@ every payroll API additionally checks `RESOURCES.PAYROLL` (generate needs
    - A failed slip stays a draft and is named in the **Unsubmitted** list: a
      stale draft, negative net pay, an already-paid or held slip, a Timesheet
      version already recorded by another slip, or an audit/allocation failure.
-   - The month is `processing` while any eligible slip is unsubmitted, and
-     `finalized` only when every eligible roster member has a submitted slip.
-     A finalized run saves the validated roster; Generate and draft edits are
-     then closed. A `processing` run still accepts **Submit Remaining Slips**
-     for the drafts that are left.
-     Eligibility follows employment dates for the selected month, across both
-     pay streams. A November joiner is excluded from October, even with a
-     backdated Salary Profile. Employees who left during October remain eligible
-     for October, even if now inactive. Joining Date takes precedence over Hire
-     Date; Exit Date includes the final employed day. Select the Salary Profile
-     covering the later of employment start and the month's first day.
+   - The month is `processing` while any expected slip is unsubmitted or
+     blocked, and `finalized` only when every expected roster member has a
+     submitted slip. An expected Employee who is still missing an employment
+     input or a covering Salary Profile is named in **Unsubmitted** with that
+     reason and its fixing link; the run cannot complete by omitting them.
+     People the roster proves were not employed in the month are not expected
+     and do not block completion. A finalized run saves the validated roster;
+     Generate and draft edits are then closed. A `processing` run still accepts
+     **Generate Missing Slips** and **Submit Remaining Slips**, so fix the named
+     input, generate that Employee's missing draft, and submit again.
+   Eligibility follows employment dates for the selected month, across both
+   pay streams. A November joiner is excluded from October, even with a
+   backdated Salary Profile. Employees who left during October remain eligible
+   for October, even if now inactive. Joining Date takes precedence over Hire
+   Date; Exit Date includes the final employed day. Select the Salary Profile
+   covering the later of employment start and the month's first day.
 5. **Pay** — per-slip `pending/processed/paid/hold` + date + reference from
    `/reports`, or the dashboard's **Mark month paid** with a payment date for
    the whole month. A slip can be paid only after it is submitted, and a paid

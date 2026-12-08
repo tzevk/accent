@@ -191,9 +191,9 @@ export default function PayrollRunDashboard() {
 	const monthSlug = month.substring(0, 7);
 	const isProcessing = run?.status === 'processing';
 	const isFinalized = run?.status === 'finalized';
-	// A processing or finalized month is locked against generation; only a
-	// processing month still accepts another submit for its remaining drafts.
-	const isLocked = isProcessing || isFinalized || run?.status === 'paid';
+	// A processing month stays open to Generate for the drafts that are still
+	// missing; a finalized/paid month is closed to new slips entirely.
+	const isGenerationLocked = isFinalized || run?.status === 'paid';
 	const canSubmit = !!run && !isFinalized && run.status !== 'paid';
 	// Derived from the month's slips, never stored on the run: paid means every
 	// slip is paid, so it drops off the moment one slip leaves `paid`.
@@ -255,7 +255,11 @@ export default function PayrollRunDashboard() {
 	const generateSlips = async () => {
 		if (
 			!confirm(
-				`Generate Payroll Slips for all ${streamLabel} employees for ${formatMonth(month)}?`
+				`Generate ${
+					isProcessing
+						? `only the missing ${streamLabel} Payroll Slips`
+						: `Payroll Slips for all ${streamLabel} employees`
+				} for ${formatMonth(month)}?\n\nExisting Payroll Slips are reported and never overwritten; a submitted slip is always kept.`
 			)
 		)
 			return;
@@ -329,7 +333,7 @@ export default function PayrollRunDashboard() {
 						`Total Gross: ${formatCurrency(monthSummary.total_gross)}\n` +
 						`Total Deductions: ${formatCurrency(monthSummary.total_deductions)}\n` +
 						`Net Pay: ${formatCurrency(monthSummary.total_net_pay)}\n\n` +
-						'Each successful slip is recorded, published to its Employee, and freezes its Project cost allocation. A failed slip stays a draft with a named reason. Payroll Slips can no longer be generated once any slip is submitted.'
+						'Each successful slip is recorded, published to its Employee, and freezes its Project cost allocation. A failed slip stays a draft with a named reason. Submitted slips are never regenerated; after a partial submit, Generate can only add drafts for Employees still missing one.'
 				)
 			)
 				return;
@@ -557,11 +561,13 @@ export default function PayrollRunDashboard() {
 
 							<button
 								onClick={generateSlips}
-								disabled={generateMutation.isPending || isLocked}
+								disabled={generateMutation.isPending || isGenerationLocked}
 								title={
-									isLocked
-										? 'The month is locked because at least one Payroll Slip has been submitted'
-										: undefined
+									isGenerationLocked
+										? 'The month is finalized or paid; its Payroll Slips are recorded'
+										: isProcessing
+											? 'Only missing drafts can be generated; submitted Payroll Slips are never replaced'
+											: undefined
 								}
 								className="inline-flex items-center px-4 py-2 bg-[#64126D] text-white rounded-lg hover:bg-[#52105a] disabled:opacity-50 transition-colors text-sm font-medium"
 							>
@@ -570,7 +576,9 @@ export default function PayrollRunDashboard() {
 								) : (
 									<CurrencyRupeeIcon className="w-4 h-4 mr-2" />
 								)}
-								Generate Payroll Slips
+								{isProcessing
+									? 'Generate Missing Slips'
+									: 'Generate Payroll Slips'}
 							</button>
 
 							<button

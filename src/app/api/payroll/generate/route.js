@@ -23,7 +23,7 @@ import {
 	findPayrollRun,
 	createDraftPayrollRun,
 	findMonthSlips,
-	isRunLocked,
+	isRunClosed,
 	reviewPayrollRoster,
 } from '@/app/api/payroll/_lib/payroll-run';
 
@@ -51,8 +51,10 @@ const memberLabel = (member) =>
  * 3. Generate without saving: { employee_id: 123, month: '2025-12-01', preview: true }
  *
  * Generating creates the month's Payroll Run as `draft` on first use and
- * reuses it afterwards; a finalized run locks the month and refuses to
- * regenerate its Payroll Slips (issue #242).
+ * reuses it afterwards. A finalized/paid run is closed and refuses generation.
+ * A `processing` run — a partial submission — still accepts generation, but
+ * only for missing drafts: every writer refuses or skips an existing slip, so
+ * a submitted Payroll Slip is never replaced (#486).
  *
  * Every mode — single, batch, all and preview — takes its membership and
  * Salary Profile from `loadPayrollRunRoster`. The write modes run inside one
@@ -309,14 +311,14 @@ export async function POST(request) {
 				// either reads the committed boundary or waits for the selection.
 				await lockPayrollCutover(db, { shared: true });
 				let run = await findPayrollRun(db, period, { forUpdate: true });
-				if (isRunLocked(run)) {
+				if (isRunClosed(run)) {
 					return {
 						status: 409,
 						body: {
 							success: false,
 							error: `The Payroll Run for ${formatMonth(
 								periodMonth
-							)} is locked — at least one Payroll Slip has been submitted, so Payroll Slips cannot be regenerated.`,
+							)} is ${run.status} and locked — its Payroll Slips are recorded and cannot be generated again.`,
 						},
 					};
 				}
@@ -326,14 +328,14 @@ export async function POST(request) {
 					// Re-read with the lock: a concurrent first Generate may have created
 					// (and then finalized) the row between the insert and this lookup.
 					run = await findPayrollRun(db, period, { forUpdate: true });
-					if (isRunLocked(run)) {
+					if (isRunClosed(run)) {
 						return {
 							status: 409,
 							body: {
 								success: false,
 								error: `The Payroll Run for ${formatMonth(
 									periodMonth
-								)} is locked — at least one Payroll Slip has been submitted, so Payroll Slips cannot be regenerated.`,
+								)} is ${run.status} and locked — its Payroll Slips are recorded and cannot be generated again.`,
 							},
 						};
 					}

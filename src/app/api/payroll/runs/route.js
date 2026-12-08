@@ -41,6 +41,11 @@ import {
  * truth. It drops the moment one slip leaves `paid`, and a month with no slips
  * is not paid. `summary.paid_slips` is the count behind it.
  *
+ * `submission` is `payrollSubmissionState`: submitted slips plus every expected
+ * roster member who is not submitted. An expected Employee still blocked on an
+ * employment date or pay agreement is named with that reason, so the run cannot
+ * read complete by omitting them (#486).
+ *
  * `readiness` is the admin completeness panel's contract:
  *  - `basis: 'live'`   — draft/no run; counts come from current employment
  *                        dates and pay agreements.

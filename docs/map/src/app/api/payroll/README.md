@@ -41,11 +41,11 @@ Do not copy the session check as a resource grant. The manual super-admin check 
 
 0. **Cutover** selects the first unused month from which payroll requires reviewed agreed terms. Until it is set, every month keeps the historical formula. The write locks the singleton row, runs SERIALIZABLE unused-month checks, and refuses a month with a run/slip, a financial close, or later payroll history. Generate, Submit, and draft recalculation take its shared lock before the run row.
 1. **Generate** creates the month's `payroll_runs` row as `draft` on first use, then re-reads it with `FOR UPDATE`. Generate, finalize, and reopen serialize on that row.
-2. **Submit** attempts every eligible draft slip in its own savepoint, publishes each successful slip, freezes only its allocation, records use, and sets `processing` or `finalized`; a complete run saves the validated roster.
+2. **Submit** attempts every eligible draft slip in its own savepoint, publishes each successful slip, freezes only its allocation, records use, and sets `processing` or `finalized`; a complete run saves the validated roster. An expected Employee still blocked on employment dates or a salary agreement is named in `unsubmitted` and keeps the run partial instead of vanishing from `complete` (#486).
 3. **Mark paid** is allowed only on a finalized run with every slip submitted. It updates every unpaid/differently-paid slip and audits each changed slip. The run's paid state is derived from its slips, never stored.
 4. **Reopen** is super-admin-only and refused while any slip is paid. It clears the signed-off totals and returns the run to `draft`; saved rosters remain as history.
 
-Locked statuses are `processing`, `finalized`, and `paid`. A locked month refuses slip generation and slip deletion until reopened.
+Locked statuses are `processing`, `finalized`, and `paid`. A locked month refuses slip deletion. Generation is closed only for `finalized`/`paid`; a `processing` month accepts only missing drafts because every generator skips or refuses an existing slip.
 
 ## Snapshot boundaries
 
@@ -65,7 +65,7 @@ There is no payroll import route in this subtree. The PDF and Excel downloads ar
 - Draft creation is refused before the requested month ends in IST (`422 payroll_month_not_ended`). Preview is allowed for any month.
 - Write modes run in one transaction: lock/create the run, then call `generateMonthlyPayroll`, `generatePayrollSlipsBatch`, or `generatePayrollSlip` with that connection and run id.
 - The generation result separates `created`, `already_existing`, `excluded` (readiness reason and fixing link) and `failed`; the count keys remain for existing readers.
-- A locked run returns `409` before pricing. A lock race maps `ER_LOCK_DEADLOCK` / `ER_LOCK_WAIT_TIMEOUT` to `409 payroll_run_busy`.
+- A closed (`finalized`/`paid`) run returns `409` before pricing. A `processing` run accepts Generate for missing drafts only. A lock race maps `ER_LOCK_DEADLOCK` / `ER_LOCK_WAIT_TIMEOUT` to `409 payroll_run_busy`.
 - `PayrollGenerationError` carries the status, code, and review reason; the route maps it to JSON.
 - The write path does not take an unlocked roster snapshot; the generator owns the roster read and Employee locks.
 

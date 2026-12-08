@@ -118,7 +118,47 @@ describe('PayrollSubmissionStatus (#494)', () => {
 		expect(
 			within(unsubmitted).getByText('Stale draft: Salary terms changed')
 		).toBeInTheDocument();
-		expect(within(unsubmitted).getByText('Salary terms changed')).toBeInTheDocument();
+		expect(
+			within(unsubmitted).getByText('Salary terms changed')
+		).toBeInTheDocument();
+	});
+
+	it('links a named roster blocker to the screen that fixes it', () => {
+		render(
+			<PayrollSubmissionStatus
+				submission={submission({
+					eligible_count: 1,
+					unsubmitted: [
+						{
+							slip_id: null,
+							employee_id: 12,
+							employee_code: 'EMP012',
+							name: 'Ravi Kumar',
+							net_pay: null,
+							reason: 'salary_profile_missing',
+							reason_label: 'No Salary Profile covers the month',
+							fix: {
+								label: 'Open Salary Profile',
+								href: '/admin/payroll/salary-profiles/12?date=2026-08-01',
+							},
+						},
+					],
+				})}
+			/>
+		);
+
+		const unsubmitted = screen.getByRole('list', {
+			name: 'Unsubmitted Payroll Slips',
+		});
+		expect(
+			within(unsubmitted).getByText('No Salary Profile covers the month')
+		).toBeInTheDocument();
+		expect(
+			within(unsubmitted).getByRole('link', { name: 'Open Salary Profile' })
+		).toHaveAttribute(
+			'href',
+			'/admin/payroll/salary-profiles/12?date=2026-08-01'
+		);
 	});
 
 	it('reads as not attempted before the first submit', () => {

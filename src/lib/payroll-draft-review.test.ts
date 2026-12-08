@@ -340,6 +340,27 @@ describe('draft slip line edit (issue #493)', () => {
 		expect(updateStatements()).toHaveLength(0);
 	});
 
+	it('refuses a line edit once the slip is submitted', async () => {
+		scriptedDb({
+			slip: slip({ submitted_at: '2026-09-01 10:00:00' }),
+		});
+
+		const outcome = await editDraftSlip(dbHandle(), {
+			slipId: 55,
+			component: 'bonus',
+			amount: '5000',
+			reason,
+			performedBy: 9,
+		});
+
+		expect(outcome).toMatchObject({
+			ok: false,
+			status: 409,
+			code: 'payroll_slip_submitted',
+		});
+		expect(updateStatements()).toHaveLength(0);
+	});
+
 	it('rejects an unsupported component and a malformed amount before writing', async () => {
 		scriptedDb({ slip: slip() });
 

@@ -548,10 +548,9 @@ async function lockDraftMonth(
 	// review prices the month or waits for the shared lock.
 	await lockPayrollCutover(db as never, { shared: true });
 	const run = await findPayrollRun(db as never, period, { forUpdate: true });
-	// A `processing` run is locked against regeneration but still has
-	// unsubmitted drafts (#494): refusing review would make a failed slip
-	// impossible to recalculate before the next submit attempt. Only a
-	// finalized/paid run closes draft review.
+	// A `processing` run still has unsubmitted drafts (#494): refusing review
+	// would make a failed or blocked slip impossible to recalculate before the
+	// next submit attempt. Only a finalized/paid run closes draft review.
 	if (run && (run.status === 'finalized' || run.status === 'paid')) {
 		return {
 			period,
