@@ -2,16 +2,17 @@
 
 > Domain reference for [#468](https://github.com/tzevk/accent/issues/468) and
 > [ADR-0038](../adr/0038-timesheets-use-recorded-work-periods.md). The legacy
-> `daily_entries` behavior was last verified 2026-10-06. The Work Period rules
-> below follow ADR-0038 as amended for backdated self-service. Part of the
+> `daily_entries` behavior was last verified 2026-12-08. The Work Period rules
+> below follow ADR-0038 as amended for backdated self-service and editable
+> historical entries. Part of the
 > [documentation index](../README.md).
 
 ## Two kinds of evidence, one effective read
 
-| Record                                | Authoritative facts                                                                          | Identity and editing                                                               | Daily reporting                                                                          |
-| ------------------------------------- | -------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| **Work Period**                       | Real Start and End, Employee, Project Activity assignment, quantity, Date Completed, remarks | One canonical `work_periods` row per continuous interval; duration is derived      | Split at IST midnight; the same period can contribute to several dates, weeks, or months |
-| **Daily Activity Entry** (historical) | A recorded date and duration, with optional quantity and remarks                             | An item in the assignment's legacy `daily_entries` JSON; it has no clock endpoints | Stays on its recorded date with its recorded duration                                    |
+| Record                                | Authoritative facts                                                                          | Identity and editing                                                                                                                                          | Daily reporting                                                                          |
+| ------------------------------------- | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| **Work Period**                       | Real Start and End, Employee, Project Activity assignment, quantity, Date Completed, remarks | One canonical `work_periods` row per continuous interval; duration is derived                                                                                 | Split at IST midnight; the same period can contribute to several dates, weeks, or months |
+| **Daily Activity Entry** (historical) | A recorded date and duration, with optional quantity and remarks                             | An item in the assignment's legacy `daily_entries` JSON; it has no clock endpoints. Its owner edits or deletes it on the current team with the entry revision | Stays on its recorded date with its recorded duration                                    |
 
 A Work Period is not a duration-only Daily Activity Entry, an estimate, an
 Attendance Record, a Work Session, or approval of Payable Hours. Several Work
@@ -51,8 +52,8 @@ Employee links are inferred or backfilled.
 
 The shared read combines two sources exactly once:
 
-1. Historical Daily Activity Entries keep their recorded date, hours, quantity,
-   and remarks.
+1. Historical Daily Activity Entries contribute their stored date, hours,
+   quantity, and remarks.
 2. Each Work Period is split at every IST midnight, including month boundaries.
    Each slice carries only the elapsed hours belonging to that date.
 
@@ -71,13 +72,15 @@ endpoints, but each week counts only its own elapsed share.
 
 `/api/work-periods` is the canonical write surface:
 
-| Method           | Scope                                                            | Contract                                                                                                                                                                                                                     |
-| ---------------- | ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET`            | Self, Live Monitoring admin, or Project manager                  | `?week=YYYY-MM-DD` selects a Monday–Sunday week. Admins and super admins can use `userId` to view another User Account’s Work Periods, read-only. Project manager reads use `projectId` and require Project edit permission. |
-| `POST`           | Self, or manager with `manager: true`                            | Self selects Project, Discipline, Activity, and Sub-activity; manager selects `projectId` and `assignmentId`. Both supply Start, End, quantity, Date Completed, and remarks.                                                 |
-| `PUT` / `DELETE` | Self for an eligible own period, or manager with `manager: true` | The manager targets `{ id, projectId, ...periodFields }` in the authorized Project scope.                                                                                                                                    |
+| Method                                 | Scope                                                            | Contract                                                                                                                                                                                                                                          |
+| -------------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET`                                  | Self, Live Monitoring admin, or Project manager                  | `?week=YYYY-MM-DD` selects a Monday–Sunday week. Admins and super admins can use `userId` to view another User Account’s Work Periods, read-only. Project manager reads use `projectId` and require Project edit permission.                      |
+| `POST`                                 | Self, or manager with `manager: true`                            | Self selects Project, Discipline, Activity, and Sub-activity; manager selects `projectId` and `assignmentId`. Both supply Start, End, quantity, Date Completed, and remarks.                                                                      |
+| `PUT` / `DELETE`                       | Self for an eligible own period, or manager with `manager: true` | The manager targets `{ id, projectId, ...periodFields }` in the authorized Project scope.                                                                                                                                                         |
+| `PUT` / `DELETE` with `kind: 'legacy'` | Self only; the owner on the current Project Team                 | Targets `{ kind: 'legacy', manager: false, projectId, assignmentId, entryIndex, revision }`. `PUT` also sends `date`, `hours`, `qty_done`, and optional `remarks`; it rewrites only those fields and never adds times. Manager scope is rejected. |
 
 Successful mutations return `{ success: true, data: { id }, affected_rows: 1 }`.
+A legacy edit returns the Project Activity assignment id.
 Reads return `{ success: true, data: { canLog, today, weekStart, periods } }`.
 Dashboard reads also return `readOnly: true` when an admin views another User
 Account. These responses disable logging and editing.
@@ -89,8 +92,9 @@ formatting, Monday week starts, daily attribution, and week-second intersections
 
 ### Validation and concurrency
 
-- Require a direct User Account link to an existing, non-deleted Employee and
-  validate Project membership and the Activity catalog selection on the server.
+- Canonical writes require a direct User Account link to an existing,
+  non-deleted Employee and validate Project membership and the Activity catalog
+  selection on the server.
 - Require both explicit endpoints, a positive interval, and an End that is not
   in the future. Reject malformed or impossible calendar dates. An earlier clock
   time is not an implicit next-day End. Activity status is not a completion
@@ -99,9 +103,19 @@ formatting, Monday week starts, daily attribution, and week-second intersections
 - Compare half-open intervals `[Start, End)` across all of the Employee's Work
   Periods and Projects, excluding the period being corrected. Touching endpoints
   are allowed; historical duration-only entries do not participate.
-- Lock the Employee row first, then check overlap and perform every mutation in
-  the same transaction. This applies to self-service and manager writes, so two
-  concurrent saves cannot both pass.
+- Legacy edits require the caller's own assignment on an active Project, current
+  Project Team membership, a valid non-future IST date, and non-negative finite
+  `hours` and `qty_done`. No Employee link is required. Cross-owner, non-team,
+  and manager attempts are refused before any write. A revision that does not
+  match the full `daily_entries` array returns
+  `409 WORK_PERIOD_WRITE_FAILED` with
+  `The Daily Activity Entry changed. Refresh the list and try again.` and
+  writes nothing. Unknown entry fields are preserved.
+- Lock the Employee row first, then check overlap and perform every canonical
+  mutation in the same transaction. This applies to self-service and manager
+  writes, so two concurrent saves cannot both pass. A legacy edit locks the
+  addressed assignment row instead and checks the revision inside its own
+  transaction.
 
 ### Self-service access
 
@@ -109,10 +123,12 @@ Employees can add and edit their own Work Periods for past or current IST dates.
 Their User Account must link to an Employee, and they must belong to the current
 Project Team. The same ownership and team rules apply to deletion.
 
-Historical Daily Activity Entries have no recorded times and cannot be edited.
-The owner can delete them while on the current Project Team, even without an
-Employee link. If the entries changed since the list loaded, refresh before
-deleting.
+Historical Daily Activity Entries have no recorded times. Their owner can edit
+or delete them while on the current Project Team, even without an Employee link.
+A legacy edit changes only the recorded date, hours, quantity, and remarks; it
+never invents Start or End. If the entries changed since the list loaded, refresh
+before editing or deleting: a stale revision returns
+`409 WORK_PERIOD_WRITE_FAILED` with the same refresh message.
 
 ### Entering a Work Period
 
@@ -127,7 +143,8 @@ endpoints together, preserving the date difference for an overnight period.
 **Quantity** is optional.
 Accent calculates **Manhours** from the saved times. **Default MH** shows the
 catalog default, not the assignment's planned hours. Historical duration-only
-rows have no start or end times.
+rows have no start or end times; editing one exposes **Entry Date (IST)**,
+Hours, Quantity, and Remarks and never adds times.
 Hover over a column heading or focus it with the keyboard for a short explanation.
 
 ### Activity history and date filters
@@ -164,14 +181,14 @@ work and create a separate assignment for the new assignee.
 
 ## Read paths
 
-| Consumer                                  | Source                                             | Meaning                                                                                                                                          |
-| ----------------------------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **My Project Activities**                 | `/api/work-periods?history=1`                      | Paged Work Periods and historical duration-only entries without guessed Start or End                                                             |
-| **Activity assignments GET**              | Effective `daily_entries`                          | When merged for the reminder, raw historical JSON is returned separately as `legacy_daily_entries`; derived entries are never rendered as legacy |
-| **Dashboard reminder**                    | Effective entry dated today in IST                 | A successful self-service Work Period save counts as activity evidence                                                                           |
-| **My Timesheet**                          | Shared effective daily attribution                 | Credits overnight and month-crossing time to the dates worked                                                                                    |
-| **Admin Timesheet and Excel export**      | Same effective attribution                         | Matching daily, monthly, normal, and overtime totals                                                                                             |
-| **Employee and Project activity reports** | `logged_activity_assignments` / shared attribution | Mixed legacy and Work Period data without double counting                                                                                        |
+| Consumer                                  | Source                                             | Meaning                                                                                                                                                    |
+| ----------------------------------------- | -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **My Project Activities**                 | `/api/work-periods?history=1`                      | Paged Work Periods and historical duration-only entries without guessed Start or End; the owner's legacy rows carry the entry revision for edit and delete |
+| **Activity assignments GET**              | Effective `daily_entries`                          | When merged for the reminder, raw historical JSON is returned separately as `legacy_daily_entries`; derived entries are never rendered as legacy           |
+| **Dashboard reminder**                    | Effective entry dated today in IST                 | A successful self-service Work Period save counts as activity evidence                                                                                     |
+| **My Timesheet**                          | Shared effective daily attribution                 | Credits overnight and month-crossing time to the dates worked                                                                                              |
+| **Admin Timesheet and Excel export**      | Same effective attribution                         | Matching daily, monthly, normal, and overtime totals                                                                                                       |
+| **Employee and Project activity reports** | `logged_activity_assignments` / shared attribution | Mixed legacy and Work Period data without double counting                                                                                                  |
 
 Most server-side report readers continue to decode effective entries through
 `src/lib/logged-hours.ts` (ADR-0010): `parseDailyEntries` for hours and
@@ -183,9 +200,10 @@ there rather than parsing JSON again.
 The assignments API returns `data.lastActivityLoggedAt` from authenticated
 self-service save markers in `user_activity_logs`
 (`resource_type='project_activity_save'`, successful create/update, actor
-matching the requested user). A successful self-service Work Period save keeps
-this evidence working. Failed writes, rejected overlaps, deletions, and manager
-saves on another Employee's behalf do not reset the Employee's reminder.
+matching the requested user). A successful self-service Work Period save or
+legacy Daily Activity Entry edit counts as activity evidence. Failed writes,
+rejected overlaps, stale revisions, deletions, and manager saves on another
+Employee's behalf do not reset the Employee's reminder.
 
 Assignment `updated_at` is never used as a substitute. Old history without a
 marker remains unknown and receives first-visit grace. The existing per-user/day
@@ -199,9 +217,11 @@ it when adding an entry, the assignments API preserved unknown fields during
 normalization, and My Activities treated an entry as locked when the flag was
 true or its date was before today.
 
-It does not control Work Period eligibility. Owners can edit their Work Periods
-on Projects where they still belong to the team. Authorized managers can also
-make corrections.
+It is not an authorization gate. It does not control Work Period eligibility,
+and it must not block an owner's legacy edit or delete: both use ownership, an
+active Project, current Project Team membership, and the entry revision. Owners
+can edit their Work Periods on Projects where they still belong to the team.
+Authorized managers can also make corrections.
 
 ## Legacy aggregate drift
 

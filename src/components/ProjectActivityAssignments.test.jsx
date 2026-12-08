@@ -1577,6 +1577,206 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		);
 	});
 
+	it('edits a legacy duration entry inline and submits its revision contract', async () => {
+		const originalRow = legacyHistoryRow({
+			entryIndex: 1,
+			entry: {
+				date: YESTERDAY,
+				hours: 2.5,
+				qty_done: 4,
+				remarks: 'Recorded duration',
+			},
+		});
+		const refreshedRow = legacyHistoryRow({
+			entryIndex: 1,
+			revision: 'b'.repeat(64),
+			entry: {
+				date: TODAY,
+				hours: 3.25,
+				qty_done: 6,
+				remarks: 'Corrected duration',
+			},
+		});
+		let historyCalls = 0;
+		let assignmentCalls = 0;
+		apiGet.mockImplementation(async (url) => {
+			if (url === '/api/work-periods') {
+				historyCalls += 1;
+				return historyPayload(
+					historyCalls === 1 ? [originalRow] : [refreshedRow]
+				);
+			}
+			if (url === '/api/activity-master/options') {
+				return { success: true, data: DISCIPLINE_OPTIONS };
+			}
+			if (url === '/api/users/42/activity-assignments') {
+				assignmentCalls += 1;
+				return { success: true, data: PRELOADED_DATA };
+			}
+			throw new Error(`Unexpected request: ${url}`);
+		});
+		apiPut.mockResolvedValue({ success: true, data: { id: 'assignment-1' } });
+		const user = userEvent.setup();
+		renderAssignments({ preloadedData: null });
+
+		const row = await rowContaining('Recorded duration');
+		await user.click(
+			within(row).getByRole('button', {
+				name: 'Edit Daily Activity Entry for Foundation Work',
+			})
+		);
+
+		const editRow = (await screen.findByLabelText('Entry Date (IST)')).closest(
+			'tr'
+		);
+		expect(editRow).not.toBeNull();
+		const entryDate = within(editRow).getByLabelText('Entry Date (IST)');
+		expect(entryDate).toBeRequired();
+		expect(entryDate).toHaveValue(YESTERDAY);
+		expect(within(editRow).getByLabelText('Manhours')).toHaveValue(2.5);
+		expect(within(editRow).getByLabelText('Quantity')).toHaveValue(4);
+		expect(within(editRow).getByLabelText('Activity Description')).toHaveValue(
+			'Recorded duration'
+		);
+		expect(within(editRow).getAllByText('No times recorded')).toHaveLength(2);
+		expect(
+			within(editRow).getByRole('link', {
+				name: 'Open documents for Alpha Plant',
+			})
+		).toHaveAttribute('href', '/projects/1?tab=upload_documents');
+		expect(within(editRow).getByText('Civil')).toBeInTheDocument();
+		expect(within(editRow).getByText('Foundation Work')).toBeInTheDocument();
+		expect(within(editRow).getByText('12')).toBeInTheDocument();
+		expect(within(editRow).getByText('In Progress')).toBeInTheDocument();
+
+		fireEvent.change(within(editRow).getByLabelText('Entry Date (IST)'), {
+			target: { value: TODAY },
+		});
+		fireEvent.change(within(editRow).getByLabelText('Manhours'), {
+			target: { value: '3.25' },
+		});
+		fireEvent.change(within(editRow).getByLabelText('Quantity'), {
+			target: { value: '6' },
+		});
+		fireEvent.change(within(editRow).getByLabelText('Activity Description'), {
+			target: { value: '  Corrected duration  ' },
+		});
+		await user.click(
+			within(editRow).getByRole('button', { name: 'Save Work Period' })
+		);
+
+		await waitFor(() => {
+			expect(apiPut).toHaveBeenCalledWith('/api/work-periods', {
+				kind: 'legacy',
+				projectId: 1,
+				assignmentId: 'assignment-1',
+				entryIndex: 1,
+				revision: LEGACY_REVISION,
+				date: TODAY,
+				hours: 3.25,
+				qty_done: 6,
+				remarks: 'Corrected duration',
+			});
+		});
+		await waitFor(() =>
+			expect(
+				screen.queryByLabelText('Entry Date (IST)')
+			).not.toBeInTheDocument()
+		);
+		const refreshed = await rowContaining('Corrected duration');
+		const refreshedCells = within(refreshed).getAllByRole('cell');
+		expect(refreshedCells[6].textContent.trim()).toBe('3.25');
+		expect(refreshedCells[7].textContent.trim()).toBe('6');
+		await waitFor(() => expect(historyCalls).toBeGreaterThanOrEqual(2));
+		await waitFor(() => expect(assignmentCalls).toBeGreaterThanOrEqual(2));
+	});
+
+	it('rejects future, missing, and negative values in the legacy editor', async () => {
+		mockHistory(() =>
+			historyPayload([
+				legacyHistoryRow({
+					entryIndex: 1,
+					entry: {
+						date: YESTERDAY,
+						hours: 2.5,
+						qty_done: 4,
+						remarks: 'Recorded duration',
+					},
+				}),
+			])
+		);
+		const user = userEvent.setup();
+		renderAssignments();
+
+		const row = await rowContaining('Recorded duration');
+		await user.click(
+			within(row).getByRole('button', {
+				name: 'Edit Daily Activity Entry for Foundation Work',
+			})
+		);
+		const editRow = (await screen.findByLabelText('Entry Date (IST)')).closest(
+			'tr'
+		);
+		expect(within(editRow).getByLabelText('Entry Date (IST)')).toHaveAttribute(
+			'max',
+			TODAY
+		);
+
+		fireEvent.change(within(editRow).getByLabelText('Entry Date (IST)'), {
+			target: { value: '2026-12-03' },
+		});
+		await user.click(
+			within(editRow).getByRole('button', { name: 'Save Work Period' })
+		);
+		expect(
+			await screen.findByText('Entry Date cannot be in the future (IST).')
+		).toBeInTheDocument();
+		expect(apiPut).not.toHaveBeenCalled();
+		expect(within(editRow).getByLabelText('Entry Date (IST)')).toHaveValue(
+			'2026-12-03'
+		);
+
+		fireEvent.change(within(editRow).getByLabelText('Entry Date (IST)'), {
+			target: { value: '' },
+		});
+		await user.click(
+			within(editRow).getByRole('button', { name: 'Save Work Period' })
+		);
+		expect(
+			await screen.findByText('Choose the Entry Date (IST).')
+		).toBeInTheDocument();
+		expect(apiPut).not.toHaveBeenCalled();
+
+		fireEvent.change(within(editRow).getByLabelText('Entry Date (IST)'), {
+			target: { value: TODAY },
+		});
+		fireEvent.change(within(editRow).getByLabelText('Manhours'), {
+			target: { value: '-1' },
+		});
+		await user.click(
+			within(editRow).getByRole('button', { name: 'Save Work Period' })
+		);
+		expect(
+			await screen.findByText('Manhours cannot be negative.')
+		).toBeInTheDocument();
+		expect(apiPut).not.toHaveBeenCalled();
+
+		fireEvent.change(within(editRow).getByLabelText('Manhours'), {
+			target: { value: '2.5' },
+		});
+		fireEvent.change(within(editRow).getByLabelText('Quantity'), {
+			target: { value: '-2' },
+		});
+		await user.click(
+			within(editRow).getByRole('button', { name: 'Save Work Period' })
+		);
+		expect(
+			await screen.findByText('Quantity cannot be negative.')
+		).toBeInTheDocument();
+		expect(apiPut).not.toHaveBeenCalled();
+		expect(within(editRow).getByLabelText('Manhours')).toHaveValue(2.5);
+	});
+
 	it('deletes a legacy entry with its original index and revision, then refreshes history', async () => {
 		const deletedEntry = {
 			date: TODAY,
@@ -1615,11 +1815,11 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		renderAssignments();
 
 		const row = await rowContaining('Deletable duration');
-		const edit = within(row).getByRole('button', {
-			name: 'Edit Daily Activity Entry for Foundation Work',
-		});
-		expect(edit).toHaveAttribute('aria-disabled', 'true');
-		expect(edit).not.toBeDisabled();
+		expect(
+			within(row).getByRole('button', {
+				name: 'Edit Daily Activity Entry for Foundation Work',
+			})
+		).toBeEnabled();
 		const remove = within(row).getByRole('button', {
 			name: 'Delete Daily Activity Entry for Foundation Work',
 		});
@@ -1737,7 +1937,18 @@ describe('ProjectActivityAssignments Work Periods', () => {
 			expect(staleDelete).toBeDisabled();
 			await user.click(staleDelete);
 		}
+		expect(
+			within(staleRow).queryByRole('button', {
+				name: 'Edit Daily Activity Entry for Foundation Work',
+			})
+		).not.toBeInTheDocument();
+		expect(
+			within(staleRow).getByRole('button', {
+				name: 'Historical duration-only log for Foundation Work',
+			})
+		).toBeDisabled();
 		expect(apiDelete).toHaveBeenCalledTimes(1);
+		expect(apiPut).not.toHaveBeenCalled();
 
 		vi.setSystemTime(new Date(FIXED_NOW.getTime() + 1000));
 		await user.click(within(alert).getByRole('button', { name: 'Try again' }));
@@ -1747,6 +1958,13 @@ describe('ProjectActivityAssignments Work Periods', () => {
 			).not.toBeInTheDocument()
 		);
 		const refreshedRow = await rowContaining('Remaining duration refreshed');
+		await waitFor(() =>
+			expect(
+				within(refreshedRow).getByRole('button', {
+					name: 'Edit Daily Activity Entry for Foundation Work',
+				})
+			).toBeEnabled()
+		);
 		await waitFor(() =>
 			expect(
 				within(refreshedRow).getByRole('button', {
@@ -1770,7 +1988,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		});
 	});
 
-	it('does not offer Delete on a legacy entry without a server revision', async () => {
+	it('does not offer Edit or Delete on a legacy entry without a server revision', async () => {
 		mockHistory(() =>
 			historyPayload([legacyHistoryRow({ entryIndex: 1, revision: '' })], {
 				readOnly: true,
@@ -1796,7 +2014,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		).toBeDisabled();
 	});
 
-	it('deletes a legacy entry without an Employee link when the server authorizes it', async () => {
+	it('edits and deletes a legacy entry without an Employee link when the server authorizes it', async () => {
 		mockHistory(() =>
 			historyPayload([legacyHistoryRow({ entryIndex: 1 })], {
 				canLog: false,
@@ -1807,17 +2025,32 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		renderAssignments();
 
 		const row = await rowContaining('Recorded duration');
-		expect(
-			within(row).queryByRole('button', {
-				name: 'Edit Daily Activity Entry for Foundation Work',
-			})
-		).not.toBeInTheDocument();
+		const edit = within(row).getByRole('button', {
+			name: 'Edit Daily Activity Entry for Foundation Work',
+		});
+		expect(edit).toBeEnabled();
 		const remove = within(row).getByRole('button', {
 			name: 'Delete Daily Activity Entry for Foundation Work',
 		});
 		expect(remove).toBeEnabled();
 
-		await user.click(remove);
+		await user.click(edit);
+		const editRow = (await screen.findByLabelText('Entry Date (IST)')).closest(
+			'tr'
+		);
+		expect(within(editRow).getByLabelText('Manhours')).toHaveValue(2.5);
+		await user.click(within(editRow).getByRole('button', { name: 'Cancel' }));
+		await waitFor(() =>
+			expect(
+				screen.queryByLabelText('Entry Date (IST)')
+			).not.toBeInTheDocument()
+		);
+
+		await user.click(
+			within(await rowContaining('Recorded duration')).getByRole('button', {
+				name: 'Delete Daily Activity Entry for Foundation Work',
+			})
+		);
 		await waitFor(() => {
 			expect(apiDelete).toHaveBeenCalledWith('/api/work-periods', {
 				kind: 'legacy',

@@ -31,7 +31,7 @@
 - `payroll-review.spec.ts` distinguishes recorded `total_earnings` from contractual `gross`, compares a frozen slip snapshot with current attendance, and guards against payroll writes during a read-only review.
 - `payroll-run.spec.ts` verifies the saved roster and paid date. `salary-profiles.spec.ts` and `salary-profile-access.spec.ts` use [salary-profile-journey.ts](../../../../e2e/support/salary-profile-journey.ts) for the command settle barrier, stale editor and cache-aware directory.
 - `employee-time.spec.ts` and `manager-work-periods.spec.ts` use IST boundaries; `employee-time.spec.ts` records missed work on a chosen past Work Date, corrects its date and hours, and deletes the correction. `leave-workflows.spec.ts` pins UTC because the browser formats `en-IN` dates. The latter also drives review races with extra HTTP clients from the same session, adding no login.
-- `employee-work-history.spec.ts` proves historical Work Periods can be corrected while duration-only Daily Activity Entries cannot, and that deleting either type retains the original.
+- `employee-work-history.spec.ts` proves historical Work Periods and duration-only Daily Activity Entries can both be corrected, and that deleting either type retains it. A legacy correction changes date, hours, quantity, or remarks without inventing endpoints, and the archive keeps the edited values.
 - `personal-tasks.spec.ts` proves removal from pending and stored completion. The completed-list control is unreachable after completion.
 
 ## Proof rules for specs

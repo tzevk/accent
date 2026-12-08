@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => ({
 	updateWorkPeriodCommand: vi.fn(),
 	deleteWorkPeriodCommand: vi.fn(),
 	deleteLegacyDailyEntry: vi.fn(),
+	updateLegacyDailyEntry: vi.fn(),
 }));
 
 vi.mock('@/utils/database', () => ({ dbConnect: mocks.dbConnect }));
@@ -55,6 +56,7 @@ vi.mock('@/server/work-periods/commands', async (importOriginal) => {
 		updateWorkPeriodCommand: mocks.updateWorkPeriodCommand,
 		deleteWorkPeriodCommand: mocks.deleteWorkPeriodCommand,
 		deleteLegacyDailyEntry: mocks.deleteLegacyDailyEntry,
+		updateLegacyDailyEntry: mocks.updateLegacyDailyEntry,
 	};
 });
 
@@ -134,6 +136,7 @@ beforeEach(() => {
 	mocks.updateWorkPeriodCommand.mockResolvedValue({ id: 'period-1' });
 	mocks.deleteWorkPeriodCommand.mockResolvedValue({ id: 'period-1' });
 	mocks.deleteLegacyDailyEntry.mockResolvedValue({ id: 'legacy-deleted-1' });
+	mocks.updateLegacyDailyEntry.mockResolvedValue({ id: 'assignment-1' });
 });
 
 afterEach(() => {
@@ -1776,6 +1779,206 @@ describe('work periods route mutations', () => {
 			success: false,
 			code: 'WORK_PERIOD_WRITE_FAILED',
 		});
+	});
+
+	it('dispatches a legacy entry edit without an Employee link and returns the assignment id', async () => {
+		const revision = 'b'.repeat(64);
+		mocks.getLinkedEmployee.mockResolvedValue(null);
+
+		const response = await PUT(
+			request('PUT', {
+				kind: 'legacy',
+				manager: false,
+				projectId: 7,
+				assignmentId: 'assignment-1',
+				entryIndex: 1,
+				revision,
+				date: '2026-11-20',
+				hours: 3,
+				qty_done: 1,
+				remarks: 'Adjusted the entry.',
+			})
+		);
+
+		expect(response.status).toBe(200);
+		expect(await response.json()).toEqual({
+			success: true,
+			data: { id: 'assignment-1' },
+			affected_rows: 1,
+		});
+		expect(mocks.updateLegacyDailyEntry).toHaveBeenCalledWith({
+			db,
+			actor,
+			project,
+			assignmentId: 'assignment-1',
+			entryIndex: 1,
+			revision,
+			date: '2026-11-20',
+			hours: 3,
+			qtyDone: 1,
+			remarks: 'Adjusted the entry.',
+		});
+		expect(mocks.getLinkedEmployee).not.toHaveBeenCalled();
+		expect(mocks.updateWorkPeriodCommand).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		[
+			'a negative duration',
+			{ hours: -1 },
+			'Hours must be a non-negative number.',
+		],
+		[
+			'a negative quantity',
+			{ qty_done: -1 },
+			'Quantity must be a non-negative number.',
+		],
+		[
+			'a missing date',
+			{ date: undefined },
+			'Date must be a valid IST date in YYYY-MM-DD format.',
+		],
+		[
+			'a malformed date',
+			{ date: '20-11-2026' },
+			'Date must be a valid IST date in YYYY-MM-DD format.',
+		],
+	] as const)(
+		'rejects %s on a legacy edit before opening the database',
+		async (_case, overrides, error) => {
+			const response = await PUT(
+				request('PUT', {
+					kind: 'legacy',
+					manager: false,
+					projectId: 7,
+					assignmentId: 'assignment-1',
+					entryIndex: 0,
+					revision: 'b'.repeat(64),
+					date: '2026-11-20',
+					hours: 2,
+					qty_done: 0,
+					...overrides,
+				})
+			);
+
+			expect(response.status).toBe(400);
+			expect(await response.json()).toMatchObject({
+				code: 'INVALID_WORK_PERIOD',
+				error,
+			});
+			expect(mocks.dbConnect).not.toHaveBeenCalled();
+			expect(mocks.updateLegacyDailyEntry).not.toHaveBeenCalled();
+		}
+	);
+
+	it('refuses manager scope for a legacy edit before opening the database', async () => {
+		const response = await PUT(
+			request('PUT', {
+				kind: 'legacy',
+				manager: true,
+				projectId: 7,
+				assignmentId: 'assignment-1',
+				entryIndex: 0,
+				revision: 'b'.repeat(64),
+				date: '2026-11-20',
+				hours: 2,
+				qty_done: 0,
+			})
+		);
+
+		expect(response.status).toBe(400);
+		expect(await response.json()).toMatchObject({
+			code: 'INVALID_WORK_PERIOD',
+			error: 'Legacy entries can only be edited from your own dashboard.',
+		});
+		expect(mocks.dbConnect).not.toHaveBeenCalled();
+		expect(mocks.updateLegacyDailyEntry).not.toHaveBeenCalled();
+	});
+
+	it('refuses legacy edits outside the current Project Team', async () => {
+		mocks.requireProjectAccess.mockResolvedValue({
+			...access(),
+			project: {
+				...project,
+				project_team: JSON.stringify([{ user_id: 99 }]),
+			},
+		});
+
+		const response = await PUT(
+			request('PUT', {
+				kind: 'legacy',
+				manager: false,
+				projectId: 7,
+				assignmentId: 'assignment-1',
+				entryIndex: 0,
+				revision: 'b'.repeat(64),
+				date: '2026-11-20',
+				hours: 2,
+				qty_done: 0,
+			})
+		);
+
+		expect(response.status).toBe(403);
+		expect(await response.json()).toMatchObject({
+			code: 'PROJECT_ACCESS_DENIED',
+		});
+		expect(mocks.updateLegacyDailyEntry).not.toHaveBeenCalled();
+		expect(mocks.updateWorkPeriodCommand).not.toHaveBeenCalled();
+	});
+
+	it('maps a stale legacy revision on update to the command refusal', async () => {
+		mocks.updateLegacyDailyEntry.mockRejectedValue(
+			new WorkPeriodCommandError(
+				409,
+				'WORK_PERIOD_WRITE_FAILED',
+				'The Daily Activity Entry changed. Refresh the list and try again.'
+			)
+		);
+
+		const response = await PUT(
+			request('PUT', {
+				kind: 'legacy',
+				manager: false,
+				projectId: 7,
+				assignmentId: 'assignment-1',
+				entryIndex: 0,
+				revision: 'b'.repeat(64),
+				date: '2026-11-20',
+				hours: 2,
+				qty_done: 0,
+			})
+		);
+
+		expect(response.status).toBe(409);
+		expect(await response.json()).toMatchObject({
+			success: false,
+			code: 'WORK_PERIOD_WRITE_FAILED',
+			error:
+				'The Daily Activity Entry changed. Refresh the list and try again.',
+		});
+	});
+
+	it('keeps a period PUT on the existing correction path', async () => {
+		const response = await PUT(
+			request('PUT', {
+				id: 'period-1',
+				projectId: 7,
+				start: '2026-11-20T10:00',
+				end: '2026-11-20T11:00',
+				remarks: 'Reviewed the drawing.',
+			})
+		);
+
+		expect(response.status).toBe(200);
+		expect(await response.json()).toEqual({
+			success: true,
+			data: { id: 'period-1' },
+			affected_rows: 1,
+		});
+		expect(mocks.updateWorkPeriodCommand).toHaveBeenCalledWith(
+			expect.objectContaining({ id: 'period-1', manager: false, employeeId: 9 })
+		);
+		expect(mocks.updateLegacyDailyEntry).not.toHaveBeenCalled();
 	});
 
 	it('does not leak unexpected database errors', async () => {

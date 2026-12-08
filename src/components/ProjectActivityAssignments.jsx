@@ -450,6 +450,15 @@ function formatQuantity(value) {
 	return formatNumber(value).replace(/(\.\d*?[1-9])0+$|\.0+$/, '$1');
 }
 
+/**
+ * A stored hours or quantity value as the plain numeric string a number input
+ * accepts: no locale grouping, and no binary float noise from the legacy
+ * milliseconds round-trip.
+ */
+function inputNumberValue(value) {
+	return String(Number(numberValue(value).toFixed(6)));
+}
+
 function formatDateLabel(value) {
 	if (!value) return '–';
 	return formatDate(`${value.slice(0, 10)}T00:00:00+05:30`, {
@@ -596,6 +605,7 @@ function ProjectActivityAssignmentsForUser({
 	const [isAdding, setIsAdding] = useState(false);
 	const [addForm, setAddForm] = useState({ ...EMPTY_ADD_FORM });
 	const [editing, setEditing] = useState(null);
+	const [legacyEditing, setLegacyEditing] = useState(null);
 	const [actionError, setActionError] = useState('');
 	// A successful legacy delete invalidates the revision that authorised it.
 	// Row tombstones retire the exact deleted row (UI key + revision); revision
@@ -619,7 +629,7 @@ function ProjectActivityAssignmentsForUser({
 		);
 	const descriptionRequiredError = 'Enter an Activity Description.';
 	const descriptionInvalid = actionError === descriptionRequiredError;
-	const editorOpen = isAdding || Boolean(editing);
+	const editorOpen = isAdding || Boolean(editing) || Boolean(legacyEditing);
 	const rangeError =
 		!fromDate && !toDate
 			? ''
@@ -823,7 +833,10 @@ function ProjectActivityAssignmentsForUser({
 		onSuccess: async (response, variables) => {
 			if (variables.method !== 'DELETE') emitActivityLogSaved(response);
 			if (variables.method === 'POST') setIsAdding(false);
-			if (variables.method === 'PUT') setEditing(null);
+			if (variables.method === 'PUT') {
+				setEditing(null);
+				setLegacyEditing(null);
+			}
 			if (variables.legacyKey) {
 				const assignmentId = variables.body?.assignmentId;
 				const revision = variables.body?.revision;
@@ -841,7 +854,7 @@ function ProjectActivityAssignmentsForUser({
 			await queryClient.invalidateQueries({
 				queryKey: ['work-periods', userId],
 			});
-			if (variables.legacyKey) {
+			if (variables.body?.kind === 'legacy') {
 				await queryClient.invalidateQueries({
 					queryKey: ['activity-assignments', userId],
 				});
@@ -984,6 +997,7 @@ function ProjectActivityAssignmentsForUser({
 	const openAddRow = () => {
 		if (!canLog || projects.length === 0 || mutation.isPending) return;
 		setEditing(null);
+		setLegacyEditing(null);
 		setIsAdding(true);
 		setAddForm({
 			...EMPTY_ADD_FORM,
@@ -1002,6 +1016,7 @@ function ProjectActivityAssignmentsForUser({
 			return;
 		}
 		setIsAdding(false);
+		setLegacyEditing(null);
 		const activityStatus =
 			period.status || assignmentsById.get(period.assignmentId)?.status || '';
 		const dateCompleted = period.dateCompleted || '';
@@ -1024,10 +1039,37 @@ function ProjectActivityAssignmentsForUser({
 		setActionError('');
 	};
 
+	const openLegacyEditRow = (row) => {
+		if (
+			row.kind !== 'legacy' ||
+			!row.deletable ||
+			!row.revision ||
+			row.entryIndex === null ||
+			row.entryIndex === undefined ||
+			isStaleLegacyRevision(row) ||
+			mutation.isPending
+		) {
+			return;
+		}
+		setIsAdding(false);
+		setEditing(null);
+		setLegacyEditing({
+			row,
+			fields: {
+				date: row.dateCompleted || '',
+				hours: inputNumberValue(row.manhours),
+				quantity: inputNumberValue(row.quantity),
+				remarks: row.remarks || '',
+			},
+		});
+		setActionError('');
+	};
+
 	const closeEditor = () => {
 		if (mutation.isPending) return;
 		setIsAdding(false);
 		setEditing(null);
+		setLegacyEditing(null);
 		setActionError('');
 	};
 
@@ -1045,6 +1087,15 @@ function ProjectActivityAssignmentsForUser({
 		}
 		setEditing((previous) =>
 			previous ? { ...previous, fields: apply(previous.fields) } : previous
+		);
+	};
+
+	const updateLegacyField = (field, value) => {
+		setActionError('');
+		setLegacyEditing((previous) =>
+			previous
+				? { ...previous, fields: { ...previous.fields, [field]: value } }
+				: previous
 		);
 	};
 
@@ -1069,6 +1120,25 @@ function ProjectActivityAssignmentsForUser({
 			return 'Quantity cannot be negative.';
 		}
 		if (!fields.remarks.trim()) return descriptionRequiredError;
+		return '';
+	};
+
+	const validateLegacyFields = (fields) => {
+		if (!fields.date) return 'Choose the Entry Date (IST).';
+		if (parseIstLocal(`${fields.date}T00:00`) === null) {
+			return 'Choose a valid Entry Date (IST).';
+		}
+		if (fields.date > currentIstDate()) {
+			return 'Entry Date cannot be in the future (IST).';
+		}
+		const hours = Number(fields.hours);
+		if (!Number.isFinite(hours) || hours < 0) {
+			return 'Manhours cannot be negative.';
+		}
+		const quantity = Number(fields.quantity);
+		if (!Number.isFinite(quantity) || quantity < 0) {
+			return 'Quantity cannot be negative.';
+		}
 		return '';
 	};
 
@@ -1134,6 +1204,31 @@ function ProjectActivityAssignmentsForUser({
 					editing.fields.activityStatus !== editing.originalStatus && {
 						status: editing.fields.activityStatus,
 					}),
+			},
+		});
+	};
+
+	const submitLegacyEdit = (event) => {
+		event.preventDefault();
+		if (!legacyEditing) return;
+		const validationError = validateLegacyFields(legacyEditing.fields);
+		if (validationError) {
+			rejectForm(validationError);
+			return;
+		}
+		setActionError('');
+		mutation.mutate({
+			method: 'PUT',
+			body: {
+				kind: 'legacy',
+				projectId: legacyEditing.row.projectId,
+				assignmentId: legacyEditing.row.assignmentId,
+				entryIndex: legacyEditing.row.entryIndex,
+				revision: legacyEditing.row.revision,
+				date: legacyEditing.fields.date,
+				hours: Number(legacyEditing.fields.hours),
+				qty_done: Number(legacyEditing.fields.quantity),
+				remarks: legacyEditing.fields.remarks.trim(),
 			},
 		});
 	};
@@ -1554,6 +1649,106 @@ function ProjectActivityAssignmentsForUser({
 		);
 	};
 
+	const renderLegacyEditForm = () => {
+		const row = legacyEditing.row;
+		const documentsName = projectDocumentsName(row);
+		const legacyDateId = `${formId}-legacy-date`;
+		const legacyDescriptionId = `${formId}-legacy-description`;
+		return (
+			<tr key={row.key} className="bg-purple-50/50 divide-x divide-gray-300">
+				<td className="py-1 px-2 text-center align-middle">
+					<ProjectNumberValue
+						projectId={row.projectId}
+						documentsName={documentsName}
+						code={row.projectCode || row.projectName || row.projectId}
+						documentCount={projectDocumentCount(documentCounts, row.projectId)}
+					/>
+				</td>
+				<td className="py-1 px-2 text-center align-middle">
+					<ActivityTextValue value={row.discipline || '–'} />
+				</td>
+				<td className="py-1 px-2 text-center align-middle">
+					<ActivityTextValue
+						value={row.activityName || 'Unnamed Activity'}
+						className="font-semibold text-[#4A1254]"
+					/>
+				</td>
+				<td className="py-1 px-2 text-center align-middle">
+					<ActivityTextValue value={row.subActivityName || '–'} />
+				</td>
+				<td className="py-1 px-2 align-middle">
+					<label htmlFor={legacyDescriptionId} className="sr-only">
+						Activity Description
+					</label>
+					<AutoGrowTextarea
+						id={legacyDescriptionId}
+						name="remarks"
+						value={legacyEditing.fields.remarks}
+						onChange={(event) =>
+							updateLegacyField('remarks', event.target.value)
+						}
+						placeholder="Optional"
+						className="max-h-36 px-1.5 py-0.5 text-left text-xs focus:ring-1"
+					/>
+				</td>
+				<td className="py-1 px-2 text-center align-middle text-[#4A1254]">
+					{formatQuantity(row.defaultManhours)}
+				</td>
+				<td className="py-1 px-2 text-center align-middle">
+					<input
+						type="number"
+						min="0"
+						step="0.01"
+						aria-label="Manhours"
+						value={legacyEditing.fields.hours}
+						onChange={(event) => updateLegacyField('hours', event.target.value)}
+						className={`${compactControlClass} max-w-16 text-center`}
+					/>
+				</td>
+				<td className="py-1 px-2 text-center align-middle">
+					<input
+						type="number"
+						min="0"
+						step="0.01"
+						aria-label="Quantity"
+						value={legacyEditing.fields.quantity}
+						onChange={(event) =>
+							updateLegacyField('quantity', event.target.value)
+						}
+						className={`${compactControlClass} max-w-16 text-center`}
+					/>
+				</td>
+				<td className="py-1 px-1 text-center align-middle text-xs text-gray-500">
+					No times recorded
+				</td>
+				<td className="py-1 px-1 text-center align-middle text-xs text-gray-500">
+					No times recorded
+				</td>
+				<td className="py-1 px-1 text-center align-middle">
+					<label htmlFor={legacyDateId} className="sr-only">
+						Entry Date (IST)
+					</label>
+					<input
+						id={legacyDateId}
+						name="date"
+						type="date"
+						required
+						max={currentIstDate()}
+						value={legacyEditing.fields.date}
+						onChange={(event) => updateLegacyField('date', event.target.value)}
+						className={`${compactControlClass} text-center`}
+					/>
+				</td>
+				<td className="py-1 px-1 text-center align-middle">
+					<StatusBadge status={row.status} />
+				</td>
+				<td className="py-1 px-1 text-center align-middle">
+					{renderEditorActions(mutation.isPending)}
+				</td>
+			</tr>
+		);
+	};
+
 	return (
 		<div className="@container min-w-0 rounded-xl border-2 border-purple-200 bg-white shadow-lg ring-1 ring-purple-100">
 			<div className="px-3 py-2 border-b-2 border-purple-100 bg-gradient-to-r from-purple-50 to-white flex items-center justify-between gap-2">
@@ -1809,7 +2004,15 @@ function ProjectActivityAssignmentsForUser({
 					<form
 						aria-label="Work Period editor"
 						noValidate
-						onSubmit={isAdding ? submitAdd : editing ? submitEdit : undefined}
+						onSubmit={
+							isAdding
+								? submitAdd
+								: editing
+									? submitEdit
+									: legacyEditing
+										? submitLegacyEdit
+										: undefined
+						}
 					>
 						<div
 							className="relative overflow-x-auto rounded-b-xl"
@@ -1901,6 +2104,8 @@ function ProjectActivityAssignmentsForUser({
 									{rows.map((row) => {
 										if (editing && editing.row.id === row.period?.id)
 											return renderEditForm();
+										if (legacyEditing && legacyEditing.row.key === row.key)
+											return renderLegacyEditForm();
 										const activityName = row.activityName || 'Unnamed Activity';
 										const documentsName = projectDocumentsName(row);
 										const canEdit = Boolean(
@@ -1911,9 +2116,17 @@ function ProjectActivityAssignmentsForUser({
 										);
 										// Canonical rows need logging availability and the
 										// server's edit/delete flags. A legacy duration entry
-										// is deleted with its server revision alone, so an
-										// account without an Employee link can still remove
-										// one the server marks deletable.
+										// is edited or deleted with its server revision alone,
+										// so an account without an Employee link can still
+										// change one the server marks deletable.
+										const canEditLegacy = Boolean(
+											row.kind === 'legacy' &&
+											row.deletable &&
+											row.revision &&
+											row.entryIndex !== null &&
+											row.entryIndex !== undefined &&
+											!isStaleLegacyRevision(row)
+										);
 										const canDelete = Boolean(
 											row.kind === 'period'
 												? canLog &&
@@ -1923,15 +2136,6 @@ function ProjectActivityAssignmentsForUser({
 														row.revision &&
 														!isStaleLegacyRevision(row)
 										);
-										const showLegacyEditLock = Boolean(
-											!canEdit &&
-											row.kind === 'legacy' &&
-											row.revision &&
-											canLog
-										);
-										const legacyEditLabel = `Edit Daily Activity Entry for ${activityName}`;
-										const legacyEditHelp =
-											'Duration-only Daily Activity Entries cannot be edited.';
 										const lockLabel =
 											row.kind === 'legacy'
 												? 'Historical duration-only log'
@@ -2043,7 +2247,7 @@ function ProjectActivityAssignmentsForUser({
 													<StatusBadge status={row.status} />
 												</td>
 												<td className="py-1 px-1 text-center align-middle">
-													{canEdit || showLegacyEditLock || canDelete ? (
+													{canEdit || canEditLegacy || canDelete ? (
 														<div className="flex items-center justify-center gap-1">
 															{canEdit ? (
 																<button
@@ -2059,23 +2263,20 @@ function ProjectActivityAssignmentsForUser({
 																		aria-hidden="true"
 																	/>
 																</button>
-															) : showLegacyEditLock ? (
-																<Tooltip>
-																	<TooltipTrigger
-																		type="button"
-																		aria-disabled="true"
-																		aria-label={legacyEditLabel}
-																		className="p-1 rounded text-gray-400 cursor-not-allowed hover:bg-gray-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-purple-500"
-																	>
-																		<PencilSquareIcon
-																			className="w-3.5 h-3.5"
-																			aria-hidden="true"
-																		/>
-																	</TooltipTrigger>
-																	<TooltipContent>
-																		{legacyEditHelp}
-																	</TooltipContent>
-																</Tooltip>
+															) : canEditLegacy ? (
+																<button
+																	type="button"
+																	onClick={() => openLegacyEditRow(row)}
+																	disabled={mutation.isPending}
+																	className="p-1 rounded text-[#64126D] hover:bg-purple-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-purple-500"
+																	title="Edit"
+																	aria-label={`Edit Daily Activity Entry for ${activityName}`}
+																>
+																	<PencilSquareIcon
+																		className="w-3.5 h-3.5"
+																		aria-hidden="true"
+																	/>
+																</button>
 															) : null}
 															{canDelete && (
 																<button

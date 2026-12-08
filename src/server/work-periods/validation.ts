@@ -205,6 +205,40 @@ const legacyRevisionSchema = z
 		error: 'revision must be a SHA256 hex digest.',
 	});
 
+const legacyEntryDateSchema = z
+	.string({ error: 'Date must be a valid IST date in YYYY-MM-DD format.' })
+	.trim()
+	.regex(/^\d{4}-\d{2}-\d{2}$/, {
+		error: 'Date must be a valid IST date in YYYY-MM-DD format.',
+	});
+
+function legacyEntryNumberSchema(label: string) {
+	return z
+		.number({ error: `${label} must be a non-negative number.` })
+		.refine((value) => Number.isFinite(value) && value >= 0, {
+			error: `${label} must be a non-negative number.`,
+		});
+}
+
+export const legacyUpdateWorkPeriodSchema = z
+	.object({
+		kind: z.literal('legacy'),
+		manager: z
+			.literal(false, {
+				error: 'Legacy entries can only be edited from your own dashboard.',
+			})
+			.default(false),
+		projectId: projectIdSchema,
+		assignmentId: requiredIdentifier('Assignment'),
+		entryIndex: legacyEntryIndexSchema,
+		revision: legacyRevisionSchema,
+		date: legacyEntryDateSchema,
+		hours: legacyEntryNumberSchema('Hours'),
+		qty_done: legacyEntryNumberSchema('Quantity'),
+		remarks: z.string({ error: 'Remarks must be text.' }).trim().optional(),
+	})
+	.passthrough();
+
 const legacyDeleteWorkPeriodSchema = z
 	.object({
 		kind: z.literal('legacy'),

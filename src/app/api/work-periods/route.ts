@@ -7,12 +7,14 @@ import {
 	updateWorkPeriodCommand,
 	deleteWorkPeriodCommand,
 	deleteLegacyDailyEntry,
+	updateLegacyDailyEntry,
 	WorkPeriodCommandError,
 } from '@/server/work-periods/commands';
 import {
 	createManagerWorkPeriodSchema,
 	createSelfWorkPeriodSchema,
 	deleteWorkPeriodSchema,
+	legacyUpdateWorkPeriodSchema,
 	parseWorkPeriodSchema,
 	updateWorkPeriodSchema,
 	workPeriodCreateScopeSchema,
@@ -469,6 +471,32 @@ export async function PUT(request: Request): Promise<Response> {
 		const user = await getCurrentUser(request);
 		if (!user) return jsonError(401, 'UNAUTHORIZED', 'Unauthorized');
 		const body = await readBody(request);
+		if (body.kind === 'legacy') {
+			const legacy = parseWorkPeriodSchema(legacyUpdateWorkPeriodSchema, body);
+			db = await dbConnect();
+			const access = await requireProjectAccess(request, legacy.projectId, {
+				db,
+				getLeadPolicy: loadLeadPolicy,
+			});
+			if ('response' in access) return access.response;
+			const denied = requireCurrentTeam(access.project, user);
+			if (denied) return denied;
+
+			const saved = await updateLegacyDailyEntry({
+				db,
+				actor: user,
+				project: access.project,
+				assignmentId: legacy.assignmentId,
+				entryIndex: legacy.entryIndex,
+				revision: legacy.revision,
+				date: legacy.date,
+				hours: legacy.hours,
+				qtyDone: legacy.qty_done,
+				remarks: legacy.remarks,
+			});
+			return mutationSuccess(saved.id);
+		}
+
 		const scope = parseWorkPeriodSchema(workPeriodMutationScopeSchema, body);
 		const manager = scope.manager;
 		const id = scope.id;

@@ -3,6 +3,7 @@ import type {
 	APIResponse,
 	Response,
 } from '@playwright/test';
+import type { Connection, RowDataPacket } from 'mysql2/promise';
 import { test, expect } from '../support/test.ts';
 import { signInThroughUi } from '../support/auth.ts';
 import {
@@ -57,8 +58,68 @@ interface HistoryPageRow {
 	kind: 'period' | 'legacy';
 	key: string;
 	period: { id: string; editable?: boolean; deletable?: boolean } | null;
+	assignmentId: string | null;
+	entryIndex: number | null;
+	revision: string | null;
 	deletable?: boolean;
 	projectCode: string;
+	dateCompleted: string;
+	manhours: number;
+	quantity: number;
+	remarks: string;
+}
+
+interface LegacyAssignmentRow extends RowDataPacket {
+	actual_hours: number | string | null;
+	qty_completed: number | string | null;
+	daily_entries: unknown;
+}
+
+interface LegacyAssignmentState {
+	actualHours: number;
+	qtyCompleted: number;
+	entries: Record<string, unknown>[];
+}
+
+/**
+ * Shift one day back inside the same IST month. A legacy entry only ever
+ * starts in a past week, so the replacement stays a valid non-future date.
+ */
+function previousDateInMonth(date: string): string {
+	const day = Number(date.slice(8, 10));
+	const month = date.slice(0, 7);
+	return day > 1
+		? `${month}-${String(day - 1).padStart(2, '0')}`
+		: `${month}-02`;
+}
+
+function decodedDailyEntries(value: unknown): Record<string, unknown>[] {
+	const parsed =
+		typeof value === 'string' ? (JSON.parse(value) as unknown) : value;
+	if (!Array.isArray(parsed)) return [];
+	return parsed.filter(
+		(entry): entry is Record<string, unknown> =>
+			Boolean(entry) && typeof entry === 'object'
+	);
+}
+
+async function readLegacyAssignment(
+	db: Connection,
+	assignmentId: string
+): Promise<LegacyAssignmentState> {
+	const [rows] = await db.execute<LegacyAssignmentRow[]>(
+		`SELECT actual_hours, qty_completed, daily_entries
+		   FROM user_activity_assignments
+		  WHERE id = ?`,
+		[assignmentId]
+	);
+	expect(rows).toHaveLength(1);
+	const row = rows[0];
+	return {
+		actualHours: Number(row.actual_hours),
+		qtyCompleted: Number(row.qty_completed),
+		entries: decodedDailyEntries(row.daily_entries),
+	};
 }
 
 interface HistoryPage {
@@ -107,13 +168,14 @@ async function readHistoryPage(
 // duration-only Daily Activity Entry starting in the same previous IST week.
 // Action: open the dashboard on all time, page through that history through
 // the authenticated API, filter it by month and an exact date, confirm the
-// canonical period is editable while the duration-only entry is not, then
-// delete both through the dashboard.
+// canonical period is editable, edit the duration-only entry through the
+// dashboard, reload, then delete both through the dashboard.
 // Proof: the API pages are stable and globally totalled, search finds the
-// older legacy row, the filters select the recorded month, the empty all-time
+// older legacy row, the filters select the recorded month, the edited legacy
+// entry and its aggregate persist without double counting, the empty all-time
 // table says no work is recorded, and MariaDB retains each original in
-// deleted_project_activity_entries.
-test('history shows and deletes historical Daily Activity Entries and Work Periods', async ({
+// deleted_project_activity_entries with the edited legacy values.
+test('history edits and deletes historical Daily Activity Entries and Work Periods', async ({
 	page,
 	request,
 	db,
@@ -123,6 +185,10 @@ test('history shows and deletes historical Daily Activity Entries and Work Perio
 	fixture = seeded;
 	const date = seeded.legacy.date;
 	const remarks = `${namespace} historical Work Period`;
+	const editedDate = previousDateInMonth(date);
+	const editedHours = 2.5;
+	const editedQuantity = 3;
+	const editedRemarks = `${namespace} edited historical Daily Activity Entry`;
 	const overnightEndDate = new Date(`${date}T00:00:00Z`);
 	overnightEndDate.setUTCDate(overnightEndDate.getUTCDate() + 1);
 	const overnightEnd = overnightEndDate.toISOString().slice(0, 10);
@@ -193,6 +259,21 @@ test('history shows and deletes historical Daily Activity Entries and Work Perio
 	});
 	expect(legacyPageRow?.projectCode).toBe(seeded.secondary.project.code);
 	expect(legacyPageRow?.deletable).toBe(true);
+	expect(legacyPageRow?.assignmentId).toBe(seeded.secondary.assignmentId);
+	expect(legacyPageRow?.entryIndex).toBe(0);
+	expect(legacyPageRow?.dateCompleted).toBe(date);
+	expect(legacyPageRow?.manhours).toBeCloseTo(1.25, 6);
+	expect(legacyPageRow?.quantity).toBe(0);
+	expect(legacyPageRow?.remarks).toBe('');
+	const legacyEntryIndex = legacyPageRow?.entryIndex;
+	const legacyRevision = legacyPageRow?.revision;
+	if (
+		legacyEntryIndex === null ||
+		legacyEntryIndex === undefined ||
+		!legacyRevision
+	) {
+		throw new Error('[employee-work-history] legacy row has no revision');
+	}
 
 	// Search runs over every matching record, not only the loaded pages.
 	const searchedPage = await readHistoryPage(historyClient, seeded.login, {
@@ -209,10 +290,39 @@ test('history shows and deletes historical Daily Activity Entries and Work Perio
 		projectCode: seeded.secondary.project.code,
 	});
 
-	// Narrow authorization checks: the Employee owns this Work Period but may
-	// not use manager scope, and may not address it through another Project.
-	// Both calls must leave the stored period untouched.
+	// A mismatched revision must not touch the legacy row. The narrow
+	// authorization checks below must also leave the stored Work Period alone.
 	const employeeClient = page.context().request;
+	const staleEdit = await employeeClient.put('/api/work-periods', {
+		data: {
+			kind: 'legacy',
+			projectId: seeded.secondary.project.id,
+			assignmentId: seeded.secondary.assignmentId,
+			entryIndex: legacyEntryIndex,
+			revision: '0'.repeat(64),
+			date: editedDate,
+			hours: editedHours,
+			qty_done: editedQuantity,
+			remarks: editedRemarks,
+		},
+	});
+	expect(staleEdit.status()).toBe(409);
+	expect(await staleEdit.json()).toMatchObject({
+		success: false,
+		code: 'WORK_PERIOD_WRITE_FAILED',
+		error: 'The Daily Activity Entry changed. Refresh the list and try again.',
+	});
+	const staleLegacyState = await readLegacyAssignment(
+		db,
+		seeded.secondary.assignmentId
+	);
+	expect(staleLegacyState.entries).toHaveLength(1);
+	expect(staleLegacyState.entries[0]).toMatchObject({ date, hours: 1.25 });
+	expect(staleLegacyState.actualHours).toBeCloseTo(1.25, 6);
+	const startingQtyCompleted = staleLegacyState.qtyCompleted;
+
+	// The Employee owns this Work Period but may not use manager scope, and
+	// may not address it through another Project.
 	const managerDenied = await employeeClient.put('/api/work-periods', {
 		data: {
 			id: workPeriodId,
@@ -337,7 +447,8 @@ test('history shows and deletes historical Daily Activity Entries and Work Perio
 	await expect(legacy).toHaveCount(1);
 
 	// A canonical historical Work Period is editable under the same ownership
-	// and Project Team rules; the duration-only entry stays read-only.
+	// and Project Team rules, and the duration-only entry now has an
+	// owner-only editor. Both controls are enabled for this Employee.
 	const workPeriodEdit = recorded.getByRole('button', {
 		name: `Edit Work Period for ${seeded.primary.name}`,
 		exact: true,
@@ -373,15 +484,162 @@ test('history shows and deletes historical Daily Activity Entries and Work Perio
 		periodEditor.getByLabel('Work Date (IST)', { exact: true })
 	).toHaveCount(0);
 	await expect(workPeriodDelete).toBeEnabled();
-	await expect(legacyEdit).toBeDisabled();
-	await legacyDelete.focus();
-	await page.keyboard.press('Shift+Tab');
-	await expect(legacyEdit).toBeFocused();
+	await expect(legacyEdit).toBeEnabled();
+
+	await legacyEdit.click();
+	const legacyEditor = page.getByRole('form', {
+		name: 'Work Period editor',
+	});
+	await expect(legacyEditor).toBeVisible();
+	const entryDate = legacyEditor.getByLabel('Entry Date (IST)', {
+		exact: true,
+	});
+	const hoursField = legacyEditor.getByLabel('Manhours', { exact: true });
+	const quantityField = legacyEditor.getByLabel('Quantity', { exact: true });
+	const descriptionField = legacyEditor.getByLabel('Activity Description', {
+		exact: true,
+	});
+	await expect(entryDate).toHaveValue(date);
+	await expect(hoursField).toHaveValue('1.25');
+	await expect(quantityField).toHaveValue('0');
+	await expect(descriptionField).toHaveValue('');
 	await expect(
-		page.getByRole('tooltip').filter({
-			hasText: 'Duration-only Daily Activity Entries cannot be edited.',
-		})
+		legacyEditor.getByText('No times recorded', { exact: true })
+	).toHaveCount(2);
+
+	await entryDate.fill(editedDate);
+	await hoursField.fill('2.5');
+	await quantityField.fill('3');
+	await descriptionField.fill(editedRemarks);
+
+	const legacyPutRequest = page.waitForRequest(
+		(request) =>
+			request.method() === 'PUT' &&
+			new URL(request.url()).pathname === '/api/work-periods'
+	);
+	const legacyPutResponse = page.waitForResponse(
+		(response) =>
+			response.request().method() === 'PUT' &&
+			new URL(response.url()).pathname === '/api/work-periods'
+	);
+	await legacyEditor
+		.getByRole('button', { name: 'Save Work Period', exact: true })
+		.click();
+	const [savedRequest, savedResponse] = await Promise.all([
+		legacyPutRequest,
+		legacyPutResponse,
+	]);
+	const savedBody = savedRequest.postDataJSON() as Record<string, unknown>;
+	expect(savedBody).toMatchObject({
+		kind: 'legacy',
+		projectId: seeded.secondary.project.id,
+		assignmentId: seeded.secondary.assignmentId,
+		entryIndex: legacyEntryIndex,
+		revision: legacyRevision,
+		date: editedDate,
+		hours: editedHours,
+		qty_done: editedQuantity,
+		remarks: editedRemarks,
+	});
+	expect(savedBody.manager ?? false).toBe(false);
+	expect('id' in savedBody).toBe(false);
+	expect(await expectMutation(savedResponse)).toBe(
+		seeded.secondary.assignmentId
+	);
+	await expect(entryDate).toHaveCount(0);
+
+	const editedDateLabel = new Intl.DateTimeFormat('en-IN', {
+		day: '2-digit',
+		month: 'short',
+		year: 'numeric',
+		timeZone: 'UTC',
+	}).format(new Date(`${editedDate}T00:00:00Z`));
+	await expect(legacy).toHaveCount(1);
+	await expect(legacy.getByRole('cell').nth(4)).toContainText(editedRemarks);
+	await expect(legacy.getByRole('cell').nth(6)).toHaveText('2.5');
+	await expect(legacy.getByRole('cell').nth(7)).toHaveText('3');
+	await expect(
+		legacy.getByRole('cell', { name: editedDateLabel, exact: true })
 	).toBeVisible();
+	await expect(total.getByRole('cell').nth(1)).toHaveText('4.5');
+	await expect(total.getByRole('cell').nth(2)).toHaveText('3');
+
+	// Reload proves the edit came from storage, not only client cache.
+	await page.reload();
+	await expect(
+		page.getByRole('heading', { name: 'My Project Activities', exact: true })
+	).toBeVisible();
+	await expect(table).toBeVisible();
+	await expect(legacy).toHaveCount(1);
+	await expect(legacy.getByRole('cell').nth(4)).toContainText(editedRemarks);
+	await expect(legacy.getByRole('cell').nth(6)).toHaveText('2.5');
+	await expect(legacy.getByRole('cell').nth(7)).toHaveText('3');
+	await expect(
+		legacy.getByRole('cell', { name: editedDateLabel, exact: true })
+	).toBeVisible();
+	await expect(total.getByRole('cell').nth(1)).toHaveText('4.5');
+	await expect(total.getByRole('cell').nth(2)).toHaveText('3');
+
+	// Reopening after the reload proves the editor reads the stored values.
+	await legacyEdit.click();
+	await expect(entryDate).toHaveValue(editedDate);
+	await expect(hoursField).toHaveValue('2.5');
+	await expect(quantityField).toHaveValue('3');
+	await expect(descriptionField).toHaveValue(editedRemarks);
+	await legacyEditor
+		.getByRole('button', { name: 'Cancel', exact: true })
+		.click();
+	await expect(entryDate).toHaveCount(0);
+
+	const editedPage = await readHistoryPage(historyClient, seeded.login, {
+		offset: 0,
+	});
+	expect(editedPage.data.totalCount).toBe(2);
+	expect(editedPage.data.totalManhours).toBeCloseTo(4.5, 6);
+	expect(editedPage.data.totalQuantity).toBe(3);
+	const editedLegacyPage = await readHistoryPage(historyClient, seeded.login, {
+		offset: 0,
+		search: seeded.secondary.project.code,
+	});
+	expect(editedLegacyPage.data.totalCount).toBe(1);
+	expect(editedLegacyPage.data.totalManhours).toBeCloseTo(editedHours, 6);
+	expect(editedLegacyPage.data.totalQuantity).toBe(editedQuantity);
+	expect(editedLegacyPage.data.rows).toHaveLength(1);
+	expect(editedLegacyPage.data.rows[0]).toMatchObject({
+		kind: 'legacy',
+		assignmentId: seeded.secondary.assignmentId,
+		entryIndex: legacyEntryIndex,
+		dateCompleted: editedDate,
+		manhours: editedHours,
+		quantity: editedQuantity,
+		remarks: editedRemarks,
+	});
+	const persistedLegacy = await readLegacyAssignment(
+		db,
+		seeded.secondary.assignmentId
+	);
+	expect(persistedLegacy.entries).toHaveLength(1);
+	expect(persistedLegacy.entries[0]).toMatchObject({
+		date: editedDate,
+		hours: editedHours,
+		qty_done: editedQuantity,
+		remarks: editedRemarks,
+	});
+	expect(persistedLegacy.actualHours).toBeCloseTo(editedHours, 6);
+	expect(persistedLegacy.qtyCompleted).toBe(
+		startingQtyCompleted + editedQuantity
+	);
+	const editedState = await readEmployeeTimeState(db, {
+		userId: seeded.login.userId,
+		projectId: seeded.secondary.project.id,
+		assignmentId: seeded.secondary.assignmentId,
+	});
+	expect(editedState.assignment?.dailyEntries).toEqual([
+		{ date: editedDate, hours: editedHours },
+	]);
+	expect(editedState.assignment?.totalHours).toBeCloseTo(editedHours, 6);
+	expect(editedState.assignment?.employeeId).toBe(seeded.employee.id);
+	expect(editedState.membershipUserIds).toContain(seeded.login.userId);
 
 	const workPeriodDialog = page.waitForEvent('dialog');
 	const workPeriodResponse = page.waitForResponse(
@@ -431,6 +689,13 @@ test('history shows and deletes historical Daily Activity Entries and Work Perio
 	await expect(table.getByText(/^No work recorded/)).toBeVisible();
 	await expect(recorded).toHaveCount(0);
 	await expect(legacy).toHaveCount(0);
+	const emptyPage = await readHistoryPage(historyClient, seeded.login, {
+		offset: 0,
+	});
+	expect(emptyPage.data.totalCount).toBe(0);
+	expect(emptyPage.data.totalManhours).toBe(0);
+	expect(emptyPage.data.totalQuantity).toBe(0);
+	expect(emptyPage.data.rows).toEqual([]);
 
 	// Independent proof: the originals are retained and the active rows are
 	// gone, while both Project Activity assignments remain.
@@ -475,7 +740,12 @@ test('history shows and deletes historical Daily Activity Entries and Work Perio
 		activityName: seeded.secondary.name,
 		subActivityName: null,
 	});
-	expect(archivedLegacy.entry).toMatchObject({ date, hours: 1.25 });
+	expect(archivedLegacy.entry).toMatchObject({
+		date: editedDate,
+		hours: editedHours,
+		qty_done: editedQuantity,
+		remarks: editedRemarks,
+	});
 
 	expect(await readWorkPeriods(db, { employeeId: seeded.employee.id })).toEqual(
 		[]
@@ -493,4 +763,11 @@ test('history shows and deletes historical Daily Activity Entries and Work Perio
 		expect(state.assignment?.dailyEntries).toEqual([]);
 		expect(state.assignment?.totalHours).toBe(0);
 	}
+	const deletedLegacy = await readLegacyAssignment(
+		db,
+		seeded.secondary.assignmentId
+	);
+	expect(deletedLegacy.entries).toEqual([]);
+	expect(deletedLegacy.actualHours).toBe(0);
+	expect(deletedLegacy.qtyCompleted).toBe(startingQtyCompleted);
 });
