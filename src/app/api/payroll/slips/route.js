@@ -30,6 +30,7 @@ import {
 	companySheetCurrentDate,
 	loadCompanySheetProjection,
 } from '@/app/api/payroll/_lib/company-sheet-projection';
+import { loadSlipCorrections } from '@/server/payroll-corrections/store';
 
 /**
  * GET - Fetch payroll slips
@@ -185,6 +186,17 @@ export async function GET(request) {
 			};
 		});
 
+		// Corrections are shown on the published slip that caused them (#495).
+		// One extra read for the listing; a draft slip simply has no corrections.
+		const correctionsBySlip = await loadSlipCorrections(
+			db,
+			normalizedRows.map((row) => row.id)
+		);
+		const rowsWithCorrections = normalizedRows.map((row) => ({
+			...row,
+			corrections: correctionsBySlip.get(Number(row.id)) ?? [],
+		}));
+
 		// The opt-in projection reads only the returned Payroll Slips' Employees,
 		// the selected month's Attendance Records and the month's active Holiday
 		// Master rows. It never fetches a directory, per-row histories, or a row
@@ -193,17 +205,17 @@ export async function GET(request) {
 		const companySheet = includeCompanySheet
 			? await loadCompanySheetProjection(db, {
 					month: companySheetMonth,
-					slips: normalizedRows,
+					slips: rowsWithCorrections,
 					currentDate: companySheetCurrentDate(),
 				})
 			: null;
 
 		const data = companySheet
-			? normalizedRows.map((row) => ({
+			? rowsWithCorrections.map((row) => ({
 					...row,
 					company_sheet: companySheet.rowsBySlipId.get(row.id) ?? null,
 				}))
-			: normalizedRows;
+			: rowsWithCorrections;
 
 		return NextResponse.json({
 			success: true,
@@ -318,15 +330,15 @@ export async function PUT(request) {
            remarks = COALESCE(?, remarks)
        WHERE id = ?
          AND submitted_at IS NOT NULL${
-					markingPaid
-						? ` AND EXISTS (
+						markingPaid
+							? ` AND EXISTS (
                  SELECT 1 FROM payroll_runs r
                   WHERE r.month = MONTH(payroll_slips.month)
                     AND r.year = YEAR(payroll_slips.month)
                     AND r.run_number = 1 AND r.status = 'finalized'
                )`
-						: ''
-				}`,
+							: ''
+					}`,
 			[
 				payment_status ?? null,
 				payment_date ?? null,

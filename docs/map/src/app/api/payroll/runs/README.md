@@ -105,7 +105,7 @@ Permission: `payroll:update` **and** `session.user.is_super_admin`; a non-blank 
   4. Un-payroll each linked Timesheet version through `unpayrollForSlip` on the same connection, audited per slip, so the RESTRICT FK allows deletion.
   5. Insert one `reopened` `payroll_allocation_events` row per slip with its full allocation/share snapshot, then delete the shares and allocations.
   6. `deleteReopenedSlips` deletes the month's slips (withdrawing publication) and the run returns to a cleared draft: `processed_*`, `finalized_*`, and all five totals cleared.
-- `deleteReopenedSlips(context)` is the stable #496 seam: Additional Salary adjustment release belongs at its top, before the DELETE, on the same connection.
+- `deleteReopenedSlips(context)` is the stable #496 seam: Additional Salary application/status and any correction linkage release belongs at its top, before the DELETE, on the same connection.
 - Saved rosters and Salary Use Protection are not deleted. A later complete submit appends a new roster version; older versions remain immutable.
 
 ## Workarounds and traps

@@ -21,6 +21,7 @@ import { InlineSpinner } from '@/components/LoadingSpinner';
 import { PayrollCompanySheetGrid } from '@/components/payroll/PayrollCompanySheetGrid';
 import PayrollCompleteness from '@/components/payroll/PayrollCompleteness';
 import PayrollDraftReview from '@/components/payroll/PayrollDraftReview';
+import PayrollCorrections from '@/components/payroll/PayrollCorrections';
 import PayrollSubmissionStatus from '@/components/payroll/PayrollSubmissionStatus';
 import {
 	ArrowDownTrayIcon,
@@ -738,6 +739,10 @@ export default function PayrollRunDashboard() {
 					readiness={readiness}
 					onChanged={() => invalidateRunAndSlips(month)}
 				/>
+
+				<div className="mb-6">
+					<PayrollCorrections />
+				</div>
 
 				{/* Stats Cards */}
 				<div className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5 lg:gap-4">

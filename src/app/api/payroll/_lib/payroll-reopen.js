@@ -244,10 +244,12 @@ function timesheetRefusalBody(reason, monthLabel, slip, submissionId) {
  * Delete the reopened month's Payroll Slips on the caller's transaction.
  *
  * This is the stable #496 seam: Additional Salary application rows
- * (`payroll_slip_adjustments`) and their `payroll_additional_salaries` status
- * must be released here — on this same connection, after the allocation
- * reversal and before the DELETE — because their foreign keys point at the
- * slips being removed. #497 deliberately owns no adjustment tables.
+ * (`payroll_slip_adjustments`, `additional_salary_id` unique), the
+ * `payroll_additional_salaries` status/`applied_slip_id`, and any
+ * `payroll_corrections` status/linkage whose RESTRICT foreign key would block
+ * the DELETE must be released here — on this same connection, after the
+ * allocation reversal and before the DELETE. #497 deliberately owns no
+ * correction or adjustment tables.
  *
  * Context: `db` (caller transaction), `slips` (full locked rows), `run`,
  * `period`, `actorId`, and `reason`.
