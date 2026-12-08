@@ -19,6 +19,11 @@ import {
 	loadPayrollRunRoster,
 } from '@/lib/payroll-run-roster';
 import { loadDraftReview } from '@/lib/payroll-draft-review';
+import {
+	loadPayrollCutover,
+	payrollMonthLabel,
+	payrollPricingRule,
+} from '@/lib/payroll-cutover';
 
 /**
  * GET - Read a month's Payroll Run, its totals and the completeness preflight.
@@ -82,6 +87,9 @@ export async function GET(request) {
 		const run = await findPayrollRun(db, period);
 		const slips = await findMonthSlips(db, period.month);
 		const summary = summarizeSlipRows(slips, period.month);
+		// The same boundary the roster prices from, returned so the run page can
+		// say whether this month requires reviewed agreed terms or keeps history.
+		const cutover = await loadPayrollCutover(db);
 
 		// Draft review text and staleness are read while the run still accepts a
 		// submit — draft or processing. A finalized/paid run has no editable
@@ -89,7 +97,9 @@ export async function GET(request) {
 		// roster snapshot answers both the completeness panel and the staleness
 		// pass; a submitted slip is already recorded and is not reviewed again.
 		const live = !run || run.status === 'draft' || run.status === 'processing';
-		const roster = live ? await loadPayrollRunRoster(db, period.month) : null;
+		const roster = live
+			? await loadPayrollRunRoster(db, period.month, { cutover })
+			: null;
 		const readiness = await loadPayrollRunReadiness(
 			db,
 			period,
@@ -128,6 +138,11 @@ export async function GET(request) {
 			{
 				staleBySlip,
 				...(frozen ? { eligibleMembers: frozen.members } : {}),
+				// A historical finalized/paid run's NULL submission timestamps are
+				// its recorded publication; list those slips as recorded without
+				// inventing an actor or time.
+				legacyRecorded:
+					!!run && (run.status === 'finalized' || run.status === 'paid'),
 			}
 		);
 
@@ -138,6 +153,13 @@ export async function GET(request) {
 				summary,
 				readiness,
 				submission,
+				pricing: {
+					rule: payrollPricingRule(cutover.month, period.month),
+					cutover_month: cutover.month,
+					cutover_label: cutover.month
+						? payrollMonthLabel(cutover.month)
+						: null,
+				},
 				draft_review: {
 					slip_count: draftReview.slip_count,
 					stale_count: draftReview.stale_count,

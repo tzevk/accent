@@ -179,7 +179,9 @@ describe('my Payroll Slips API — the publish rule is a SQL predicate (issue #2
 		// Per-slip publication (#494): the slip's own submission is the
 		// predicate; run status no longer publishes a whole month.
 		expect(slipSql).toContain('ps.submitted_at IS NOT NULL');
-		expect(slipSql).not.toContain('pr.status IN');
+		// Historical finalized/paid runs keep their linked slips published even
+		// though #494 left their submission timestamps NULL.
+		expect(slipSql).toContain("pr.status IN ('finalized', 'paid')");
 		// The employee identity is bound from the session, never a query string.
 		expect(slipParams).toContain(SESSION_USER.employee_id);
 		// Historical slips with no run row stay visible without invented

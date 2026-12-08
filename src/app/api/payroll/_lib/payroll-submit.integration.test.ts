@@ -50,6 +50,25 @@ async function run(sql: string, params: unknown[] = []) {
 	});
 }
 
+/**
+ * Test-scoped agreed-pay activation. The singleton is global, so every test
+ * file that needs agreed terms sets the month it is about to price and restores
+ * the previous state in cleanup. No production cutover command is exercised.
+ */
+async function setCutoverMonth(month: string | null, actorId: number | null) {
+	await run(
+		`UPDATE payroll_cutover
+        SET cutover_month = ?, reviewed_by = ?, reviewed_at = ?, reason = ?
+      WHERE id = 1`,
+		[
+			month,
+			month ? actorId : null,
+			month ? '2031-09-01 00:00:00' : null,
+			month ? 'Integration fixture activation' : null,
+		]
+	);
+}
+
 async function insertEmployee(code: string, name: string) {
 	await run(
 		`INSERT INTO employees
@@ -118,6 +137,10 @@ describeDb('Payroll per-slip submission transaction (#494)', () => {
 		);
 		userId = Number(user.id);
 
+		// These fixtures carry explicit agreed terms, so the synthetic month must
+		// be priced under the agreed-pay cutover rather than projected to legacy.
+		await setCutoverMonth(MONTH, userId);
+
 		await run(
 			`INSERT INTO payroll_runs (month, year, run_number, status)
        VALUES (8, 2031, 1, 'draft')`
@@ -153,6 +176,7 @@ describeDb('Payroll per-slip submission transaction (#494)', () => {
 
 	afterAll(async () => {
 		await run('DROP TRIGGER IF EXISTS payroll_submit_audit_gate');
+		await setCutoverMonth(null, null);
 		if (!runId) return;
 		await run('DELETE FROM payroll_audit_logs WHERE payroll_run_id = ?', [
 			runId,
@@ -372,6 +396,7 @@ describeDb('Payroll per-slip submission transaction (#494)', () => {
 				`UPDATE employees SET exit_date = '2031-09-30' WHERE id IN (?, ?)`,
 				[employeeA, employeeB]
 			);
+			await setCutoverMonth(recoveryMonth, userId);
 			employeeE = await insertEmployee(`T486E${suffix}`, 'Meera');
 			employeeF = await insertEmployee(`T486F${suffix}`, 'Vikram');
 			await insertMonthlyProfile(employeeF, '200.00');
@@ -524,6 +549,7 @@ describeDb('Payroll per-slip submission transaction (#494)', () => {
 					.sort((left, right) => left - right)
 			).toEqual([employeeE, employeeF].sort((left, right) => left - right));
 		} finally {
+			await setCutoverMonth(MONTH, userId);
 			if (employeeA || employeeB) {
 				await run('UPDATE employees SET exit_date = NULL WHERE id IN (?, ?)', [
 					employeeA,

@@ -23,6 +23,7 @@ import PayrollCompleteness from '@/components/payroll/PayrollCompleteness';
 import PayrollDraftReview from '@/components/payroll/PayrollDraftReview';
 import PayrollCorrections from '@/components/payroll/PayrollCorrections';
 import PayrollSubmissionStatus from '@/components/payroll/PayrollSubmissionStatus';
+import PayrollCutoverPanel from '@/components/payroll/PayrollCutoverPanel';
 import {
 	ArrowDownTrayIcon,
 	ArrowPathIcon,
@@ -104,8 +105,15 @@ const readRun = async (month) => {
 				summary: data.data?.summary ?? null,
 				readiness: data.data?.readiness ?? null,
 				submission: data.data?.submission ?? null,
+				pricing: data.data?.pricing ?? null,
 			}
-		: { run: null, summary: null, readiness: null, submission: null };
+		: {
+				run: null,
+				summary: null,
+				readiness: null,
+				submission: null,
+				pricing: null,
+			};
 };
 
 export default function PayrollRunDashboard() {
@@ -149,6 +157,7 @@ export default function PayrollRunDashboard() {
 	const summary = runQuery.data?.summary ?? null;
 	const readiness = runQuery.data?.readiness ?? null;
 	const submission = runQuery.data?.submission ?? null;
+	const pricing = runQuery.data?.pricing ?? null;
 	const slips = slipsQuery.data?.rows || [];
 	// "Loading" has always meant "a slips read is in flight": the first one, the
 	// one a month or stream change starts, and the refetch a write triggers.
@@ -195,7 +204,9 @@ export default function PayrollRunDashboard() {
 	// a paid month is permanent.
 	const canMarkPaid = isFinalized && !isPaid && (submission?.complete ?? true);
 	const canReopen =
-		isFinalized && summary?.paid_slips === 0 && !!user?.is_super_admin;
+		(isFinalized || isProcessing) &&
+		summary?.paid_slips === 0 &&
+		!!user?.is_super_admin;
 
 	/**
 	 * A write moved the month's Payroll Run and the slips behind it, so both
@@ -236,8 +247,8 @@ export default function PayrollRunDashboard() {
 	});
 
 	const reopenMutation = useMutation({
-		mutationFn: ({ month: runMonth }) =>
-			apiPost('/api/payroll/runs/reopen', { month: runMonth }),
+		mutationFn: ({ month: runMonth, reason }) =>
+			apiPost('/api/payroll/runs/reopen', { month: runMonth, reason }),
 		onSuccess: (_data, variables) => invalidateRunAndSlips(variables.month),
 	});
 
@@ -403,10 +414,21 @@ export default function PayrollRunDashboard() {
 	 * be corrected and Generate works again.
 	 */
 	const reopenRun = async () => {
+		const reason = window.prompt(
+			`Why is the Payroll Run for ${formatMonth(month)} being reopened?\n\n` +
+				'The reason is audit-logged and required.'
+		);
+		if (reason === null) return;
+		const reasonText = reason.trim();
+		if (reasonText === '') {
+			setError('A reason is required to reopen the Payroll Run.');
+			return;
+		}
+
 		if (
 			!confirm(
-				`Reopen the finalized Payroll Run for ${formatMonth(month)}?\n\n` +
-					'The month returns to draft and its Payroll Slips can be generated again. The reopen is audit-logged.'
+				`Reopen the ${isFinalized ? 'finalized' : 'partially submitted'} Payroll Run for ${formatMonth(month)}?\n\n` +
+					`The month returns to draft. Its Payroll Slips are removed, their Timesheet versions become available again, and the frozen Project allocation is reversed. The reopen is audit-logged.`
 			)
 		)
 			return;
@@ -416,8 +438,11 @@ export default function PayrollRunDashboard() {
 			setSuccess('');
 
 			// The mutation refetches the run and the slips on success: the month is
-			// draft again and its slips are back in play.
-			const data = await reopenMutation.mutateAsync({ month });
+			// draft again, its slips are gone, and Generate can build the corrected run.
+			const data = await reopenMutation.mutateAsync({
+				month,
+				reason: reasonText,
+			});
 			setSuccess(data.message);
 		} catch (err) {
 			setError(err.message || 'Failed to reopen the Payroll Run');
@@ -612,7 +637,7 @@ export default function PayrollRunDashboard() {
 								<button
 									onClick={reopenRun}
 									disabled={reopenMutation.isPending}
-									title="Super-admin only — returns the month to draft so its slips can be regenerated"
+									title="Super-admin only — cancels the unpaid run: restores its Timesheets, reverses allocations, and removes its slips for a corrected run"
 									className="inline-flex items-center px-4 py-2 bg-amber-600 text-white rounded-lg hover:bg-amber-700 disabled:opacity-50 transition-colors text-sm font-medium"
 								>
 									{reopenMutation.isPending ? (
@@ -694,6 +719,29 @@ export default function PayrollRunDashboard() {
 							/>
 						</div>
 
+						{pricing && (
+							<span
+								title={
+									pricing.rule === 'agreed'
+										? 'Months from the cutover require reviewed Pay Basis and agreed amounts'
+										: 'This month is before the agreed-pay cutover and keeps the historical CTC × Logged Hours formula'
+								}
+								className={`inline-flex rounded-full px-2.5 py-1 text-xs font-medium ${
+									pricing.rule === 'agreed'
+										? 'bg-purple-100 text-purple-800'
+										: 'bg-slate-100 text-slate-700'
+								}`}
+							>
+								{pricing.rule === 'agreed'
+									? `Agreed terms${
+											pricing.cutover_label
+												? ` since ${pricing.cutover_label}`
+												: ''
+										}`
+									: 'Historical CTC formula'}
+							</span>
+						)}
+
 						<fieldset className="flex items-center gap-2">
 							<legend className="sr-only">Pay stream</legend>
 							<div className="inline-flex rounded-lg border border-gray-300 bg-gray-100 p-0.5">
@@ -716,6 +764,8 @@ export default function PayrollRunDashboard() {
 						</fieldset>
 					</div>
 				</div>
+
+				<PayrollCutoverPanel />
 
 				<PayrollCompleteness readiness={readiness} error={runQuery.isError} />
 

@@ -11,6 +11,7 @@ import {
 	recordPayrollAudit,
 } from '@/app/api/payroll/_lib/payroll-audit';
 import { loadPayrollRunRoster } from '@/lib/payroll-run-roster';
+import { lockPayrollCutover } from '@/lib/payroll-cutover';
 import { readSlipSalaryContexts } from '@/lib/payroll-slip-salary';
 import {
 	lockSalaryEmployees,
@@ -508,6 +509,9 @@ async function lockDraftMonth(
 			},
 		};
 	}
+	// Settings before the run row: a cutover selection either commits before this
+	// review prices the month or waits for the shared lock.
+	await lockPayrollCutover(db as never, { shared: true });
 	const run = await findPayrollRun(db as never, period, { forUpdate: true });
 	// A `processing` run still has unsubmitted drafts (#494): refusing review
 	// would make a failed or blocked slip impossible to recalculate before the

@@ -51,7 +51,13 @@ import {
 	resolveSalaryAgreementAt,
 	salaryMonthAnchor,
 } from '@/lib/salary-profile-timeline';
-import { payTermsOf } from '@/lib/salary-pay-terms';
+import { payTermsOf, withoutAgreedPayTerms } from '@/lib/salary-pay-terms';
+import {
+	cutoverApplies,
+	loadPayrollCutover,
+	normalizePayrollCutoverMonth,
+	type PayrollCutoverSettings,
+} from '@/lib/payroll-cutover';
 import { lockSalaryEmployees } from '@/lib/salary-profile-store';
 import { normalizeSalaryProfile } from '@/utils/payroll-calculation';
 
@@ -75,7 +81,8 @@ export type PayrollRunSalaryIssue =
 	| 'salary_profile_ambiguous'
 	| 'salary_ctc_missing'
 	| 'salary_ctc_invalid'
-	| 'salary_agreed_amount_missing';
+	| 'salary_agreed_amount_missing'
+	| 'salary_agreed_terms_unreviewed';
 
 /** One employee in the month's validated payroll roster. */
 export interface PayrollRunMember {
@@ -187,6 +194,12 @@ export interface PayrollRunAssignmentRow {
 /** Everything the pure roster builder needs, already loaded from the database. */
 export interface PayrollRunRosterInput {
 	month: string;
+	/**
+	 * The selected agreed-pay cutover month (`YYYY-MM-01`), or null/absent when
+	 * the new rules are not enabled. Months before it are projected onto the
+	 * historical CTC formula even when their agreement carries agreed terms.
+	 */
+	cutover_month?: string | null;
 	employees: readonly PayrollRunEmployeeRow[];
 	canonical_profiles: readonly PayrollRunProfileRow[];
 	legacy_profiles: readonly PayrollRunProfileRow[];
@@ -538,21 +551,31 @@ function unresolvedProfile(
 function selectedProfile(
 	row: Record<string, unknown>,
 	source: PayrollRunProfileSource,
-	legacyFallback: Record<string, unknown> | null
+	legacyFallback: Record<string, unknown> | null,
+	agreedTermsRequired: boolean
 ): SelectedProfile {
-	const normalized = normalizeSalaryProfile(
+	const stored = normalizeSalaryProfile(
 		source === 'employee_salary_profile' ? row : null,
 		source === 'salary_structures' ? row : legacyFallback
 	) as Record<string, unknown>;
+	// Before the agreed-pay cutover the month keeps the historical formula even
+	// when a later-dated edit added explicit terms to the same agreement. The
+	// projection clears the three agreed fields; the stored profile is untouched.
+	const normalized = agreedTermsRequired
+		? stored
+		: withoutAgreedPayTerms(stored);
 	const ctc = resolveSalaryCtc(normalized);
-	// An explicit Pay Basis earns its agreed amount, so the CTC is not its
-	// price (ADR-0039): a monthly agreement needs its Agreed Monthly Gross and
-	// an hourly agreement its Agreed Hourly Wage. An agreement without that
-	// agreed amount is the named gap. A legacy agreement (no Pay Basis) stays
-	// CTC-based.
+	// At or after the cutover an agreement with no explicit Pay Basis and amount
+	// is a named review blocker: it is never converted from CTC or a legacy
+	// gross. A recorded zero is a real agreed amount.
 	const terms = payTermsOf(normalized);
-	const salaryIssue =
-		terms.pay_basis === 'monthly'
+	const salaryIssue = !agreedTermsRequired
+		? ctc.status === 'missing'
+			? 'salary_ctc_missing'
+			: ctc.status === 'invalid'
+				? 'salary_ctc_invalid'
+				: null
+		: terms.pay_basis === 'monthly'
 			? terms.agreed_monthly_gross === null
 				? 'salary_agreed_amount_missing'
 				: null
@@ -560,11 +583,7 @@ function selectedProfile(
 				? terms.agreed_hourly_wage === null
 					? 'salary_agreed_amount_missing'
 					: null
-				: ctc.status === 'missing'
-					? 'salary_ctc_missing'
-					: ctc.status === 'invalid'
-						? 'salary_ctc_invalid'
-						: null;
+				: 'salary_agreed_terms_unreviewed';
 	return {
 		salary_profile: normalized,
 		profile_source: source,
@@ -590,7 +609,8 @@ function selectProfile(
 	canonicalRows: readonly PayrollRunProfileRow[] | undefined,
 	legacyRows: readonly PayrollRunProfileRow[] | undefined,
 	anchor: string,
-	employeeId: number
+	employeeId: number,
+	agreedTermsRequired: boolean
 ): SelectedProfile {
 	const canonical = resolveSalaryAgreementAt(canonicalRows ?? [], anchor, {
 		source: 'employee_salary_profile',
@@ -612,14 +632,20 @@ function selectProfile(
 		return selectedProfile(
 			canonical.profile,
 			'employee_salary_profile',
-			legacy.state === 'selected' ? legacy.profile : null
+			legacy.state === 'selected' ? legacy.profile : null,
+			agreedTermsRequired
 		);
 	}
 	if (legacy.state === 'ambiguous') {
 		return unresolvedProfile('salary_profile_ambiguous', legacy.conflict_ids);
 	}
 	if (legacy.state === 'selected' && legacy.profile !== null) {
-		return selectedProfile(legacy.profile, 'salary_structures', null);
+		return selectedProfile(
+			legacy.profile,
+			'salary_structures',
+			null,
+			agreedTermsRequired
+		);
 	}
 	return unresolvedProfile('salary_profile_missing');
 }
@@ -690,6 +716,11 @@ export function buildPayrollRunRoster(
 	const month = normalizePayrollRunMonth(input.month);
 	const { start: monthStart, end: monthEnd } = monthBounds(month);
 	const monthKey = month.slice(0, 7);
+	const cutoverMonth =
+		input.cutover_month === undefined || input.cutover_month === null
+			? null
+			: normalizePayrollCutoverMonth(input.cutover_month);
+	const agreedTermsRequired = cutoverApplies(cutoverMonth, month);
 
 	const employees = new Map<number, PayrollRunEmployeeRow>();
 	for (const row of input.employees) {
@@ -770,7 +801,8 @@ export function buildPayrollRunRoster(
 			canonicalProfiles.get(employeeId),
 			legacyProfiles.get(employeeId),
 			anchor,
-			employeeId
+			employeeId,
+			agreedTermsRequired
 		);
 
 		members.push({
@@ -825,6 +857,13 @@ export interface PayrollRunRosterReadOptions {
 	 * Payroll Run lock.
 	 */
 	forUpdate?: boolean;
+	/**
+	 * The cutover already read by a write transaction that took its shared lock
+	 * (a Generate, Submit, or draft recalculation). Absent means this read loads
+	 * the current boundary itself. The read happens before any Employee lock, so
+	 * every caller keeps the settings → run → Employee lock order.
+	 */
+	cutover?: Pick<PayrollCutoverSettings, 'month'> | null;
 }
 
 function employeeIdScope(values: readonly (number | string)[]): number[] {
@@ -899,6 +938,14 @@ export async function loadPayrollRunRoster(
 			? null
 			: employeeIdScope(options.employeeIds);
 	if (scoped !== null && scoped.length === 0) return emptyRoster(normalized);
+
+	// The agreed-pay boundary is read before any Employee lock: a cutover change
+	// either lands before this read or waits for the caller's shared lock, so a
+	// month cannot be priced from one rule and reported under another.
+	const cutover =
+		options.cutover === undefined
+			? await loadPayrollCutover(db)
+			: options.cutover;
 
 	let readIds = scoped;
 	if (options.forUpdate) {
@@ -995,6 +1042,7 @@ export async function loadPayrollRunRoster(
 
 	return buildPayrollRunRoster({
 		month: normalized,
+		cutover_month: cutover?.month ?? null,
 		employees: rowsOf(employeeRows) as unknown as PayrollRunEmployeeRow[],
 		canonical_profiles: rowsOf(
 			canonicalRows
@@ -1061,6 +1109,10 @@ function freezeBlockers(roster: PayrollRunRoster): string[] {
 				`${label} has an invalid monthly CTC on Salary Profile ${
 					member.profile_id ?? 'unknown'
 				}`
+			);
+		} else if (salaryIssue === 'salary_agreed_terms_unreviewed') {
+			blockers.push(
+				`${label} has no reviewed Pay Basis and agreed amount for the agreed-pay cutover`
 			);
 		}
 		if (salaryIssue === null) {

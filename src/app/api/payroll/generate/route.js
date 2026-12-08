@@ -17,6 +17,7 @@ import {
 } from '@/utils/payroll-calculator';
 import { loadPayrollRunRoster } from '@/lib/payroll-run-roster';
 import { SALARY_WRITE_ISOLATION } from '@/lib/salary-write-isolation';
+import { lockPayrollCutover } from '@/lib/payroll-cutover';
 import {
 	payrollPeriod,
 	findPayrollRun,
@@ -305,6 +306,10 @@ export async function POST(request) {
 		// taken here is what serialises this insert batch against Finalize.
 		const outcome = await withTransaction(
 			async (db) => {
+				// Settings before the run row: a cutover selection takes the exclusive
+				// lock and validates the unused month under SERIALIZABLE, so pricing
+				// either reads the committed boundary or waits for the selection.
+				await lockPayrollCutover(db, { shared: true });
 				let run = await findPayrollRun(db, period, { forUpdate: true });
 				if (isRunClosed(run)) {
 					return {
@@ -313,7 +318,7 @@ export async function POST(request) {
 							success: false,
 							error: `The Payroll Run for ${formatMonth(
 								periodMonth
-							)} is ${run.status} — its Payroll Slips are recorded and cannot be generated again.`,
+							)} is ${run.status} and locked — its Payroll Slips are recorded and cannot be generated again.`,
 						},
 					};
 				}
@@ -330,7 +335,7 @@ export async function POST(request) {
 								success: false,
 								error: `The Payroll Run for ${formatMonth(
 									periodMonth
-								)} is ${run.status} — its Payroll Slips are recorded and cannot be generated again.`,
+								)} is ${run.status} and locked — its Payroll Slips are recorded and cannot be generated again.`,
 							},
 						};
 					}

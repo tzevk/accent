@@ -38,6 +38,15 @@ vi.mock('@/lib/payroll-run-roster', () => ({
 vi.mock('@/lib/payroll-draft-review', () => ({
 	loadDraftReview: mocks.mockLoadDraftReview,
 }));
+vi.mock('@/lib/payroll-cutover', () => ({
+	lockPayrollCutover: vi.fn().mockResolvedValue({
+		configured: false,
+		month: null,
+		reviewed_by: null,
+		reviewed_at: null,
+		reason: null,
+	}),
+}));
 vi.mock('@/lib/company-expenditure', () => ({
 	loadAllocationFreezeSources: mocks.mockLoadAllocationFreezeSources,
 	freezeSlipAllocation: mocks.mockFreezeSlipAllocation,

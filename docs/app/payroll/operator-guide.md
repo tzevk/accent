@@ -223,8 +223,10 @@ saving salary terms never writes that usage.
 **The saved Payroll Slip is the recorded snapshot.** Saving salary terms never
 regenerates or reprices an existing slip, including a draft. A slip keeps the
 amounts recorded when it was generated. The editor shows no hourly estimate;
-payroll pricing happens in the Payroll run, and use the explicit reopen →
-delete → generate flow when recorded pay must change.
+payroll pricing happens in the Payroll run. Use the explicit reopen flow when
+recorded pay must change: a super-admin reopens the unpaid run, which removes
+its slips after capturing the audit snapshot, then Generate builds the
+corrected run. In a draft month, delete the affected draft slip instead.
 
 **Payroll-use protection is permanent.** Committed generation (including a
 draft slip) and committed finalization record durable Employee/month/agreement
@@ -294,19 +296,39 @@ Profile still need review is named in **Unsubmitted**, so the run cannot
 finalize by omitting them. Only a finalized month can record a full-month
 payment.
 
+## Agreed-pay cutover
+
+Payroll keeps the historical CTC × Logged Hours formula until an operator
+selects one **first unused payroll month**. From that month onward every
+covering agreement must record a reviewed **Pay Basis** and its agreed amount;
+a legacy agreement (no Pay Basis) is a named `salary_agreed_terms_unreviewed`
+blocker for that Employee, never a silent CTC fallback. Months before the
+boundary keep the historical formula even when a later-dated edit added agreed
+terms, so recorded payroll is never repriced.
+
+The **Agreed-pay cutover** panel on `/admin/payroll` shows the current boundary,
+the next unused month, the reviewer/reason and the change history. `payroll:update`
+is required. The server refuses a month that already has a Payroll Run or
+Payroll Slip, a financially closed month, or a month before later payroll
+history (the boundary must come after every used month). Every change requires
+a reason and is appended to the cutover history with its reviewer and time.
+The boundary cannot move or be cleared once a month from it carries payroll.
+`GET /api/payroll/runs` returns `pricing.rule` (`agreed` or `legacy`) so the run
+page says which formula the selected month uses.
+
 ## Entry points
 
-| Screen                                         | Route                                             | Who                        | What they do                                                                                                      |
-| ---------------------------------------------- | ------------------------------------------------- | -------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| Screen                                         | Route                                             | Who                        | What they do                                                                                                    |
+| ---------------------------------------------- | ------------------------------------------------- | -------------------------- | --------------------------------------------------------------------------------------------------------------- |
 | Payroll Run (dashboard)                        | `/admin/payroll`                                  | admin, super-admin         | month picker, Payroll\|Contract toggle, Generate, Submit, Reopen, Mark month paid, exports, per-employee review |
-| Payroll Slip                                   | `/admin/payroll/slips/[id]`                       | admin, super-admin         | the printable slip document (Print, Download PDF)                                                                 |
-| Component Rates / DA Rates                     | `/admin/payroll/rates`, `/admin/payroll/rates/da` | admin, super-admin         | effective-dated component rates: allowances, PF/ESIC/PT/MLWF, insurance, bonus, incentive, TDS                    |
-| Salary Profiles (workspace)                    | `/admin/payroll/salary-profiles`                  | `payroll:read`             | search Employees, filter Payroll/Contract/Missing, open the editor                                                |
-| Salary Profile editor                          | `/admin/payroll/salary-profiles/[employeeId]`     | `payroll:read`             | dated agreements, monthly CTC, settings, overrides, history and permitted actions                                 |
-| Contract Pay view                              | `/admin/payroll/salary-profiles?stream=contract`  | `payroll:read`             | the same workspace filtered to Salary Type `contract`                                                             |
-| Salary-slip table (per-slip payment + remarks) | `/reports`                                        | payroll-permissioned users | `PUT /api/payroll/slips` per slip                                                                                 |
-| My Payroll Slips                               | `/user/payslips`                                  | employee                   | own submitted slips (plus grandfathered no-run slips) + PDF                                                        |
-| Daily hours entry                              | project → Edit → **My Activities** tab            | employee / PM              | the pay numerator (`daily_entries`)                                                                               |
+| Payroll Slip                                   | `/admin/payroll/slips/[id]`                       | admin, super-admin         | the printable slip document (Print, Download PDF)                                                               |
+| Component Rates / DA Rates                     | `/admin/payroll/rates`, `/admin/payroll/rates/da` | admin, super-admin         | effective-dated component rates: allowances, PF/ESIC/PT/MLWF, insurance, bonus, incentive, TDS                  |
+| Salary Profiles (workspace)                    | `/admin/payroll/salary-profiles`                  | `payroll:read`             | search Employees, filter Payroll/Contract/Missing, open the editor                                              |
+| Salary Profile editor                          | `/admin/payroll/salary-profiles/[employeeId]`     | `payroll:read`             | dated agreements, monthly CTC, settings, overrides, history and permitted actions                               |
+| Contract Pay view                              | `/admin/payroll/salary-profiles?stream=contract`  | `payroll:read`             | the same workspace filtered to Salary Type `contract`                                                           |
+| Salary-slip table (per-slip payment + remarks) | `/reports`                                        | payroll-permissioned users | `PUT /api/payroll/slips` per slip                                                                               |
+| My Payroll Slips                               | `/user/payslips`                                  | employee                   | own submitted slips (plus grandfathered no-run slips) + PDF                                                     |
+| Daily hours entry                              | project → Edit → **My Activities** tab            | employee / PM              | the pay numerator (`daily_entries`)                                                                             |
 
 Payroll Run, Salary Profiles, Contract Pay, Component Rates, and DA Rates are
 reached from the header's **HR** group, which is also present on mobile. The
@@ -326,15 +348,15 @@ every payroll API additionally checks `RESOURCES.PAYROLL` (generate needs
 
 ## Before the run — prerequisites
 
-| Prerequisite                                                                                       | Where                                                                                     | If missing                                                                                                                                                                                                                                                                                                                                                                                                  |
-| -------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Joining Date (or Hire Date), plus Exit Date for a leaver                                           | `/employees` — employment details                                                         | Missing or inconsistent dates require review. Do not use the date the record was entered as the joining date.                                                                                                                                                                                                                                                                                               |
+| Prerequisite                                                                                       | Where                                                                                     | If missing                                                                                                                                                                                                                                                                                                                                                                                                    |
+| -------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Joining Date (or Hire Date), plus Exit Date for a leaver                                           | `/employees` — employment details                                                         | Missing or inconsistent dates require review. Do not use the date the record was entered as the joining date.                                                                                                                                                                                                                                                                                                 |
 | Salary Profile with monthly CTC and `std_hours_per_day`                                            | `/admin/payroll/salary-profiles` — the Employee's editor                                  | Submission blocks and names the employee: neither a covering canonical agreement nor a period-effective legacy `salary_structures` row → nothing to compute (ADR-0001). A present canonical CTC, including zero, prices the month; only an absent canonical value falls back to the legacy gross and discloses that basis. Competing covering agreements block pricing as ambiguous rather than choosing one. |
-| Component Rates for the month                                                                      | `/admin/payroll/rates`                                                                    | DA falls back to the frozen config default (0 fixed); PT uses the statutory slab                                                                                                                                                                                                                                                                                                                            |
-| Holidays published                                                                                 | Attendance → Holiday Master                                                               | Basis Hours count a holiday as a working day                                                                                                                                                                                                                                                                                                                                                                |
-| Attendance entered                                                                                 | Attendance module                                                                         | Slip shows the standard working days as present and 0 absent — money is unaffected                                                                                                                                                                                                                                                                                                                          |
-| Login account linked to the employee (`users.employee_id`), or `employee_id` on the assignment row | User Master / employee record                                                             | Assignment rows resolve by `employee_id`, then the linked user's employee. An unresolvable row cannot establish payroll ownership.                                                                                                                                                                                                                                                                          |
-| Daily hours logged by staff                                                                        | project → Edit → **My Activities** (nudged by the dashboard's "Activity Update Required") | No hours-based pay (allowance-only at best) — HR's main pre-submit check                                                                                                                                                                                                                                                                                                                                  |
+| Component Rates for the month                                                                      | `/admin/payroll/rates`                                                                    | DA falls back to the frozen config default (0 fixed); PT uses the statutory slab                                                                                                                                                                                                                                                                                                                              |
+| Holidays published                                                                                 | Attendance → Holiday Master                                                               | Basis Hours count a holiday as a working day                                                                                                                                                                                                                                                                                                                                                                  |
+| Attendance entered                                                                                 | Attendance module                                                                         | Slip shows the standard working days as present and 0 absent — money is unaffected                                                                                                                                                                                                                                                                                                                            |
+| Login account linked to the employee (`users.employee_id`), or `employee_id` on the assignment row | User Master / employee record                                                             | Assignment rows resolve by `employee_id`, then the linked user's employee. An unresolvable row cannot establish payroll ownership.                                                                                                                                                                                                                                                                            |
+| Daily hours logged by staff                                                                        | project → Edit → **My Activities** (nudged by the dashboard's "Activity Update Required") | No hours-based pay (allowance-only at best) — HR's main pre-submit check                                                                                                                                                                                                                                                                                                                                      |
 
 ## Running the month
 
@@ -353,8 +375,9 @@ every payroll API additionally checks `RESOURCES.PAYROLL` (generate needs
    `processing`; the button reads **Generate Missing Slips** and adds only the
    drafts that are still missing. A submitted slip is always reported as
    already existing and is never repriced or replaced. To recompute a draft
-   that already exists, use **Draft review** to recalculate it; a finalized
-   month still needs the super-admin reopen first.
+   that already exists, use **Draft review** to recalculate it. To redo a
+   finalized run, reopen it while still unpaid — reopen removes its slips —
+   then generate again; in a draft month, delete the affected draft slip.
    `{ employee_id, preview: true }` checks the same eligibility and calculates one
    slip without saving it. `{ preview: true }` without an employee previews the
    whole month: each ready Employee's priced figures and the excluded people,
@@ -426,13 +449,15 @@ every payroll API additionally checks `RESOURCES.PAYROLL` (generate needs
    the 5-column contract sheet) and **Download All PDFs**
    (`/api/payroll/bulk-pdf`). A single slip's PDF goes through the same endpoint
    scoped to its employee.
-7. **Correct a locked month** — a super-admin may **Reopen** a `finalized` run
-   while no slip in the month is paid. Reopen returns the run to `draft` and
-   withdraws publication: each slip's `submitted_at`/`submitted_by` is cleared,
-   so no confirmed slip stays visible to its Employee. The full cancel-and-redo
-   — un-payrolling each Timesheet version, reversing the frozen allocation, and
-   deleting the slips after an audit snapshot — is issue #497; until it lands,
-   treat a reopened month as requiring payroll follow-up before it is redone.
+7. **Correct a locked month** — a super-admin may **Reopen** a `processing` or
+   `finalized` run while no slip in the month is paid and the financial month is
+   open. A reason is required and audit-logged. Reopen is a cancel-and-redo:
+   each linked Timesheet version returns to `submitted`, the frozen Project
+   allocation is journaled as `reopened` and removed, and the month's slips are
+   deleted, so employee publication ends with them. The run returns to `draft`
+   with its processing/finalization fields and totals cleared, ready for a
+   corrected Generate. A closed financial month refuses the reopen until finance
+   revises the close; a paid month is permanent.
    Deleting an unsubmitted draft slip is refused while the month's run is
    locked. Deletion does not remove durable use evidence, so the month stays
    protected against current-month salary rewrites. Every run transition,
@@ -502,52 +527,52 @@ Review it with the payroll owner; paid runs cannot reopen, so pay corrections be
 
 ## When a number looks wrong
 
-| Symptom                                    | Cause                                                                                           | Fix                                                                                                                                                |
-| ------------------------------------------ | ----------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ₹0 net pay                                 | No `daily_entries` hours in that month, or the login/employee link is missing                   | Have the hours logged, then Reopen → delete the slip on `/reports` → Generate                                                                      |
-| Rate differs from last month               | Basis Hours follow the month's working days                                                     | Expected; compare `Hrs Logged × Rate/Hr` against Gross                                                                                             |
-| `Hrs Logged 0` / `Rate —` on an old slip   | Slip generated before the hours basis existed (columns NULL)                                    | Historical snapshot — leave it, or regenerate a draft month                                                                                        |
-| Gross ≠ CTC                                | Pay follows logged hours; CTC is the _full month_ equivalent (`full_month_gross`)               | Expected                                                                                                                                           |
-| Employer cost counts a bonus twice         | A slip generated before the #305 correction stored the double count in its snapshot             | Historical snapshot — correct it only via Reopen → delete the slip on `/reports` → Generate                                                        |
-| Submit leaves slips unsubmitted            | A stale draft, negative net pay, a held/paid slip, a consumed Timesheet, or an audit/allocation failure | Read the named **Unsubmitted** reason. Recalculate a stale draft, correct the source, release a hold, then Submit Remaining Slips.                   |
-| Reopen refused                             | A slip in the month is paid, or you are not a super-admin                                       | Corrections become next month's arrears                                                                                                            |
-| Slip deletion refused                      | The month's run is processing/finalized/paid                                                    | Reopen a finalized unpaid month first (super-admin)                                                                                                |
-| Edit agreement is unavailable              | Payroll used the agreement or its month, it is Previous/Cancelled, or it is a Legacy structure  | Read-only by design. Use **New Salary Revision** on the latest active agreement in a later unused month; do not delete history                     |
-| New Salary Revision is refused             | Earlier month, used target month, a Scheduled successor would be skipped, or a stale timeline   | Choose an unused later month; revise the latest agreement; reload latest terms before retrying                                                     |
-| Cancel scheduled agreement is unavailable  | The agreement is Current, already used, or not the future schedule being cancelled              | Cancellation is only for an unused Scheduled agreement; correct an unused Current agreement or supersede it with a revision                        |
-| Salary summary says unavailable            | No covering canonical or legacy agreement exists for that Employee and date                     | Open the workspace and review the gap; add an agreement only from a permitted date, and never infer today's pay                                    |
-| Salary summary says ambiguous              | Two or more active agreements cover the same date                                               | Review the conflicting agreement history; new writes in the affected range are refused until it is resolved                                        |
-| CTC reads not recorded or invalid          | No explicit canonical CTC exists, or the stored canonical value is unusable                     | Record an explicit monthly CTC. A labelled legacy gross is reference only; never treat missing as zero                                             |
-| Salary terms differ from a saved slip      | The slip is a recorded snapshot; the editor shows the latest agreement terms                    | Expected. Generate or regenerate explicitly when recorded pay must change                                                                          |
-| Utilization range says Mixed salary causes | The range's unpriced months have different salary causes                                        | The range is counted incomplete and excluded from priced totals; read each month's cause. A single month never reads mixed, and no cause is a zero |
-| Company column shows `Not available`       | No recorded value or confirmed company mapping exists for that field                            | Expected. It is not a zero; do not infer a value from a similar field or current profile                                                           |
-| Attendance counts differ from the slip     | The grid shows current Attendance Records; the Payroll Slip keeps its frozen snapshot           | Expected. Pay follows the recorded Payroll Slip; attendance display changes do not reprice it                                                      |
-| Days Paid differs from Payable Day         | Company Days Paid includes paid leave, holidays and Weekly Off; Payable Day is a payroll credit | Expected. Use Payable Day only where payroll documentation names it                                                                                |
+| Symptom                                    | Cause                                                                                                   | Fix                                                                                                                                                |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ₹0 net pay                                 | No `daily_entries` hours in that month, or the login/employee link is missing                           | Have the hours logged, then Reopen → delete the slip on `/reports` → Generate                                                                      |
+| Rate differs from last month               | Basis Hours follow the month's working days                                                             | Expected; compare `Hrs Logged × Rate/Hr` against Gross                                                                                             |
+| `Hrs Logged 0` / `Rate —` on an old slip   | Slip generated before the hours basis existed (columns NULL)                                            | Historical snapshot — leave it, or regenerate a draft month                                                                                        |
+| Gross ≠ CTC                                | Pay follows logged hours; CTC is the _full month_ equivalent (`full_month_gross`)                       | Expected                                                                                                                                           |
+| Employer cost counts a bonus twice         | A slip generated before the #305 correction stored the double count in its snapshot                     | Historical snapshot — correct it only via Reopen → delete the slip on `/reports` → Generate                                                        |
+| Submit leaves slips unsubmitted            | A stale draft, negative net pay, a held/paid slip, a consumed Timesheet, or an audit/allocation failure | Read the named **Unsubmitted** reason. Recalculate a stale draft, correct the source, release a hold, then Submit Remaining Slips.                 |
+| Reopen refused                             | A slip in the month is paid, or you are not a super-admin                                               | Corrections become next month's arrears                                                                                                            |
+| Slip deletion refused                      | The month's run is processing/finalized/paid                                                            | Reopen a finalized unpaid month first (super-admin)                                                                                                |
+| Edit agreement is unavailable              | Payroll used the agreement or its month, it is Previous/Cancelled, or it is a Legacy structure          | Read-only by design. Use **New Salary Revision** on the latest active agreement in a later unused month; do not delete history                     |
+| New Salary Revision is refused             | Earlier month, used target month, a Scheduled successor would be skipped, or a stale timeline           | Choose an unused later month; revise the latest agreement; reload latest terms before retrying                                                     |
+| Cancel scheduled agreement is unavailable  | The agreement is Current, already used, or not the future schedule being cancelled                      | Cancellation is only for an unused Scheduled agreement; correct an unused Current agreement or supersede it with a revision                        |
+| Salary summary says unavailable            | No covering canonical or legacy agreement exists for that Employee and date                             | Open the workspace and review the gap; add an agreement only from a permitted date, and never infer today's pay                                    |
+| Salary summary says ambiguous              | Two or more active agreements cover the same date                                                       | Review the conflicting agreement history; new writes in the affected range are refused until it is resolved                                        |
+| CTC reads not recorded or invalid          | No explicit canonical CTC exists, or the stored canonical value is unusable                             | Record an explicit monthly CTC. A labelled legacy gross is reference only; never treat missing as zero                                             |
+| Salary terms differ from a saved slip      | The slip is a recorded snapshot; the editor shows the latest agreement terms                            | Expected. Generate or regenerate explicitly when recorded pay must change                                                                          |
+| Utilization range says Mixed salary causes | The range's unpriced months have different salary causes                                                | The range is counted incomplete and excluded from priced totals; read each month's cause. A single month never reads mixed, and no cause is a zero |
+| Company column shows `Not available`       | No recorded value or confirmed company mapping exists for that field                                    | Expected. It is not a zero; do not infer a value from a similar field or current profile                                                           |
+| Attendance counts differ from the slip     | The grid shows current Attendance Records; the Payroll Slip keeps its frozen snapshot                   | Expected. Pay follows the recorded Payroll Slip; attendance display changes do not reprice it                                                      |
+| Days Paid differs from Payable Day         | Company Days Paid includes paid leave, holidays and Weekly Off; Payable Day is a payroll credit         | Expected. Use Payable Day only where payroll documentation names it                                                                                |
 
 ## Where the code lives
 
-| Concern                                                     | File                                                                                     |
-| ----------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| Pay formula, earnings split, statutory math                 | `src/utils/payroll-calculation.js`                                                       |
-| Server orchestration: hours fetch, batch/insert, generation | `src/utils/payroll-calculator.js`                                                        |
-| Run lock, completeness gates, paid derivation               | `src/app/api/payroll/_lib/payroll-run.js`, `_lib/payroll-submit.js`, `runs/{submit,reopen,mark-paid}/route.js`|
-| Monthly employment eligibility and saved Payroll Run Roster | `src/lib/payroll-run-roster.ts`, `drizzle/history/20261109120000_payroll_run_rosters.ts` |
-| Generate / preview API                                      | `src/app/api/payroll/generate/route.js`                                                  |
-| Slips listing + payment update                              | `src/app/api/payroll/slips/route.js`                                                     |
-| Company-sheet pure read model                               | `src/lib/payroll-company-sheet.ts`                                                       |
-| Company-sheet listing projection                            | `src/app/api/payroll/_lib/company-sheet-projection.ts`                                   |
-| Company-sheet grid (Payroll stream)                         | `src/components/payroll/PayrollCompanySheetGrid.tsx`                                     |
-| Slip figures shared by every reader                         | `src/lib/payroll.js`                                                                     |
-| Slip document (screen) / PDF                                | `src/components/payroll/PayrollSlipDocument.jsx`, `src/lib/slip-pdf.js`                  |
-| Salary directory, batch and resolve reads                   | `src/lib/salary-profile-directory.ts`                                                    |
-| Salary command core (create/correct/revise/cancel)          | `src/lib/salary-profile-commands/`                                                       |
-| Timeline/use store and serialization                        | `src/lib/salary-profile-store.ts`, `src/lib/salary-profile-timeline.ts`                  |
-| CTC resolution shared by payroll and reports                | `src/lib/salary-ctc.ts`                                                                  |
-| Workspace UI                                                | `src/components/salary-profiles/`                                                        |
-| Salary Profile route                                        | `src/app/api/payroll/salary-profile/route.ts`                                            |
-| Salary schema, use ledger and conservative backfill         | `drizzle/history/20261115140000_salary_profile_revisions.ts`                             |
-| Salary-use rollout audit CLI                                | `scripts/payroll/salary-use-backfill.ts`                                                 |
-| Hours-basis slip columns (ADR-0010)                         | `drizzle/history/20260925120000_add_slip_hours_basis_columns.ts`                         |
+| Concern                                                     | File                                                                                                           |
+| ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| Pay formula, earnings split, statutory math                 | `src/utils/payroll-calculation.js`                                                                             |
+| Server orchestration: hours fetch, batch/insert, generation | `src/utils/payroll-calculator.js`                                                                              |
+| Run lock, completeness gates, paid derivation               | `src/app/api/payroll/_lib/payroll-run.js`, `_lib/payroll-submit.js`, `runs/{submit,reopen,mark-paid}/route.js` |
+| Monthly employment eligibility and saved Payroll Run Roster | `src/lib/payroll-run-roster.ts`, `drizzle/history/20261109120000_payroll_run_rosters.ts`                       |
+| Generate / preview API                                      | `src/app/api/payroll/generate/route.js`                                                                        |
+| Slips listing + payment update                              | `src/app/api/payroll/slips/route.js`                                                                           |
+| Company-sheet pure read model                               | `src/lib/payroll-company-sheet.ts`                                                                             |
+| Company-sheet listing projection                            | `src/app/api/payroll/_lib/company-sheet-projection.ts`                                                         |
+| Company-sheet grid (Payroll stream)                         | `src/components/payroll/PayrollCompanySheetGrid.tsx`                                                           |
+| Slip figures shared by every reader                         | `src/lib/payroll.js`                                                                                           |
+| Slip document (screen) / PDF                                | `src/components/payroll/PayrollSlipDocument.jsx`, `src/lib/slip-pdf.js`                                        |
+| Salary directory, batch and resolve reads                   | `src/lib/salary-profile-directory.ts`                                                                          |
+| Salary command core (create/correct/revise/cancel)          | `src/lib/salary-profile-commands/`                                                                             |
+| Timeline/use store and serialization                        | `src/lib/salary-profile-store.ts`, `src/lib/salary-profile-timeline.ts`                                        |
+| CTC resolution shared by payroll and reports                | `src/lib/salary-ctc.ts`                                                                                        |
+| Workspace UI                                                | `src/components/salary-profiles/`                                                                              |
+| Salary Profile route                                        | `src/app/api/payroll/salary-profile/route.ts`                                                                  |
+| Salary schema, use ledger and conservative backfill         | `drizzle/history/20261115140000_salary_profile_revisions.ts`                                                   |
+| Salary-use rollout audit CLI                                | `scripts/payroll/salary-use-backfill.ts`                                                                       |
+| Hours-basis slip columns (ADR-0010)                         | `drizzle/history/20260925120000_add_slip_hours_basis_columns.ts`                                               |
 
 The historical manifest orders `20261109120000_payroll_run_rosters.ts`
 before `20261115140000_salary_profile_revisions.ts`. On a fresh database,

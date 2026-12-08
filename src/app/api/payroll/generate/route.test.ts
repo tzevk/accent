@@ -52,6 +52,15 @@ vi.mock('@/lib/payroll-run-roster', () => ({
 	loadPayrollRunRoster: mocks.mockLoadPayrollRunRoster,
 	loadFrozenPayrollRunRoster: mocks.mockLoadFrozenPayrollRunRoster,
 }));
+vi.mock('@/lib/payroll-cutover', () => ({
+	lockPayrollCutover: vi.fn().mockResolvedValue({
+		configured: false,
+		month: null,
+		reviewed_by: null,
+		reviewed_at: null,
+		reason: null,
+	}),
+}));
 
 const { POST } = await import('@/app/api/payroll/generate/route');
 
@@ -183,8 +192,12 @@ describe('payroll generate API — roster eligibility and Payroll Run lock (issu
 		expect(
 			runStatements().some((sql) => sql.includes('INSERT INTO payroll_runs'))
 		).toBe(false);
-		// The lookup is the month's mutex, held for the whole generation.
-		expect(runStatements()[0]).toContain('FOR UPDATE');
+		// The lookup is the month's mutex, held for the whole generation. The
+		// cutover shared lock is taken through the cutover module before it.
+		const runLookup = runStatements().find((sql) =>
+			sql.includes('FROM payroll_runs')
+		);
+		expect(runLookup).toContain('FOR UPDATE');
 		expect(mocks.mockGenerateMonthlyPayroll).toHaveBeenCalled();
 	});
 
@@ -244,7 +257,7 @@ describe('payroll generate API — roster eligibility and Payroll Run lock (issu
 		expect(res.status).toBe(409);
 		const body = await res.json();
 		expect(body.success).toBe(false);
-		expect(body.error).toMatch(/finalized/i);
+		expect(body.error).toMatch(/locked/i);
 		expect(mocks.mockGenerateMonthlyPayroll).not.toHaveBeenCalled();
 	});
 

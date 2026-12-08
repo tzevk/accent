@@ -10,6 +10,7 @@ These are not HTTP routes. Their callers are the payroll handlers and tests.
 | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
 | [payroll-run.js](../../../../../../../src/app/api/payroll/_lib/payroll-run.js)                           | Period parsing, run lookup, lock predicates, visibility SQL, slip summary, and readiness.   |
 | [payroll-submit.js](../../../../../../../src/app/api/payroll/_lib/payroll-submit.js) | Per-slip submit service: savepoints, publication, allocation freeze, use evidence, required audit, run status. |
+| [payroll-reopen.js](../../../../../../../src/app/api/payroll/_lib/payroll-reopen.js) | Cancel-and-redo service: required snapshot, Timesheet un-payroll, `reopened` allocation events, slip deletion seam, draft reset. |
 | [payroll-audit.js](../../../../../../../src/app/api/payroll/_lib/payroll-audit.js)                       | One audit writer for Payroll Run, Payroll Slip, Salary Profile, and Component Rate changes. |
 | [payroll-audit.test.ts](../../../../../../../src/app/api/payroll/_lib/payroll-audit.test.ts)             | Required-versus-best-effort audit behavior.                                                 |
 | [company-sheet-projection.ts](../../../../../../../src/app/api/payroll/_lib/company-sheet-projection.ts) | Batched employee, attendance, and holiday evidence for the company-sheet listing.           |

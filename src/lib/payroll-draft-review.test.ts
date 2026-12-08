@@ -16,6 +16,15 @@ vi.mock('@/lib/payroll-run-roster', () => ({
 	loadPayrollRunRoster: mocks.mockLoadPayrollRunRoster,
 	loadFrozenPayrollRunRoster: vi.fn(),
 }));
+vi.mock('@/lib/payroll-cutover', () => ({
+	lockPayrollCutover: vi.fn().mockResolvedValue({
+		configured: false,
+		month: null,
+		reviewed_by: null,
+		reviewed_at: null,
+		reason: null,
+	}),
+}));
 vi.mock('@/lib/salary-profile-store', () => ({
 	lockSalaryEmployees: mocks.mockLockSalaryEmployees,
 	recordSalaryAgreementUse: mocks.mockRecordSalaryAgreementUse,

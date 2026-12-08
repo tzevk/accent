@@ -119,6 +119,7 @@ const frozenRoster = (members = ELIGIBLE_MEMBERS) => ({
 interface RunsState {
 	run: Record<string, unknown> | null;
 	slips: unknown[];
+	cutoverMonth?: string | null;
 }
 
 let state: RunsState;
@@ -133,6 +134,19 @@ describe('payroll runs API — month status, totals and derived paid indicator (
 		});
 		mocks.mockExecute.mockImplementation(async (sql: string) => {
 			const text = String(sql);
+			if (text.includes('FROM payroll_cutover')) {
+				return [
+					[
+						{
+							cutover_month: state.cutoverMonth ?? null,
+							reviewed_by: null,
+							reviewed_at: null,
+							reason: null,
+						},
+					],
+					undefined,
+				];
+			}
 			if (text.includes('FROM payroll_runs')) {
 				return [state.run ? [state.run] : [], undefined];
 			}

@@ -42,6 +42,7 @@ import {
 	savePayrollRunRoster,
 } from '@/lib/payroll-run-roster';
 import { loadDraftReview } from '@/lib/payroll-draft-review';
+import { lockPayrollCutover } from '@/lib/payroll-cutover';
 import {
 	loadAllocationFreezeSources,
 	freezeSlipAllocation,
@@ -320,6 +321,11 @@ export async function submitPayrollRun({
 			body: { success: false, error: 'Month is required (format: YYYY-MM-01)' },
 		};
 	}
+
+	// Settings before the run row: a cutover selection either commits before
+	// this submission reads eligibility or waits for this shared lock. The roster
+	// below then resolves every member from the same boundary.
+	await lockPayrollCutover(db, { shared: true });
 
 	const run = await findPayrollRun(db, period, { forUpdate: true });
 	if (!run) {

@@ -9,7 +9,7 @@ Read [ADR-0008](../../../../../../docs/adr/0008-payroll-run-lock-and-route-tree.
 
 | Area                                                 | Guide or file                                                                                                                              |
 | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| Run lifecycle: read, submit, mark paid, reopen      | [runs/](runs/README.md)                                                                                                                    |
+| Run lifecycle: read, submit, mark paid, reopen       | [runs/](runs/README.md)                                                                                                                    |
 | Shared run lock, audit, company-sheet projection     | [_lib/](_lib/README.md)                                                                                                                    |
 | Slip listing, payment edits, deletion, company sheet | [slips/](slips/README.md)                                                                                                                  |
 | Draft review: read, edit one line, recalculate       | [slips/draft/route.js](../../../../../../src/app/api/payroll/slips/draft/route.js)                                                         |
@@ -17,6 +17,7 @@ Read [ADR-0008](../../../../../../docs/adr/0008-payroll-run-lock-and-route-tree.
 | DA schedule facade and current DA                    | [da-schedule/](da-schedule/README.md)                                                                                                      |
 | Salary agreement commands and directory reads        | [salary-profile/](salary-profile/README.md)                                                                                                |
 | Generate/preview a month                             | [generate/route.js](../../../../../../src/app/api/payroll/generate/route.js)                                                               |
+| Agreed-pay cutover and its review history            | [cutover/route.ts](../../../../../../src/app/api/payroll/cutover/route.ts)                                                                 |
 | Bulk slip PDF                                        | [bulk-pdf/route.js](../../../../../../src/app/api/payroll/bulk-pdf/route.js)                                                               |
 | Excel pay sheet                                      | [export-sheet/route.js](../../../../../../src/app/api/payroll/export-sheet/route.js)                                                       |
 | Salary Profile directory projection                  | [employees-with-profiles/route.js](../../../../../../src/app/api/payroll/employees-with-profiles/route.js)                                 |
@@ -28,8 +29,8 @@ Read [ADR-0008](../../../../../../docs/adr/0008-payroll-run-lock-and-route-tree.
 Every exported handler in this subtree calls `ensurePermission(payroll, …)`.
 There is no `employees:*` fallback; the tests repeatedly deny an employees-only caller.
 
-- Reads: `payroll:read`.
-- Generate, finalize, mark paid, slip payment edits, schedules, salary writes: `payroll:create` / `update`.
+- Generate, finalize, mark paid, slip payment edits, schedules, salary writes, cutover changes: `payroll:create` / `update`.
+- Reads: `payroll:read` (the cutover read is `GET /api/payroll/cutover`; a change is `PUT`, `payroll:update`).
 - Deletes: `payroll:delete`.
 - Reopen: `payroll:update` **and** a session `is_super_admin` check.
 - Salary cancellation specifically needs `payroll:delete`; the other salary operations need `payroll:update`.
@@ -38,6 +39,7 @@ Do not copy the session check as a resource grant. The manual super-admin check 
 
 ## Month lifecycle
 
+0. **Cutover** selects the first unused month from which payroll requires reviewed agreed terms. Until it is set, every month keeps the historical formula. The write locks the singleton row, runs SERIALIZABLE unused-month checks, and refuses a month with a run/slip, a financial close, or later payroll history. Generate, Submit, and draft recalculation take its shared lock before the run row.
 1. **Generate** creates the month's `payroll_runs` row as `draft` on first use, then re-reads it with `FOR UPDATE`. Generate, finalize, and reopen serialize on that row.
 2. **Submit** attempts every eligible draft slip in its own savepoint, publishes each successful slip, freezes only its allocation, records use, and sets `processing` or `finalized`; a complete run saves the validated roster. An expected Employee still blocked on employment dates or a salary agreement is named in `unsubmitted` and keeps the run partial instead of vanishing from `complete` (#486).
 3. **Mark paid** is allowed only on a finalized run with every slip submitted. It updates every unpaid/differently-paid slip and audits each changed slip. The run's paid state is derived from its slips, never stored.

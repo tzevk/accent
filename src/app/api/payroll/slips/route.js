@@ -16,7 +16,8 @@ import {
 	findPayrollRun,
 	isRunLocked,
 	findAnyLockedRun,
-	isSlipSubmitted,
+	isSlipPublished,
+	SLIP_RECORDED_SQL,
 	runMonthDate,
 } from '@/app/api/payroll/_lib/payroll-run';
 import {
@@ -278,25 +279,29 @@ export async function PUT(request) {
 		);
 		const slip = priorRows[0] || null;
 
-		// Payment is recorded only against the recorded Payroll Slip (#494). A
-		// draft is still provisional and stays private; it has no payable state.
-		if (slip && !isSlipSubmitted(slip)) {
-			return NextResponse.json(
-				{
-					success: false,
-					error: `Cannot update Payroll Slip ${id}: it has not been submitted. Submit the Payroll Run before recording payment.`,
-				},
-				{ status: 409 }
-			);
+		// Payment is recorded only against the published Payroll Slip (#494). A
+		// draft is still provisional and stays private; a historical slip linked
+		// to a finalized/paid run stays published without a submission timestamp.
+		const markingPaid = payment_status === 'paid';
+		let run = null;
+		if (slip) {
+			const period = payrollPeriod(slip.month);
+			run = period ? await findPayrollRun(db, period) : null;
+			if (!isSlipPublished(slip, run)) {
+				return NextResponse.json(
+					{
+						success: false,
+						error: `Cannot update Payroll Slip ${id}: it has not been submitted. Submit the Payroll Run before recording payment.`,
+					},
+					{ status: 409 }
+				);
+			}
 		}
 
 		// Marking a slip paid is a money movement, so the run must be complete.
 		// A submitted slip in a `processing` month is recorded but not yet a
 		// payable batch; the bulk action refuses for the same reason.
-		const markingPaid = payment_status === 'paid';
 		if (slip && markingPaid) {
-			const period = payrollPeriod(slip.month);
-			const run = period ? await findPayrollRun(db, period) : null;
 			if (!run || run.status !== 'finalized') {
 				return NextResponse.json(
 					{
@@ -323,18 +328,18 @@ export async function PUT(request) {
 		// The admin Reports edit form is the only caller and sends exactly
 		// { id, payment_status, remarks }.
 		const [result] = await db.execute(
-			`UPDATE payroll_slips 
-       SET payment_status = COALESCE(?, payment_status),
-           payment_date = COALESCE(?, payment_date),
-           payment_reference = COALESCE(?, payment_reference),
-           remarks = COALESCE(?, remarks)
-       WHERE id = ?
-         AND submitted_at IS NOT NULL${
+			`UPDATE payroll_slips ps
+       SET ps.payment_status = COALESCE(?, ps.payment_status),
+           ps.payment_date = COALESCE(?, ps.payment_date),
+           ps.payment_reference = COALESCE(?, ps.payment_reference),
+           ps.remarks = COALESCE(?, ps.remarks)
+       WHERE ps.id = ?
+         AND ${SLIP_RECORDED_SQL}${
 						markingPaid
 							? ` AND EXISTS (
                  SELECT 1 FROM payroll_runs r
-                  WHERE r.month = MONTH(payroll_slips.month)
-                    AND r.year = YEAR(payroll_slips.month)
+                  WHERE r.month = MONTH(ps.month)
+                    AND r.year = YEAR(ps.month)
                     AND r.run_number = 1 AND r.status = 'finalized'
                )`
 							: ''
