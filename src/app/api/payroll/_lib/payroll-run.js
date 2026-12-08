@@ -54,6 +54,216 @@ export function salaryIssueLabel(issue) {
 	}
 }
 
+/** Readiness reasons this module adds to the roster's own issue codes. */
+export const REVIEW_REASON = Object.freeze({
+	MISSING_SLIP: 'missing_slip',
+	NOT_EMPLOYED: 'not_employed_in_month',
+	SLIP_OUTSIDE_ROSTER: 'slip_outside_roster',
+});
+
+/**
+ * Employment-date reasons as the completeness panel reads them. Kept local so
+ * this route module does not import `utils/payroll-calculator`, which imports
+ * this module back for the roster helpers.
+ */
+const EMPLOYMENT_REASON_LABELS = {
+	employment_dates_missing: 'Employment dates are missing',
+	employment_dates_invalid: 'Employment dates are invalid',
+	work_outside_employment: 'Work is recorded outside their employment dates',
+};
+
+/** The one sentence a reviewer reads for a readiness reason code. */
+function reviewReasonLabel(reason) {
+	if (reason === REVIEW_REASON.MISSING_SLIP) {
+		return 'No Payroll Slip for the month';
+	}
+	const employment = EMPLOYMENT_REASON_LABELS[reason];
+	if (employment) return employment;
+	const salary = salaryIssueLabel(reason);
+	return salary[0].toUpperCase() + salary.slice(1);
+}
+
+/** The screen that fixes an employment-date or roster-membership problem. */
+const EMPLOYEE_FIX = Object.freeze({
+	label: 'Open employee details',
+	href: '/employees',
+});
+
+/** The screen that fixes a missing Payroll Slip: this run's Generate action. */
+const GENERATE_FIX = Object.freeze({
+	label: 'Generate slips on this run',
+	href: '/admin/payroll#payroll-run-actions',
+});
+
+/** The screen that fixes a covering-agreement problem for one Employee. */
+const salaryProfileFix = (member) => ({
+	label: 'Open Salary Profile',
+	href: `/admin/payroll/salary-profiles/${member.employee_id}?date=${
+		member.profile_date ?? ''
+	}`,
+});
+
+/**
+ * Partition the month's roster and slips into the exact sets Finalize checks,
+ * and name every expected Employee from the same pass. The completeness panel
+ * and the write command both call this, so the advisory review and the refusal
+ * cannot name different people or disagree about a reason.
+ */
+export function reviewPayrollRoster(roster, slips) {
+	const members = roster?.members ?? [];
+	const slipsById = new Map(
+		slips.map((slip) => [Number(slip.employee_id), slip])
+	);
+	const review = [];
+	const withoutProfiles = [];
+	const ambiguousSalaries = [];
+	const unpricedSalaries = [];
+	const eligible = [];
+	const missing = [];
+	const people = [];
+
+	for (const member of members) {
+		const hasSlip = slipsById.has(Number(member.employee_id));
+		const salaryIssue = salaryIssueOf(member);
+		let bucket;
+		let detail = null;
+		let fix = null;
+
+		if (member.issue) {
+			bucket = review;
+			fix = EMPLOYEE_FIX;
+		} else if (salaryIssue === SALARY_ISSUE.MISSING_PROFILE) {
+			bucket = withoutProfiles;
+			fix = salaryProfileFix(member);
+		} else if (salaryIssue === SALARY_ISSUE.AMBIGUOUS_PROFILE) {
+			bucket = ambiguousSalaries;
+			const ids = (member.salary_conflict_ids ?? []).join(', ');
+			detail = ids ? `Covering agreement ids ${ids}` : null;
+			fix = salaryProfileFix(member);
+		} else if (salaryIssue) {
+			// Missing/invalid CTC — or any future agreement issue — is unpriced:
+			// named with a fixing screen rather than silently becoming ready.
+			bucket = unpricedSalaries;
+			fix = salaryProfileFix(member);
+		} else {
+			bucket = eligible;
+			if (!hasSlip) fix = GENERATE_FIX;
+		}
+		bucket.push(member);
+		if (bucket === eligible && !hasSlip) missing.push(member);
+
+		const reason =
+			member.issue ??
+			salaryIssue ??
+			(hasSlip ? null : REVIEW_REASON.MISSING_SLIP);
+		people.push(reviewPerson(member, { reason, detail, fix, hasSlip }));
+	}
+
+	for (const member of roster?.excluded ?? []) {
+		people.push({
+			employee_id: member.employee_id,
+			employee_code: member.employee_code,
+			name: member.name,
+			employee_type: null,
+			salary_type: null,
+			employment_start: null,
+			employment_end: null,
+			profile_date: null,
+			has_slip: slipsById.has(Number(member.employee_id)),
+			state: 'excluded',
+			reason: REVIEW_REASON.NOT_EMPLOYED,
+			reason_label: member.reason,
+			detail: null,
+			fix: EMPLOYEE_FIX,
+		});
+	}
+	people.sort(comparePeople);
+
+	const rosterEmployeeIds = new Set(
+		members.map((member) => Number(member.employee_id))
+	);
+	const unexpected = slips.filter(
+		(slip) => !rosterEmployeeIds.has(Number(slip.employee_id))
+	);
+
+	return {
+		review,
+		withoutProfiles,
+		ambiguousSalaries,
+		unpricedSalaries,
+		eligible,
+		missing,
+		unexpected,
+		people,
+		slips_outside_roster: unexpected.map(outsideRosterSlip),
+	};
+}
+
+/** Employee-code order, digit runs compared as numbers. */
+const personOrder = new Intl.Collator('en', { numeric: true });
+
+function comparePeople(left, right) {
+	return (
+		personOrder.compare(
+			String(left.employee_code ?? ''),
+			String(right.employee_code ?? '')
+		) || left.employee_id - right.employee_id
+	);
+}
+
+function reviewPerson(member, { reason, detail, fix, hasSlip }) {
+	return {
+		employee_id: member.employee_id,
+		employee_code: member.employee_code,
+		name: member.name,
+		employee_type: member.employee_type ?? null,
+		salary_type: member.salary_type ?? null,
+		employment_start: member.employment_start ?? null,
+		employment_end: member.employment_end ?? null,
+		profile_date: member.profile_date ?? null,
+		has_slip: hasSlip,
+		state: reason ? 'excluded' : 'ready',
+		reason: reason ?? null,
+		reason_label: reason ? reviewReasonLabel(reason) : null,
+		detail: detail ?? null,
+		fix: reason ? fix : null,
+	};
+}
+
+/** A Payroll Slip that belongs to nobody the month expects. */
+function outsideRosterSlip(slip) {
+	return {
+		slip_id: slip.id,
+		employee_id: slip.employee_id,
+		employee_code: slip.employee_code ?? null,
+		name: slip.name ?? `Employee #${slip.employee_id}`,
+		reason: REVIEW_REASON.SLIP_OUTSIDE_ROSTER,
+		reason_label: 'Payroll Slip belongs to no expected member for the month',
+		fix: {
+			label: 'Open Payroll Slip',
+			href: `/admin/payroll/slips/${slip.id}`,
+		},
+	};
+}
+
+/** The expected people of a frozen roster — already eligible at finalization. */
+function frozenReviewPeople(frozen, slips) {
+	const slipsById = new Map(
+		slips.map((slip) => [Number(slip.employee_id), slip])
+	);
+	return frozen.members
+		.map((member) => {
+			const hasSlip = slipsById.has(Number(member.employee_id));
+			return reviewPerson(member, {
+				reason: hasSlip ? null : REVIEW_REASON.MISSING_SLIP,
+				detail: null,
+				fix: hasSlip ? null : GENERATE_FIX,
+				hasSlip,
+			});
+		})
+		.sort(comparePeople);
+}
+
 /** Every run read returns these columns, so route responses share one shape. */
 const RUN_COLUMNS = `id, month, year, run_number, status, total_employees, total_gross,
        total_deductions, total_net_pay, total_employer_contribution,
@@ -329,6 +539,15 @@ export async function summarizeMonthSlips(db, month) {
  * (`ambiguous_salary_count`) and an existing agreement with no usable CTC
  * (`unpriced_salary_count`). Salary ambiguity is never reported as an
  * employment-date problem.
+ *
+ * `people` names every expected Employee of the month, across both pay streams,
+ * as `ready` or `excluded` with one precise `reason`, a reviewer sentence
+ * (`reason_label`) and the `fix` screen for that reason. A fully eligible
+ * member without a Payroll Slip is `missing_slip`, so `ready_count` is the set
+ * Finalize would accept as-is. `slips_outside_roster` names the other side of
+ * the check: Payroll Slips that belong to nobody the month expects. Finalize
+ * calls `reviewPayrollRoster` — the same partition — so the advisory review and
+ * the write command cannot name different people.
  */
 export async function loadPayrollRunReadiness(db, period, run, slips) {
 	const slipEmployeeIds = new Set(
@@ -342,21 +561,26 @@ export async function loadPayrollRunReadiness(db, period, run, slips) {
 			const memberIds = new Set(
 				frozen.members.map((member) => Number(member.employee_id))
 			);
+			const missingSlipCount = frozen.members.filter(
+				(member) => !slipEmployeeIds.has(Number(member.employee_id))
+			).length;
+			const unexpected = slips.filter(
+				(slip) => !memberIds.has(Number(slip.employee_id))
+			);
 			return {
 				basis: 'frozen',
 				eligible_count: frozen.members.length,
+				ready_count: frozen.members.length - missingSlipCount,
 				slip_count: slipCount,
-				missing_slip_count: frozen.members.filter(
-					(member) => !slipEmployeeIds.has(Number(member.employee_id))
-				).length,
+				missing_slip_count: missingSlipCount,
 				missing_profile_count: 0,
 				ambiguous_salary_count: 0,
 				unpriced_salary_count: 0,
 				employment_issue_count: 0,
-				unexpected_slip_count: slips.filter(
-					(slip) => !memberIds.has(Number(slip.employee_id))
-				).length,
+				unexpected_slip_count: unexpected.length,
 				excluded_count: 0,
+				people: frozenReviewPeople(frozen, slips),
+				slips_outside_roster: unexpected.map(outsideRosterSlip),
 				can_finalize: false,
 			};
 		}
@@ -365,6 +589,7 @@ export async function loadPayrollRunReadiness(db, period, run, slips) {
 		return {
 			basis: 'legacy',
 			eligible_count: null,
+			ready_count: 0,
 			slip_count: slipCount,
 			missing_slip_count: 0,
 			missing_profile_count: 0,
@@ -373,59 +598,39 @@ export async function loadPayrollRunReadiness(db, period, run, slips) {
 			employment_issue_count: 0,
 			unexpected_slip_count: 0,
 			excluded_count: 0,
+			people: [],
+			slips_outside_roster: [],
 			can_finalize: false,
 		};
 	}
 
 	const roster = await loadPayrollRunRoster(db, period.month);
-	const members = roster.members;
-	const reviewCount = members.filter((member) => member.issue).length;
-	const salaryReady = members.filter((member) => !member.issue);
-	const missingProfileCount = salaryReady.filter(
-		(member) => salaryIssueOf(member) === SALARY_ISSUE.MISSING_PROFILE
-	).length;
-	const ambiguousSalaryCount = salaryReady.filter(
-		(member) => salaryIssueOf(member) === SALARY_ISSUE.AMBIGUOUS_PROFILE
-	).length;
-	const unpricedSalaryCount = salaryReady.filter((member) => {
-		const issue = salaryIssueOf(member);
-		return (
-			issue === SALARY_ISSUE.MISSING_CTC || issue === SALARY_ISSUE.INVALID_CTC
-		);
-	}).length;
-	const eligible = salaryReady.filter(
-		(member) => salaryIssueOf(member) === null
-	);
-	const memberIds = new Set(
-		members.map((member) => Number(member.employee_id))
-	);
-	const missingSlipCount = eligible.filter(
-		(member) => !slipEmployeeIds.has(Number(member.employee_id))
-	).length;
-	const unexpectedSlipCount = slips.filter(
-		(slip) => !memberIds.has(Number(slip.employee_id))
-	).length;
+	const monthReview = reviewPayrollRoster(roster, slips);
+	const missingSlipCount = monthReview.missing.length;
 
 	return {
 		basis: 'live',
-		eligible_count: eligible.length,
+		eligible_count: monthReview.eligible.length,
+		ready_count: monthReview.eligible.length - missingSlipCount,
 		slip_count: slipCount,
 		missing_slip_count: missingSlipCount,
-		missing_profile_count: missingProfileCount,
-		ambiguous_salary_count: ambiguousSalaryCount,
-		unpriced_salary_count: unpricedSalaryCount,
-		employment_issue_count: reviewCount,
-		unexpected_slip_count: unexpectedSlipCount,
+		missing_profile_count: monthReview.withoutProfiles.length,
+		ambiguous_salary_count: monthReview.ambiguousSalaries.length,
+		unpriced_salary_count: monthReview.unpricedSalaries.length,
+		employment_issue_count: monthReview.review.length,
+		unexpected_slip_count: monthReview.unexpected.length,
 		excluded_count: roster.excluded.length,
+		people: monthReview.people,
+		slips_outside_roster: monthReview.slips_outside_roster,
 		can_finalize:
 			!!run &&
 			run.status === 'draft' &&
-			eligible.length > 0 &&
+			monthReview.eligible.length > 0 &&
 			missingSlipCount === 0 &&
-			missingProfileCount === 0 &&
-			ambiguousSalaryCount === 0 &&
-			unpricedSalaryCount === 0 &&
-			reviewCount === 0 &&
-			unexpectedSlipCount === 0,
+			monthReview.withoutProfiles.length === 0 &&
+			monthReview.ambiguousSalaries.length === 0 &&
+			monthReview.unpricedSalaries.length === 0 &&
+			monthReview.review.length === 0 &&
+			monthReview.unexpected.length === 0,
 	};
 }
