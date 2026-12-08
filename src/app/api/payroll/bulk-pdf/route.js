@@ -11,6 +11,7 @@ import {
 	readSlipSalaryContexts,
 	slipMatchesSalaryTypeFilter,
 } from '@/lib/payroll-slip-salary';
+import { loadAdditionalSalaryLinesForSlips } from '@/server/payroll-corrections/apply';
 
 /**
  * GET /api/payroll/bulk-pdf?month=YYYY-MM-01&salary_type=payroll&employee_id=123

@@ -354,9 +354,13 @@ export function additionalSalarySnapshot(
 export function pricedFromWithAdditionalSalaries(
 	value: unknown,
 	lines: readonly AdditionalSalaryLine[]
-): unknown {
+): string | null {
 	const recorded = parsePricedFrom(value);
-	if (!recorded) return value;
+	if (!recorded) {
+		return typeof value === 'string' || value === null || value === undefined
+			? (value as string | null | undefined) ?? null
+			: null;
+	}
 	return JSON.stringify({
 		...recorded,
 		additional_salaries: additionalSalarySnapshot(lines),

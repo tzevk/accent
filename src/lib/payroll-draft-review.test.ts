@@ -589,6 +589,7 @@ describe('draft staleness isolation (issue #493)', () => {
 			},
 		]);
 
+		mocks.mockExecute.mockResolvedValue([[], undefined]);
 		const review = await loadDraftReview(dbHandle(), '2026-08-01', [
 			{ id: 55, employee_id: 7, priced_from: hourlyRecorded(7, 31) },
 			{ id: 56, employee_id: 8, priced_from: hourlyRecorded(8, 41) },

@@ -887,10 +887,15 @@ export async function recalculateDraftSlip(
       WHERE id = ?`,
 		[...update.params, slip.id]
 	);
+	const updated: Row = { ...slip };
+	update.columns.forEach((column, index) => {
+		updated[column] = update.params[index];
+	});
 	const additionalSalaries = await syncDraftAdditionalSalaries(db, {
 		slipId: Number(slip.id),
 		employeeId,
 		month: period.month,
+		slip: updated,
 		now: new Date(),
 	});
 
@@ -907,10 +912,6 @@ export async function recalculateDraftSlip(
 		actorId: positiveInteger(input.performedBy),
 	});
 
-	const updated: Row = { ...slip };
-	update.columns.forEach((column, index) => {
-		updated[column] = update.params[index];
-	});
 	if (additionalSalaries.changed) {
 		updated.total_earnings = additionalSalaries.totals.total_earnings;
 		updated.total_deductions = additionalSalaries.totals.total_deductions;

@@ -96,11 +96,13 @@ function mockDb(options: {
 	profiles?: Row[];
 	structures?: Row[];
 	liveLwp?: Row[];
+	additionalSalaries?: Row[];
 }): void {
 	const slips = options.slips ?? [SLIP];
 	const profiles = options.profiles ?? [];
 	const structures = options.structures ?? [];
 	const liveLwp = options.liveLwp ?? [];
+	const additionalSalaries = options.additionalSalaries ?? [];
 
 	mocks.mockExecute.mockImplementation(async (sql: string) => {
 		const text = String(sql);
@@ -109,6 +111,8 @@ function mockDb(options: {
 		if (text.includes('FROM employee_salary_profile'))
 			return [profiles, undefined];
 		if (text.includes('FROM salary_structures')) return [structures, undefined];
+		if (text.includes('FROM payroll_additional_salaries a'))
+			return [additionalSalaries, undefined];
 		return [[], undefined];
 	});
 }
@@ -307,5 +311,57 @@ describe('salary-sheet export — recorded salary context (#441)', () => {
 				String(sql).includes('employee_attendance_summary')
 			)
 		).toBe(false);
+	});
+});
+
+describe('salary-sheet export — Additional Salary application (#496)', () => {
+	beforeEach(() => {
+		vi.resetAllMocks();
+		mocks.mockDbConnect.mockResolvedValue({
+			execute: mocks.mockExecute,
+			query: (options: { sql: string }) => mocks.mockExecute(options.sql),
+			release: vi.fn(),
+		});
+		mocks.mockExecute.mockResolvedValue([[], undefined]);
+	});
+
+	it('shows the signed line, source month, and destination net effect', async () => {
+		grant('payroll:read');
+		mockDb({
+			additionalSalaries: [
+				{
+					id: 77,
+					payroll_correction_id: 12,
+					employee_id: 7,
+					employee_name: 'Asha Rao',
+					employee_code: 'EMP-007',
+					destination_month: MONTH,
+					source_month: '2026-05-01',
+					component: 'basic',
+					component_kind: 'earning',
+					amount: '500.00',
+					currency: 'INR',
+					status: 'applied',
+					settlement_state: 'payroll',
+					settlement_reason: null,
+					reserved_slip_id: null,
+					applied_slip_id: 42,
+					reason: 'Verified correction',
+				},
+			],
+		});
+
+		const res = await get(`?month=${MONTH}`);
+
+		expect(res.status).toBe(200);
+		const sheet = await workbookSheet(res);
+		expect(sheet.getRow(6).getCell(43).value).toBe(
+			'ADDITIONAL SALARY (NET EFFECT)'
+		);
+		expect(sheet.getRow(6).getCell(44).value).toBe('CORRECTION SOURCE MONTHS');
+		expect(sheet.getRow(7).getCell(43).value).toBe(500);
+		expect(sheet.getRow(7).getCell(44).value).toBe('2026-05');
+		// The base net was 38000; the applied earning adds exactly 500 once.
+		expect(sheet.getRow(7).getCell(36).value).toBe(38500);
 	});
 });

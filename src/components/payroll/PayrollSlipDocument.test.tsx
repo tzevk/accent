@@ -90,3 +90,43 @@ describe('PayrollSlipDocument — recorded Pay Basis evidence', () => {
 		expect(container.textContent).toMatch(/PAYABLE HOURS :0(?:\D|$)/);
 	});
 });
+
+describe('PayrollSlipDocument — Additional Salary lines (#496)', () => {
+	it('prints the original Employee, source month, and signed line above the totals', () => {
+		const { container } = render(
+			<PayrollSlipDocument
+				slip={{
+					...BASE_SLIP,
+					additional_salaries: [
+						{
+							id: 77,
+							employee_name: 'Asha Rao',
+							source_month: '2026-05-01',
+							component: 'basic',
+							component_kind: 'earning',
+							amount: '500.00',
+						},
+						{
+							id: 78,
+							employee_name: 'Asha Rao',
+							source_month: '2026-06-01',
+							component: 'pf_employee',
+							component_kind: 'deduction',
+							amount: '-100.00',
+						},
+					],
+				}}
+			/>
+		);
+
+		const text = container.textContent ?? '';
+		expect(text).toContain('ADDITIONAL SALARY FROM PAYROLL CORRECTIONS');
+		expect(text).toContain('Asha Rao');
+		expect(text).toContain('May 2026');
+		expect(text).toContain('June 2026');
+		expect(text).toContain('Basic');
+		expect(text).toContain('PF (employee)');
+		expect(text).toContain('₹500.00');
+		expect(text).toContain('-₹100.00');
+	});
+});

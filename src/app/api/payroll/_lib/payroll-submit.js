@@ -122,9 +122,7 @@ function unsubmittedEntry(member, slip, failure) {
 /** Re-read the slip under the run lock, so its checks are the row written. */
 async function readSlipForSubmission(db, slipId) {
 	const [rows] = await db.execute(
-		`SELECT id, employee_id, month, payment_status, net_pay, employer_cost,
-            total_earnings, total_deductions, pay_basis, priced_from,
-            submitted_at, timesheet_submission_id
+		`SELECT *
        FROM payroll_slips
       WHERE id = ?
       LIMIT 1 FOR UPDATE`,
@@ -442,10 +440,18 @@ export async function submitPayrollRun({
 						);
 			// A refused negative net or an Employee who can no longer be paid
 			// releases the line back to pending; it is not applied to a draft.
+			const additionalSalaryCannotApply =
+				failure.reason ===
+					SUBMISSION_REASON.ADDITIONAL_SALARY_EMPLOYEE_INELIGIBLE ||
+				(failure.reason === SUBMISSION_REASON.STALE_DRAFT &&
+					(failure.details?.stale_reasons ?? []).some(
+						(stale) =>
+							stale.code === 'additional_salary_employee_ineligible' ||
+							stale.code === 'additional_salary_unavailable'
+					));
 			if (
 				failure.reason === SUBMISSION_REASON.NEGATIVE_NET_PAY ||
-				failure.reason ===
-					SUBMISSION_REASON.ADDITIONAL_SALARY_EMPLOYEE_INELIGIBLE
+				additionalSalaryCannotApply
 			) {
 				await releaseAdditionalSalaryReservations(db, Number(slip.id));
 			}

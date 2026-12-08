@@ -26,7 +26,10 @@ import {
 	loadMonthTimesheetSubmissions,
 } from '@/server/timesheet-submission/store';
 import { loadPayrollRunRoster } from '@/lib/payroll-run-roster';
-import { syncDraftAdditionalSalaries } from '@/server/payroll-corrections/apply';
+import {
+	hasPendingAdditionalSalaries,
+	syncDraftAdditionalSalaries,
+} from '@/server/payroll-corrections/apply';
 import {
 	lockSalaryEmployees,
 	recordSalaryAgreementUse,
@@ -1126,11 +1129,17 @@ async function loadHourlyTimesheetSubmissions(
 	return current;
 }
 
-async function syncSlipAdditionalSalaries(db, payroll, slipId, month) {
+async function syncSlipAdditionalSalaries(db, payroll, slipId, month, member) {
+	const params = payrollToParams(payroll, member);
+	const slip = { id: Number(slipId) };
+	SLIP_INSERT_COLUMNS.forEach((column, index) => {
+		slip[column] = params[index];
+	});
 	const sync = await syncDraftAdditionalSalaries(db, {
 		slipId: Number(slipId),
 		employeeId: Number(payroll.employee_id),
 		month,
+		slip,
 	});
 	Object.assign(payroll, sync.totals);
 	return sync;
@@ -1241,7 +1250,8 @@ export async function generatePayrollSlip(employeeId, month, options = {}) {
 			db,
 			payroll,
 			result.insertId,
-			roster.month
+			roster.month,
+			member
 		);
 		await recordGenerationUse(db, member, roster.month, options);
 
@@ -1737,7 +1747,14 @@ export async function generateMonthlyPayroll(
 	inserted.sort(
 		(left, right) => left.member.employee_id - right.member.employee_id
 	);
-	if (inserted.length > 0) {
+	if (
+		inserted.length > 0 &&
+		(await hasPendingAdditionalSalaries(
+			db,
+			inserted.map((entry) => entry.member.employee_id),
+			roster.month
+		))
+	) {
 		const ids = inserted.map((entry) => entry.member.employee_id);
 		const [slipRows] = await db.execute(
 			`SELECT id, employee_id FROM payroll_slips
@@ -1758,7 +1775,8 @@ export async function generateMonthlyPayroll(
 				db,
 				entry.payroll,
 				slipId,
-				roster.month
+				roster.month,
+				entry.member
 			);
 		}
 	}
@@ -2018,7 +2036,13 @@ export async function generatePayrollSlipsBatch(
 
 		// Same transaction as the insert: a failure here aborts the batch so
 		// neither the slip nor its Additional Salary reservation is partial.
-		await syncSlipAdditionalSalaries(db, payroll, slipId, rosterMonth);
+		await syncSlipAdditionalSalaries(
+			db,
+			payroll,
+			slipId,
+			rosterMonth,
+			member
+		);
 		results.success++;
 		results.created.push(createdEntry(payroll, member));
 		await recordGenerationUse(db, member, rosterMonth, options);

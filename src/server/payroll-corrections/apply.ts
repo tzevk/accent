@@ -39,6 +39,15 @@ import {
 
 type Db = PoolConnection;
 type Row = Record<string, unknown>;
+type SqlValue =
+	| string
+	| number
+	| bigint
+	| boolean
+	| Date
+	| null
+	| Buffer
+	| Uint8Array;
 
 const rowsOf = (result: unknown): Row[] => {
 	if (Array.isArray(result)) {
@@ -55,9 +64,6 @@ const rowsOf = (result: unknown): Row[] => {
 	}
 	return [];
 };
-
-const text = (value: unknown): string =>
-	value === null || value === undefined ? '' : String(value).trim();
 
 const dateText = (value: unknown): string => {
 	if (value === null || value === undefined || value === '') return '';
@@ -121,7 +127,7 @@ function mapLine(row: Row): AdditionalSalaryLine {
 async function linesWhere(
 	db: Db,
 	where: string,
-	params: unknown[],
+	params: SqlValue[],
 	forUpdate = false
 ): Promise<AdditionalSalaryLine[]> {
 	const [result] = await db.execute(
@@ -169,7 +175,7 @@ export async function loadAdditionalSalaryLinesForSlips(
 	if (slipIds.length === 0) return bySlip;
 
 	const clauses: string[] = [];
-	const params: unknown[] = [];
+	const params: SqlValue[] = [];
 	if (recordedIds.length > 0) {
 		clauses.push(`a.id IN (${placeholders(recordedIds)})`);
 		params.push(...recordedIds);
@@ -285,16 +291,25 @@ export interface DraftAdditionalSalarySync {
  */
 export async function syncDraftAdditionalSalaries(
 	db: Db,
-	input: { slipId: number; employeeId: number; month: string; now?: Date }
+	input: {
+		slipId: number;
+		employeeId: number;
+		month: string;
+		slip?: Row;
+		now?: Date;
+	}
 ): Promise<DraftAdditionalSalarySync> {
 	const now = databaseDateTime(input.now ?? new Date());
-	const [slipResult] = await db.execute(
-		`SELECT * FROM payroll_slips WHERE id = ? LIMIT 1 FOR UPDATE`,
-		[input.slipId]
-	);
-	const slip = rowsOf(slipResult)[0];
+	let slip = input.slip ?? null;
 	if (!slip) {
-		throw new Error(`Payroll Slip ${input.slipId} not found`);
+		const [slipResult] = await db.execute(
+			`SELECT * FROM payroll_slips WHERE id = ? LIMIT 1 FOR UPDATE`,
+			[input.slipId]
+		);
+		slip = rowsOf(slipResult)[0] ?? null;
+		if (!slip) {
+			throw new Error(`Payroll Slip ${input.slipId} not found`);
+		}
 	}
 	const recorded = parsePricedFrom(slip.priced_from);
 	const recordedRows = recorded?.additional_salaries ?? [];
@@ -306,6 +321,15 @@ export async function syncDraftAdditionalSalaries(
 		[input.employeeId, input.month],
 		true
 	);
+	if (recordedRows.length === 0 && current.length === 0) {
+		return {
+			lines: [],
+			snapshot: [],
+			totals: additionalSalaryTotals(slipComponentTotals(slip), []),
+			priced_from: slip.priced_from,
+			changed: false,
+		};
+	}
 	const settlement = await currentSettlement(
 		db,
 		input.employeeId,
@@ -390,7 +414,9 @@ export async function syncDraftAdditionalSalaries(
 				    AND (reserved_slip_id IS NULL OR reserved_slip_id = ?)`,
 				[input.slipId, now, line.id, input.slipId]
 			);
-			if (Number(updated?.affectedRows ?? 0) !== 1) {
+			if (
+				Number((updated as { affectedRows?: number })?.affectedRows ?? 0) !== 1
+			) {
 				throw new Error(
 					`Additional Salary line ${line.id} could not be reserved by Payroll Slip ${input.slipId}`
 				);
@@ -521,10 +547,12 @@ export async function applyAdditionalSalariesOnSubmission(
 
 	const totals = additionalSalaryTotals(slipComponentTotals(input.slip), lines);
 	if (
-		!R(input.slip.total_earnings).eq(R(totals.total_earnings)) ||
-		!R(input.slip.total_deductions).eq(R(totals.total_deductions)) ||
-		!R(input.slip.net_pay).eq(R(totals.net_pay)) ||
-		!R(input.slip.employer_cost).eq(R(totals.employer_cost))
+		!R(Number(input.slip.total_earnings ?? 0)).eq(R(totals.total_earnings)) ||
+		!R(Number(input.slip.total_deductions ?? 0)).eq(
+			R(totals.total_deductions)
+		) ||
+		!R(Number(input.slip.net_pay ?? 0)).eq(R(totals.net_pay)) ||
+		!R(Number(input.slip.employer_cost ?? 0)).eq(R(totals.employer_cost))
 	) {
 		return applyFailure(
 			'additional_salary_stale',
@@ -545,7 +573,9 @@ export async function applyAdditionalSalariesOnSubmission(
 				    AND settlement_state = 'payroll'`,
 				[slipId, now, line.id]
 			);
-			if (Number(reserved?.affectedRows ?? 0) !== 1) {
+			if (
+				Number((reserved as { affectedRows?: number })?.affectedRows ?? 0) !== 1
+			) {
 				return applyFailure(
 					'additional_salary_unavailable',
 					`The Additional Salary line ${lineDescription(
@@ -580,7 +610,9 @@ export async function applyAdditionalSalariesOnSubmission(
 			    AND reserved_slip_id = ?`,
 			[slipId, now, line.id, slipId]
 		);
-		if (Number(applied?.affectedRows ?? 0) !== 1) {
+		if (
+			Number((applied as { affectedRows?: number })?.affectedRows ?? 0) !== 1
+		) {
 			return applyFailure(
 				'additional_salary_unavailable',
 				`The Additional Salary line ${lineDescription(
@@ -596,7 +628,9 @@ export async function applyAdditionalSalariesOnSubmission(
 			    AND status = 'pending'`,
 			[now, line.payroll_correction_id]
 		);
-		if (Number(corrected?.affectedRows ?? 0) !== 1) {
+		if (
+			Number((corrected as { affectedRows?: number })?.affectedRows ?? 0) !== 1
+		) {
 			return applyFailure(
 				'additional_salary_unavailable',
 				`The Payroll Correction behind ${lineDescription(
@@ -776,4 +810,25 @@ export async function loadAdditionalSalaryEligibility(
 		});
 	}
 	return outcome;
+}
+
+/** Whether any pending payroll-settled line targets these Employees' month. */
+export async function hasPendingAdditionalSalaries(
+	db: Db,
+	employeeIds: readonly unknown[],
+	month: string
+): Promise<boolean> {
+	const ids = numericIds(employeeIds);
+	if (ids.length === 0) return false;
+	const [result] = await db.execute(
+		`SELECT 1 AS found
+		   FROM payroll_additional_salaries
+		  WHERE employee_id IN (${placeholders(ids)})
+		    AND destination_month = ?
+		    AND status = 'pending'
+		    AND settlement_state = 'payroll'
+		  LIMIT 1`,
+		[...ids, month]
+	);
+	return rowsOf(result).length > 0;
 }

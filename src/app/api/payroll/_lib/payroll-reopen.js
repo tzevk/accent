@@ -27,6 +27,10 @@ import {
 import { closeRefusalForMonth } from '@/lib/company-expenditure';
 import { unpayrollForSlip } from '@/server/timesheet-submission/store';
 import {
+	loadAdditionalSalaryLinesForSlips,
+	releaseReopenedAdditionalSalaries,
+} from '@/server/payroll-corrections/apply';
+import {
 	PAYROLL_AUDIT_ACTION,
 	PAYROLL_AUDIT_ENTITY,
 	auditSnapshot,
@@ -308,6 +312,13 @@ export async function deleteReopenedSlips(context) {
 	const { db, slips, period } = context;
 	if (slips.length === 0) return 0;
 	const placeholders = slips.map(() => '?').join(', ');
+	// Additional Salary lines and their corrections are released here, before
+	// the destination slips disappear, so a redone month can apply them again.
+	// The audit snapshot already carries the lines as they were recorded.
+	await releaseReopenedAdditionalSalaries(
+		db,
+		slips.map((slip) => Number(slip.id))
+	);
 	const [deleted] = await db.execute(
 		`DELETE FROM payroll_slips
       WHERE month = ? AND id IN (${placeholders})`,
@@ -466,12 +477,18 @@ export async function reopenPayrollRun({
 	const summary = summarizeSlipRows(slips, period.month);
 	const unpayrolledPlan = unpayrolledPlanFor(slips, linkedSubmissions);
 	const slipById = new Map(slips.map((slip) => [Number(slip.id), slip]));
+	const additionalSalariesBySlip = await loadAdditionalSalaryLinesForSlips(
+		db,
+		slips
+	);
 	const slipSnapshots = slips.map((slip) => {
 		const latest = (allocationsBySlip.get(Number(slip.id)) ?? []).at(-1);
 		return {
 			...auditSnapshot(slip),
 			allocation_uid: latest?.allocation_uid ?? null,
 			allocation_version: latest?.version ?? null,
+			additional_salaries:
+				additionalSalariesBySlip.get(Number(slip.id)) ?? [],
 		};
 	});
 
