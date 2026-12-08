@@ -91,6 +91,18 @@ export function SalaryProfileFields({
 	onOverrideChange,
 }: SalaryProfileFieldsProps) {
 	const isContract = draft.salary_type === 'contract';
+	const monthlyHelp =
+		draft.pay_basis === 'monthly'
+			? 'Zero is valid.'
+			: draft.pay_basis === 'hourly'
+				? 'Not applicable to an hourly agreement.'
+				: 'Choose Monthly salary to record this amount.';
+	const hourlyHelp =
+		draft.pay_basis === 'hourly'
+			? 'Zero is valid.'
+			: draft.pay_basis === 'monthly'
+				? 'Not applicable to a monthly agreement.'
+				: 'Choose Hourly wage to record this amount.';
 	return (
 		<div className="min-w-0 space-y-4">
 			<fieldset className="min-w-0 border-t border-border pt-4 first:border-t-0 first:pt-0">
@@ -132,6 +144,97 @@ export function SalaryProfileFields({
 								</option>
 							)}
 						</select>
+					</FieldShell>
+
+					<FieldShell
+						id="salary-pay-basis"
+						label="Pay Basis"
+						error={errors.pay_basis}
+						help="Choose how base pay is earned. Leave unrecorded for the legacy formula."
+					>
+						<select
+							id="salary-pay-basis"
+							value={draft.pay_basis}
+							disabled={disabled}
+							onChange={(event) => {
+								const payBasis = event.target
+									.value as SalaryDraft['pay_basis'];
+								onChange({
+									pay_basis: payBasis,
+									...(payBasis !== 'monthly'
+										? { agreed_monthly_gross: '' }
+										: {}),
+									...(payBasis !== 'hourly' ? { agreed_hourly_wage: '' } : {}),
+								});
+							}}
+							aria-invalid={Boolean(errors.pay_basis)}
+							aria-describedby={describedBy(
+								'salary-pay-basis',
+								errors.pay_basis,
+								'Choose how base pay is earned. Leave unrecorded for the legacy formula.'
+							)}
+							className={INPUT_CLASS}
+						>
+							<option value="">Not recorded (legacy formula)</option>
+							<option value="monthly">Monthly salary</option>
+							<option value="hourly">Hourly wage</option>
+						</select>
+					</FieldShell>
+
+					<FieldShell
+						id="salary-agreed-monthly-gross"
+						label="Agreed Monthly Gross"
+						error={errors.agreed_monthly_gross}
+						help={monthlyHelp}
+					>
+						<input
+							id="salary-agreed-monthly-gross"
+							type="number"
+							min="0"
+							step="0.01"
+							inputMode="decimal"
+							value={draft.agreed_monthly_gross}
+							disabled={disabled || draft.pay_basis !== 'monthly'}
+							onWheel={(event) => event.currentTarget.blur()}
+							onChange={(event) =>
+								onChange({ agreed_monthly_gross: event.target.value })
+							}
+							aria-invalid={Boolean(errors.agreed_monthly_gross)}
+							aria-describedby={describedBy(
+								'salary-agreed-monthly-gross',
+								errors.agreed_monthly_gross,
+								monthlyHelp
+							)}
+							className={INPUT_CLASS}
+						/>
+					</FieldShell>
+
+					<FieldShell
+						id="salary-agreed-hourly-wage"
+						label="Agreed Hourly Wage"
+						error={errors.agreed_hourly_wage}
+						help={hourlyHelp}
+					>
+						<input
+							id="salary-agreed-hourly-wage"
+							type="number"
+							min="0"
+							step="0.01"
+							inputMode="decimal"
+							value={draft.agreed_hourly_wage}
+							disabled={disabled || draft.pay_basis !== 'hourly'}
+							onWheel={(event) => event.currentTarget.blur()}
+							onChange={(event) =>
+								onChange({ agreed_hourly_wage: event.target.value })
+							}
+							aria-invalid={Boolean(errors.agreed_hourly_wage)}
+							aria-describedby={describedBy(
+								'salary-agreed-hourly-wage',
+								errors.agreed_hourly_wage,
+								hourlyHelp
+							)}
+							className={INPUT_CLASS}
+						/>
 					</FieldShell>
 
 					<FieldShell

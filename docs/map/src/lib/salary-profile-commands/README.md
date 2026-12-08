@@ -29,7 +29,8 @@ Every command carries `expected_timeline_version`; mismatch returns `stale_versi
 
 - **One write-path read order.** `readCommandState` locks Employees ascending, then reads salary timelines, canonical agreements, legacy agreements, and use evidence `FOR UPDATE`. See [salary-profile-store.ts](../../../../../src/lib/salary-profile-store.ts).
 - **Supported settings are a whitelist.** `SETTING_SPECS` defines types, ranges, and two-decimal limits. `gross`, `gross_salary`, and `contract_amount` are read-only legacy references. `pl_used` and `pl_balance` are live attendance usage. Stored computed totals are never written.
-- **CTC is required.** `employer_cost` accepts zero but rejects missing, negative, non-finite, out-of-range, and more than two decimals. Daily hours must be finite, positive, one decimal at most, and within the column range.
+- **Agreed pay terms are explicit and nullable.** `pay_basis` is `monthly` or `hourly`; the matching agreed amount is `agreed_monthly_gross` or `agreed_hourly_wage`. All three NULL means a legacy agreement whose pay keeps using the pre-cutover formula. `resolveProvidedPayTerms` merges omitted fields from the target agreement, refuses an amount without a basis and an amount for the inactive basis, and always writes the inactive amount as NULL. Zero is a real agreed amount; blank is not recorded.
+- **CTC is required.** `employer_cost` accepts zero but rejects missing, negative, non-finite, out-of-range, and more than two decimals. Daily hours must be finite, positive, one decimal at most, and within the column range. The agreed pay amounts use the same money limits and precision rule.
 - **Used means protected.** Exact use, ambiguous use for the month, unknown-month history, and displaced coverage all refuse. A change that would alter an ambiguous month's coverage is refused even when the target row is untouched.
 - **Range planning is limited.** Only the immediate predecessor and successor are adjusted when an agreement is inserted, moved, or cancelled. Rows outside that neighbourhood keep their recorded ranges.
 - **Audit is required.** `recordPayrollAudit(..., { required: true })` runs in the same transaction. A rejected audit throws, so the caller rolls back the whole operation.
@@ -37,7 +38,7 @@ Every command carries `expected_timeline_version`; mismatch returns `stale_versi
 
 ## Timeline read
 
-- `readSalaryTimeline` returns the Employee identity, timeline version, permissions, use summary, basis, leave usage, all agreements, and the current canonical/legacy selection.
+- `readSalaryTimeline` returns the Employee identity, timeline version, permissions, use summary, basis, leave usage, all agreements, and the current canonical/legacy selection. Each agreement carries `pay_terms` (`pay_basis`, the matching agreed amount, the inactive amount as NULL, and `legacy` when no basis is recorded).
 - Basis hours are working days × the selected agreement's `std_hours_per_day`. Working days come from `getWorkingDaysForMonth`. Missing or invalid hours disclose `unavailable`.
 - Leave usage comes from `employee_attendance_summary` for the as-of year and the selected month.
 - Actions are derived from classification, use, ambiguity, permission, and whether the agreement is the latest. A historical `asOf` does not make an ended agreement writable again; current classification is evaluated at the server date too.
@@ -55,7 +56,7 @@ Every command carries `expected_timeline_version`; mismatch returns `stale_versi
 
 ## Related context
 
-- [salary-profile-commands.test.ts](../../../../../src/lib/salary-profile-commands/salary-profile-commands.test.ts) covers corrections, revisions, cancellation, initial setup, unknown-month blocking, and the read DTO.
+- [salary-profile-commands.test.ts](../../../../../src/lib/salary-profile-commands/salary-profile-commands.test.ts) covers corrections, revisions, cancellation, initial setup, agreed Pay Basis and amounts, unknown-month blocking, and the read DTO.
 - [ADR-0036](../../../../../docs/adr/0036-effective-dated-salary-revisions.md) owns dated revisions, payroll-use protection, and READ COMMITTED isolation.
 - [Salary Profiles rollout](../../../../../docs/app/payroll/salary-profiles-rollout.md) covers cutover and verification gaps.
 - [Salary workspace design](../../../../../docs/app/payroll/salary-profiles-design.md) describes the approved editor behaviour.

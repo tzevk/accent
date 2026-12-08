@@ -15,7 +15,7 @@ import {
 	summarizeSlipRows,
 	salaryIssueOf,
 	salaryIssueLabel,
-	SALARY_ISSUE,
+	reviewPayrollRoster,
 } from '@/app/api/payroll/_lib/payroll-run';
 import {
 	loadPayrollRunRoster,
@@ -127,49 +127,25 @@ export async function POST(request) {
 				const roster = await loadPayrollRunRoster(db, period.month, {
 					forUpdate: true,
 				});
-				const members = roster.members;
-
-				// Employment-date review: an inactive employee with a known start and
-				// no exit, a missing/inverted start, or work/slip evidence outside the
-				// employment window. Never silently omitted and never guessed at.
-				const review = members.filter((member) => member.issue);
-				const salaryReady = members.filter((member) => !member.issue);
-				// Ordinary missing salary: no covering canonical/legacy agreement. A
-				// Payroll/Contract employee with no agreement, or month work with no
-				// agreement, cannot be priced at all.
-				const withoutProfiles = salaryReady.filter(
-					(member) => salaryIssueOf(member) === SALARY_ISSUE.MISSING_PROFILE
-				);
-				// Competing covering agreements: no row is chosen, so nothing prices.
-				// This is not an employment-date problem.
-				const ambiguousSalaries = salaryReady.filter(
-					(member) => salaryIssueOf(member) === SALARY_ISSUE.AMBIGUOUS_PROFILE
-				);
-				// A covering agreement whose explicit/legacy CTC is missing or invalid.
-				const unpricedSalaries = salaryReady.filter((member) => {
-					const issue = salaryIssueOf(member);
-					return (
-						issue === SALARY_ISSUE.MISSING_CTC ||
-						issue === SALARY_ISSUE.INVALID_CTC
-					);
-				});
-				const eligible = salaryReady.filter(
-					(member) => salaryIssueOf(member) === null
-				);
-
 				const slips = await findMonthSlips(db, period.month);
-				const slipEmployeeIds = new Set(
-					slips.map((slip) => Number(slip.employee_id))
-				);
-				const missing = eligible.filter(
-					(member) => !slipEmployeeIds.has(Number(member.employee_id))
-				);
-				const rosterEmployeeIds = new Set(
-					members.map((member) => Number(member.employee_id))
-				);
-				const unexpected = slips.filter(
-					(slip) => !rosterEmployeeIds.has(Number(slip.employee_id))
-				);
+
+				// The completeness panel asks the same function, so the advisory
+				// review and this refusal can never name different people:
+				//  - employment-date review on a member,
+				//  - no covering salary agreement,
+				//  - competing covering agreements,
+				//  - a covering agreement with no usable CTC,
+				//  - eligible members with no Payroll Slip,
+				//  - slips belonging to nobody the roster expects.
+				const {
+					review,
+					withoutProfiles,
+					ambiguousSalaries,
+					unpricedSalaries,
+					eligible,
+					missing,
+					unexpected,
+				} = reviewPayrollRoster(roster, slips);
 
 				if (
 					eligible.length === 0 ||

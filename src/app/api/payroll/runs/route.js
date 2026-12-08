@@ -36,8 +36,11 @@ import {
  *                        come from that immutable snapshot.
  *  - `basis: 'legacy'` — locked run predating saved rosters; `eligible_count`
  *                        is null because original membership cannot be proven.
- * `can_finalize` is a preflight only; Finalize re-validates and names every
- * person behind a refusal.
+ *  - `people` names every expected Employee as `ready` or `excluded`, with the
+ *    reason and the screen that fixes it; `slips_outside_roster` names the
+ *    slips that belong to nobody the month expects.
+ * `can_finalize` is a preflight only; Finalize re-runs the same server-owned
+ * review and names the same people.
  */
 export async function GET(request) {
 	// RBAC check
@@ -67,12 +70,7 @@ export async function GET(request) {
 		const run = await findPayrollRun(db, period);
 		const slips = await findMonthSlips(db, period.month);
 		const summary = summarizeSlipRows(slips, period.month);
-		const readiness = await loadPayrollRunReadiness(
-			db,
-			period,
-			run,
-			slips
-		);
+		const readiness = await loadPayrollRunReadiness(db, period, run, slips);
 
 		return NextResponse.json({
 			success: true,

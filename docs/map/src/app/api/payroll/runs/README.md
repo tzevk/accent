@@ -27,7 +27,9 @@ The run row is the month's mutex. Slips carry no foreign key to it; every action
   - `live`: draft or no run; counts come from current employment dates and agreements.
   - `frozen`: locked run with a saved finalization roster.
   - `legacy`: locked run without a saved roster; `eligible_count` is null.
-- `can_finalize` is a preflight only. Finalize independently validates and names people.
+- `readiness.people` lists every expected Employee, across both streams, as `ready` or `excluded` with a reason code, a reviewer sentence, and the `fix` link for that reason. Eligible members without a slip are `missing_slip`; `ready_count` is the set Finalize would accept as-is.
+- `readiness.slips_outside_roster` names slips that belong to nobody the roster expects, each with its slip link.
+- `can_finalize` is a preflight only. Finalize calls the same `reviewPayrollRoster` partition and names the same people.
 
 ## Finalize
 
@@ -38,13 +40,8 @@ Order of operations, all in one transaction:
 
 1. `findPayrollRun(..., { forUpdate: true })`. No run → `404`; already locked → `409`.
 2. `loadPayrollRunRoster(..., { forUpdate: true })` takes the sorted Employee locks and re-reads current terms.
-3. Partition the roster:
-   - employment-date `review`,
-   - `MISSING_PROFILE`,
-   - `AMBIGUOUS_PROFILE`,
-   - `MISSING_CTC` / `INVALID_CTC`,
-   - fully eligible.
-4. Read the month's slips. Compute members without a slip and slips outside the roster.
+3. Read the month's slips.
+4. Partition the roster and slips with `reviewPayrollRoster` — the same partition the completeness read returns: employment-date `review`, `MISSING_PROFILE`, `AMBIGUOUS_PROFILE`, `MISSING_CTC` / `INVALID_CTC`, fully eligible, eligible members without a slip, and slips outside the roster.
 5. Refuse with `409` when the eligible set is empty or any gap exists. The body names each person in `missing_employees`, `employees_without_profiles`, `employees_with_ambiguous_salaries`, `employees_with_unpriced_salaries`, `employees_needing_review`, and `slips_outside_roster`.
 6. Summarize the exact slip rows that were read. Do not re-read after validation.
 7. Guarded `UPDATE payroll_runs ... WHERE id = ? AND status = 'draft'`. `affectedRows = 0` means another request won → `409`.

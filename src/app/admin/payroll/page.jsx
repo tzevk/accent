@@ -18,6 +18,7 @@ import { apiGet, apiPost } from '@/lib/api-client';
 import { downloadFile } from '@/lib/download';
 import { InlineSpinner } from '@/components/LoadingSpinner';
 import { PayrollCompanySheetGrid } from '@/components/payroll/PayrollCompanySheetGrid';
+import PayrollCompleteness from '@/components/payroll/PayrollCompleteness';
 import {
 	ArrowDownTrayIcon,
 	ArrowPathIcon,
@@ -469,7 +470,10 @@ export default function PayrollRunDashboard() {
 							</p>
 						</div>
 
-						<div className="flex flex-wrap items-center gap-3">
+						<div
+							id="payroll-run-actions"
+							className="flex flex-wrap items-center gap-3"
+						>
 							<Link
 								href="/admin/payroll/salary-profiles"
 								className="inline-flex items-center px-4 py-2 bg-white border border-[#64126D] text-[#64126D] rounded-lg hover:bg-purple-50 transition-colors text-sm font-medium"
@@ -651,100 +655,7 @@ export default function PayrollRunDashboard() {
 					</div>
 				</div>
 
-				<section
-					aria-labelledby="payroll-completeness-heading"
-					className="mb-6 rounded-xl border border-gray-200 bg-white p-4"
-				>
-					<h2
-						id="payroll-completeness-heading"
-						className="text-sm font-semibold text-gray-900"
-					>
-						Payroll completeness
-					</h2>
-					{runQuery.isError ? (
-						<p role="alert" className="mt-2 text-sm text-red-700">
-							Unable to check payroll completeness. Refresh the page before
-							finalizing.
-						</p>
-					) : !readiness ? (
-						<p className="mt-2 text-sm text-gray-600">
-							Checking employee eligibility…
-						</p>
-					) : readiness.basis === 'legacy' ? (
-						<p className="mt-2 text-sm text-gray-700">
-							This historical run has no saved employee roster. Existing slips
-							and payments remain recorded, but employee coverage cannot be
-							verified.
-						</p>
-					) : (
-						<>
-							<p className="mt-1 text-sm text-gray-600">
-								{readiness.basis === 'frozen'
-									? 'Employee coverage saved at finalization. Later employee changes do not change this roster.'
-									: 'Eligibility follows employment dates for this month, across Payroll and Contract pay streams.'}
-							</p>
-							<dl className="mt-3 flex flex-wrap gap-x-6 gap-y-3 text-sm">
-								<div>
-									<dt className="text-gray-600">Eligible employees</dt>
-									<dd className="font-semibold text-gray-900">
-										{formatNumber(readiness.eligible_count)}
-									</dd>
-								</div>
-								<div>
-									<dt className="text-gray-600">Payroll Slips</dt>
-									<dd className="font-semibold text-gray-900">
-										{formatNumber(readiness.slip_count)}
-									</dd>
-								</div>
-								{readiness.basis === 'live' && (
-									<>
-										<div>
-											<dt className="text-gray-600">Missing slips</dt>
-											<dd className="font-semibold text-gray-900">
-												{formatNumber(readiness.missing_slip_count)}
-											</dd>
-										</div>
-										<div>
-											<dt className="text-gray-600">Missing profiles</dt>
-											<dd className="font-semibold text-gray-900">
-												{formatNumber(readiness.missing_profile_count)}
-											</dd>
-										</div>
-										<div>
-											<dt className="text-gray-600">
-												Employment dates to review
-											</dt>
-											<dd className="font-semibold text-gray-900">
-												{formatNumber(readiness.employment_issue_count)}
-											</dd>
-										</div>
-										<div>
-											<dt className="text-gray-600">
-												Slips outside eligibility
-											</dt>
-											<dd className="font-semibold text-gray-900">
-												{formatNumber(readiness.unexpected_slip_count)}
-											</dd>
-										</div>
-										<div>
-											<dt className="text-gray-600">Employees excluded</dt>
-											<dd className="font-semibold text-gray-900">
-												{formatNumber(readiness.excluded_count)}
-											</dd>
-										</div>
-									</>
-								)}
-							</dl>
-							{readiness.basis === 'live' && (
-								<p className="mt-3 text-sm text-gray-700">
-									{readiness.can_finalize
-										? 'Every eligible employee has a covering Salary Profile and Payroll Slip. The run is ready for final review.'
-										: 'Resolve missing profiles, slips, or employment-date issues before finalizing. Finalize names the employees needing attention.'}
-								</p>
-							)}
-						</>
-					)}
-				</section>
+				<PayrollCompleteness readiness={readiness} error={runQuery.isError} />
 
 				{/* Stats Cards */}
 				<div className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5 lg:gap-4">

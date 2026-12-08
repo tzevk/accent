@@ -4,6 +4,11 @@ import {
 	validateDailyHours,
 	validateSalaryCtc,
 } from '@/lib/salary-ctc';
+import {
+	salaryPayTermsMessage,
+	salaryPayTermsProblem,
+	type SalaryPayBasis,
+} from '@/lib/salary-pay-terms';
 import { R } from '@/lib/money';
 import {
 	formatCurrency,
@@ -125,6 +130,9 @@ type DraftSalaryCommandInput = SalaryCommandInput & {
 
 export interface SalaryDraft {
 	salary_type: string;
+	pay_basis: '' | SalaryPayBasis;
+	agreed_monthly_gross: string;
+	agreed_hourly_wage: string;
 	effective_from: string;
 	employer_cost: string;
 	std_hours_per_day: string;
@@ -266,6 +274,16 @@ export function salaryTypeLabel(value: string | null | undefined): string {
 	return option?.label ?? raw;
 }
 
+export function payBasisLabel(value: string | null | undefined): string {
+	if (value === 'monthly') return 'Monthly salary';
+	if (value === 'hourly') return 'Hourly wage';
+	return 'Not recorded (legacy formula)';
+}
+
+export function payTermAmountLabel(basis: SalaryPayBasis): string {
+	return basis === 'monthly' ? 'Agreed monthly gross' : 'Agreed hourly wage';
+}
+
 export function durationLabel(value: string | null | undefined): string {
 	const option = DURATION_OPTIONS.find((item) => item.value === value);
 	return option?.label ?? (value || 'Not recorded');
@@ -400,6 +418,9 @@ function overridesFromSettings(settings: Record<string, unknown>) {
 export function createEmptyDraft(startDate: string): SalaryDraft {
 	return {
 		salary_type: 'monthly',
+		pay_basis: '',
+		agreed_monthly_gross: '',
+		agreed_hourly_wage: '',
 		effective_from: startDate,
 		employer_cost: '',
 		std_hours_per_day: '8',
@@ -440,6 +461,9 @@ export function draftFromAgreement(
 	const storedType = textValue(settings.salary_type) || agreement.salary_type;
 	return {
 		salary_type: storedType || 'monthly',
+		pay_basis: agreement.pay_terms?.pay_basis ?? '',
+		agreed_monthly_gross: textValue(agreement.pay_terms?.agreed_monthly_gross),
+		agreed_hourly_wage: textValue(agreement.pay_terms?.agreed_hourly_wage),
 		effective_from: datePart(agreement.effective_from),
 		employer_cost: textValue(settings.employer_cost),
 		std_hours_per_day: textValue(settings.std_hours_per_day),
@@ -494,6 +518,9 @@ export function draftIsDirty(draft: SalaryDraft, base: SalaryDraft): boolean {
 
 const DRAFT_VALUE_KEYS = [
 	'salary_type',
+	'pay_basis',
+	'agreed_monthly_gross',
+	'agreed_hourly_wage',
 	'effective_from',
 	'employer_cost',
 	'std_hours_per_day',
@@ -584,6 +611,20 @@ const optionalMoney = optionalTextField((value) =>
 	isMoneyText(value) ? null : 'Enter a valid non-negative amount'
 );
 
+/** Agreed pay amounts share the CTC column range and refuse silent rounding. */
+function payAmountError(value: string): string | null {
+	const text = value.trim();
+	if (text === '') return null;
+	if (!MONEY_PATTERN.test(text)) {
+		return 'Enter a valid non-negative amount with at most 2 decimals';
+	}
+	const amount = R(text);
+	if (!amount.isFinite() || amount.isNegative() || amount.gt(SALARY_CTC_MAX)) {
+		return 'Enter a valid non-negative amount with at most 2 decimals';
+	}
+	return null;
+}
+
 const optionalInteger = (min: number, max: number, message: string) =>
 	optionalTextField((value) =>
 		isIntegerText(value, min, max) ? null : message
@@ -606,6 +647,13 @@ const salaryDraftSchema = z.object({
 			? null
 			: 'Choose a supported Salary Type'
 	),
+	pay_basis: optionalTextField((value) =>
+		value === '' || value === 'monthly' || value === 'hourly'
+			? null
+			: 'Choose Monthly salary or Hourly wage'
+	),
+	agreed_monthly_gross: optionalTextField(payAmountError),
+	agreed_hourly_wage: optionalTextField(payAmountError),
 	effective_from: optionalTextField((value) =>
 		isCalendarDate(value) ? null : 'Choose the effective date'
 	),
@@ -711,6 +759,14 @@ export function validateSalaryDraft(
 		errors.effective_from =
 			'Choose the first day of a month for a salary revision';
 	}
+	const payProblem = salaryPayTermsProblem({
+		pay_basis: draft.pay_basis,
+		agreed_monthly_gross: draft.agreed_monthly_gross,
+		agreed_hourly_wage: draft.agreed_hourly_wage,
+	});
+	if (payProblem !== null && !errors[payProblem.field]) {
+		errors[payProblem.field] = salaryPayTermsMessage(payProblem);
+	}
 	for (const [key, value] of Object.entries(draft.overrides)) {
 		if (!isSalaryOverrideKey(key)) continue;
 		const message = overrideValueError(key, String(value));
@@ -772,6 +828,21 @@ export function buildSalaryCommandInput({
 	if (creating || draft.salary_type !== baseDraft?.salary_type) {
 		input.salary_type = draft.salary_type;
 	}
+	if (creating || draft.pay_basis !== baseDraft?.pay_basis) {
+		input.pay_basis = draft.pay_basis === '' ? null : draft.pay_basis;
+	}
+	const agreedMonthly = clearedOptional(
+		draft.agreed_monthly_gross,
+		baseDraft?.agreed_monthly_gross,
+		operation
+	);
+	if (agreedMonthly !== undefined) input.agreed_monthly_gross = agreedMonthly;
+	const agreedHourly = clearedOptional(
+		draft.agreed_hourly_wage,
+		baseDraft?.agreed_hourly_wage,
+		operation
+	);
+	if (agreedHourly !== undefined) input.agreed_hourly_wage = agreedHourly;
 
 	if (operation === 'create-initial' || operation === 'revise') {
 		input.effective_from = draft.effective_from;
@@ -928,7 +999,16 @@ export interface SalaryReviewRow {
 	changed: boolean;
 }
 
-type ReviewKind = 'money' | 'number' | 'date' | 'boolean' | 'text' | 'type';
+type ReviewKind =
+	| 'money'
+	| 'number'
+	| 'date'
+	| 'boolean'
+	| 'text'
+	| 'type'
+	| 'payBasis'
+	| 'payAmountMonthly'
+	| 'payAmountHourly';
 
 const REVIEW_FIELDS: ReadonlyArray<{
 	key: keyof SalaryDraft;
@@ -937,6 +1017,17 @@ const REVIEW_FIELDS: ReadonlyArray<{
 }> = [
 	{ key: 'effective_from', label: 'Effective from', kind: 'date' },
 	{ key: 'salary_type', label: 'Salary Type', kind: 'type' },
+	{ key: 'pay_basis', label: 'Pay Basis', kind: 'payBasis' },
+	{
+		key: 'agreed_monthly_gross',
+		label: 'Agreed Monthly Gross',
+		kind: 'payAmountMonthly',
+	},
+	{
+		key: 'agreed_hourly_wage',
+		label: 'Agreed Hourly Wage',
+		kind: 'payAmountHourly',
+	},
 	{ key: 'employer_cost', label: 'Monthly CTC', kind: 'money' },
 	{ key: 'std_hours_per_day', label: 'Standard daily hours', kind: 'number' },
 	{ key: 'std_working_days', label: 'Standard working days', kind: 'number' },
@@ -963,9 +1054,22 @@ const REVIEW_FIELDS: ReadonlyArray<{
 	})),
 ];
 
-function reviewValue(kind: ReviewKind, value: string | boolean): string {
+function reviewValue(
+	kind: ReviewKind,
+	value: string | boolean,
+	draft: SalaryDraft | null
+): string {
 	if (kind === 'boolean') return value ? 'Enabled' : 'Not enabled';
 	const text = String(value ?? '').trim();
+	if (kind === 'payBasis') {
+		if (!draft && text === '') return 'Not recorded';
+		return text === '' ? 'Not recorded (legacy formula)' : payBasisLabel(text);
+	}
+	if (kind === 'payAmountMonthly' || kind === 'payAmountHourly') {
+		const basis = kind === 'payAmountMonthly' ? 'monthly' : 'hourly';
+		if (draft && draft.pay_basis !== basis) return 'Not applicable';
+		return text === '' ? 'Not recorded' : formatCurrency(text);
+	}
 	switch (kind) {
 		case 'money':
 			return text === '' ? 'Not recorded' : formatCurrency(text);
@@ -989,10 +1093,12 @@ export function reviewRows(
 		label: string,
 		beforeRaw: string | boolean,
 		afterRaw: string | boolean,
-		kind: ReviewKind
+		kind: ReviewKind,
+		beforeDraft: SalaryDraft | null = null,
+		afterDraft: SalaryDraft | null = null
 	) => {
-		const before = reviewValue(kind, beforeRaw);
-		const after = reviewValue(kind, afterRaw);
+		const before = reviewValue(kind, beforeRaw, beforeDraft);
+		const after = reviewValue(kind, afterRaw, afterDraft);
 		if (base && before === after) return;
 		rows.push({ label, before, after, changed: before !== after });
 	};
@@ -1002,7 +1108,9 @@ export function reviewRows(
 			field.label,
 			base ? (base[field.key] as string | boolean) : '',
 			draft[field.key] as string | boolean,
-			field.kind
+			field.kind,
+			base,
+			draft
 		);
 	}
 

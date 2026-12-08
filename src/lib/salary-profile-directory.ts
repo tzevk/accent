@@ -40,6 +40,7 @@ import {
 	type SalaryUseEvidence,
 	type SalaryUseSource,
 } from './salary-profile-store';
+import { payTermsOf, type SalaryPayTerms } from './salary-pay-terms';
 
 export type SalaryPayStream = 'payroll' | 'contract';
 export type SalaryDirectoryFilter = 'payroll' | 'contract' | 'missing';
@@ -118,6 +119,8 @@ export interface SalaryDirectoryAgreement {
 	classification: SalaryAgreementClassification;
 	/** Durable use evidence for this exact source-qualified agreement. */
 	used: boolean;
+	/** Agreed pay method and its matching amount; no basis means legacy. */
+	pay_terms: SalaryPayTerms;
 	ctc: SalaryCtcProjection;
 }
 
@@ -186,6 +189,7 @@ export interface SalaryProfileBatchEntry {
 	effective_from: string | null;
 	effective_to: string | null;
 	classification: SalaryAgreementClassification | null;
+	pay_terms: SalaryPayTerms;
 	ctc: SalaryCtcProjection;
 	timeline_version: number;
 	used: boolean;
@@ -815,6 +819,9 @@ function batchProfile(
 		'pl_total',
 		'gross_salary',
 		'salary_type',
+		'pay_basis',
+		'agreed_monthly_gross',
+		'agreed_hourly_wage',
 		'effective_from',
 		'effective_to',
 	]) {
@@ -859,6 +866,7 @@ function batchEntry(
 		effective_from: resolution.effective_from,
 		effective_to: resolution.effective_to,
 		classification: resolution.classification,
+		pay_terms: payTermsOf(profile),
 		ctc: projectSalaryCtc(profile),
 		timeline_version: timelineVersion,
 		used: use.used,
@@ -910,6 +918,7 @@ export function buildSalaryDirectory(
 						effective_to: entry.effective_to,
 						classification: entry.classification,
 						used: entry.used,
+						pay_terms: entry.pay_terms,
 						ctc: entry.ctc,
 					}
 				: null;

@@ -162,6 +162,18 @@ legacy-only onboarding starts prospectively on a month boundary, leaving the
 historical legacy terms to earlier periods. Date checks use the server payroll
 calendar, not the browser timezone.
 
+**Pay Basis and agreed amounts.** Every new agreement may record an explicit
+**Pay Basis** and the agreed amount that matches it: **Monthly salary** stores
+**Agreed Monthly Gross**, and **Hourly wage** stores **Agreed Hourly Wage**.
+The matching amount is required when a basis is chosen; a deliberate zero is a
+real agreed amount, while blank means not recorded. Negative, non-finite and
+more-than-two-decimal amounts are refused. Only the selected amount is stored;
+the inactive amount reads **Not applicable** and is never inferred from CTC.
+An agreement saved without a Pay Basis stays legacy: the directory and history
+show **Legacy pay terms**, and earlier months are never silently converted or
+repriced. Payroll continues to price from its existing rule until the agreed
+terms are consumed at the selected cutover month.
+
 **Monthly CTC and pay settings.** The explicit **Monthly CTC** is the required
 main input and maps to `employee_salary_profile.employer_cost`. Zero is a valid
 agreed amount. Missing, non-finite, negative and out-of-range values are
@@ -265,6 +277,11 @@ as arrears ([ADR-0008](../../adr/0008-payroll-run-lock-and-route-tree.md)).
 | My Payroll Slips                               | `/user/payslips`                                  | employee                   | own finalized slips + PDF                                                                                         |
 | Daily hours entry                              | project → Edit → **My Activities** tab            | employee / PM              | the pay numerator (`daily_entries`)                                                                               |
 
+Payroll Run, Salary Profiles, Contract Pay, Component Rates, and DA Rates are
+reached from the header's **HR** group, which is also present on mobile. The
+same group lists My Payroll Slips for every Employee. The routes themselves
+keep their existing authorization.
+
 > **Status (2026-10-06):** the **Payroll Slips** card on `/user/dashboard` is
 > hidden because the feature is not final
 > ([PR #303](https://github.com/tzevk/accent/pull/303)); the `/user/payslips`
@@ -306,10 +323,15 @@ every payroll API additionally checks `RESOURCES.PAYROLL` (generate needs
 3. **Review**: the **Payroll** stream opens the company sheet grid described
    below; the **Contract** stream keeps its existing
    `Days / Present / Hrs Logged / Rate/Hr / Basic … Gross / PF … Deductions /
-Net Pay / Status` table, totals and Payment tile. Click a Full Name or
+   Net Pay / Status` table, totals and Payment tile. Click a Full Name or
    Employee name for the slip document. This is where a ₹0 or short month must
    be caught — after Finalize it is frozen.
 4. **Finalize Payroll Run** — review the **Payroll completeness** section before confirming.
+   It names every expected Employee across both pay streams as **Ready** or **Excluded**, with the one reason and a link to the input that fixes it:
+   employment dates (`/employees`), the covering Salary Profile (`/admin/payroll/salary-profiles/<id>`), or a missing Payroll Slip (the Generate action on this page).
+   Missing profiles, ambiguous covering agreements, and agreements without a usable monthly CTC are counted and named separately, so a clean-looking eligible count cannot hide them.
+   Slips that belong to nobody the roster expects are listed with a link to the slip.
+   The panel is advisory; Finalize rechecks the same review and refuses with the same names.
    Eligibility follows employment dates for the selected month, across both pay streams.
    A November joiner is excluded from October, even with a backdated Salary Profile.
    A person entered in November who actually joined in October can still belong to October.
