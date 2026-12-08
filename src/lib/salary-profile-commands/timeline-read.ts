@@ -26,6 +26,7 @@ import {
 	summarizeSalaryUseEvidence,
 	type SalaryUseEvidence,
 } from '@/lib/salary-profile-store';
+import { payTermsOf } from '@/lib/salary-pay-terms';
 import {
 	agreementIdOf,
 	agreementStart,
@@ -461,6 +462,7 @@ export async function readSalaryTimeline(
 				actions,
 				action_blockers: blockers,
 				ctc: ctcOf(raw),
+				pay_terms: payTermsOf(raw),
 				settings: settingsOf(raw),
 				legacy_amounts: legacyAmountsOf(raw),
 			});
