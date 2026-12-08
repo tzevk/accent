@@ -7,10 +7,9 @@ They do not establish repository settings or billing controls.
 
 ## Entry points
 
-| File                                                                | Responsibility                                                                                         |
-| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| [checks.yml](../../../.github/workflows/checks.yml)                 | Classifies change scope, runs runtime checks, and reports the aggregate `verify` result.               |
-| [test-integrity.yml](../../../.github/workflows/test-integrity.yml) | Requires review acknowledgement for protected verification changes, unless configured in observe mode. |
+| File                                                | Responsibility                                                                           |
+| --------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| [checks.yml](../../../.github/workflows/checks.yml) | Classifies change scope, runs runtime checks, and reports the aggregate `verify` result. |
 
 ## Boundaries and decisions
 
@@ -29,9 +28,7 @@ Keep that declaration aligned when changing the shared runtime.
 Passing browser retries can retain first-failure traces. The workflow stages only the matched sanitized app diagnostics beside those traces.
 Failure artifacts follow a separate upload path. Artifacts are evidence, not source inputs.
 
-Test integrity uses `pull_request_target` without checking out or executing pull-request code.
-It compares metadata and file contents through the API, including package-script changes.
-Its base-branch execution boundary matters when changing the workflow itself.
+`test-integrity.yml` was removed on 2026-12-08 because its runs failed at startup. Protected verification changes now rely on manual review only; restore a base-owned gate only after it starts cleanly and a maintainer enables blocking.
 
 ## Related context
 
