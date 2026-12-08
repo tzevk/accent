@@ -50,7 +50,7 @@ export async function POST(request) {
 		return NextResponse.json(
 			{
 				success: false,
-				error: 'Only a super-admin can reopen a finalized Payroll Run.',
+				error: 'Only a super-admin can reopen an unpaid Payroll Run.',
 			},
 			{ status: 403 }
 		);
