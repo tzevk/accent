@@ -3,16 +3,12 @@
  *
  * Canonical `work_periods` rows and raw legacy `daily_entries` are merged in
  * SQL so filters, ordering, totals, and pagination describe every matching
- * record rather than the rows already loaded. Per-row mutation flags follow
- * current Project membership; the route resolves the target Employee and the
- * acting account whose legacy revisions may be exposed.
+ * record rather than the rows already loaded. Per-row mutation flags share
+ * current Project membership authorization; the route resolves the target
+ * Employee and the acting account whose legacy revisions may be exposed.
  */
 import { sql, type SQL } from 'drizzle-orm';
-import {
-	formatIstLocal,
-	isSelfServicePeriod,
-	istDate,
-} from '@/lib/work-periods';
+import { formatIstLocal, istDate } from '@/lib/work-periods';
 import { isUserInProjectTeam } from '@/utils/project-access';
 import { legacyEntriesRevision } from './deleted-entries';
 import type { WorkPeriodStoreDb } from './store';
@@ -133,15 +129,13 @@ export interface ReadDashboardHistoryOptions {
 	search?: string;
 	status?: string;
 	/**
-	 * The acting user when the target dashboard belongs to them. Omit or pass
-	 * null for an admin monitoring someone else: legacy revisions stay hidden.
+	 * The acting user when the target dashboard belongs to them, even without a
+	 * live Employee link. Omit or pass null for an admin monitoring someone
+	 * else: legacy revisions stay hidden.
 	 */
 	revisionActor?: { id: number; email?: string | null } | null;
 	/** Self-service mutation availability for the target dashboard. */
 	canLog?: boolean;
-	/** Current IST date and epoch time decide today-only edit availability. */
-	today?: string;
-	nowMs?: number;
 }
 
 export interface DashboardHistoryPage {
@@ -534,13 +528,7 @@ function periodHistoryRow(
 		isUserInProjectTeam(row.period_project_team, actor.id, actor.email) &&
 		options.canLog !== false
 	);
-	const editable = Boolean(
-		deletable &&
-		options.nowMs !== undefined &&
-		options.today !== undefined &&
-		dateCompleted === options.today &&
-		isSelfServicePeriod(startMs, endMs, options.nowMs)
-	);
+	const editable = deletable;
 	const period: DashboardHistoryPeriod = {
 		id,
 		assignmentId,

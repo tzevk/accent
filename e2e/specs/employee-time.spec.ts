@@ -22,7 +22,7 @@ let fixture: { dispose(): Promise<void> } | null = null;
 
 // The owned Next dev server compiles routes on first visit; assertions are not
 // weakened, only the surrounding wall-clock budget accommodates that compile.
-test.setTimeout(180_000);
+test.setTimeout(240_000);
 
 test.afterEach(async () => {
 	if (fixture === null) return;
@@ -161,6 +161,38 @@ function monthBounds(month: string): { from: string; to: string } {
 	};
 }
 
+function shiftIstDate(date: string, days: number): string {
+	const [year, month, day] = date.split('-').map(Number);
+	return new Date(Date.UTC(year, month - 1, day + days))
+		.toISOString()
+		.slice(0, 10);
+}
+
+function currentIstDate(): string {
+	return new Date(Date.now() + 5.5 * 60 * 60 * 1_000)
+		.toISOString()
+		.slice(0, 10);
+}
+
+function istMs(date: string, time: string): number {
+	return Date.parse(`${date}T${time}:00+05:30`);
+}
+
+function clockForHours(hours: number): string {
+	const minutes = Math.round(hours * 60);
+	return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(
+		minutes % 60
+	).padStart(2, '0')}`;
+}
+
+function elapsedClock(hours: number): string {
+	const minutes = Math.round(hours * 60);
+	return `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(
+		2,
+		'0'
+	)}:00`;
+}
+
 function projectRow(page: Page, project: FixtureProject, activityName: string) {
 	return page
 		.getByRole('table')
@@ -168,6 +200,18 @@ function projectRow(page: Page, project: FixtureProject, activityName: string) {
 		.filter({ hasText: project.code })
 		.filter({ hasText: activityName })
 		.first();
+}
+
+async function dismissActivityReminder(page: Page): Promise<void> {
+	const reminder = page.getByRole('dialog', {
+		name: 'Activity Update Required',
+		exact: true,
+	});
+	if (!(await reminder.isVisible())) return;
+	await reminder
+		.getByRole('button', { name: 'Update Now', exact: true })
+		.click();
+	await expect(reminder).toBeHidden();
 }
 
 async function pickPeriodTime(
@@ -199,6 +243,52 @@ async function expectMonthlyTotal(page: Page, elapsed: string): Promise<void> {
 	await expect(total.getByRole('cell').last()).toHaveText(elapsed);
 }
 
+async function expectTimesheetHours(
+	page: Page,
+	project: FixtureProject,
+	activityName: string,
+	input: { active: Readonly<Record<string, number>>; dates: readonly string[] }
+): Promise<void> {
+	const months = [...new Set(input.dates.map((date) => date.slice(0, 7)))];
+	for (const month of months) {
+		await page.goto(`/user/timesheet?month=${month}`);
+		await expect(
+			page.getByRole('heading', { name: 'My Timesheet', exact: true })
+		).toBeVisible();
+		const response = await page
+			.context()
+			.request.get(`/api/me/timesheet?month=${month}`);
+		expect(response.status()).toBe(200);
+		const body = await response.json();
+		expect(body.success).toBe(true);
+		const projectData = body.data.projects.find(
+			(row: { project_id: number | null }) => row.project_id === project.id
+		);
+		const dates = input.dates.filter((date) => date.startsWith(month));
+		const expectedHours = dates.reduce(
+			(sum, date) => sum + (input.active[date] ?? 0),
+			0
+		);
+		await expectMonthlyTotal(page, elapsedClock(expectedHours));
+		expect(body.data.hours.total).toBeCloseTo(expectedHours, 6);
+		for (const date of dates) {
+			const hours = input.active[date] ?? 0;
+			expect(projectData?.days?.[date] ?? 0).toBeCloseTo(hours, 6);
+			if (hours === 0) continue;
+			const row = projectRow(page, project, activityName);
+			await expect(row).toHaveCount(1);
+			await expect(
+				row.getByRole('cell').nth(3 + Number(date.slice(8, 10)) - 1)
+			).toHaveText(clockForHours(hours));
+		}
+		if (projectData) {
+			await expect(
+				projectRow(page, project, activityName).getByRole('cell').last()
+			).toHaveText(elapsedClock(projectData.total_hours));
+		}
+	}
+}
+
 // Actor: an Employee and the Project Lead acting through real authenticated
 // requests and the Employee dashboard form.
 // Starting state: one fixed older Work Period spanning Sunday/Monday, a
@@ -207,7 +297,9 @@ async function expectMonthlyTotal(page: Page, elapsed: string): Promise<void> {
 // Employee separately saves a finished period through My Project Activities.
 // Proof: the overnight period keeps one identity, contributes 00:30 to June
 // and 01:30 to July, credits quantity 3 once in July, and joins the unchanged
-// 01:15 legacy row for an exact July total of 02:45 in My Timesheet.
+// 01:15 legacy row for an exact July total of 02:45 in My Timesheet. Editing it
+// to 7-8 July keeps its one-day Start offset, so the same two hours clip to
+// 00:30 and 01:30 there without leaving a duplicate on 30 June.
 test('work period reaches My Timesheet across IST midnight', async ({
 	page,
 	request,
@@ -430,17 +522,87 @@ test('work period reaches My Timesheet across IST midnight', async ({
 	await expect(legacyCells.last()).toHaveText('1:15:00');
 	await expectMonthlyTotal(page, '2:45:00');
 
+	// The canonical overnight period stays editable although its Date Completed
+	// is historical. Choosing a new Work Date must keep the recorded endpoint
+	// offsets: Start one day before the date, End on it.
+	const movedDate = '2024-07-08';
+	await page.goto('/user/dashboard');
+	await expect(
+		page.getByRole('heading', { name: 'My Project Activities', exact: true })
+	).toBeVisible();
+	await expect(activityTable).toBeVisible();
+	await from.fill(AUTHORED_OVERNIGHT_PERIOD.dateCompleted);
+	await to.fill(AUTHORED_OVERNIGHT_PERIOD.dateCompleted);
+	const overnightRow = activityTable
+		.getByRole('row')
+		.filter({ hasText: AUTHORED_OVERNIGHT_PERIOD.remarks });
+	await expect(overnightRow).toHaveCount(1);
+	await overnightRow
+		.getByRole('button', {
+			name: `Edit Work Period for ${seeded.primary.name}`,
+			exact: true,
+		})
+		.click();
+	const periodEditor = page.getByRole('form', { name: 'Work Period editor' });
+	await expect(periodEditor).toBeVisible();
+	const workDate = periodEditor.getByLabel('Work Date (IST)', { exact: true });
+	await expect(workDate).toHaveValue(AUTHORED_OVERNIGHT_PERIOD.dateCompleted);
+	await expect(
+		periodEditor.getByText('Previous day', { exact: true })
+	).toBeVisible();
+	await workDate.fill(movedDate);
+	await expect(workDate).toHaveValue(movedDate);
+	await expect(
+		periodEditor.getByText('Previous day', { exact: true })
+	).toBeVisible();
+	const movedResponse = page.waitForResponse(
+		(response) =>
+			response.request().method() === 'PUT' &&
+			new URL(response.url()).pathname === '/api/work-periods'
+	);
+	await page
+		.getByRole('button', { name: 'Save Work Period', exact: true })
+		.click();
+	expect(await expectMutation(await movedResponse)).toBe(overnightId);
+	await from.fill(movedDate);
+	await to.fill(movedDate);
+	const movedRow = activityTable
+		.getByRole('row')
+		.filter({ hasText: AUTHORED_OVERNIGHT_PERIOD.remarks });
+	await expect(movedRow).toHaveCount(1);
+	await expect(movedRow).toContainText('11:30 PM');
+	await expect(movedRow).toContainText('01:30 AM');
+	await expect(movedRow).toContainText('Previous day');
+
+	// The same two-hour duration now clips across the new midnight: 00:30 on
+	// 7 July and 01:30 on 8 July in July. The exact stored endpoints below
+	// prove nothing remains on 30 June.
+	await page.goto('/user/timesheet?month=2024-07');
+	const movedCells = projectRow(
+		page,
+		seeded.primary.project,
+		seeded.primary.name
+	).getByRole('cell');
+	await expect(movedCells.nth(3 + 7 - 1)).toHaveText('00:30');
+	await expect(movedCells.nth(3 + 8 - 1)).toHaveText('01:30');
+	await expect(movedCells.last()).toHaveText('2:00:00');
+	await expect(legacyCells.nth(3)).toHaveText('01:15');
+	await expect(legacyCells.last()).toHaveText('1:15:00');
+	await expectMonthlyTotal(page, '3:15:00');
+
 	const periods = await readWorkPeriods(db, { employeeId: seeded.employee.id });
 	expect(periods).toHaveLength(2);
-	expect(periods.find((period) => period.id === overnightId)).toMatchObject({
+	const movedPeriod = periods.find((period) => period.id === overnightId);
+	expect(movedPeriod).toMatchObject({
 		assignmentId: seeded.primary.assignmentId,
 		employeeId: seeded.employee.id,
-		startMs: Date.parse(`${AUTHORED_OVERNIGHT_PERIOD.start}:00+05:30`),
-		endMs: Date.parse(`${AUTHORED_OVERNIGHT_PERIOD.end}:00+05:30`),
+		startMs: Date.parse('2024-07-07T23:30:00+05:30'),
+		endMs: Date.parse(`${movedDate}T01:30:00+05:30`),
 		quantity: 3,
-		dateCompleted: '2024-07-01',
+		dateCompleted: movedDate,
 		remarks: AUTHORED_OVERNIGHT_PERIOD.remarks,
 	});
+	expect(movedPeriod!.endMs - movedPeriod!.startMs).toBe(7_200);
 	expect(periods.find((period) => period.id === selfId)).toMatchObject({
 		assignmentId: seeded.primary.assignmentId,
 		startMs: Date.parse(`${seeded.self.start}:00+05:30`),
@@ -462,12 +624,15 @@ test('work period reaches My Timesheet across IST midnight', async ({
 
 // Actor: an ordinary linked Employee with no report permissions.
 // Starting state: an owned Project Activity with one real catalog Sub Activity
-// and no recorded Work Periods for today.
-// Action: record today's IST Work Period, correct its quantity and description,
-// delete it from the dashboard, then reopen My Timesheet.
-// Proof: the edited Work Period survives a reload, deletion leaves no active
-// Work Period, and My Timesheet counts none of the deleted hours.
-test('employee records, corrects and deletes a sub-activity Work Period', async ({
+// and no canonical Work Periods.
+// Action: backfill five- and six-day-old Work Periods through the dashboard,
+// move the five-day period to another past date with new hours, delete both,
+// then create the same two offsets through the authenticated Work Period API.
+// Proof: every save persists the chosen date, endpoints and duration; the
+// correction moves its daily hours without duplicating them; deletion clears
+// them; the API creates persist independently; My Timesheet and its report
+// figures agree at every step.
+test('employee backfills and corrects past sub-activity Work Periods', async ({
 	page,
 	db,
 	namespace,
@@ -480,6 +645,15 @@ test('employee records, corrects and deletes a sub-activity Work Period', async 
 	if (subActivity === null) {
 		throw new Error('[employee-time] fixture did not seed a Sub Activity');
 	}
+	const today = currentIstDate();
+	const fiveDaysAgo = shiftIstDate(today, -5);
+	const sixDaysAgo = shiftIstDate(today, -6);
+	const fourDaysAgo = shiftIstDate(today, -4);
+	const fiveRemarks = `${namespace} five-day Work Period`;
+	const sixRemarks = `${namespace} six-day Work Period`;
+	const correctedRemarks = `${namespace} corrected past Work Period`;
+	const apiFiveRemarks = `${namespace} API five-day Work Period`;
+	const apiSixRemarks = `${namespace} API six-day Work Period`;
 
 	await signInThroughUi(page, seeded.login);
 	await expect(
@@ -489,76 +663,155 @@ test('employee records, corrects and deletes a sub-activity Work Period', async 
 		name: 'Project activity table',
 	});
 	await expect(activityTable).toBeVisible();
-	const reminder = page.getByRole('dialog', {
-		name: 'Activity Update Required',
-	});
-	await expect(reminder).toBeVisible();
-	await reminder
-		.getByRole('button', { name: 'Update Now', exact: true })
-		.click();
+	const from = page.getByLabel('From', { exact: true });
+	const to = page.getByLabel('To', { exact: true });
+	const monthControl = page.getByLabel('Month', { exact: true });
+	await dismissActivityReminder(page);
 
-	await page.getByRole('button', { name: 'Add', exact: true }).click();
-	const editor = page.getByRole('form', { name: 'Work Period editor' });
-	await expect(editor).toBeVisible();
-	await editor.getByLabel('Project', { exact: true }).selectOption({
-		label: `${seeded.primary.project.code} – ${seeded.primary.project.name}`,
-	});
-	const discipline = editor.getByLabel('Discipline', { exact: true });
-	await expect(discipline).toContainText(seeded.discipline.name);
-	await discipline.selectOption(seeded.discipline.id);
-	const activity = editor.getByLabel('Activity', { exact: true });
-	await expect(activity).toContainText(seeded.primary.name);
-	await activity.selectOption(seeded.primary.id);
-	const subActivitySelect = editor.getByLabel('Sub Activity', {
-		exact: true,
-	});
-	await expect(subActivitySelect).toBeEnabled();
-	await expect(subActivitySelect).toContainText(subActivity.name);
-	await expect(subActivitySelect).toHaveValue('');
-	await subActivitySelect.selectOption(subActivity.id);
-	await expect(subActivitySelect).toHaveValue(subActivity.id);
+	const selectActivity = async (editor: Locator): Promise<void> => {
+		await editor.getByLabel('Project', { exact: true }).selectOption({
+			label: `${seeded.primary.project.code} – ${seeded.primary.project.name}`,
+		});
+		const discipline = editor.getByLabel('Discipline', { exact: true });
+		await expect(discipline).toContainText(seeded.discipline.name);
+		await discipline.selectOption(seeded.discipline.id);
+		const activity = editor.getByLabel('Activity', { exact: true });
+		await expect(activity).toContainText(seeded.primary.name);
+		await activity.selectOption(seeded.primary.id);
+		const subActivitySelect = editor.getByLabel('Sub Activity', {
+			exact: true,
+		});
+		await expect(subActivitySelect).toBeEnabled();
+		await expect(subActivitySelect).toContainText(subActivity.name);
+		await subActivitySelect.selectOption(subActivity.id);
+		await expect(subActivitySelect).toHaveValue(subActivity.id);
+	};
 
-	const dateTime = await editor
-		.locator('time[datetime]')
-		.getAttribute('datetime');
-	if (dateTime === null) {
-		throw new Error('[employee-time] the editor did not offer a work date');
-	}
-	expect(dateTime).toMatch(/^\d{4}-\d{2}-\d{2}$/);
-	await expect(editor.locator(`time[datetime="${dateTime}"]`)).toBeVisible();
-	for (const [label, time] of [
-		['Start Period', seeded.self.start.slice(11)],
-		['End Period', seeded.self.end.slice(11)],
-	] as const) {
-		await pickPeriodTime(page, editor, label, time);
-	}
-	await editor.getByLabel('Quantity', { exact: true }).fill('3');
-	await editor.getByLabel('Status', { exact: true }).selectOption('Completed');
-	const remarks = `${namespace} lifecycle Work Period`;
-	await editor
+	const openAdd = async (): Promise<Locator> => {
+		await page.getByRole('button', { name: 'Add', exact: true }).click();
+		const editor = page.getByRole('form', { name: 'Work Period editor' });
+		await expect(editor).toBeVisible();
+		return editor;
+	};
+
+	const deletePeriod = async (row: Locator): Promise<string> => {
+		const button = row.getByRole('button', {
+			name: `Delete Work Period for ${seeded.primary.name}`,
+			exact: true,
+		});
+		await expect(button).toBeEnabled();
+		const dialog = page.waitForEvent('dialog');
+		const response = page.waitForResponse(
+			(candidate) =>
+				candidate.request().method() === 'DELETE' &&
+				new URL(candidate.url()).pathname === '/api/work-periods'
+		);
+		await Promise.all([
+			button.click(),
+			dialog.then(async (confirm) => {
+				await confirm.accept();
+				expect(confirm.type()).toBe('confirm');
+				expect(confirm.message()).toContain('Delete this Work Period?');
+			}),
+		]);
+		return expectMutation(await response);
+	};
+
+	// Five days ago: the Work Date defaults to the current IST date and accepts
+	// an earlier day. Both stored endpoints stay on the chosen day.
+	await from.fill(fiveDaysAgo);
+	await to.fill(fiveDaysAgo);
+	const fiveEditor = await openAdd();
+	const fiveDate = fiveEditor.getByLabel('Work Date (IST)', { exact: true });
+	await expect(fiveDate).toHaveValue(today);
+	await fiveDate.fill(fiveDaysAgo);
+	await expect(fiveDate).toHaveValue(fiveDaysAgo);
+	await selectActivity(fiveEditor);
+	await pickPeriodTime(page, fiveEditor, 'Start Period', '09:00');
+	await pickPeriodTime(page, fiveEditor, 'End Period', '10:00');
+	await fiveEditor.getByLabel('Quantity', { exact: true }).fill('1');
+	await fiveEditor
+		.getByLabel('Status', { exact: true })
+		.selectOption('Completed');
+	await fiveEditor
 		.getByRole('textbox', { name: 'Activity Description', exact: true })
-		.fill(remarks);
-
-	const savedResponse = page.waitForResponse(
+		.fill(fiveRemarks);
+	const fiveResponse = page.waitForResponse(
 		(response) =>
 			response.request().method() === 'POST' &&
 			new URL(response.url()).pathname === '/api/work-periods'
 	);
-	await page
+	await fiveEditor
 		.getByRole('button', { name: 'Save Work Period', exact: true })
 		.click();
-	const periodId = await expectMutation(await savedResponse);
-
-	const row = activityTable.getByRole('row').filter({ hasText: remarks });
-	await expect(row).toHaveCount(1);
-	await expect(row).toContainText(seeded.primary.project.code);
-	await expect(row).toContainText(seeded.primary.name);
-	await expect(row).toContainText(subActivity.name);
-	await expect(row.getByRole('cell').nth(7)).toHaveText('3');
+	const fiveId = await expectMutation(await fiveResponse);
+	const fiveRow = activityTable
+		.getByRole('row')
+		.filter({ hasText: fiveRemarks });
+	await expect(fiveRow).toHaveCount(1);
+	await expect(fiveRow).toContainText(seeded.primary.project.code);
+	await expect(fiveRow).toContainText(seeded.primary.name);
+	await expect(fiveRow).toContainText(subActivity.name);
+	await expect(fiveRow.getByRole('cell').nth(7)).toHaveText('1');
 	await expect(
-		row.getByRole('cell', { name: 'Completed', exact: true })
+		fiveRow.getByRole('cell', { name: 'Completed', exact: true })
 	).toBeVisible();
 
+	let periods = await readWorkPeriods(db, { employeeId: seeded.employee.id });
+	expect(periods).toHaveLength(1);
+	expect(periods[0]).toMatchObject({
+		id: fiveId,
+		assignmentId: seeded.primary.assignmentId,
+		startMs: istMs(fiveDaysAgo, '09:00'),
+		endMs: istMs(fiveDaysAgo, '10:00'),
+		quantity: 1,
+		dateCompleted: fiveDaysAgo,
+		remarks: fiveRemarks,
+	});
+	expect(periods[0].endMs - periods[0].startMs).toBe(3_600);
+
+	// Six days ago: a second independent backdated save with its own duration.
+	await from.fill(sixDaysAgo);
+	await to.fill(sixDaysAgo);
+	const sixEditor = await openAdd();
+	const sixDate = sixEditor.getByLabel('Work Date (IST)', { exact: true });
+	await expect(sixDate).toHaveValue(today);
+	await sixDate.fill(sixDaysAgo);
+	await expect(sixDate).toHaveValue(sixDaysAgo);
+	await selectActivity(sixEditor);
+	await pickPeriodTime(page, sixEditor, 'Start Period', '11:00');
+	await pickPeriodTime(page, sixEditor, 'End Period', '12:30');
+	await sixEditor.getByLabel('Quantity', { exact: true }).fill('1.5');
+	await sixEditor
+		.getByLabel('Status', { exact: true })
+		.selectOption('Completed');
+	await sixEditor
+		.getByRole('textbox', { name: 'Activity Description', exact: true })
+		.fill(sixRemarks);
+	const sixResponse = page.waitForResponse(
+		(response) =>
+			response.request().method() === 'POST' &&
+			new URL(response.url()).pathname === '/api/work-periods'
+	);
+	await sixEditor
+		.getByRole('button', { name: 'Save Work Period', exact: true })
+		.click();
+	const sixId = await expectMutation(await sixResponse);
+	const sixRow = activityTable.getByRole('row').filter({ hasText: sixRemarks });
+	await expect(sixRow).toHaveCount(1);
+	await expect(sixRow).toContainText(subActivity.name);
+	await expect(sixRow.getByRole('cell').nth(7)).toHaveText('1.5');
+
+	periods = await readWorkPeriods(db, { employeeId: seeded.employee.id });
+	expect(periods).toHaveLength(2);
+	expect(periods.find((period) => period.id === sixId)).toMatchObject({
+		assignmentId: seeded.primary.assignmentId,
+		startMs: istMs(sixDaysAgo, '11:00'),
+		endMs: istMs(sixDaysAgo, '12:30'),
+		quantity: 1.5,
+		dateCompleted: sixDaysAgo,
+		remarks: sixRemarks,
+	});
 	const identity = await readWorkPeriodAssignmentIdentity(
 		db,
 		seeded.primary.assignmentId
@@ -568,154 +821,249 @@ test('employee records, corrects and deletes a sub-activity Work Period', async 
 		catalogActivityId: seeded.primary.id,
 		catalogSubActivityId: subActivity.id,
 	});
-	let periods = await readWorkPeriods(db, { employeeId: seeded.employee.id });
-	expect(periods).toHaveLength(1);
-	expect(periods[0]).toMatchObject({
-		id: periodId,
-		assignmentId: seeded.primary.assignmentId,
-		startMs: Date.parse(`${dateTime}T${seeded.self.start.slice(11)}:00+05:30`),
-		endMs: Date.parse(`${dateTime}T${seeded.self.end.slice(11)}:00+05:30`),
-		quantity: 3,
-		dateCompleted: dateTime,
-		remarks,
-	});
 
-	await row
-		.getByRole('button', {
-			name: `Edit Work Period for ${seeded.primary.name}`,
-			exact: true,
-		})
-		.click();
-	const editForm = page.getByRole('form', { name: 'Work Period editor' });
-	const correctedRemarks = `${namespace} corrected lifecycle Work Period`;
-	await editForm
-		.getByRole('textbox', { name: 'Activity Description', exact: true })
-		.fill(correctedRemarks);
-	await editForm.getByLabel('Quantity', { exact: true }).fill('4.5');
-	const updatedResponse = page.waitForResponse(
-		(response) =>
-			response.request().method() === 'PUT' &&
-			new URL(response.url()).pathname === '/api/work-periods'
+	// Both days report their own exact daily hours and the month total they
+	// contribute to; neither is duplicated.
+	await expectTimesheetHours(
+		page,
+		seeded.primary.project,
+		seeded.primary.name,
+		{
+			active: { [fiveDaysAgo]: 1, [sixDaysAgo]: 1.5 },
+			dates: [fiveDaysAgo, sixDaysAgo],
+		}
 	);
-	await page
-		.getByRole('button', { name: 'Save Work Period', exact: true })
-		.click();
-	expect(await expectMutation(await updatedResponse)).toBe(periodId);
-	const editedRow = activityTable
-		.getByRole('row')
-		.filter({ hasText: correctedRemarks });
-	await expect(editedRow).toHaveCount(1);
-	await expect(editedRow.getByRole('cell').nth(7)).toHaveText('4.5');
-	await expect(editedRow).toContainText(subActivity.name);
-	periods = await readWorkPeriods(db, { employeeId: seeded.employee.id });
-	expect(periods).toHaveLength(1);
-	expect(periods[0]).toMatchObject({
-		id: periodId,
-		quantity: 4.5,
-		remarks: correctedRemarks,
-	});
 
-	await page.reload();
+	// Correct the five-day period to the previous day and longer hours.
+	await page.goto('/user/dashboard');
 	await expect(
 		page.getByRole('heading', { name: 'My Project Activities', exact: true })
 	).toBeVisible();
 	await expect(activityTable).toBeVisible();
-	const from = page.getByLabel('From', { exact: true });
-	const to = page.getByLabel('To', { exact: true });
-	const monthControl = page.getByLabel('Month', { exact: true });
-	const month = dateTime.slice(0, 7);
+	await dismissActivityReminder(page);
+	await from.fill(fiveDaysAgo);
+	await to.fill(fiveDaysAgo);
+	const fiveEditRow = activityTable
+		.getByRole('row')
+		.filter({ hasText: fiveRemarks });
+	await expect(fiveEditRow).toHaveCount(1);
+	const editButton = fiveEditRow.getByRole('button', {
+		name: `Edit Work Period for ${seeded.primary.name}`,
+		exact: true,
+	});
+	await expect(editButton).toBeEnabled();
+	await editButton.click();
+	const editForm = page.getByRole('form', { name: 'Work Period editor' });
+	const editDate = editForm.getByLabel('Work Date (IST)', { exact: true });
+	await expect(editDate).toHaveValue(fiveDaysAgo);
+	await editDate.fill(fourDaysAgo);
+	await pickPeriodTime(page, editForm, 'End Period', '11:00');
+	await editForm.getByLabel('Quantity', { exact: true }).fill('2.5');
+	await editForm
+		.getByRole('textbox', { name: 'Activity Description', exact: true })
+		.fill(correctedRemarks);
+	const updateResponse = page.waitForResponse(
+		(response) =>
+			response.request().method() === 'PUT' &&
+			new URL(response.url()).pathname === '/api/work-periods'
+	);
+	await editForm
+		.getByRole('button', { name: 'Save Work Period', exact: true })
+		.click();
+	expect(await expectMutation(await updateResponse)).toBe(fiveId);
+	await from.fill(fourDaysAgo);
+	await to.fill(fourDaysAgo);
+	const correctedRow = activityTable
+		.getByRole('row')
+		.filter({ hasText: correctedRemarks });
+	await expect(correctedRow).toHaveCount(1);
+	await expect(correctedRow).toContainText(subActivity.name);
+	await expect(correctedRow.getByRole('cell').nth(7)).toHaveText('2.5');
+	await expect(correctedRow).toContainText('09:00 AM');
+	await expect(correctedRow).toContainText('11:00 AM');
+	await from.fill(fiveDaysAgo);
+	await to.fill(fiveDaysAgo);
+	await expect(
+		activityTable.getByRole('row').filter({ hasText: correctedRemarks })
+	).toHaveCount(0);
+
+	periods = await readWorkPeriods(db, { employeeId: seeded.employee.id });
+	expect(periods).toHaveLength(2);
+	const corrected = periods.find((period) => period.id === fiveId);
+	expect(corrected).toMatchObject({
+		startMs: istMs(fourDaysAgo, '09:00'),
+		endMs: istMs(fourDaysAgo, '11:00'),
+		quantity: 2.5,
+		dateCompleted: fourDaysAgo,
+		remarks: correctedRemarks,
+	});
+	expect(corrected!.endMs - corrected!.startMs).toBe(7_200);
+
+	// The move removes the old day's hour and adds two hours on the new day
+	// without leaving a duplicate behind.
+	await expectTimesheetHours(
+		page,
+		seeded.primary.project,
+		seeded.primary.name,
+		{
+			active: {
+				[fourDaysAgo]: 2,
+				[fiveDaysAgo]: 0,
+				[sixDaysAgo]: 1.5,
+			},
+			dates: [fourDaysAgo, fiveDaysAgo, sixDaysAgo],
+		}
+	);
+
+	// Delete the corrected period and then the six-day period.
+	await page.goto('/user/dashboard');
+	await expect(
+		page.getByRole('heading', { name: 'My Project Activities', exact: true })
+	).toBeVisible();
+	await expect(activityTable).toBeVisible();
+	await dismissActivityReminder(page);
+	await from.fill(fourDaysAgo);
+	await to.fill(fourDaysAgo);
+	await expect(correctedRow).toHaveCount(1);
+	expect(await deletePeriod(correctedRow)).toBe(fiveId);
+	await expect(correctedRow).toHaveCount(0);
+	await from.fill(sixDaysAgo);
+	await to.fill(sixDaysAgo);
+	await expect(sixRow).toHaveCount(1);
+	expect(await deletePeriod(sixRow)).toBe(sixId);
+	await expect(sixRow).toHaveCount(0);
+
+	periods = await readWorkPeriods(db, { employeeId: seeded.employee.id });
+	expect(periods).toEqual([]);
+	await expectTimesheetHours(
+		page,
+		seeded.primary.project,
+		seeded.primary.name,
+		{
+			active: {},
+			dates: [fourDaysAgo, fiveDaysAgo, sixDaysAgo],
+		}
+	);
+
+	// The same two offsets through the authenticated API, using the signed-in
+	// Employee's existing session rather than another login.
+	const employeeClient = page.context().request;
+	const apiFiveId = await expectMutation(
+		await employeeClient.post('/api/work-periods', {
+			data: {
+				projectId: seeded.primary.project.id,
+				disciplineId: seeded.discipline.id,
+				activityId: seeded.primary.id,
+				subActivityId: subActivity.id,
+				start: `${fiveDaysAgo}T14:00`,
+				end: `${fiveDaysAgo}T15:00`,
+				quantity: 2,
+				dateCompleted: fiveDaysAgo,
+				remarks: apiFiveRemarks,
+				status: 'Completed',
+			},
+		})
+	);
+	const apiSixId = await expectMutation(
+		await employeeClient.post('/api/work-periods', {
+			data: {
+				projectId: seeded.primary.project.id,
+				disciplineId: seeded.discipline.id,
+				activityId: seeded.primary.id,
+				subActivityId: subActivity.id,
+				start: `${sixDaysAgo}T14:00`,
+				end: `${sixDaysAgo}T15:30`,
+				quantity: 3,
+				dateCompleted: sixDaysAgo,
+				remarks: apiSixRemarks,
+				status: 'Completed',
+			},
+		})
+	);
+	periods = await readWorkPeriods(db, { employeeId: seeded.employee.id });
+	expect(periods).toHaveLength(2);
+	const apiFive = periods.find((period) => period.id === apiFiveId);
+	expect(apiFive).toMatchObject({
+		assignmentId: seeded.primary.assignmentId,
+		startMs: istMs(fiveDaysAgo, '14:00'),
+		endMs: istMs(fiveDaysAgo, '15:00'),
+		quantity: 2,
+		dateCompleted: fiveDaysAgo,
+		remarks: apiFiveRemarks,
+	});
+	expect(apiFive!.endMs - apiFive!.startMs).toBe(3_600);
+	const apiSix = periods.find((period) => period.id === apiSixId);
+	expect(apiSix).toMatchObject({
+		assignmentId: seeded.primary.assignmentId,
+		startMs: istMs(sixDaysAgo, '14:00'),
+		endMs: istMs(sixDaysAgo, '15:30'),
+		quantity: 3,
+		dateCompleted: sixDaysAgo,
+		remarks: apiSixRemarks,
+	});
+	expect(apiSix!.endMs - apiSix!.startMs).toBe(5_400);
+	await expectTimesheetHours(
+		page,
+		seeded.primary.project,
+		seeded.primary.name,
+		{
+			active: { [fiveDaysAgo]: 1, [sixDaysAgo]: 1.5 },
+			dates: [fiveDaysAgo, sixDaysAgo],
+		}
+	);
+
+	const deleteApiPeriod = async (id: string): Promise<void> => {
+		const response = await employeeClient.delete('/api/work-periods', {
+			data: { id, projectId: seeded.primary.project.id },
+		});
+		expect(await expectMutation(response)).toBe(id);
+	};
+	await deleteApiPeriod(apiFiveId);
+	await deleteApiPeriod(apiSixId);
+	expect(await readWorkPeriods(db, { employeeId: seeded.employee.id })).toEqual(
+		[]
+	);
+	await expectTimesheetHours(
+		page,
+		seeded.primary.project,
+		seeded.primary.name,
+		{
+			active: {},
+			dates: [fourDaysAgo, fiveDaysAgo, sixDaysAgo],
+		}
+	);
+
+	// The dashboard reopens on all time with no active canonical rows, while
+	// the untouched duration-only entry remains.
+	await page.goto('/user/dashboard');
+	await expect(
+		page.getByRole('heading', { name: 'My Project Activities', exact: true })
+	).toBeVisible();
+	await expect(activityTable).toBeVisible();
+	await dismissActivityReminder(page);
 	await expect(from).toHaveValue('');
 	await expect(to).toHaveValue('');
 	await expect(monthControl).toHaveValue('');
 	await expect(
 		page.getByRole('button', { name: 'Previous week', exact: true })
 	).toHaveCount(0);
-	const reopened = activityTable
-		.getByRole('row')
-		.filter({ hasText: correctedRemarks });
-	await expect(reopened).toHaveCount(1);
-	await expect(reopened.getByRole('cell').nth(7)).toHaveText('4.5');
+	for (const remarks of [
+		fiveRemarks,
+		sixRemarks,
+		correctedRemarks,
+		apiFiveRemarks,
+		apiSixRemarks,
+	]) {
+		await expect(
+			activityTable.getByRole('row').filter({ hasText: remarks })
+		).toHaveCount(0);
+	}
 	const legacy = activityTable
 		.getByRole('row')
 		.filter({ hasText: seeded.secondary.project.code })
 		.filter({ hasText: seeded.secondary.name });
 	await expect(legacy).toHaveCount(1);
 
-	const bounds = monthBounds(month);
-	await monthControl.fill(month);
-	await expect(from).toHaveValue(bounds.from);
-	await expect(to).toHaveValue(bounds.to);
-	await expect(reopened).toHaveCount(1);
-	await expect(legacy).toHaveCount(0);
-
-	await from.fill(dateTime);
-	await to.fill(dateTime);
-	await expect(monthControl).toHaveValue('');
-	await expect(reopened).toHaveCount(1);
-	await expect(legacy).toHaveCount(0);
-
-	const deleteButton = reopened.getByRole('button', {
-		name: `Delete Work Period for ${seeded.primary.name}`,
-		exact: true,
-	});
-	await expect(deleteButton).toBeEnabled();
-	const deleteDialog = page.waitForEvent('dialog');
-	const deletedResponse = page.waitForResponse(
-		(response) =>
-			response.request().method() === 'DELETE' &&
-			new URL(response.url()).pathname === '/api/work-periods'
-	);
-	await Promise.all([
-		deleteButton.click(),
-		deleteDialog.then(async (dialog) => {
-			await dialog.accept();
-			expect(dialog.type()).toBe('confirm');
-			expect(dialog.message()).toContain('Delete this Work Period?');
-		}),
-	]);
-	expect(await expectMutation(await deletedResponse)).toBe(periodId);
-	await expect(
-		activityTable.getByRole('row').filter({ hasText: correctedRemarks })
-	).toHaveCount(0);
-	expect(await readWorkPeriods(db, { employeeId: seeded.employee.id })).toEqual(
-		[]
-	);
-
-	await page.reload();
-	await expect(
-		page.getByRole('heading', { name: 'My Project Activities', exact: true })
-	).toBeVisible();
-	await expect(activityTable).toBeVisible();
-	await expect(from).toHaveValue('');
-	await expect(to).toHaveValue('');
-	await expect(monthControl).toHaveValue('');
-	await expect(
-		page.getByRole('button', { name: 'Previous week', exact: true })
-	).toHaveCount(0);
-	await expect(
-		activityTable.getByRole('row').filter({ hasText: correctedRemarks })
-	).toHaveCount(0);
-	await expect(legacy).toHaveCount(1);
-
-	await page.goto(`/user/timesheet?month=${month}`);
-	await expect(
-		page.getByRole('heading', { name: 'My Timesheet', exact: true })
-	).toBeVisible();
-	await expectMonthlyTotal(page, '0:00:00');
-	const timesheetResponse = await page
-		.context()
-		.request.get(`/api/me/timesheet?month=${month}`);
-	expect(timesheetResponse.status()).toBe(200);
-	const timesheet = await timesheetResponse.json();
-	expect(timesheet.success).toBe(true);
-	expect(timesheet.data.hours.total).toBe(0);
-	const deletedProject = timesheet.data.projects.find(
-		(project: { project_id: number | null }) =>
-			project.project_id === seeded.primary.project.id
-	);
-	if (deletedProject) {
-		expect(deletedProject.total_hours).toBe(0);
-	}
 	const persistedState = await readEmployeeTimeState(db, {
 		userId: seeded.login.userId,
 		projectId: seeded.primary.project.id,
@@ -723,4 +1071,12 @@ test('employee records, corrects and deletes a sub-activity Work Period', async 
 	});
 	expect(persistedState.assignment?.dailyEntries).toEqual([]);
 	expect(persistedState.assignment?.totalHours).toBe(0);
+	const legacyState = await readEmployeeTimeState(db, {
+		userId: seeded.login.userId,
+		projectId: seeded.secondary.project.id,
+		assignmentId: seeded.secondary.assignmentId,
+	});
+	expect(legacyState.assignment?.dailyEntries).toEqual([
+		{ date: seeded.legacy.date, hours: 1.25 },
+	]);
 });

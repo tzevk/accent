@@ -2,8 +2,8 @@
 
 > Domain reference for [#468](https://github.com/tzevk/accent/issues/468) and
 > [ADR-0038](../adr/0038-timesheets-use-recorded-work-periods.md). The legacy
-> `daily_entries` behavior was last verified 2026-10-06; the Work Period rules
-> below describe the accepted #468 contract. Part of the
+> `daily_entries` behavior was last verified 2026-10-06. The Work Period rules
+> below follow ADR-0038 as amended for backdated self-service. Part of the
 > [documentation index](../README.md).
 
 ## Two kinds of evidence, one effective read
@@ -85,8 +85,7 @@ Account. These responses disable logging and editing.
 endpoints, duration, weekly hours and quantity, and editability.
 
 `src/lib/work-periods.ts` owns the shared pure rules for exact IST parsing and
-formatting, Monday week starts, two-day eligibility, daily attribution, and
-week-second intersections.
+formatting, Monday week starts, daily attribution, and week-second intersections.
 
 ### Validation and concurrency
 
@@ -104,33 +103,31 @@ week-second intersections.
   the same transaction. This applies to self-service and manager writes, so two
   concurrent saves cannot both pass.
 
-### Two-day self-service window
+### Self-service access
 
-Self-service add, edit, and delete are limited to today and yesterday in IST:
+Employees can add and edit their own Work Periods for past or current IST dates.
+Their User Account must link to an Employee, and they must belong to the current
+Project Team. The same ownership and team rules apply to deletion.
 
-- Add: both proposed endpoints must qualify.
-- Edit: both saved endpoints and both replacement endpoints must qualify.
-- Delete: both saved endpoints must qualify.
-
-A Monday 22:00–Tuesday 02:00 period is editable on Tuesday, but not on
-Wednesday. The server's current time and `Asia/Kolkata` decide eligibility.
+Historical Daily Activity Entries have no recorded times and cannot be edited.
+The owner can delete them while on the current Project Team, even without an
+Employee link. If the entries changed since the list loaded, refresh before
+deleting.
 
 ### Entering a Work Period
 
-In **My Project Activities**, select **Add** and fill the inline row. Open
-**Start Period** and **End Period** to choose the work date and the time in IST.
-For overnight work, select different dates explicitly. An earlier end clock
-time does not change either date. **Date Completed** defaults to the End date
-and can be set separately for quantity reporting.
-Accent only accepts finished Work Periods. For a period that ends today, choose
-an end time no later than the current time in IST.
-When editing a period, the saved work dates stay the same unless you change
-them. Changing **Date Completed** alone changes only quantity reporting.
+In **My Project Activities**, select **Add** and fill the inline row. Choose
+**Work Date (IST)**, then set **Start Period** and **End Period**. New entries
+use the selected date for both times. The date defaults to today.
+
+Accent only accepts finished Work Periods. When work ends today, choose an end
+time no later than the current time in IST. Editing the work date shifts both
+endpoints together, preserving the date difference for an overnight period.
 **Activity Description** is required when employees add or edit a Work Period.
 **Quantity** is optional.
 Accent calculates **Manhours** from the saved times. **Default MH** shows the
 catalog default, not the assignment's planned hours. Historical duration-only
-rows are read-only and have no start or end times.
+rows have no start or end times.
 Hover over a column heading or focus it with the keyboard for a short explanation.
 
 ### Activity history and date filters
@@ -154,8 +151,8 @@ remain available in **Add**.
 ### Manager corrections and protected Project saves
 
 A manager with the existing Project edit permission can add, correct, and remove
-older Work Periods in the Project editor. The manager bypasses only the
-two-day window, not endpoint, future-time, catalog, or overlap validation.
+older Work Periods in the Project editor. Endpoint, future-time, catalog, and
+overlap validation still apply.
 
 General Project saves must not replace or delete Work Periods or overwrite their
 projection, including saves from stale assignment snapshots. Work Period
@@ -202,8 +199,9 @@ it when adding an entry, the assignments API preserved unknown fields during
 normalization, and My Activities treated an entry as locked when the flag was
 true or its date was before today.
 
-It does not control Work Period eligibility. Work Period editability comes from
-the IST two-day window or an authorized manager correction.
+It does not control Work Period eligibility. Owners can edit their Work Periods
+on Projects where they still belong to the team. Authorized managers can also
+make corrections.
 
 ## Legacy aggregate drift
 

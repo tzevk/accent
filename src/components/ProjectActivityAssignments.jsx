@@ -11,6 +11,7 @@ import { toast } from 'react-hot-toast';
 import { apiDelete, apiGet, apiPost, apiPut } from '@/lib/api-client';
 import {
 	istDate,
+	parseIstLocal,
 	shiftIstDate,
 	WORK_PERIOD_ACTIVITY_STATUSES,
 } from '@/lib/work-periods';
@@ -349,7 +350,7 @@ const WORK_PERIOD_COLUMNS = [
 	{
 		label: 'Date Completed',
 		sortKey: 'due_date',
-		help: 'The date the quantity counts toward. New entries use today in IST.',
+		help: 'The date the quantity counts toward, in IST. It can differ from the days worked.',
 	},
 	{
 		label: 'Status',
@@ -358,7 +359,7 @@ const WORK_PERIOD_COLUMNS = [
 	},
 	{
 		label: 'Actions',
-		help: 'Edit or delete eligible entries. A grey Edit explains why a row cannot be changed.',
+		help: 'Edit or delete eligible entries. A grey Edit or lock explains why a row cannot be changed.',
 	},
 ];
 
@@ -417,9 +418,26 @@ const EMPTY_ADD_FORM = {
 	subActivityId: '',
 	quantity: '',
 	dateCompleted: '',
+	startOffset: 0,
+	endOffset: 0,
 	remarks: '',
 	activityStatus: '',
 };
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Whole-day distance from a Work Period's quantity date to one endpoint date.
+ * A stored period can start the day before its `dateCompleted` (overnight
+ * work) or have both endpoints credited on a later quantity date, so editing
+ * keeps the endpoint dates the server recorded, relative to the chosen date.
+ */
+function istDayOffset(date, dateCompleted) {
+	const target = parseIstLocal(`${date}T00:00`);
+	const base = parseIstLocal(`${dateCompleted}T00:00`);
+	if (target === null || base === null) return 0;
+	return Math.round((target - base) / DAY_MS);
+}
 
 const DEFAULT_ACTIVITY_SORT = { key: 'added', dir: 'desc' };
 
@@ -491,10 +509,19 @@ function monthDateRange(month) {
 	};
 }
 
+function endpointDateFor(dateCompleted, offset) {
+	if (!dateCompleted) return '';
+	try {
+		return shiftIstDate(dateCompleted, offset || 0);
+	} catch {
+		return '';
+	}
+}
+
 function selfServiceEndpoints(fields) {
 	return {
-		start: `${fields.dateCompleted}T${fields.start}`,
-		end: `${fields.dateCompleted}T${fields.end}`,
+		start: `${shiftIstDate(fields.dateCompleted, fields.startOffset || 0)}T${fields.start}`,
+		end: `${shiftIstDate(fields.dateCompleted, fields.endOffset || 0)}T${fields.end}`,
 	};
 }
 
@@ -977,14 +1004,19 @@ function ProjectActivityAssignmentsForUser({
 		setIsAdding(false);
 		const activityStatus =
 			period.status || assignmentsById.get(period.assignmentId)?.status || '';
+		const dateCompleted = period.dateCompleted || '';
+		const startDate = period.start?.slice(0, 10) || dateCompleted;
+		const endDate = period.end?.slice(0, 10) || dateCompleted;
 		setEditing({
 			originalStatus: activityStatus,
 			row: period,
 			fields: {
 				start: periodClock(period.start),
 				end: periodClock(period.end),
+				startOffset: istDayOffset(startDate, dateCompleted),
+				endOffset: istDayOffset(endDate, dateCompleted),
 				quantity: period.quantity ?? 0,
-				dateCompleted: period.dateCompleted || '',
+				dateCompleted,
 				remarks: period.remarks || '',
 				activityStatus,
 			},
@@ -1018,10 +1050,20 @@ function ProjectActivityAssignmentsForUser({
 
 	const validatePeriodFields = (fields) => {
 		if (!fields.start || !fields.end) return 'Enter both Start and End.';
-		if (fields.end <= fields.start) return 'End must be after Start.';
-		if (fields.dateCompleted !== currentIstDate()) {
-			return 'You can only log or change work for today (IST).';
+		if (!fields.dateCompleted) return 'Choose the Work Date (IST).';
+		if (parseIstLocal(`${fields.dateCompleted}T00:00`) === null) {
+			return 'Choose a valid Work Date (IST).';
 		}
+		if (fields.dateCompleted > currentIstDate()) {
+			return 'Work Date cannot be in the future (IST).';
+		}
+		let endpoints;
+		try {
+			endpoints = selfServiceEndpoints(fields);
+		} catch {
+			return 'Choose a valid Work Date (IST).';
+		}
+		if (endpoints.end <= endpoints.start) return 'End must be after Start.';
 		const quantity = Number(fields.quantity);
 		if (!Number.isFinite(quantity) || quantity < 0) {
 			return 'Quantity cannot be negative.';
@@ -1121,8 +1163,8 @@ function ProjectActivityAssignmentsForUser({
 
 	const deleteLegacyEntry = (row) => {
 		if (
+			!row.deletable ||
 			!row.revision ||
-			!canLog ||
 			isStaleLegacyRevision(row) ||
 			mutation.isPending
 		) {
@@ -1223,6 +1265,51 @@ function ProjectActivityAssignmentsForUser({
 				disabled={mutation.isPending}
 				onChange={(value) => updatePeriodField(mode, endpoint, value)}
 			/>
+		);
+	};
+
+	/**
+	 * The Work Date is an IST calendar date, not an instant: a native date
+	 * input keeps the wall-clock string the server stores, and `max` marks
+	 * future dates out of range for the picker. It defaults to the current IST
+	 * date when Add opens and then stays on the date the person chose.
+	 */
+	const renderWorkDate = (mode, value) => {
+		const id = `${formId}-${mode}-date`;
+		return (
+			<>
+				<label htmlFor={id} className="sr-only">
+					Work Date (IST)
+				</label>
+				<input
+					id={id}
+					name="dateCompleted"
+					type="date"
+					required
+					max={currentIstDate()}
+					value={value}
+					disabled={mutation.isPending}
+					onChange={(event) =>
+						updatePeriodField(mode, 'dateCompleted', event.target.value)
+					}
+					className={`${compactControlClass} text-center`}
+				/>
+			</>
+		);
+	};
+
+	const renderEndpointDateHint = (fields, endpoint) => {
+		if (!fields.dateCompleted) return null;
+		const date = endpointDateFor(
+			fields.dateCompleted,
+			endpoint === 'start' ? fields.startOffset : fields.endOffset
+		);
+		if (!date || date === fields.dateCompleted) return null;
+		const value = `${date}T${endpoint === 'start' ? fields.start : fields.end}`;
+		return (
+			<span className="mt-0.5 block text-[0.6875rem] leading-snug text-muted-foreground">
+				{periodDateHint(value, fields.dateCompleted)}
+			</span>
 		);
 	};
 
@@ -1381,9 +1468,7 @@ function ProjectActivityAssignmentsForUser({
 				{renderTimePicker('add', 'end', addForm.end)}
 			</td>
 			<td className="py-1 px-1 text-center align-middle">
-				<time dateTime={addForm.dateCompleted}>
-					{formatDateLabel(addForm.dateCompleted)}
-				</time>
+				{renderWorkDate('add', addForm.dateCompleted)}
 			</td>
 			<td className="py-1 px-1 text-center align-middle">
 				{renderStatusSelect('add', addForm.activityStatus)}
@@ -1450,14 +1535,14 @@ function ProjectActivityAssignmentsForUser({
 				</td>
 				<td className="py-1 px-1 text-center align-middle">
 					{renderTimePicker('edit', 'start', editing.fields.start)}
+					{renderEndpointDateHint(editing.fields, 'start')}
 				</td>
 				<td className="py-1 px-1 text-center align-middle">
 					{renderTimePicker('edit', 'end', editing.fields.end)}
+					{renderEndpointDateHint(editing.fields, 'end')}
 				</td>
 				<td className="py-1 px-1 text-center align-middle">
-					<time dateTime={editing.fields.dateCompleted}>
-						{formatDateLabel(editing.fields.dateCompleted)}
-					</time>
+					{renderWorkDate('edit', editing.fields.dateCompleted)}
 				</td>
 				<td className="py-1 px-1 text-center align-middle">
 					{renderStatusSelect('edit', editing.fields.activityStatus)}
@@ -1824,26 +1909,29 @@ function ProjectActivityAssignmentsForUser({
 											row.period.assignmentId &&
 											canLog
 										);
+										// Canonical rows need logging availability and the
+										// server's edit/delete flags. A legacy duration entry
+										// is deleted with its server revision alone, so an
+										// account without an Employee link can still remove
+										// one the server marks deletable.
 										const canDelete = Boolean(
-											canLog &&
-											(row.kind === 'period'
-												? row.period?.deletable && row.period.assignmentId
-												: row.deletable && !isStaleLegacyRevision(row))
+											row.kind === 'period'
+												? canLog &&
+														row.period?.deletable &&
+														row.period.assignmentId
+												: row.deletable &&
+														row.revision &&
+														!isStaleLegacyRevision(row)
 										);
-										const showHistoricalEdit = Boolean(
+										const showLegacyEditLock = Boolean(
 											!canEdit &&
-											(row.kind === 'legacy'
-												? row.revision && canLog
-												: row.period?.assignmentId && canLog)
+											row.kind === 'legacy' &&
+											row.revision &&
+											canLog
 										);
-										const historicalEditLabel =
-											row.kind === 'legacy'
-												? `Edit Daily Activity Entry for ${activityName}`
-												: `Edit Work Period for ${activityName}`;
-										const historicalEditHelp =
-											row.kind === 'legacy'
-												? 'Duration-only Daily Activity Entries cannot be edited.'
-												: 'Ask a senior with Project edit access to edit this Work Period.';
+										const legacyEditLabel = `Edit Daily Activity Entry for ${activityName}`;
+										const legacyEditHelp =
+											'Duration-only Daily Activity Entries cannot be edited.';
 										const lockLabel =
 											row.kind === 'legacy'
 												? 'Historical duration-only log'
@@ -1853,7 +1941,7 @@ function ProjectActivityAssignmentsForUser({
 														? 'Read only'
 														: !canLog
 															? 'Logging unavailable'
-															: 'Locked';
+															: 'Not editable';
 										return (
 											<tr
 												key={row.key}
@@ -1955,7 +2043,7 @@ function ProjectActivityAssignmentsForUser({
 													<StatusBadge status={row.status} />
 												</td>
 												<td className="py-1 px-1 text-center align-middle">
-													{canEdit || showHistoricalEdit || canDelete ? (
+													{canEdit || showLegacyEditLock || canDelete ? (
 														<div className="flex items-center justify-center gap-1">
 															{canEdit ? (
 																<button
@@ -1971,12 +2059,12 @@ function ProjectActivityAssignmentsForUser({
 																		aria-hidden="true"
 																	/>
 																</button>
-															) : showHistoricalEdit ? (
+															) : showLegacyEditLock ? (
 																<Tooltip>
 																	<TooltipTrigger
 																		type="button"
 																		aria-disabled="true"
-																		aria-label={historicalEditLabel}
+																		aria-label={legacyEditLabel}
 																		className="p-1 rounded text-gray-400 cursor-not-allowed hover:bg-gray-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-purple-500"
 																	>
 																		<PencilSquareIcon
@@ -1985,7 +2073,7 @@ function ProjectActivityAssignmentsForUser({
 																		/>
 																	</TooltipTrigger>
 																	<TooltipContent>
-																		{historicalEditHelp}
+																		{legacyEditHelp}
 																	</TooltipContent>
 																</Tooltip>
 															) : null}
@@ -2018,11 +2106,7 @@ function ProjectActivityAssignmentsForUser({
 															type="button"
 															disabled
 															className="p-1 rounded text-gray-400 cursor-not-allowed"
-															title={
-																lockLabel === 'Locked'
-																	? 'Only work logged for today (IST) can be edited.'
-																	: lockLabel
-															}
+															title={lockLabel}
 															aria-label={`${lockLabel} for ${activityName}`}
 														>
 															<LockClosedIcon
@@ -2093,7 +2177,7 @@ function ProjectActivityAssignmentsForUser({
 						</div>
 					)}
 					<p className="px-3 py-2 text-[11px] leading-snug text-gray-500">
-						Log work for today only, in IST. Older entries may have no recorded
+						Work dates and times use IST. Older entries may have no recorded
 						times.
 					</p>
 				</>

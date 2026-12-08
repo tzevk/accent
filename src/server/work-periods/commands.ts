@@ -13,7 +13,6 @@ import {
 	type WorkPeriodRecord,
 } from '@/server/work-periods/store';
 import {
-	isSelfServicePeriod,
 	istDate,
 	parseIstLocal,
 	type WorkPeriodActivityStatus,
@@ -88,7 +87,6 @@ type CreateOptions = {
 	project: Project;
 	projectId: number;
 	input: WorkPeriodInput;
-	nowMs: number;
 	manager: boolean;
 	employeeId?: number;
 	assignmentId?: string;
@@ -106,7 +104,6 @@ type ExistingMutationOptions = {
 	id: string;
 	manager: boolean;
 	employeeId?: number;
-	nowMs: number;
 	input?: WorkPeriodInput;
 	activityStatus?: WorkPeriodActivityStatus;
 };
@@ -1022,7 +1019,7 @@ function requireIdentifier(value: unknown, label: string): string {
 export async function createWorkPeriod(
 	options: CreateOptions
 ): Promise<{ id: string }> {
-	const { db, actor, project, input, nowMs, manager } = options;
+	const { db, actor, project, input, manager } = options;
 	const projectId = projectIdOf(project);
 	const managerAssignmentId = manager
 		? requireIdentifier(options.assignmentId, 'Assignment')
@@ -1085,7 +1082,6 @@ export async function createWorkPeriod(
 			);
 		} else {
 			requireTeam(lockedProject, actor);
-			requireSelfDay(input, nowMs);
 			const disciplineId = requireIdentifier(
 				options.disciplineId,
 				'Discipline'
@@ -1276,26 +1272,10 @@ function workPeriodNotFound(): WorkPeriodCommandError {
 	return commandError(404, 'WORK_PERIOD_NOT_FOUND', 'Work Period not found');
 }
 
-function requireSelfDay(
-	period: Pick<WorkPeriodInput, 'startMs' | 'endMs' | 'dateCompleted'>,
-	nowMs: number
-): void {
-	if (
-		!isSelfServicePeriod(period.startMs, period.endMs, nowMs) ||
-		period.dateCompleted !== istDate(nowMs)
-	) {
-		throw commandError(
-			403,
-			'OUTSIDE_SELF_SERVICE_WINDOW',
-			'You can only log or change work for today (IST). Contact an authorized manager for older work.'
-		);
-	}
-}
-
 export async function updateWorkPeriodCommand(
 	options: ExistingMutationOptions
 ): Promise<{ id: string }> {
-	const { db, actor, project, input, nowMs, manager } = options;
+	const { db, actor, project, input, manager } = options;
 	const projectId = projectIdOf(project);
 	const prelookupDb = drizzle({ client: db });
 	const located = await locateExistingPeriod(prelookupDb, options);
@@ -1319,8 +1299,6 @@ export async function updateWorkPeriodCommand(
 		const current = await locateExistingPeriod(ddb, options, true);
 		if (!manager) {
 			requireTeam(lockedProject, actor);
-			requireSelfDay(current.period, nowMs);
-			requireSelfDay(input, nowMs);
 		} else {
 			await requireManagerAssignment(
 				ddb,

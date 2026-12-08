@@ -23,7 +23,6 @@ import {
 } from '@/server/work-periods/validation';
 import {
 	formatIstLocal,
-	isSelfServicePeriod,
 	istDate,
 	parseIstLocal,
 	shiftIstDate,
@@ -216,8 +215,7 @@ export async function GET(request: Request): Promise<Response> {
 				return jsonError(403, 'FORBIDDEN', 'Forbidden');
 			}
 
-			const nowMs = Date.now();
-			const today = istDate(nowMs);
+			const today = istDate(Date.now());
 			const hasRange =
 				historyQuery.from !== undefined && historyQuery.to !== undefined;
 			const sort = historyQuery.sort;
@@ -248,12 +246,10 @@ export async function GET(request: Request): Promise<Response> {
 					: {}),
 				...(search ? { search } : {}),
 				...(status ? { status } : {}),
-				revisionActor: canLog
-					? { id: user.id, email: user.email ?? null }
-					: null,
+				revisionActor: readOnly
+					? null
+					: { id: user.id, email: user.email ?? null },
 				canLog,
-				today,
-				nowMs,
 			});
 			return Response.json({
 				success: true,
@@ -374,9 +370,7 @@ export async function GET(request: Request): Promise<Response> {
 					return periodRow(
 						record,
 						weekColumns,
-						ownCurrentProject &&
-							record.dateCompleted === window.today &&
-							isSelfServicePeriod(record.startMs, record.endMs, nowMs),
+						ownCurrentProject,
 						ownCurrentProject
 					);
 				}),
@@ -428,7 +422,6 @@ export async function POST(request: Request): Promise<Response> {
 				project,
 				projectId,
 				input,
-				nowMs,
 				manager: true,
 				assignmentId: data.assignmentId,
 			});
@@ -451,7 +444,6 @@ export async function POST(request: Request): Promise<Response> {
 			project,
 			projectId,
 			input,
-			nowMs,
 			manager: false,
 			employeeId: employee.employeeId,
 			disciplineId: data.disciplineId,
@@ -519,7 +511,6 @@ export async function PUT(request: Request): Promise<Response> {
 			projectId,
 			id,
 			input,
-			nowMs,
 			manager,
 			employeeId,
 			activityStatus: manager ? undefined : data.status,
@@ -571,7 +562,6 @@ export async function DELETE(request: Request): Promise<Response> {
 			return mutationSuccess(deleted.id);
 		}
 
-		const nowMs = Date.now();
 		const project = access.project;
 		const projectId = resolvedProjectId(project);
 		const id = data.id;
@@ -593,7 +583,6 @@ export async function DELETE(request: Request): Promise<Response> {
 			project,
 			projectId,
 			id,
-			nowMs,
 			manager,
 			employeeId,
 		});

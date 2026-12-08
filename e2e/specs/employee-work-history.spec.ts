@@ -56,7 +56,8 @@ async function expectMutation(
 interface HistoryPageRow {
 	kind: 'period' | 'legacy';
 	key: string;
-	period: { id: string } | null;
+	period: { id: string; editable?: boolean; deletable?: boolean } | null;
+	deletable?: boolean;
 	projectCode: string;
 }
 
@@ -105,8 +106,9 @@ async function readHistoryPage(
 // Starting state: one manager-recorded overnight Work Period and one legacy
 // duration-only Daily Activity Entry starting in the same previous IST week.
 // Action: open the dashboard on all time, page through that history through
-// the authenticated API, filter it by month and an exact date, then inspect
-// both grey Edit controls and delete both through the dashboard.
+// the authenticated API, filter it by month and an exact date, confirm the
+// canonical period is editable while the duration-only entry is not, then
+// delete both through the dashboard.
 // Proof: the API pages are stable and globally totalled, search finds the
 // older legacy row, the filters select the recorded month, the empty all-time
 // table says no work is recorded, and MariaDB retains each original in
@@ -184,8 +186,13 @@ test('history shows and deletes historical Daily Activity Entries and Work Perio
 	const legacyPageRow = [firstRow, secondRow].find(
 		(row) => row.kind === 'legacy'
 	);
-	expect(canonicalPageRow?.period?.id).toBe(workPeriodId);
+	expect(canonicalPageRow?.period).toMatchObject({
+		id: workPeriodId,
+		editable: true,
+		deletable: true,
+	});
 	expect(legacyPageRow?.projectCode).toBe(seeded.secondary.project.code);
+	expect(legacyPageRow?.deletable).toBe(true);
 
 	// Search runs over every matching record, not only the loaded pages.
 	const searchedPage = await readHistoryPage(historyClient, seeded.login, {
@@ -200,6 +207,47 @@ test('history shows and deletes historical Daily Activity Entries and Work Perio
 		kind: 'legacy',
 		key: legacyPageRow?.key,
 		projectCode: seeded.secondary.project.code,
+	});
+
+	// Narrow authorization checks: the Employee owns this Work Period but may
+	// not use manager scope, and may not address it through another Project.
+	// Both calls must leave the stored period untouched.
+	const employeeClient = page.context().request;
+	const managerDenied = await employeeClient.put('/api/work-periods', {
+		data: {
+			id: workPeriodId,
+			projectId: seeded.primary.project.id,
+			manager: true,
+			start: `${date}T22:00`,
+			end: `${overnightEnd}T02:00`,
+			quantity: 99,
+			dateCompleted: date,
+			remarks,
+		},
+	});
+	expect(managerDenied.status()).toBe(403);
+	expect((await managerDenied.json()).code).toBe('PROJECT_ACCESS_DENIED');
+	const projectDenied = await employeeClient.delete('/api/work-periods', {
+		data: {
+			id: workPeriodId,
+			projectId: seeded.secondary.project.id,
+			kind: 'period',
+		},
+	});
+	expect(projectDenied.status()).toBe(404);
+	expect((await projectDenied.json()).code).toBe('WORK_PERIOD_NOT_FOUND');
+	const unchangedPeriods = await readWorkPeriods(db, {
+		employeeId: seeded.employee.id,
+		assignmentId: seeded.primary.assignmentId,
+	});
+	expect(unchangedPeriods).toHaveLength(1);
+	expect(unchangedPeriods[0]).toMatchObject({
+		id: workPeriodId,
+		startMs: Date.parse(`${date}T23:00:00+05:30`),
+		endMs: Date.parse(`${overnightEnd}T01:00:00+05:30`),
+		quantity: 0,
+		dateCompleted: date,
+		remarks,
 	});
 
 	const from = page.getByLabel('From', { exact: true });
@@ -226,6 +274,12 @@ test('history shows and deletes historical Daily Activity Entries and Work Perio
 		year: 'numeric',
 		timeZone: 'UTC',
 	}).format(new Date(`${date}T00:00:00Z`));
+	const overnightEndLabel = new Intl.DateTimeFormat('en-IN', {
+		day: '2-digit',
+		month: 'short',
+		year: 'numeric',
+		timeZone: 'UTC',
+	}).format(new Date(`${overnightEnd}T00:00:00Z`));
 	for (const [row, hours] of [
 		[recorded, '2'],
 		[legacy, '1.25'],
@@ -282,7 +336,8 @@ test('history shows and deletes historical Daily Activity Entries and Work Perio
 	await expect(recorded).toHaveCount(1);
 	await expect(legacy).toHaveCount(1);
 
-	// Older entries keep a grey, aria-disabled Edit; deletion stays available.
+	// A canonical historical Work Period is editable under the same ownership
+	// and Project Team rules; the duration-only entry stays read-only.
 	const workPeriodEdit = recorded.getByRole('button', {
 		name: `Edit Work Period for ${seeded.primary.name}`,
 		exact: true,
@@ -299,21 +354,26 @@ test('history shows and deletes historical Daily Activity Entries and Work Perio
 		name: `Delete Daily Activity Entry for ${seeded.secondary.name}`,
 		exact: true,
 	});
-	for (const edit of [workPeriodEdit, legacyEdit]) {
-		await expect(edit).toBeDisabled();
-	}
-	// Tab to each Edit button so Chromium applies keyboard focus visibility.
-	await expect(workPeriodDelete).toBeEnabled();
-	await workPeriodDelete.focus();
-	await page.keyboard.press('Shift+Tab');
-	await expect(workPeriodEdit).toBeFocused();
+	await expect(workPeriodEdit).toBeEnabled();
+	await workPeriodEdit.click();
+	const periodEditor = page.getByRole('form', {
+		name: 'Work Period editor',
+	});
+	await expect(periodEditor).toBeVisible();
 	await expect(
-		page.getByRole('tooltip').filter({
-			hasText:
-				'Ask a senior with Project edit access to edit this Work Period.',
-		})
+		periodEditor.getByLabel('Work Date (IST)', { exact: true })
+	).toHaveValue(date);
+	await expect(
+		periodEditor.getByText(overnightEndLabel, { exact: true })
 	).toBeVisible();
-	await expect(legacyDelete).toBeEnabled();
+	await periodEditor
+		.getByRole('button', { name: 'Cancel', exact: true })
+		.click();
+	await expect(
+		periodEditor.getByLabel('Work Date (IST)', { exact: true })
+	).toHaveCount(0);
+	await expect(workPeriodDelete).toBeEnabled();
+	await expect(legacyEdit).toBeDisabled();
 	await legacyDelete.focus();
 	await page.keyboard.press('Shift+Tab');
 	await expect(legacyEdit).toBeFocused();

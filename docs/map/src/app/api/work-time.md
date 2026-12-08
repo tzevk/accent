@@ -25,17 +25,17 @@ GET requires a session but no `work-periods:read` grant. Scope rules come from q
 - `userId`: manager history, allowed only for super admins or `role.code === 'admin'`.
 - `projectId`: manager entry view, allowed only when project rights include `project_activity.edit`.
 - `from` and `to`: one inclusive dashboard range; cannot combine with `week` or `projectId`.
-- `history=1`: dashboard history with bounded pages, optional inclusive dates, search, status, and sort. Totals cover every match. This mode cannot combine with `week` or `projectId`. A missing Employee link permits historical Daily Activity Entry reads, but not logging.
+- `history=1`: dashboard history with bounded pages, optional inclusive dates, search, status, and sort. Totals cover every match. This mode cannot combine with `week` or `projectId`. A missing Employee link permits historical Daily Activity Entry reads and deletes, but not Work Period logging, editing, or deletion.
 
 Weeks are IST calendar weeks and must start on Monday. A missing Employee link returns `canLog: false` with an empty week, not an error. Rows include full start/end, duration, `editable`, and `deletable`. Weekly mode adds `weekSeconds` and `weekQuantity`; a period keeps one identity across midnight and is clipped only for the week totals. Quantity is credited once on `dateCompleted`.
 
-Own current-team rows are editable only when they are today's self-service periods. `deletable` is independent of the day but still requires the row to be the caller's, on their current team, and not an admin viewing someone else.
+Own current-team Work Periods are editable regardless of date when the caller still has an active Employee link; legacy rows never expose edit. `deletable` is independent of the day. A Work Period still requires the row to be the caller's, on their current team, on an active Project, with a live Employee link, and not an admin viewing someone else. A legacy Daily Activity Entry requires ownership, current-team access, an active Project, and a matching revision, but not an Employee link.
 
-POST, PUT, and DELETE resolve the target project through [src/lib/project-rights/server.ts](../../../../../src/lib/project-rights/server.ts). Manager scope needs `project_activity.edit`; self scope needs current `project_team` membership. Self mutations also require a live Employee link. Self-service work is limited to today in IST; older work is a manager correction.
+POST, PUT, and DELETE resolve the target project through [src/lib/project-rights/server.ts](../../../../../src/lib/project-rights/server.ts). Manager scope needs `project_activity.edit`; self scope needs current `project_team` membership. Self Work Period writes also require a live Employee link. Self-service can record or correct past or current IST dates; a future Work Date, future end time, or end at or before Start remains rejected. Older work is no longer a manager-only correction.
 
 The actual write logic lives in [src/server/work-periods/commands.ts](../../../../../src/server/work-periods/commands.ts), not the route. Mutations return `{ success, data: { id }, affected_rows: 1 }` or a `WorkPeriodCommandError` status/code.
 
-`kind: 'legacy'` DELETE removes one entry from a JSON daily-entry array. It requires the assignment id, zero-based index, and a SHA-256 revision token; a changed array returns 409. Manager scope is rejected.
+`kind: 'legacy'` DELETE removes one entry from a JSON daily-entry array. It requires the assignment id, zero-based index, and a SHA-256 revision token; a changed array returns 409. The caller must own the row and belong to the current Project Team; an Employee link is not required. Manager scope is rejected.
 
 [ADR-0038](../../../../../docs/adr/0038-timesheets-use-recorded-work-periods.md) owns Timesheet sourcing. [ADR-0010](../../../../../docs/adr/0010-hours-logged-pay-basis.md) owns the logged-hours pay basis.
 

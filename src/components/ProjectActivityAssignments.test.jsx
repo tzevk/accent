@@ -338,6 +338,7 @@ async function openAddForm() {
 		'Activity Description',
 		'Quantity',
 		'Status',
+		'Work Date (IST)',
 		'Save Work Period',
 	]) {
 		expect(within(addRow).getByLabelText(label)).toBeVisible();
@@ -345,6 +346,11 @@ async function openAddForm() {
 	for (const name of ['Start Period Pick time', 'End Period Pick time']) {
 		expect(within(addRow).getByRole('button', { name })).toBeVisible();
 	}
+	const workDate = within(addRow).getByLabelText('Work Date (IST)');
+	expect(workDate).toHaveAttribute('type', 'date');
+	expect(workDate).toBeRequired();
+	expect(workDate).toHaveValue(TODAY);
+	expect(workDate).toHaveAttribute('max', TODAY);
 	expect(
 		within(addRow).queryByLabelText('Work timing')
 	).not.toBeInTheDocument();
@@ -1764,10 +1770,9 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		});
 	});
 
-	it('never offers Delete on a read-only legacy entry', async () => {
+	it('does not offer Delete on a legacy entry without a server revision', async () => {
 		mockHistory(() =>
-			historyPayload([legacyHistoryRow({ entryIndex: 1 })], {
-				canLog: false,
+			historyPayload([legacyHistoryRow({ entryIndex: 1, revision: '' })], {
 				readOnly: true,
 			})
 		);
@@ -1789,6 +1794,39 @@ describe('ProjectActivityAssignments Work Periods', () => {
 				name: 'Historical duration-only log for Foundation Work',
 			})
 		).toBeDisabled();
+	});
+
+	it('deletes a legacy entry without an Employee link when the server authorizes it', async () => {
+		mockHistory(() =>
+			historyPayload([legacyHistoryRow({ entryIndex: 1 })], {
+				canLog: false,
+			})
+		);
+		vi.spyOn(window, 'confirm').mockReturnValue(true);
+		const user = userEvent.setup();
+		renderAssignments();
+
+		const row = await rowContaining('Recorded duration');
+		expect(
+			within(row).queryByRole('button', {
+				name: 'Edit Daily Activity Entry for Foundation Work',
+			})
+		).not.toBeInTheDocument();
+		const remove = within(row).getByRole('button', {
+			name: 'Delete Daily Activity Entry for Foundation Work',
+		});
+		expect(remove).toBeEnabled();
+
+		await user.click(remove);
+		await waitFor(() => {
+			expect(apiDelete).toHaveBeenCalledWith('/api/work-periods', {
+				kind: 'legacy',
+				projectId: 1,
+				assignmentId: 'assignment-1',
+				entryIndex: 1,
+				revision: LEGACY_REVISION,
+			});
+		});
 	});
 
 	it('keeps the Project shell usable when the Work Period read fails', async () => {
@@ -1850,11 +1888,11 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		renderAssignments();
 
 		const row = await rowContaining('Older deletable work');
-		const edit = within(row).getByRole('button', {
-			name: 'Edit Work Period for Foundation Work',
-		});
-		expect(edit).toHaveAttribute('aria-disabled', 'true');
-		expect(edit).not.toBeDisabled();
+		expect(
+			within(row).queryByRole('button', {
+				name: 'Edit Work Period for Foundation Work',
+			})
+		).not.toBeInTheDocument();
 		const remove = within(row).getByRole('button', {
 			name: 'Delete Work Period for Foundation Work',
 		});
@@ -1903,7 +1941,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		});
 	});
 
-	it('edits today’s Work Period and status without changing its date', async () => {
+	it('edits a Work Period and status without changing its date', async () => {
 		mockHistory(() => historyPayload([periodHistoryRow(EDITABLE_PERIOD)]));
 		const onSaved = vi.fn();
 		window.addEventListener('activity-log-saved', onSaved);
@@ -1931,6 +1969,9 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		expect(
 			within(editRow).queryByLabelText('Date Completed')
 		).not.toBeInTheDocument();
+		const workDate = within(editRow).getByLabelText('Work Date (IST)');
+		expect(workDate).toBeRequired();
+		expect(workDate).toHaveValue(TODAY);
 		expect(within(editRow).getByLabelText('Status')).toHaveValue('In Progress');
 		await user.selectOptions(
 			within(editRow).getByLabelText('Status'),
@@ -1958,28 +1999,160 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		window.removeEventListener('activity-log-saved', onSaved);
 	});
 
-	it('explains grey Edit for older Work Periods without delete access', async () => {
+	it('edits an older Work Period on a newly chosen date', async () => {
+		const olderPeriod = {
+			...EDITABLE_PERIOD,
+			id: 'wp-older-editable',
+			start: '2026-11-25T09:00',
+			end: '2026-11-25T11:00',
+			dateCompleted: '2026-11-25',
+			remarks: 'Older editable work',
+			editable: true,
+			deletable: true,
+		};
+		mockHistory(() => historyPayload([periodHistoryRow(olderPeriod)]));
+		const user = userEvent.setup();
+		renderAssignments();
+
+		await user.click(
+			await screen.findByRole('button', {
+				name: 'Edit Work Period for Foundation Work',
+			})
+		);
+		expect(screen.getByLabelText('Work Date (IST)')).toHaveValue('2026-11-25');
+		fireEvent.change(screen.getByLabelText('Work Date (IST)'), {
+			target: { value: '2026-11-24' },
+		});
+		await setEndpoint(user, 'End Period', '12', '00', 'PM');
+		fireEvent.change(screen.getByLabelText('Quantity'), {
+			target: { value: '2' },
+		});
+
+		await user.click(screen.getByRole('button', { name: 'Save Work Period' }));
+
+		await waitFor(() => {
+			expect(apiPut).toHaveBeenCalledWith('/api/work-periods', {
+				id: 'wp-older-editable',
+				projectId: 1,
+				start: '2026-11-24T09:00',
+				end: '2026-11-24T12:00',
+				quantity: 2,
+				dateCompleted: '2026-11-24',
+				remarks: 'Older editable work',
+			});
+		});
+	});
+
+	it('keeps an overnight start one day before the newly chosen date', async () => {
+		const overnightEditable = {
+			...OVERNIGHT_PERIOD,
+			start: `${YESTERDAY}T22:00`,
+			end: `${TODAY}T02:00`,
+			dateCompleted: TODAY,
+			remarks: 'Overnight editable',
+			editable: true,
+			deletable: true,
+		};
+		mockHistory(() => historyPayload([periodHistoryRow(overnightEditable)]));
+		const user = userEvent.setup();
+		renderAssignments();
+
+		await user.click(
+			await screen.findByRole('button', {
+				name: 'Edit Work Period for Foundation Work',
+			})
+		);
+		const table = activityTable();
+		const editRow = periodButton('Start Period', within(table)).closest('tr');
+		expect(within(editRow).getByLabelText('Work Date (IST)')).toHaveValue(
+			TODAY
+		);
+		expect(within(editRow).getByText('Previous day')).toBeVisible();
+		fireEvent.change(within(editRow).getByLabelText('Work Date (IST)'), {
+			target: { value: '2026-11-29' },
+		});
+		expect(within(editRow).getByText('Previous day')).toBeVisible();
+
+		await user.click(screen.getByRole('button', { name: 'Save Work Period' }));
+
+		await waitFor(() => {
+			expect(apiPut).toHaveBeenCalledWith('/api/work-periods', {
+				id: OVERNIGHT_PERIOD.id,
+				projectId: 1,
+				start: '2026-11-28T22:00',
+				end: '2026-11-29T02:00',
+				quantity: 3,
+				dateCompleted: '2026-11-29',
+				remarks: 'Overnight editable',
+			});
+		});
+	});
+
+	it('keeps both worked dates when the quantity date is credited later', async () => {
+		const creditedPeriod = {
+			...EDITABLE_PERIOD,
+			id: 'wp-credited-later',
+			start: '2026-11-20T09:00',
+			end: '2026-11-20T11:00',
+			dateCompleted: '2026-11-25',
+			remarks: 'Credited later',
+			editable: true,
+			deletable: true,
+		};
+		mockHistory(() => historyPayload([periodHistoryRow(creditedPeriod)]));
+		const user = userEvent.setup();
+		renderAssignments();
+
+		await user.click(
+			await screen.findByRole('button', {
+				name: 'Edit Work Period for Foundation Work',
+			})
+		);
+		const table = activityTable();
+		const editRow = periodButton('Start Period', within(table)).closest('tr');
+		expect(within(editRow).getByLabelText('Work Date (IST)')).toHaveValue(
+			'2026-11-25'
+		);
+		expect(within(editRow).getAllByText(/20 Nov 2026/)).toHaveLength(2);
+		fireEvent.change(within(editRow).getByLabelText('Work Date (IST)'), {
+			target: { value: '2026-11-26' },
+		});
+		expect(within(editRow).getAllByText(/21 Nov 2026/)).toHaveLength(2);
+
+		await user.click(screen.getByRole('button', { name: 'Save Work Period' }));
+
+		await waitFor(() => {
+			expect(apiPut).toHaveBeenCalledWith('/api/work-periods', {
+				id: 'wp-credited-later',
+				projectId: 1,
+				start: '2026-11-21T09:00',
+				end: '2026-11-21T11:00',
+				quantity: 1.5,
+				dateCompleted: '2026-11-26',
+				remarks: 'Credited later',
+			});
+		});
+	});
+
+	it('shows a not-editable lock for Work Periods the server disallows', async () => {
 		renderAssignments();
 
 		const row = await rowContaining('Overnight work');
-		const edit = within(row).getByRole('button', {
-			name: 'Edit Work Period for Foundation Work',
-		});
-		expect(edit).toHaveAttribute('aria-disabled', 'true');
-		expect(edit).not.toBeDisabled();
-		edit.focus();
-		expect(edit).toHaveFocus();
+		expect(
+			within(row).queryByRole('button', {
+				name: 'Edit Work Period for Foundation Work',
+			})
+		).not.toBeInTheDocument();
 		expect(
 			within(row).queryByRole('button', {
 				name: 'Delete Work Period for Foundation Work',
 			})
 		).not.toBeInTheDocument();
-
-		const user = userEvent.setup();
-		await user.hover(edit);
-		expect(await screen.findByRole('tooltip')).toHaveTextContent(
-			'Ask a senior with Project edit access to edit this Work Period.'
-		);
+		const lock = within(row).getByRole('button', {
+			name: 'Not editable for Foundation Work',
+		});
+		expect(lock).toBeDisabled();
+		expect(lock).toHaveAttribute('title', 'Not editable');
 	});
 
 	it('requires a real sub-activity only when the selected Activity has children', async () => {
@@ -2001,7 +2174,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		expect(screen.getByDisplayValue('No sub-activity')).toBeInTheDocument();
 	});
 
-	it('saves today’s Work Period with the employee-reported status', async () => {
+	it('saves a Work Period with the employee-reported status', async () => {
 		const onSaved = vi.fn();
 		window.addEventListener('activity-log-saved', onSaved);
 		renderAssignments();
@@ -2041,6 +2214,72 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		window.removeEventListener('activity-log-saved', onSaved);
 	});
 
+	it.each([
+		['five', '2026-11-27'],
+		['six', '2026-11-26'],
+	])(
+		'saves a Work Period %s days ago on the chosen IST date',
+		async (_, workDate) => {
+			renderAssignments();
+			const user = await openAddForm();
+			await chooseAssembly(user);
+			fireEvent.change(screen.getByLabelText('Work Date (IST)'), {
+				target: { value: workDate },
+			});
+			await setEndpoint(user, 'Start Period', '09', '00', 'AM');
+			await setEndpoint(user, 'End Period', '10', '30', 'AM');
+			fireEvent.change(screen.getByLabelText('Quantity'), {
+				target: { value: '3' },
+			});
+			fireEvent.change(screen.getByLabelText('Activity Description'), {
+				target: { value: 'Missed activity' },
+			});
+
+			await user.click(
+				screen.getByRole('button', { name: 'Save Work Period' })
+			);
+
+			await waitFor(() => {
+				expect(apiPost).toHaveBeenCalledWith('/api/work-periods', {
+					projectId: '1',
+					disciplineId: 'd1',
+					activityId: 'a2',
+					subActivityId: null,
+					start: `${workDate}T09:00`,
+					end: `${workDate}T10:30`,
+					quantity: 3,
+					dateCompleted: workDate,
+					remarks: 'Missed activity',
+				});
+			});
+		}
+	);
+
+	it('rejects a future Work Date and keeps the draft', async () => {
+		renderAssignments();
+		const user = await openAddForm();
+		await chooseAssembly(user);
+		await setEndpoint(user, 'Start Period', '09', '00', 'AM');
+		await setEndpoint(user, 'End Period', '10', '00', 'AM');
+		fireEvent.change(screen.getByLabelText('Activity Description'), {
+			target: { value: 'Future work' },
+		});
+		fireEvent.change(screen.getByLabelText('Work Date (IST)'), {
+			target: { value: '2026-12-03' },
+		});
+
+		await user.click(screen.getByRole('button', { name: 'Save Work Period' }));
+
+		expect(await screen.findByRole('alert')).toHaveTextContent(
+			'Work Date cannot be in the future (IST).'
+		);
+		expect(apiPost).not.toHaveBeenCalled();
+		expect(screen.getByLabelText('Work Date (IST)')).toHaveValue('2026-12-03');
+		expect(screen.getByLabelText('Activity Description')).toHaveValue(
+			'Future work'
+		);
+	});
+
 	it('rejects an earlier end clock on the same date instead of inferring overnight', async () => {
 		renderAssignments();
 		const user = await openAddForm();
@@ -2059,7 +2298,20 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		expect(apiPost).not.toHaveBeenCalled();
 	});
 
-	it('does not move an open draft to the next day after IST midnight', async () => {
+	it('defaults a new Work Date to the current IST date', async () => {
+		renderAssignments();
+		await screen.findByText('Overnight work');
+		vi.setSystemTime(new Date('2026-12-02T18:30:00Z'));
+		const user = userEvent.setup();
+
+		await user.click(screen.getByRole('button', { name: 'Add' }));
+
+		const workDate = screen.getByLabelText('Work Date (IST)');
+		expect(workDate).toHaveValue('2026-12-03');
+		expect(workDate).toHaveAttribute('max', '2026-12-03');
+	});
+
+	it('keeps an open draft on the date it was opened after IST midnight', async () => {
 		renderAssignments();
 		const user = await openAddForm();
 		await chooseAssembly(user);
@@ -2072,10 +2324,19 @@ describe('ProjectActivityAssignments Work Periods', () => {
 
 		await user.click(screen.getByRole('button', { name: 'Save Work Period' }));
 
-		expect(await screen.findByRole('alert')).toHaveTextContent(
-			'You can only log or change work for today (IST).'
-		);
-		expect(apiPost).not.toHaveBeenCalled();
+		await waitFor(() => {
+			expect(apiPost).toHaveBeenCalledWith('/api/work-periods', {
+				projectId: '1',
+				disciplineId: 'd1',
+				activityId: 'a2',
+				subActivityId: null,
+				start: `${TODAY}T09:00`,
+				end: `${TODAY}T10:00`,
+				quantity: 0,
+				dateCompleted: TODAY,
+				remarks: 'Draft open at midnight',
+			});
+		});
 	});
 
 	it('rejects equal clocks for a new Work Period without calling the API', async () => {
