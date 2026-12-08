@@ -313,7 +313,9 @@ function TimesheetReportPageInner() {
 											</span>
 											<span className="text-gray-500">
 												Version {submission.version} ·{' '}
-												{formatDateTime(submission.submitted_at)}
+												{formatDateTime(submission.submitted_at, {
+													timeZone: 'Asia/Kolkata',
+												})}
 											</span>
 										</>
 									) : (
