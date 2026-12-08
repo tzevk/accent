@@ -220,7 +220,9 @@ async function pickPeriodTime(
 	label: 'Start Period' | 'End Period',
 	time: string
 ): Promise<void> {
-	await editor.getByRole('button', { name: `${label} Pick time` }).click();
+	await editor
+		.getByRole('button', { name: new RegExp(`^${label}(?: |$)`) })
+		.click();
 	const picker = page.getByRole('dialog', { name: label, exact: true });
 	const hour = Number(time.slice(0, 2));
 	for (const [group, choice] of [
