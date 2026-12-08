@@ -13,6 +13,7 @@ import {
 	isFebruaryMonth,
 	resolveScheduledDA,
 	slipFigures,
+	slipPayBasis,
 } from '@/lib/payroll';
 import {
 	readSlipSalaryContexts,
@@ -26,6 +27,15 @@ const safeNum = (v) => {
 };
 /** Safely convert to string, stripping null/undefined */
 const safeStr = (v) => (v == null ? '' : String(v));
+
+/** The slip's recorded Pay Basis label, or blank for a legacy slip. */
+const payBasisLabel = (slip) => slipPayBasis(slip)?.label ?? '';
+
+/** The agreed amount behind the recorded Pay Basis, or blank when legacy. */
+const payBasisAmount = (slip) => {
+	const basis = slipPayBasis(slip);
+	return basis ? basis.amount : '';
+};
 
 /** Normalize a Drizzle/mysql2 SELECT result, refusing unexpected shapes. */
 function rowsOf(result) {
@@ -226,7 +236,7 @@ export async function GET(request) {
 		const isContractExport = salaryType === 'contract';
 
 		// Total columns: contract is simple, payroll has full breakdown
-		const totalCols = isContractExport ? 5 : 36;
+		const totalCols = isContractExport ? 5 : 41;
 		// For columns > 26, use AA, AB, etc.
 		const getColLetter = (n) => {
 			let s = '';
@@ -488,6 +498,12 @@ export async function GET(request) {
 				'TOTAL DEDUCTION',
 				// Net (36)
 				'NET PAY',
+				// Recorded Pay Basis and proration evidence (#490)
+				'PAY BASIS',
+				'AGREED AMOUNT',
+				'MONTH WORKING DAYS',
+				'PAID WORKING DAYS',
+				'UNPAID LEAVE DAYS',
 			];
 
 			// Row 6: Headers
@@ -648,6 +664,11 @@ export async function GET(request) {
 					mlwf,
 					totalDeductions,
 					netPay,
+					payBasisLabel(slip),
+					payBasisAmount(slip),
+					safeNum(slip.month_working_days),
+					safeNum(slip.paid_working_days),
+					safeNum(slip.unpaid_leave_days),
 				];
 
 				// Accumulate totals for numeric columns (8..36 = index 7..35)
@@ -686,7 +707,7 @@ export async function GET(request) {
 					cell.border = borderAll;
 					if (c <= 2) {
 						cell.alignment = alignCenterVertMiddle;
-					} else if (c >= 8) {
+					} else if (c >= 8 && c <= 36) {
 						cell.numFmt = numFmt;
 						cell.alignment = alignRightMiddle;
 					} else {
@@ -700,14 +721,14 @@ export async function GET(request) {
 			const totalsRow = sheet.getRow(totalsRowNum);
 			const totalsValues = ['', '', 'TOTAL'];
 			for (let c = 4; c <= colCount; c++) {
-				totalsValues.push(c >= 8 ? totals[c - 1] : '');
+				totalsValues.push(c >= 8 && c <= 36 ? totals[c - 1] : '');
 			}
 			totalsRow.values = totalsValues;
 			totalsRow.getCell(3).font = { bold: true, size: 10 };
 			for (let c = 1; c <= colCount; c++) {
 				const cell = totalsRow.getCell(c);
 				cell.border = borderTotals;
-				if (c >= 8) {
+				if (c >= 8 && c <= 36) {
 					cell.numFmt = numFmt;
 					cell.font = boldFont;
 					cell.alignment = alignRightMiddle;
@@ -717,7 +738,8 @@ export async function GET(request) {
 			// Column widths
 			[
 				6, 12, 22, 16, 15, 20, 15, 10, 10, 10, 10, 8, 8, 10, 8, 12, 10, 10, 16,
-				14, 14, 14, 10, 8, 10, 14, 14, 10, 14, 10, 10, 10, 12, 10, 14, 14,
+				14, 14, 14, 10, 8, 10, 14, 14, 10, 14, 10, 10, 10, 12, 10, 14, 14, 12,
+				14, 10, 10, 10,
 			].forEach((w, i) => {
 				sheet.getColumn(i + 1).width = w;
 			});

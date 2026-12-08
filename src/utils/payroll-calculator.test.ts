@@ -863,6 +863,90 @@ describe('payroll generation — locked terms, recorded provenance and durable u
 		);
 	});
 
+	it('prices an agreed monthly agreement from its gross and records the proration evidence', async () => {
+		const { db, inserted } = generationDb(
+			[],
+			[
+				// August 2026 has 24 HR working days (five Sundays and the 2nd/4th
+				// Saturdays); from the 17th the employee has 12. This confirmed
+				// unpaid half day leaves 11.5.
+				{ employee_id: 7, status: 'UL', leave_days: '0.50', attendance_date: '2026-08-19' },
+				{ employee_id: 7, status: 'P', leave_days: null, attendance_date: '2026-08-20' },
+			]
+		);
+		vi.mocked(loadPayrollRunRoster).mockResolvedValue({
+			month: '2026-08-01',
+			members: [
+				member(7, {
+					employment_start: '2026-08-17',
+					salary_profile: {
+						...makeProfile(0),
+						pay_basis: 'monthly',
+						agreed_monthly_gross: 40_000,
+					},
+				}),
+			],
+			excluded: [],
+		} as never);
+
+		await generatePayrollSlip(7, '2026-08-01', { db: db as never });
+
+		expect(inserted).toHaveLength(1);
+		expect(slipValues(inserted[0])).toMatchObject({
+			pay_basis: 'monthly',
+			agreed_monthly_gross: 40_000,
+			month_working_days: 24,
+			employment_working_days: 12,
+			unpaid_leave_days: 0.5,
+			paid_working_days: 11.5,
+			gross: 19_166.67,
+			// No Project hours are needed for a monthly agreement.
+			ctc_used: 0,
+			basis_hours: 0,
+			hourly_rate: 0,
+			logged_hours: 0,
+		});
+	});
+
+	it('prorates the batch and all-employee paths through the same monthly calculation', async () => {
+		const { db, inserted } = generationDb(
+			[],
+			[
+				{ employee_id: 8, status: 'HD', leave_days: '0.50', attendance_date: '2026-08-24' },
+			]
+		);
+		vi.mocked(loadPayrollRunRoster).mockResolvedValue({
+			month: '2026-08-01',
+			members: [
+				member(8, {
+					employment_start: '2026-08-01',
+					employment_end: '2026-08-31',
+					salary_profile: {
+						...makeProfile(0),
+						pay_basis: 'monthly',
+						agreed_monthly_gross: 26_000,
+					},
+				}),
+			],
+			excluded: [],
+		} as never);
+
+		await generatePayrollSlipsBatch([8], '2026-08-01', false, null, {
+			db: db as never,
+		});
+
+		expect(inserted).toHaveLength(1);
+		expect(slipValues(inserted[0])).toMatchObject({
+			pay_basis: 'monthly',
+			agreed_monthly_gross: 26_000,
+			month_working_days: 24,
+			employment_working_days: 24,
+			unpaid_leave_days: 0.5,
+			paid_working_days: 23.5,
+			gross: 25_458.33,
+		});
+	});
+
 	it('records application leave fractions on the slip without double-counting an unpaid HD half', async () => {
 		const { db, inserted } = generationDb(
 			[],

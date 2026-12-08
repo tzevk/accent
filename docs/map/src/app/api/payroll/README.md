@@ -56,10 +56,12 @@ There is no payroll import route in this subtree. The PDF and Excel downloads ar
 
 ## Generate
 
-[generate/route.js](../../../../../../src/app/api/payroll/generate/route.js) has four modes: single `employee_id`, batch `employee_ids`, `all`, and `preview`.
+[generate/route.js](../../../../../../src/app/api/payroll/generate/route.js) has five modes: single `employee_id`, batch `employee_ids`, `all`, single preview, and month-wide `preview` without an employee.
 
-- All modes use `loadPayrollRunRoster` for membership and the covering Salary Profile. Preview takes no write lock and marks nothing used.
+- All modes use `loadPayrollRunRoster` for membership and the covering Salary Profile. Preview takes no write lock and marks nothing used; month-wide preview prices every ready member and returns the readiness partition without creating a run or slip.
+- Draft creation is refused before the requested month ends in IST (`422 payroll_month_not_ended`). Preview is allowed for any month.
 - Write modes run in one transaction: lock/create the run, then call `generateMonthlyPayroll`, `generatePayrollSlipsBatch`, or `generatePayrollSlip` with that connection and run id.
+- The generation result separates `created`, `already_existing`, `excluded` (readiness reason and fixing link) and `failed`; the count keys remain for existing readers.
 - A locked run returns `409` before pricing. A lock race maps `ER_LOCK_DEADLOCK` / `ER_LOCK_WAIT_TIMEOUT` to `409 payroll_run_busy`.
 - `PayrollGenerationError` carries the status, code, and review reason; the route maps it to JSON.
 - The write path does not take an unlocked roster snapshot; the generator owns the roster read and Employee locks.
@@ -77,7 +79,7 @@ There is no payroll import route in this subtree. The PDF and Excel downloads ar
 
 [export-sheet/route.js](../../../../../../src/app/api/payroll/export-sheet/route.js) requires `payroll:read` and `month`.
 
-- It supports a payroll sheet and a contract sheet. The payroll table has 36 columns; the contract table has 5.
+- It supports a payroll sheet and a contract sheet. The payroll table has 41 columns (36 money/attendance columns plus recorded Pay Basis, agreed amount and proration evidence); the contract table has 5.
 - Basic/DA come from `slipFigures`; other earnings and deductions come from the slip's stored columns. The sheet does not re-prorate pay for absences ([ADR-0010](../../../../../../docs/adr/0010-hours-logged-pay-basis.md)).
 - Loan and advance come from the period-effective canonical agreement in the slip's salary context. A later profile does not supply an earlier month's deduction; when the context is not canonical, the slip's stored columns stand.
 - Live daily LWP comes from `employee_attendance`. An HD row contributes `leave_days` (for example 0.5). If an employee has no daily rows, the slip's `lop_days` stands.

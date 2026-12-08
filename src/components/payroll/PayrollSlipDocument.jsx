@@ -1,5 +1,5 @@
-import { formatDateNumeric, formatMonth } from '@/lib/format';
-import { normalizedSlipFigures } from '@/lib/payroll';
+import { formatCurrency, formatDateNumeric, formatMonth } from '@/lib/format';
+import { normalizedSlipFigures, slipPayBasis } from '@/lib/payroll';
 
 /**
  * What the document says when the slip's salary history cannot establish a
@@ -12,6 +12,25 @@ const SALARY_CONTEXT_NOTICE = {
 	ambiguous:
 		'More than one salary agreement covers this month. The amounts below are the recorded Payroll Slip figures and are shown unchanged.',
 };
+
+const INFO_LABEL_STYLE = {
+	border: '1px solid #d8b4fe',
+	background: '#faf5ff',
+	color: '#64126D',
+};
+const INFO_VALUE_STYLE = { border: '1px solid #d8b4fe' };
+
+const InfoLabel = ({ children }) => (
+	<td className="px-2 py-1.5 font-bold text-[10px]" style={INFO_LABEL_STYLE}>
+		{children}
+	</td>
+);
+
+const InfoValue = ({ children }) => (
+	<td className="px-2 py-1.5 bg-white" style={INFO_VALUE_STYLE}>
+		{children}
+	</td>
+);
 
 /**
  * The printable Payroll Slip document — company banner, earnings/deductions
@@ -28,6 +47,7 @@ export default function PayrollSlipDocument({ slip }) {
 	// print the stored DECIMAL strings, so keep two decimals to hold the same
 	// characters on screen.
 	const { gross, deductions, net } = normalizedSlipFigures(slip);
+	const payBasis = slipPayBasis(slip);
 	const salaryNotice = SALARY_CONTEXT_NOTICE[slip.salary_context?.state] ?? '';
 
 	return (
@@ -360,73 +380,47 @@ export default function PayrollSlipDocument({ slip }) {
 							{slip.payment_mode || ''}
 						</td>
 					</tr>
-					{/* The hours basis: month CTC ÷ month hours = rate, paid at the hours logged. */}
-					<tr>
-						<td
-							className="px-2 py-1.5 font-bold text-[10px]"
-							style={{
-								border: '1px solid #d8b4fe',
-								background: '#faf5ff',
-								color: '#64126D',
-							}}
-						>
-							CTC :
-						</td>
-						<td
-							className="px-2 py-1.5 bg-white"
-							style={{ border: '1px solid #d8b4fe' }}
-						>
-							{slip.ctc_used || ''}
-						</td>
-						<td
-							className="px-2 py-1.5 font-bold text-[10px]"
-							style={{
-								border: '1px solid #d8b4fe',
-								background: '#faf5ff',
-								color: '#64126D',
-							}}
-						>
-							BASIS HOURS :
-						</td>
-						<td
-							className="px-2 py-1.5 bg-white"
-							style={{ border: '1px solid #d8b4fe' }}
-						>
-							{slip.basis_hours || ''}
-						</td>
-						<td
-							className="px-2 py-1.5 font-bold text-[10px]"
-							style={{
-								border: '1px solid #d8b4fe',
-								background: '#faf5ff',
-								color: '#64126D',
-							}}
-						>
-							HOURS LOGGED :
-						</td>
-						<td
-							className="px-2 py-1.5 bg-white"
-							style={{ border: '1px solid #d8b4fe' }}
-						>
-							{slip.logged_hours || ''}
-						</td>
-						<td
-							className="px-2 py-1.5 font-bold text-[10px]"
-							style={{
-								border: '1px solid #d8b4fe',
-								background: '#faf5ff',
-								color: '#64126D',
-							}}
-						>
-							HOURLY RATE :
-						</td>
-						<td
-							className="px-2 py-1.5 bg-white"
-							style={{ border: '1px solid #d8b4fe' }}
-						>
-							{slip.hourly_rate || ''}
-						</td>
-					</tr>
+					{payBasis && (
+						<tr>
+							<InfoLabel>PAY BASIS :</InfoLabel>
+							<InfoValue>{payBasis.label}</InfoValue>
+							<InfoLabel>
+								{payBasis.basis === 'monthly'
+									? 'AGREED MONTHLY GROSS :'
+									: 'AGREED HOURLY WAGE :'}
+							</InfoLabel>
+							<InfoValue>{formatCurrency(payBasis.amount)}</InfoValue>
+							<InfoLabel>MONTH WORKING DAYS :</InfoLabel>
+							<InfoValue>{payBasis.monthWorkingDays || ''}</InfoValue>
+							<InfoLabel>PAID WORKING DAYS :</InfoLabel>
+							<InfoValue>{payBasis.paidWorkingDays || ''}</InfoValue>
+						</tr>
+					)}
+					{payBasis?.basis === 'monthly' && (
+						<tr>
+							<InfoLabel>EMPLOYMENT WORKING DAYS :</InfoLabel>
+							<InfoValue>{payBasis.employmentWorkingDays || ''}</InfoValue>
+							<InfoLabel>UNPAID LEAVE DAYS :</InfoLabel>
+							<InfoValue>{payBasis.unpaidLeaveDays || ''}</InfoValue>
+							<InfoLabel />
+							<InfoValue />
+							<InfoLabel />
+							<InfoValue />
+						</tr>
+					)}
+					{payBasis?.basis !== 'monthly' && (
+						<tr>
+							{/* The hours basis: month CTC ÷ month hours = rate, paid at the hours logged. */}
+							<InfoLabel>CTC :</InfoLabel>
+							<InfoValue>{slip.ctc_used || ''}</InfoValue>
+							<InfoLabel>BASIS HOURS :</InfoLabel>
+							<InfoValue>{slip.basis_hours || ''}</InfoValue>
+							<InfoLabel>HOURS LOGGED :</InfoLabel>
+							<InfoValue>{slip.logged_hours || ''}</InfoValue>
+							<InfoLabel>HOURLY RATE :</InfoLabel>
+							<InfoValue>{slip.hourly_rate || ''}</InfoValue>
+						</tr>
+					)}
 				</tbody>
 			</table>
 

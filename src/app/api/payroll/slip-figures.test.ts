@@ -28,6 +28,7 @@ const { GET: getSlips } = await import('@/app/api/payroll/slips/route');
 const { GET: getBulkPdf } = await import('@/app/api/payroll/bulk-pdf/route');
 const { renderSlipsPdf, slipSalaryContextNotice } =
 	await import('@/lib/slip-pdf');
+const { slipPayBasis } = await import('@/lib/payroll');
 const { slipFigures, normalizedSlipFigures } = await import('@/lib/payroll');
 
 const grant = grantFor(mocks.mockEnsurePermission);
@@ -425,5 +426,41 @@ describe('Payroll Slip figures are derived once (issue #251)', () => {
 		expect(slipSalaryContextNotice({ state: 'ambiguous' })).toContain(
 			'MORE THAN ONE SALARY AGREEMENT'
 		);
+	});
+});
+
+describe('Payroll Slip recorded Pay Basis (#490)', () => {
+	it('reads the basis and proration evidence from the slip snapshot', () => {
+		expect(
+			slipPayBasis({
+				pay_basis: 'monthly',
+				agreed_monthly_gross: '52000.00',
+				month_working_days: '24.00',
+				employment_working_days: '12.00',
+				unpaid_leave_days: '0.50',
+				paid_working_days: '11.50',
+			})
+		).toEqual({
+			basis: 'monthly',
+			label: 'Monthly salary',
+			amount: 52000,
+			monthWorkingDays: 24,
+			employmentWorkingDays: 12,
+			unpaidLeaveDays: 0.5,
+			paidWorkingDays: 11.5,
+		});
+	});
+
+	it('returns null for a legacy slip that recorded no Pay Basis', () => {
+		expect(slipPayBasis({ pay_basis: null, gross: '1000.00' })).toBeNull();
+	});
+
+	it('shows the agreed wage for an hourly agreement without repricing it', () => {
+		expect(
+			slipPayBasis({
+				pay_basis: 'hourly',
+				agreed_hourly_wage: '275.50',
+			})
+		).toMatchObject({ basis: 'hourly', label: 'Hourly wage', amount: 275.5 });
 	});
 });

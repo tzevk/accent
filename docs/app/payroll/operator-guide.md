@@ -9,17 +9,32 @@ started, locked and paid, and what to check when a number looks wrong.
 > migration/cutover procedure and its current verification state are in
 > [Salary Profiles migration and rollout](salary-profiles-rollout.md).
 
-The money is **hours-based**
-([ADR-0010](../../adr/0010-hours-logged-pay-basis.md)): a Payroll Slip pays the
-Salary Profile's CTC apportioned over the month's working hours, at the hours
-the employee logged on project activities.
+The money follows the agreement's **Pay Basis**
+([ADR-0039](../../adr/0039-payroll-uses-agreed-pay-bases.md)). A **Monthly
+salary** agreement pays its **Agreed Monthly Gross**, prorated only for the
+employment window and confirmed unpaid leave. A legacy agreement (no Pay
+Basis) still uses the hours-based rule
+([ADR-0010](../../adr/0010-hours-logged-pay-basis.md)); hourly agreements also
+keep that rule until hourly agreed-wage pricing ships.
 
 ```
-Gross (base)  = Hourly Rate × Logged Hours
-Hourly Rate   = CTC ÷ Basis Hours
-Basis Hours   = month's working days × std_hours_per_day (legacy default 8)
-Logged Hours  = Σ user_activity_assignments.daily_entries.hours, that calendar month
+Monthly salary: Gross (base) = Agreed Monthly Gross × paid working days ÷ month working days
+Legacy formula: Gross (base) = Hourly Rate × Logged Hours
+                Hourly Rate  = CTC ÷ Basis Hours
+                Basis Hours  = month's working days × std_hours_per_day (legacy default 8)
+                Logged Hours = Σ user_activity_assignments.daily_entries.hours, that calendar month
 ```
+
+For a monthly agreement, the paid working days are the HR calendar's working
+days inside the verified employment window (joining/exit dates inclusive) minus
+confirmed unpaid leave/HD fractions. The HR calendar excludes Sundays, the 2nd
+and 4th Saturdays (`isWeeklyOff`) and active non-optional `holiday_master`
+dates. A missing punch is never an absence and never reduces monthly pay. The
+legacy formula's Basis Hours keep their existing Sundays-plus-holidays calendar.
+
+Recurring **Other Allowances** are part of the agreed monthly gross: when it is
+recorded, it is allocated inside the gross first and the remainder is split
+across Basic+DA/HRA/Conveyance/Call, so it is never added a second time.
 
 - **CTC** = the agreement's explicit monthly `employer_cost`. A present zero is
   a real agreed CTC, not a request to fall back. Only when canonical CTC is
@@ -171,8 +186,11 @@ more-than-two-decimal amounts are refused. Only the selected amount is stored;
 the inactive amount reads **Not applicable** and is never inferred from CTC.
 An agreement saved without a Pay Basis stays legacy: the directory and history
 show **Legacy pay terms**, and earlier months are never silently converted or
-repriced. Payroll continues to price from its existing rule until the agreed
-terms are consumed at the selected cutover month.
+repriced. Monthly agreements now price from the agreed gross for the months
+they cover; an hourly agreement keeps the legacy formula until hourly
+agreed-wage pricing ships. A Payroll Slip records the Pay Basis, agreed amount
+and proration evidence it was priced with, so the run, document, PDF and Excel
+show the same basis and a later agreement change never reprices it.
 
 **Monthly CTC and pay settings.** The explicit **Monthly CTC** is the required
 main input and maps to `employee_salary_profile.employer_cost`. Zero is a valid
@@ -312,14 +330,25 @@ every payroll API additionally checks `RESOURCES.PAYROLL` (generate needs
 2. **Generate Payroll Slips** (`POST /api/payroll/generate`) — creates the month's Payroll Run as `draft` on first use.
    It generates slips for eligible Employees in the selected pay stream using the shared monthly employment rule.
    The covering canonical Salary Profile takes precedence over the legacy `salary_structures` fallback (ADR-0001).
-   **Employees who already have a slip are skipped** (`results.skipped`).
-   To recompute, reopen an unpaid finalized run if needed, then delete the affected draft slip and generate again.
-   `{ employee_id, preview: true }` checks the same eligibility and calculates one slip without saving it.
+   Draft creation is refused before the payroll month ends in IST
+   (`422 payroll_month_not_ended`); preview is allowed for any month.
+   **Employees who already have a slip are reported as already existing**
+   (`results.already_existing`), never overwritten.
+   The response separates `created`, `already_existing`, `excluded` (with the
+   readiness reason and fixing link) and `failed`, so a partial outcome cannot
+   read as a completed run. To recompute, reopen an unpaid finalized run if
+   needed, then delete the affected draft slip and generate again.
+   `{ employee_id, preview: true }` checks the same eligibility and calculates one
+   slip without saving it. `{ preview: true }` without an employee previews the
+   whole month: each ready Employee's priced figures and the excluded people,
+   with no run or slip written.
    A committed generation writes each slip's exact source-qualified agreement
    identity and durable Employee/month use in the same transaction. A preview
    writes neither, and a failed generation rolls both back. Competing covering
-   agreements, a missing agreement or a missing/invalid CTC refuse the Employee
-   with a named reason instead of choosing a row or inventing an amount.
+   agreements, a missing agreement, a missing Agreed Monthly Gross for a monthly
+   agreement, or a missing/invalid CTC for a legacy agreement refuse the
+   Employee with a named reason instead of choosing a row or inventing an
+   amount.
 3. **Review**: the **Payroll** stream opens the company sheet grid described
    below; the **Contract** stream keeps its existing
    `Days / Present / Hrs Logged / Rate/Hr / Basic … Gross / PF … Deductions /
@@ -340,7 +369,9 @@ every payroll API additionally checks `RESOURCES.PAYROLL` (generate needs
    Slips outside the eligible set also require correction.
    Joining Date takes precedence over Hire Date; Exit Date includes the final employed day.
    Select the Salary Profile covering the later of employment start and the month's first day.
-   The pay formula and full-month Basis Hours do not change; Logged Hours determine hours-based pay.
+   A monthly agreement pays its Agreed Monthly Gross prorated by the HR
+   working-day calendar; a legacy agreement keeps the hours-based formula, so
+   Logged Hours determine its pay.
    Finalization saves the validated employee roster and freezes Project allocations atomically.
    It also records durable source-qualified use for every member of the frozen
    roster, retained after those slips are deleted or the run is reopened.

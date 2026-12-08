@@ -131,7 +131,36 @@ export function normalizedSlipFigures(row) {
 }
 
 /**
- * The DA Component Rate in force on a date, or null when none is scheduled.
+ * The Pay Basis and proration evidence a Payroll Slip recorded, or null for a
+ * legacy slip priced by CTC × Logged Hours (ADR-0010).
+ *
+ * The slip's own columns are the snapshot (ADR-0009): this never reads the
+ * current Salary Profile, so the run, the document, the PDF and the Excel
+ * sheet show the agreement the month was actually priced from (#490).
+ */
+export function slipPayBasis(slip) {
+	const basis =
+		slip?.pay_basis === 'monthly'
+			? 'monthly'
+			: slip?.pay_basis === 'hourly'
+				? 'hourly'
+				: null;
+	if (!basis) return null;
+	return {
+		basis,
+		label: basis === 'monthly' ? 'Monthly salary' : 'Hourly wage',
+		amount:
+			basis === 'monthly'
+				? safeNum(slip.agreed_monthly_gross)
+				: safeNum(slip.agreed_hourly_wage),
+		monthWorkingDays: safeNum(slip.month_working_days),
+		employmentWorkingDays: safeNum(slip.employment_working_days),
+		unpaidLeaveDays: safeNum(slip.unpaid_leave_days),
+		paidWorkingDays: safeNum(slip.paid_working_days),
+	};
+}
+
+/** The DA Component Rate in force on a date, or null when none is scheduled.
  *
  * `payroll_schedules` is the single source for every component rate, DA
  * included (ADR-0001, #248), so the run dashboard, the Excel export, the

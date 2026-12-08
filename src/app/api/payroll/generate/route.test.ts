@@ -340,4 +340,146 @@ describe('payroll generate API — roster eligibility and Payroll Run lock (issu
 		expect(body.review_reason).toBe('employment_dates_missing');
 		expect(mocks.mockCalculateEmployeePayroll).not.toHaveBeenCalled();
 	});
+
+	it('previews the whole month with recorded Pay Basis and proration, without writing', async () => {
+		grant('payroll:create');
+		mocks.mockLoadPayrollRunRoster.mockResolvedValue(
+			roster([
+				{
+					...ELIGIBLE_MEMBER,
+					salary_profile: {
+						employer_cost: 26_000,
+						pay_basis: 'monthly',
+						agreed_monthly_gross: '52000.00',
+					},
+					salary_issue: null,
+				},
+				{
+					...ELIGIBLE_MEMBER,
+					employee_id: 8,
+					employee_code: 'EMP008',
+					name: 'No Agreement',
+					salary_profile: null,
+					profile_id: null,
+					profile_source: null,
+					salary_issue: 'salary_profile_missing',
+				},
+			])
+		);
+		mocks.mockCalculateEmployeePayroll.mockResolvedValue({
+			employee_id: 7,
+			pay_basis: 'monthly',
+			agreed_monthly_gross: 52_000,
+			agreed_hourly_wage: null,
+			proration: {
+				month_working_days: 24,
+				employment_working_days: 24,
+				unpaid_leave_days: 0,
+				paid_working_days: 24,
+			},
+			gross: 52_000,
+			total_earnings: 52_000,
+			total_deductions: 0,
+			net_pay: 52_000,
+			ctc_used: 0,
+			basis_hours: 0,
+			hourly_rate: 0,
+			logged_hours: 0,
+		});
+
+		const res = await POST(jsonRequest({ month: '2026-08-01', preview: true }));
+
+		expect(res.status).toBe(200);
+		const body = await res.json();
+		expect(body.preview).toBe(true);
+		expect(body.payrolls).toHaveLength(1);
+		expect(body.payrolls[0]).toMatchObject({
+			employee_id: 7,
+			pay_basis: 'monthly',
+			agreed_monthly_gross: 52_000,
+			gross: 52_000,
+			proration: { paid_working_days: 24 },
+		});
+		expect(body.already_existing).toEqual([]);
+		expect(body.excluded).toEqual([
+			expect.objectContaining({
+				employee_id: 8,
+				reason: 'salary_profile_missing',
+			}),
+		]);
+		expect(body.created).toEqual([]);
+		expect(
+			runStatements().some((sql) => sql.includes('INSERT INTO payroll_runs'))
+		).toBe(false);
+		expect(
+			runStatements().some((sql) => sql.includes('INSERT INTO payroll_slips'))
+		).toBe(false);
+	});
+
+	it('refuses draft creation before the month ends in IST but still previews it', async () => {
+		grant('payroll:create');
+		mocks.mockCalculateEmployeePayroll.mockResolvedValue({
+			employee_id: 7,
+			net_pay: 100,
+		});
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date('2026-08-15T00:00:00.000Z'));
+		try {
+			const write = await POST(
+				jsonRequest({ month: '2026-08-01', employee_id: 7 })
+			);
+			expect(write.status).toBe(422);
+			const refused = await write.json();
+			expect(refused.code).toBe('payroll_month_not_ended');
+			expect(refused.error).toMatch(/after the month ends in IST/i);
+			expect(mocks.mockGeneratePayrollSlip).not.toHaveBeenCalled();
+
+			const preview = await POST(
+				jsonRequest({ month: '2026-08-01', employee_id: 7, preview: true })
+			);
+			expect(preview.status).toBe(200);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('returns created, already-existing, excluded and failed lists from an all-employee run', async () => {
+		grant('payroll:create');
+		mocks.mockExecute.mockResolvedValue([[DRAFT_RUN], undefined]);
+		mocks.mockGenerateMonthlyPayroll.mockResolvedValue({
+			month: '2026-08-01',
+			total: 3,
+			success: 1,
+			failed: 1,
+			skipped: 1,
+			errors: [{ employee_id: 9, error: 'boom' }],
+			created: [{ employee_id: 7, name: 'Asha Rao', gross: 52_000 }],
+			already_existing: [{ employee_id: 8, name: 'Existing' }],
+			excluded: [
+				{
+					employee_id: 9,
+					name: 'Blocked',
+					reason: 'salary_profile_missing',
+				},
+			],
+		});
+
+		const res = await POST(jsonRequest({ month: '2026-08-01', all: true }));
+
+		expect(res.status).toBe(200);
+		const body = await res.json();
+		expect(body.results).toMatchObject({
+			success: 1,
+			skipped: 1,
+			failed: 1,
+			created: [expect.objectContaining({ employee_id: 7 })],
+			already_existing: [expect.objectContaining({ employee_id: 8 })],
+			excluded: [
+				expect.objectContaining({
+					employee_id: 9,
+					reason: 'salary_profile_missing',
+				}),
+			],
+		});
+	});
 });

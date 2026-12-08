@@ -473,6 +473,48 @@ describe('Salary Profile selection', () => {
 		expect(member.salary_profile?.employer_cost).toBe(0);
 	});
 
+	it('does not require a CTC for a monthly agreement with agreed pay terms', () => {
+		const member = onlyMember(
+			build({
+				employees: [employee()],
+				canonical_profiles: [
+					profile({
+						id: 10,
+						employer_cost: null,
+						gross_salary: null,
+						gross: null,
+						pay_basis: 'monthly',
+						agreed_monthly_gross: '52000.00',
+					}),
+				],
+			})
+		);
+
+		expect(member.profile_id).toBe(10);
+		expect(member.salary_issue).toBeNull();
+		expect(member.salary_ctc_source).toBe('none');
+		expect(member.salary_profile?.pay_basis).toBe('monthly');
+		expect(member.salary_profile?.agreed_monthly_gross).toBe('52000.00');
+	});
+
+	it('names a monthly agreement whose agreed gross is missing', () => {
+		const member = onlyMember(
+			build({
+				employees: [employee()],
+				canonical_profiles: [
+					profile({
+						id: 10,
+						employer_cost: 30_000,
+						pay_basis: 'monthly',
+						agreed_monthly_gross: null,
+					}),
+				],
+			})
+		);
+
+		expect(member.salary_issue).toBe('salary_agreed_amount_missing');
+	});
+
 	it('reports a covering agreement with no CTC without inventing a gross', () => {
 		const member = onlyMember(
 			build({
