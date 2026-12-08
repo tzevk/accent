@@ -914,7 +914,7 @@ export async function generateSingleEmployeePayrollThroughBrowser(
 	await expect(
 		page
 			.getByRole('region', { name: 'Payroll submission' })
-			.getByRole('list', { name: 'Submitted Payroll Slips' })
+			.getByRole('list', { name: 'Submitted Payroll Slips', exact: true })
 	).toContainText(fixture.employees.noProfile.fullName);
 	return result.body;
 }

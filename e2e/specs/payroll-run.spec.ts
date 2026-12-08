@@ -347,13 +347,20 @@ test('HR payroll completes only after the named employee blocker is fixed', asyn
 		submission.getByRole('status').filter({ hasText: /^Partial/ })
 	).toBeVisible();
 	await expect(
-		submission.getByRole('list', { name: 'Submitted Payroll Slips' })
+		submission.getByRole('list', {
+			name: 'Submitted Payroll Slips',
+			exact: true,
+		})
 	).toContainText(monthly.fullName);
 	await expect(
-		submission.getByRole('list', { name: 'Submitted Payroll Slips' })
+		submission.getByRole('list', {
+			name: 'Submitted Payroll Slips',
+			exact: true,
+		})
 	).toContainText(hourly.fullName);
 	const unsubmittedList = submission.getByRole('list', {
 		name: 'Unsubmitted Payroll Slips',
+		exact: true,
 	});
 	await expect(unsubmittedList).toContainText(blocker.fullName);
 	await expect(unsubmittedList).toContainText(
@@ -424,7 +431,10 @@ test('HR payroll completes only after the named employee blocker is fixed', asyn
 		submission.getByRole('status').filter({ hasText: /^Complete/ })
 	).toBeVisible();
 	await expect(
-		submission.getByRole('list', { name: 'Submitted Payroll Slips' })
+		submission.getByRole('list', {
+			name: 'Submitted Payroll Slips',
+			exact: true,
+		})
 	).toContainText(blocker.fullName);
 	await expect(
 		page.getByRole('heading', { name: /^Payroll Run/ }).getByText('Finalized', {
