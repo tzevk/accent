@@ -180,7 +180,9 @@ function sheetRow(page: Page, fullName: string): Locator {
 	return companySheet(page)
 		.getByRole('row')
 		.filter({
-			has: companySheet(page).getByRole('link', {
+			// The inner locator is re-rooted at each candidate row, so it must
+			// start from the page, never from the company sheet again.
+			has: page.getByRole('link', {
 				name: fullName,
 				exact: true,
 			}),
@@ -559,9 +561,11 @@ test('HR payroll completes only after the named employee blocker is fixed', asyn
 			})
 			.first()
 	).toBeVisible();
+	// The totals row prints plain two-decimal figures, and with zero deductions
+	// the gross and net cells both carry the recorded amount.
 	await expect(
 		page.getByText(plainMoney(HR_PAYROLL_MONEY.monthlyGross), { exact: true })
-	).toBeVisible();
+	).toHaveCount(2);
 
 	await openPayrollMonth(page, monthSlug);
 	await sheetRow(page, hourly.fullName)
@@ -584,7 +588,7 @@ test('HR payroll completes only after the named employee blocker is fixed', asyn
 	await expect(page.getByText('v1', { exact: true })).toBeVisible();
 	await expect(
 		page.getByText(plainMoney(HR_PAYROLL_MONEY.hourlyGross), { exact: true })
-	).toBeVisible();
+	).toHaveCount(2);
 
 	await openPayrollMonth(page, monthSlug);
 	const downloadPromise = page.waitForEvent('download');
@@ -609,9 +613,11 @@ test('HR payroll completes only after the named employee blocker is fixed', asyn
 	expect(pdfText).toContain('AGREED MONTHLY GROSS');
 	expect(pdfText).toContain('AGREED HOURLY WAGE');
 	expect(pdfText).toContain('PAYABLE HOURS');
-	expect(pdfText).toContain('50,000.00');
-	expect(pdfText).toContain('2,755.00');
-	expect(pdfText).toContain('40,000.00');
+	// The PDF's dense money cells are grouped, up-to-two-decimal figures with
+	// no currency symbol, so the raw page text carries those exact strings.
+	expect(pdfText).toContain('(50,000) Tj');
+	expect(pdfText).toContain('(2,755) Tj');
+	expect(pdfText).toContain('(40,000) Tj');
 
 	const excelPromise = page.waitForEvent('download');
 	await page.getByRole('button', { name: 'Export Excel', exact: true }).click();
@@ -684,9 +690,11 @@ test('HR payroll completes only after the named employee blocker is fixed', asyn
 		page.getByRole('heading', { name: 'Monthly Time Sheet', exact: true })
 	).toBeVisible();
 	const timesheetState = page.getByTestId('timesheet-submission-state');
-	await expect(timesheetState).toContainText('Submitted');
+	// The successful hourly slip payrolled the submission, and the report
+	// renders payable hours with the app's two-decimal number format.
+	await expect(timesheetState).toContainText('Payrolled');
 	await expect(timesheetState).toContainText(
-		`${HR_PAYROLL_MONEY.hourlyHours} h submitted`
+		`${plainMoney(HR_PAYROLL_MONEY.hourlyHours)} h submitted`
 	);
 	await expect(timesheetState).toContainText('Version 1');
 });

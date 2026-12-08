@@ -65,6 +65,18 @@ interface SingleGenerationBody {
 	code?: string;
 }
 
+/** The Payroll Run submit response's proof fields (`/api/payroll/runs/submit`). */
+interface PayrollSubmissionBody {
+	success: boolean;
+	message: string;
+	data: {
+		status: string;
+		complete: boolean;
+		submitted: Array<{ employee_id: number; name: string | null }>;
+		unsubmitted: Array<{ employee_id: number }>;
+	};
+}
+
 interface SalaryTimelineBody {
 	success: boolean;
 	data: {
@@ -81,8 +93,9 @@ interface ExpectedSalaryCommand {
 	operation: 'create-initial' | 'correct' | 'revise' | 'cancel';
 	/**
 	 * The command classifies the row against the server date (today). The
-	 * fixture's payroll months are 2032-2035, so a row that covers that month is
-	 * still "scheduled" from the server's point of view.
+	 * fixture's payroll month is completed, so the created and corrected
+	 * agreements are already "current" to the command, while a revision
+	 * scheduled into a later month stays "scheduled".
 	 */
 	classification: 'current' | 'scheduled' | 'previous' | 'cancelled';
 	/**
@@ -617,7 +630,7 @@ export async function createInitialSalaryAgreement(
 
 	const result = await saveSalaryCommand(page, fixture, 'Save new agreement', {
 		operation: 'create-initial',
-		classification: 'scheduled',
+		classification: 'current',
 		asOfClassification: 'current',
 	});
 	await expect(page.getByText(/Salary Profile created/)).toBeVisible();
@@ -687,6 +700,11 @@ export async function createAgreedSalaryAgreementInEditor(
 		.getByLabel('Monthly CTC', { exact: true })
 		.fill(String(options.ctc));
 	await page.getByLabel('Standard daily hours', { exact: true }).fill('8');
+	// This authored agreement must record zero deductions, so opt out of the
+	// editor's default-on Employee PF; the other deduction defaults are off.
+	const employeePf = page.getByRole('checkbox', { name: 'PF', exact: true });
+	await employeePf.uncheck();
+	await expect(employeePf).not.toBeChecked();
 
 	await page
 		.getByRole('button', { name: 'Review new agreement', exact: true })
@@ -758,7 +776,7 @@ export async function correctUnusedAgreementWithConflict(
 			'Save correction',
 			{
 				operation: 'correct',
-				classification: 'scheduled',
+				classification: 'current',
 				asOfClassification: 'current',
 			}
 		);
@@ -801,6 +819,12 @@ export async function correctUnusedAgreementWithConflict(
  * `employee_id` request (real handler and persistence, no mock) and the same
  * Payroll Run page then proves the persisted slip is visible. The exclusive
  * fixture month and production handler remain authoritative.
+ *
+ * Generation records a draft; Salary Use Protection and the submitted state are
+ * recorded when the run is submitted. Submitting the same page's run is
+ * therefore part of this journey: the fixture's other expected Employees keep
+ * the run partial, while this Employee's slip is recorded and its agreement
+ * becomes durable payroll use.
  */
 export async function generateSingleEmployeePayrollThroughBrowser(
 	page: Page,
@@ -864,6 +888,34 @@ export async function generateSingleEmployeePayrollThroughBrowser(
 			exact: true,
 		})
 	).toBeVisible();
+
+	// A generated slip is only a draft. Record it the way an operator does: the
+	// page's own Submit Payroll Run confirmation, then the named submission
+	// result. The run stays partial because the fixture's other expected
+	// Employees have no draft, which is exactly one recorded slip's proof.
+	page.once('dialog', (dialog) => void dialog.accept());
+	const submissionResponse = page.waitForResponse(
+		(response) =>
+			new URL(response.url()).pathname === '/api/payroll/runs/submit' &&
+			response.request().method() === 'POST'
+	);
+	await page
+		.getByRole('button', { name: 'Submit Payroll Run', exact: true })
+		.click();
+	const submittedResponse = await submissionResponse;
+	expect(submittedResponse.status()).toBe(200);
+	const submission = (await submittedResponse.json()) as PayrollSubmissionBody;
+	expect(submission.success).toBe(true);
+	expect(submission.data.status).toBe('processing');
+	expect(submission.data.complete).toBe(false);
+	expect(submission.data.submitted.map((entry) => entry.employee_id)).toContain(
+		fixture.employees.noProfile.id
+	);
+	await expect(
+		page
+			.getByRole('region', { name: 'Payroll submission' })
+			.getByRole('list', { name: 'Submitted Payroll Slips' })
+	).toContainText(fixture.employees.noProfile.fullName);
 	return result.body;
 }
 
@@ -1005,8 +1057,9 @@ export async function cancelScheduledSalaryRevision(
  *
  * The two classifications are deliberately separate: the command classifies the
  * row against the server date, while the editor's read classifies it against the
- * editor's as-of date. The fixture's payroll months are far in the future, so a
- * row the editor already treats as covering is still "scheduled" to the command.
+ * editor's as-of date. The fixture's payroll month is completed, so the covering
+ * row is "current" to the command and current at the editor's mid-month as-of
+ * date; only the later revision remains "scheduled" in both reads.
  */
 async function saveSalaryCommand(
 	page: Page,
@@ -1494,7 +1547,9 @@ export function expectGeneratedState(
 	fixture: SalaryProfilesFixture,
 	corrected: SalaryCommandResult
 ): void {
-	expect(state.run?.status).toBe('draft');
+	// Generation creates the draft and submission records it; the fixture's
+	// other expected Employees keep the run partial.
+	expect(state.run?.status).toBe('processing');
 	const agreements = agreementsFor(state, fixture.employees.noProfile.id);
 	expect(agreements).toHaveLength(1);
 	const agreement = agreements[0];
@@ -1521,7 +1576,7 @@ export function expectGeneratedState(
 		month: fixture.month,
 		agreementId: corrected.agreement_id,
 		agreementSource: 'employee_salary_profile',
-		evidence: 'payroll_generation',
+		evidence: 'payroll_finalization',
 		isAmbiguous: 0,
 		firstUsedBy: fixture.editor.userId,
 	});
@@ -1550,13 +1605,20 @@ export function expectRevisionState(
 	expect(successor.isActive).toBe(1);
 	expect(predecessor.effectiveTo).toBe(previousDay(fixture.revisionMonth));
 	expect(predecessor.employerCost).toBe(fixture.amounts.correctedCtc);
+	// Payroll submission also writes an audit row for this Employee, so the
+	// lifecycle list stays scoped to the salary-profile entity.
 	const audits = state.audits
-		.filter((row) => row.employeeId === fixture.employees.noProfile.id)
+		.filter(
+			(row) =>
+				row.employeeId === fixture.employees.noProfile.id &&
+				row.entityType === 'salary_profile'
+		)
 		.map((row) => row.action);
 	expect(audits).toEqual(['create', 'correct', 'revise']);
 	const reviseAudit = state.audits.find(
 		(row) =>
 			row.employeeId === fixture.employees.noProfile.id &&
+			row.entityType === 'salary_profile' &&
 			row.action === 'revise'
 	);
 	expect(reviseAudit?.entityId).toBe(revision.agreement_id);
@@ -1589,12 +1651,17 @@ export function expectCancelledState(
 	expect(cancelledRow.cancelledBy).toBe(fixture.editor.userId);
 	expect(cancelledRow.cancelledReason).toBe('E2E434 abandoned hike');
 	const audits = state.audits
-		.filter((row) => row.employeeId === fixture.employees.noProfile.id)
+		.filter(
+			(row) =>
+				row.employeeId === fixture.employees.noProfile.id &&
+				row.entityType === 'salary_profile'
+		)
 		.map((row) => row.action);
 	expect(audits).toEqual(['create', 'correct', 'revise', 'cancel']);
 	const cancelAudit = state.audits.find(
 		(row) =>
 			row.employeeId === fixture.employees.noProfile.id &&
+			row.entityType === 'salary_profile' &&
 			row.action === 'cancel'
 	);
 	expect(cancelAudit?.entityId).toBe(revision.agreement_id);

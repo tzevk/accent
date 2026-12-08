@@ -120,8 +120,10 @@ test('linked employee selects a different month and sees only their logged hours
 	await expect(
 		submissionStrip.getByText('Submitted', { exact: true })
 	).toBeVisible();
+	// The strip renders payable hours with the app's two-decimal number
+	// formatter, so the seeded 6.5 hours read as "6.50 h submitted".
 	await expect(submissionStrip).toContainText(
-		`${seeded.target.totalHours} h submitted`
+		`${seeded.target.totalHours.toFixed(2)} h submitted`
 	);
 	await expect(
 		submissionStrip.getByRole('button', {
