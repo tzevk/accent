@@ -162,6 +162,18 @@ legacy-only onboarding starts prospectively on a month boundary, leaving the
 historical legacy terms to earlier periods. Date checks use the server payroll
 calendar, not the browser timezone.
 
+**Pay Basis and agreed amounts.** Every new agreement may record an explicit
+**Pay Basis** and the agreed amount that matches it: **Monthly salary** stores
+**Agreed Monthly Gross**, and **Hourly wage** stores **Agreed Hourly Wage**.
+The matching amount is required when a basis is chosen; a deliberate zero is a
+real agreed amount, while blank means not recorded. Negative, non-finite and
+more-than-two-decimal amounts are refused. Only the selected amount is stored;
+the inactive amount reads **Not applicable** and is never inferred from CTC.
+An agreement saved without a Pay Basis stays legacy: the directory and history
+show **Legacy pay terms**, and earlier months are never silently converted or
+repriced. Payroll continues to price from its existing rule until the agreed
+terms are consumed at the selected cutover month.
+
 **Monthly CTC and pay settings.** The explicit **Monthly CTC** is the required
 main input and maps to `employee_salary_profile.employer_cost`. Zero is a valid
 agreed amount. Missing, non-finite, negative and out-of-range values are

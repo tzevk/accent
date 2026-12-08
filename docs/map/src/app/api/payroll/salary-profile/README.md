@@ -27,6 +27,7 @@ Body: `operation` is one of `create-initial`, `correct`, `revise`, `cancel`.
 - A missing or invalid session user id returns `401`; the route will not run a write without a real performer.
 - The command runs in `withTransaction(..., { isolation: SALARY_WRITE_ISOLATION })`.
 - `runSalaryCommand` applies the dated revision, version, overlap, use-protection, and cancellation rules.
+- Non-cancel operations carry the optional agreed Pay Basis: `pay_basis` (`monthly` or `hourly`) plus its matching `agreed_monthly_gross` or `agreed_hourly_wage`. Omitted fields preserve stored terms; all three NULL is the legacy agreement. A deliberate zero is valid, and the inactive amount is stored as NULL.
 - The response carries `operation`, `agreement_id`, `timeline_version`, `classification`, `effective_from`, and `effective_to`.
 - A domain refusal maps its own status, error message, code, and details. A stale version is a `409`.
 
@@ -38,7 +39,8 @@ Query: required positive `employee_id`; optional `date` and `month`.
 
 - `payroll:read` is the only gate.
 - `getPermissionsFor(user, payroll)` is used only to tell the reader whether update/delete actions are available. It does not widen access.
-- `withDb` supplies the connection; `readSalaryTimeline` returns the employee identity, server date, as-of date, month, timeline version, permissions, use state, basis, leave usage, agreement list, current selection, and legacy current state.
+- `withDb` supplies the connection; `readSalaryTimeline` returns the employee identity, server date, as-of date, month, timeline version, permissions, use state, basis, leave usage, agreement list, current selection, and legacy current state. Each agreement carries `pay_terms`.
+- An agreement without a Pay Basis reads `pay_terms.legacy: true`; the API never infers a basis or amount from CTC or a legacy gross.
 - A missing employee returns `404`.
 - A date and month conflict is rejected by the reader.
 
@@ -47,9 +49,9 @@ Query: required positive `employee_id`; optional `date` and `month`.
 Both require `payroll:read` only. An employees-only caller is denied.
 
 - **Batch:** `ids` is an optional comma-separated integer list; omit it for employees with any active agreement. `date` or `month` selects the period; supplying both is `400`. `full=1` returns the full normalized profile instead of the lightweight subset.
-- Each requested live employee gets an explicit `selected` / `unavailable` / `ambiguous` entry. A missing or future-only agreement is never replaced by the newest row.
+- Each requested live employee gets an explicit `selected` / `unavailable` / `ambiguous` entry. A missing or future-only agreement is never replaced by the newest row. A selected entry exposes its `pay_terms`.
 - `missing_ids` reports ids that did not resolve to an employee.
-- **Resolve:** `employee_id` is required. `date` or `month` selects the period. The response includes the covering source-qualified agreement, classification, disclosed CTC, use state, and timeline version.
+- **Resolve:** `employee_id` is required. `date` or `month` selects the period. The response includes the covering source-qualified agreement, classification, disclosed CTC, agreed pay terms, use state, and timeline version.
 - Resolve returns `404` for an employee that is not live.
 - A future-only agreement does not stand in for an uncovered historical period.
 
