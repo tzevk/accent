@@ -446,10 +446,9 @@ const DEFAULT_ACTIVITY_SORT = { key: 'due_date', dir: 'desc' };
 const IST_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
 const DAY_OFF_ROW_COLORS = {
-	Saturday:
-		'bg-violet-100 text-violet-950 dark:bg-violet-950 dark:text-violet-100',
-	Sunday: 'bg-sky-100 text-sky-950 dark:bg-sky-950 dark:text-sky-100',
-	holiday: 'bg-amber-100 text-amber-950 dark:bg-amber-950 dark:text-amber-100',
+	Saturday: 'bg-violet-100 text-violet-950',
+	Sunday: 'bg-sky-100 text-sky-950',
+	holiday: 'bg-amber-100 text-amber-950',
 };
 
 /** The weekday word a weekly-off marker shows instead of a holiday name. */
