@@ -3,6 +3,7 @@ import type {
 	APIResponse,
 	Response,
 } from '@playwright/test';
+import type { Connection, RowDataPacket } from 'mysql2/promise';
 import { test, expect } from '../support/test.ts';
 import { signInThroughUi } from '../support/auth.ts';
 import {
@@ -12,6 +13,7 @@ import {
 	seedEmployeeWorkPeriodFixture,
 	type TimeLogin,
 } from '../fixtures/employee-time.ts';
+import { istDate } from '@/lib/work-periods';
 
 let fixture: { dispose(): Promise<void> } | null = null;
 
@@ -56,8 +58,71 @@ async function expectMutation(
 interface HistoryPageRow {
 	kind: 'period' | 'legacy';
 	key: string;
-	period: { id: string } | null;
+	period: { id: string; editable?: boolean; deletable?: boolean } | null;
+	assignmentId: string | null;
+	entryIndex: number | null;
+	revision: string | null;
+	deletable?: boolean;
 	projectCode: string;
+	dateCompleted: string;
+	manhours: number;
+	rangeManhours: number;
+	rangeQuantity: number;
+	quantity: number;
+	remarks: string;
+}
+
+interface LegacyAssignmentRow extends RowDataPacket {
+	actual_hours: number | string | null;
+	qty_completed: number | string | null;
+	daily_entries: unknown;
+}
+
+interface LegacyAssignmentState {
+	actualHours: number;
+	qtyCompleted: number;
+	entries: Record<string, unknown>[];
+}
+
+/**
+ * Keep the replacement inside the same IST month. The legacy entry is
+ * historical, so even the day-one fallback stays a valid non-future date.
+ */
+function previousDateInMonth(date: string): string {
+	const day = Number(date.slice(8, 10));
+	const month = date.slice(0, 7);
+	return day > 1
+		? `${month}-${String(day - 1).padStart(2, '0')}`
+		: `${month}-02`;
+}
+
+function decodedDailyEntries(value: unknown): Record<string, unknown>[] {
+	const parsed =
+		typeof value === 'string' ? (JSON.parse(value) as unknown) : value;
+	if (!Array.isArray(parsed)) return [];
+	return parsed.filter(
+		(entry): entry is Record<string, unknown> =>
+			Boolean(entry) && typeof entry === 'object'
+	);
+}
+
+async function readLegacyAssignment(
+	db: Connection,
+	assignmentId: string
+): Promise<LegacyAssignmentState> {
+	const [rows] = await db.execute<LegacyAssignmentRow[]>(
+		`SELECT actual_hours, qty_completed, daily_entries
+		   FROM user_activity_assignments
+		  WHERE id = ?`,
+		[assignmentId]
+	);
+	expect(rows).toHaveLength(1);
+	const row = rows[0];
+	return {
+		actualHours: Number(row.actual_hours),
+		qtyCompleted: Number(row.qty_completed),
+		entries: decodedDailyEntries(row.daily_entries),
+	};
 }
 
 interface HistoryPage {
@@ -71,19 +136,10 @@ interface HistoryPage {
 	};
 }
 
-function monthBounds(month: string): { from: string; to: string } {
-	const [year, monthNumber] = month.split('-').map(Number);
-	const lastDay = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
-	return {
-		from: `${month}-01`,
-		to: `${month}-${String(lastDay).padStart(2, '0')}`,
-	};
-}
-
 async function readHistoryPage(
 	client: APIRequestContext,
 	login: TimeLogin,
-	input: { offset: number; search?: string }
+	input: { offset: number; search?: string; from?: string; to?: string }
 ): Promise<HistoryPage> {
 	const params = new URLSearchParams({
 		history: '1',
@@ -94,6 +150,8 @@ async function readHistoryPage(
 		direction: 'desc',
 	});
 	if (input.search !== undefined) params.set('search', input.search);
+	if (input.from !== undefined) params.set('from', input.from);
+	if (input.to !== undefined) params.set('to', input.to);
 	const response = await client.get(`/api/work-periods?${params.toString()}`);
 	expect(response.status()).toBe(200);
 	const body = (await response.json()) as HistoryPage;
@@ -103,24 +161,33 @@ async function readHistoryPage(
 
 // Actor: the Employee who owns both historical entries, signed in normally.
 // Starting state: one manager-recorded overnight Work Period and one legacy
-// duration-only Daily Activity Entry starting in the same previous IST week.
-// Action: open the dashboard on all time, page through that history through
-// the authenticated API, filter it by month and an exact date, then inspect
-// both grey Edit controls and delete both through the dashboard.
-// Proof: the API pages are stable and globally totalled, search finds the
-// older legacy row, the filters select the recorded month, the empty all-time
-// table says no work is recorded, and MariaDB retains each original in
-// deleted_project_activity_entries.
-test('history shows and deletes historical Daily Activity Entries and Work Periods', async ({
+// duration-only Daily Activity Entry in a fixed older IST month.
+// Action: open the dashboard on its default current IST month, switch to all
+// time, page through that history through the authenticated API, filter it by
+// month, prove the single-day clipped hours through that API, confirm the
+// canonical period is editable, edit the duration-only entry through the
+// dashboard, reload, then delete both through the dashboard.
+// Proof: the API pages are stable and globally totalled, the default current
+// month hides the fixed older rows until All time, search finds the older
+// legacy row, the filters select the recorded month, the edited legacy
+// entry and its aggregate persist without double counting, the empty month
+// shows no recorded rows or totals while day-off markers remain, and MariaDB
+// retains each original in deleted_project_activity_entries with the edited
+// legacy values.
+test('history edits and deletes historical Daily Activity Entries and Work Periods', async ({
 	page,
 	request,
 	db,
 	namespace,
 }) => {
-	const seeded = await seedEmployeeWorkPeriodFixture(db, namespace, 'previous');
+	const seeded = await seedEmployeeWorkPeriodFixture(db, namespace, 'fixed');
 	fixture = seeded;
 	const date = seeded.legacy.date;
 	const remarks = `${namespace} historical Work Period`;
+	const editedDate = previousDateInMonth(date);
+	const editedHours = 2.5;
+	const editedQuantity = 3;
+	const editedRemarks = `${namespace} edited historical Daily Activity Entry`;
 	const overnightEndDate = new Date(`${date}T00:00:00Z`);
 	overnightEndDate.setUTCDate(overnightEndDate.getUTCDate() + 1);
 	const overnightEnd = overnightEndDate.toISOString().slice(0, 10);
@@ -143,11 +210,38 @@ test('history shows and deletes historical Daily Activity Entries and Work Perio
 	await signInThroughUi(page, seeded.login);
 	const table = page.getByRole('table', { name: 'Project activity table' });
 	await expect(table).toBeVisible();
+	const monthControl = page.getByLabel('Month', { exact: true });
+	const currentMonth = istDate(Date.now()).slice(0, 7);
+	await expect(monthControl).toHaveValue(currentMonth);
+	await expect(
+		page.getByRole('button', { name: 'All time', exact: true })
+	).toBeVisible();
+	await expect(
+		page.getByRole('button', { name: 'Clear filters', exact: true })
+	).toHaveCount(0);
+
+	const reminder = page.getByRole('dialog', {
+		name: 'Activity Update Required',
+	});
+	await reminder
+		.getByRole('button', { name: 'Update Now', exact: true })
+		.click();
+	await expect(reminder).toBeHidden();
+
+	// The fixed historical month is outside the default month. All time is the
+	// explicit opt-in that keeps the whole history browsable.
 	const recorded = table.getByRole('row').filter({ hasText: remarks });
 	const legacy = table
 		.getByRole('row')
 		.filter({ hasText: seeded.secondary.project.code })
 		.filter({ hasText: seeded.secondary.name });
+	await expect(recorded).toHaveCount(0);
+	await expect(legacy).toHaveCount(0);
+	await page.getByRole('button', { name: 'All time', exact: true }).click();
+	await expect(monthControl).toHaveValue('');
+	await expect(
+		page.getByRole('button', { name: 'This month', exact: true })
+	).toBeVisible();
 	await expect(recorded).toHaveCount(1);
 	await expect(legacy).toHaveCount(1);
 
@@ -184,8 +278,28 @@ test('history shows and deletes historical Daily Activity Entries and Work Perio
 	const legacyPageRow = [firstRow, secondRow].find(
 		(row) => row.kind === 'legacy'
 	);
-	expect(canonicalPageRow?.period?.id).toBe(workPeriodId);
+	expect(canonicalPageRow?.period).toMatchObject({
+		id: workPeriodId,
+		editable: true,
+		deletable: true,
+	});
 	expect(legacyPageRow?.projectCode).toBe(seeded.secondary.project.code);
+	expect(legacyPageRow?.deletable).toBe(true);
+	expect(legacyPageRow?.assignmentId).toBe(seeded.secondary.assignmentId);
+	expect(legacyPageRow?.entryIndex).toBe(0);
+	expect(legacyPageRow?.dateCompleted).toBe(date);
+	expect(legacyPageRow?.manhours).toBeCloseTo(1.25, 6);
+	expect(legacyPageRow?.quantity).toBe(0);
+	expect(legacyPageRow?.remarks).toBe('');
+	const legacyEntryIndex = legacyPageRow?.entryIndex;
+	const legacyRevision = legacyPageRow?.revision;
+	if (
+		legacyEntryIndex === null ||
+		legacyEntryIndex === undefined ||
+		!legacyRevision
+	) {
+		throw new Error('[employee-work-history] legacy row has no revision');
+	}
 
 	// Search runs over every matching record, not only the loaded pages.
 	const searchedPage = await readHistoryPage(historyClient, seeded.login, {
@@ -202,23 +316,77 @@ test('history shows and deletes historical Daily Activity Entries and Work Perio
 		projectCode: seeded.secondary.project.code,
 	});
 
-	const from = page.getByLabel('From', { exact: true });
-	const to = page.getByLabel('To', { exact: true });
-	const monthControl = page.getByLabel('Month', { exact: true });
-	await expect(from).toHaveValue('');
-	await expect(to).toHaveValue('');
-	await expect(monthControl).toHaveValue('');
-	await expect(
-		page.getByRole('button', { name: 'Previous week', exact: true })
-	).toHaveCount(0);
-	await expect(table.getByText(/^No work recorded/)).toHaveCount(0);
-
-	const reminder = page.getByRole('dialog', {
-		name: 'Activity Update Required',
+	// A mismatched revision must not touch the legacy row. The narrow
+	// authorization checks below must also leave the stored Work Period alone.
+	const employeeClient = page.context().request;
+	const staleEdit = await employeeClient.put('/api/work-periods', {
+		data: {
+			kind: 'legacy',
+			projectId: seeded.secondary.project.id,
+			assignmentId: seeded.secondary.assignmentId,
+			entryIndex: legacyEntryIndex,
+			revision: '0'.repeat(64),
+			date: editedDate,
+			hours: editedHours,
+			qty_done: editedQuantity,
+			remarks: editedRemarks,
+		},
 	});
-	await reminder
-		.getByRole('button', { name: 'Update Now', exact: true })
-		.click();
+	expect(staleEdit.status()).toBe(409);
+	expect(await staleEdit.json()).toMatchObject({
+		success: false,
+		code: 'WORK_PERIOD_WRITE_FAILED',
+		error: 'The Daily Activity Entry changed. Refresh the list and try again.',
+	});
+	const staleLegacyState = await readLegacyAssignment(
+		db,
+		seeded.secondary.assignmentId
+	);
+	expect(staleLegacyState.entries).toHaveLength(1);
+	expect(staleLegacyState.entries[0]).toMatchObject({ date, hours: 1.25 });
+	expect(staleLegacyState.actualHours).toBeCloseTo(1.25, 6);
+	const startingQtyCompleted = staleLegacyState.qtyCompleted;
+
+	// The Employee owns this Work Period but may not use manager scope, and
+	// may not address it through another Project.
+	const managerDenied = await employeeClient.put('/api/work-periods', {
+		data: {
+			id: workPeriodId,
+			projectId: seeded.primary.project.id,
+			manager: true,
+			start: `${date}T22:00`,
+			end: `${overnightEnd}T02:00`,
+			quantity: 99,
+			dateCompleted: date,
+			remarks,
+		},
+	});
+	expect(managerDenied.status()).toBe(403);
+	expect((await managerDenied.json()).code).toBe('PROJECT_ACCESS_DENIED');
+	const projectDenied = await employeeClient.delete('/api/work-periods', {
+		data: {
+			id: workPeriodId,
+			projectId: seeded.secondary.project.id,
+			kind: 'period',
+		},
+	});
+	expect(projectDenied.status()).toBe(404);
+	expect((await projectDenied.json()).code).toBe('WORK_PERIOD_NOT_FOUND');
+	const unchangedPeriods = await readWorkPeriods(db, {
+		employeeId: seeded.employee.id,
+		assignmentId: seeded.primary.assignmentId,
+	});
+	expect(unchangedPeriods).toHaveLength(1);
+	expect(unchangedPeriods[0]).toMatchObject({
+		id: workPeriodId,
+		startMs: Date.parse(`${date}T23:00:00+05:30`),
+		endMs: Date.parse(`${overnightEnd}T01:00:00+05:30`),
+		quantity: 0,
+		dateCompleted: date,
+		remarks,
+	});
+
+	await expect(table.getByText(/^No work recorded/)).toHaveCount(0);
 
 	const dateLabel = new Intl.DateTimeFormat('en-IN', {
 		day: '2-digit',
@@ -226,6 +394,12 @@ test('history shows and deletes historical Daily Activity Entries and Work Perio
 		year: 'numeric',
 		timeZone: 'UTC',
 	}).format(new Date(`${date}T00:00:00Z`));
+	const overnightEndLabel = new Intl.DateTimeFormat('en-IN', {
+		day: '2-digit',
+		month: 'short',
+		year: 'numeric',
+		timeZone: 'UTC',
+	}).format(new Date(`${overnightEnd}T00:00:00Z`));
 	for (const [row, hours] of [
 		[recorded, '2'],
 		[legacy, '1.25'],
@@ -238,51 +412,66 @@ test('history shows and deletes historical Daily Activity Entries and Work Perio
 	const total = table.getByRole('row').filter({ hasText: 'Total Manhours' });
 	await expect(total.getByRole('cell').nth(1)).toHaveText('3.25');
 
-	// The visible Month control owns the same inclusive From/To dates and
-	// filters by the selected month.
+	// The Month control filters by the selected month. The earlier month
+	// has day-off markers but no recorded rows or totals.
 	const month = date.slice(0, 7);
-	const bounds = monthBounds(month);
 	const [year, monthNumber] = month.split('-').map(Number);
 	const earlierMonth =
 		monthNumber === 1
 			? `${year - 1}-12`
 			: `${year}-${String(monthNumber - 1).padStart(2, '0')}`;
-	const earlierBounds = monthBounds(earlierMonth);
 	await monthControl.fill(earlierMonth);
-	await expect(from).toHaveValue(earlierBounds.from);
-	await expect(to).toHaveValue(earlierBounds.to);
+	await expect(monthControl).toHaveValue(earlierMonth);
 	await expect(recorded).toHaveCount(0);
 	await expect(legacy).toHaveCount(0);
-	await expect(table.getByText(/^No work recorded/)).toBeVisible();
-
-	await monthControl.fill(month);
-	await expect(from).toHaveValue(bounds.from);
-	await expect(to).toHaveValue(bounds.to);
-	await expect(recorded).toHaveCount(1);
-	await expect(legacy).toHaveCount(1);
-
-	// Editing a date switches to a custom range and clears the month value.
-	await from.fill(date);
-	await to.fill(date);
-	await expect(monthControl).toHaveValue('');
-	await expect(recorded).toHaveCount(1);
-	await expect(legacy).toHaveCount(1);
-	// The overnight period keeps its full all-time hours, while the inclusive
-	// selected range shows the clipped one-hour overlap as a secondary value.
-	await expect(recorded.getByRole('cell').nth(6)).toContainText('2');
+	await expect(total).toHaveCount(0);
 	await expect(
-		recorded.getByText('Selected: 1', { exact: true })
+		table.getByRole('row', { name: /^Sunday/ }).first()
 	).toBeVisible();
 
-	// Clear returns the dashboard to all time.
-	await page.getByRole('button', { name: 'Clear', exact: true }).click();
-	await expect(from).toHaveValue('');
-	await expect(to).toHaveValue('');
+	await monthControl.fill(month);
+	await expect(monthControl).toHaveValue(month);
+	await expect(recorded).toHaveCount(1);
+	await expect(legacy).toHaveCount(1);
+	await expect(recorded.getByRole('cell').nth(6)).toContainText('2');
+
+	// The single-day clipping is unchanged in the history API: the
+	// overnight period is two hours in full and one clipped hour inside
+	// its completion date.
+	const clippedPage = await readHistoryPage(historyClient, seeded.login, {
+		offset: 0,
+		search: remarks,
+		from: date,
+		to: date,
+	});
+	expect(clippedPage.data.totalCount).toBe(1);
+	expect(clippedPage.data.totalManhours).toBeCloseTo(1, 6);
+	expect(clippedPage.data.rows).toHaveLength(1);
+	const clippedRow = clippedPage.data.rows[0];
+	expect(clippedRow.kind).toBe('period');
+	expect(clippedRow.manhours).toBeCloseTo(2, 6);
+	expect(clippedRow.rangeManhours).toBeCloseTo(1, 6);
+
+	// Clear filters appears for a changed search and returns the dashboard
+	// to all time with the search reset; a month choice alone shows none.
+	const search = page.getByRole('textbox', {
+		name: 'Search activities',
+		exact: true,
+	});
+	await search.fill(seeded.secondary.project.code);
+	await expect(recorded).toHaveCount(0);
+	await expect(legacy).toHaveCount(1);
+	await page
+		.getByRole('button', { name: 'Clear filters', exact: true })
+		.click();
+	await expect(search).toHaveValue('');
 	await expect(monthControl).toHaveValue('');
 	await expect(recorded).toHaveCount(1);
 	await expect(legacy).toHaveCount(1);
 
-	// Older entries keep a grey, aria-disabled Edit; deletion stays available.
+	// A canonical historical Work Period is editable under the same ownership
+	// and Project Team rules, and the duration-only entry now has an
+	// owner-only editor. Both controls are enabled for this Employee.
 	const workPeriodEdit = recorded.getByRole('button', {
 		name: `Edit Work Period for ${seeded.primary.name}`,
 		exact: true,
@@ -299,29 +488,125 @@ test('history shows and deletes historical Daily Activity Entries and Work Perio
 		name: `Delete Daily Activity Entry for ${seeded.secondary.name}`,
 		exact: true,
 	});
-	for (const edit of [workPeriodEdit, legacyEdit]) {
-		await expect(edit).toBeDisabled();
-	}
-	// Tab to each Edit button so Chromium applies keyboard focus visibility.
+	await expect(workPeriodEdit).toBeEnabled();
+	await workPeriodEdit.click();
+	const periodEditor = page.getByRole('form', {
+		name: 'Work Period editor',
+	});
+	await expect(periodEditor).toBeVisible();
+	await expect(
+		periodEditor.getByLabel('Work Date (IST)', { exact: true })
+	).toHaveValue(date);
+	await expect(
+		periodEditor.getByText(overnightEndLabel, { exact: true })
+	).toBeVisible();
+	await periodEditor
+		.getByRole('button', { name: 'Cancel', exact: true })
+		.click();
+	await expect(
+		periodEditor.getByLabel('Work Date (IST)', { exact: true })
+	).toHaveCount(0);
 	await expect(workPeriodDelete).toBeEnabled();
-	await workPeriodDelete.focus();
-	await page.keyboard.press('Shift+Tab');
-	await expect(workPeriodEdit).toBeFocused();
+	await expect(legacyEdit).toBeEnabled();
+
+	// The inline editor is covered by the component suite. This journey drives
+	// the authenticated edit contract, then reads the result back through the
+	// dashboard after a reload; holding the editor open races the dev server's
+	// Fast Refresh, which can remount the lazy panel mid-edit.
+	const legacyEditResponse = await page
+		.context()
+		.request.put('/api/work-periods', {
+			data: {
+				kind: 'legacy',
+				projectId: seeded.secondary.project.id,
+				assignmentId: seeded.secondary.assignmentId,
+				entryIndex: legacyEntryIndex,
+				revision: legacyRevision,
+				date: editedDate,
+				hours: editedHours,
+				qty_done: editedQuantity,
+				remarks: editedRemarks,
+			},
+		});
+	expect(legacyEditResponse.status()).toBe(200);
+	expect(await expectMutation(legacyEditResponse)).toBe(
+		seeded.secondary.assignmentId
+	);
+
+	await page.reload();
 	await expect(
-		page.getByRole('tooltip').filter({
-			hasText:
-				'Ask a senior with Project edit access to edit this Work Period.',
-		})
+		page.getByRole('heading', { name: 'My Project Activities', exact: true })
 	).toBeVisible();
-	await expect(legacyDelete).toBeEnabled();
-	await legacyDelete.focus();
-	await page.keyboard.press('Shift+Tab');
-	await expect(legacyEdit).toBeFocused();
+	await expect(table).toBeVisible();
+	const reloadedMonth = istDate(Date.now()).slice(0, 7);
+	await expect(monthControl).toHaveValue(reloadedMonth);
+	await page.getByRole('button', { name: 'All time', exact: true }).click();
+	await expect(monthControl).toHaveValue('');
+	const editedDateLabel = new Intl.DateTimeFormat('en-IN', {
+		day: '2-digit',
+		month: 'short',
+		year: 'numeric',
+		timeZone: 'UTC',
+	}).format(new Date(`${editedDate}T00:00:00Z`));
+	await expect(legacy).toHaveCount(1);
+	await expect(legacy.getByRole('cell').nth(4)).toContainText(editedRemarks);
+	await expect(legacy.getByRole('cell').nth(6)).toHaveText('2.5');
+	await expect(legacy.getByRole('cell').nth(7)).toHaveText('3');
 	await expect(
-		page.getByRole('tooltip').filter({
-			hasText: 'Duration-only Daily Activity Entries cannot be edited.',
-		})
+		legacy.getByRole('cell', { name: editedDateLabel, exact: true })
 	).toBeVisible();
+	await expect(total.getByRole('cell').nth(1)).toHaveText('4.5');
+	await expect(total.getByRole('cell').nth(2)).toHaveText('3');
+
+	const editedPage = await readHistoryPage(historyClient, seeded.login, {
+		offset: 0,
+	});
+	expect(editedPage.data.totalCount).toBe(2);
+	expect(editedPage.data.totalManhours).toBeCloseTo(4.5, 6);
+	expect(editedPage.data.totalQuantity).toBe(3);
+	const editedLegacyPage = await readHistoryPage(historyClient, seeded.login, {
+		offset: 0,
+		search: seeded.secondary.project.code,
+	});
+	expect(editedLegacyPage.data.totalCount).toBe(1);
+	expect(editedLegacyPage.data.totalManhours).toBeCloseTo(editedHours, 6);
+	expect(editedLegacyPage.data.totalQuantity).toBe(editedQuantity);
+	expect(editedLegacyPage.data.rows).toHaveLength(1);
+	expect(editedLegacyPage.data.rows[0]).toMatchObject({
+		kind: 'legacy',
+		assignmentId: seeded.secondary.assignmentId,
+		entryIndex: legacyEntryIndex,
+		dateCompleted: editedDate,
+		manhours: editedHours,
+		quantity: editedQuantity,
+		remarks: editedRemarks,
+	});
+	const persistedLegacy = await readLegacyAssignment(
+		db,
+		seeded.secondary.assignmentId
+	);
+	expect(persistedLegacy.entries).toHaveLength(1);
+	expect(persistedLegacy.entries[0]).toMatchObject({
+		date: editedDate,
+		hours: editedHours,
+		qty_done: editedQuantity,
+		remarks: editedRemarks,
+	});
+	expect(persistedLegacy.actualHours).toBeCloseTo(editedHours, 6);
+	expect(persistedLegacy.qtyCompleted).toBe(
+		startingQtyCompleted + editedQuantity
+	);
+	const editedState = await readEmployeeTimeState(db, {
+		userId: seeded.login.userId,
+		projectId: seeded.secondary.project.id,
+		assignmentId: seeded.secondary.assignmentId,
+	});
+	expect(editedState.assignment?.dailyEntries).toEqual([
+		{ date: editedDate, hours: editedHours },
+	]);
+	expect(editedState.assignment?.totalHours).toBeCloseTo(editedHours, 6);
+	expect(editedState.assignment?.employeeId).toBe(seeded.employee.id);
+	expect(editedState.membershipUserIds).toContain(seeded.login.userId);
 
 	const workPeriodDialog = page.waitForEvent('dialog');
 	const workPeriodResponse = page.waitForResponse(
@@ -362,15 +647,23 @@ test('history shows and deletes historical Daily Activity Entries and Work Perio
 		page.getByRole('heading', { name: 'My Project Activities', exact: true })
 	).toBeVisible();
 	await expect(table).toBeVisible();
-	await expect(from).toHaveValue('');
-	await expect(to).toHaveValue('');
+	const emptyMonth = istDate(Date.now()).slice(0, 7);
+	await expect(monthControl).toHaveValue(emptyMonth);
+	await page.getByRole('button', { name: 'All time', exact: true }).click();
 	await expect(monthControl).toHaveValue('');
 	await expect(
-		page.getByRole('button', { name: 'Previous week', exact: true })
-	).toHaveCount(0);
-	await expect(table.getByText(/^No work recorded/)).toBeVisible();
+		page.getByRole('button', { name: 'This month', exact: true })
+	).toBeVisible();
+	await expect(total).toHaveCount(0);
 	await expect(recorded).toHaveCount(0);
 	await expect(legacy).toHaveCount(0);
+	const emptyPage = await readHistoryPage(historyClient, seeded.login, {
+		offset: 0,
+	});
+	expect(emptyPage.data.totalCount).toBe(0);
+	expect(emptyPage.data.totalManhours).toBe(0);
+	expect(emptyPage.data.totalQuantity).toBe(0);
+	expect(emptyPage.data.rows).toEqual([]);
 
 	// Independent proof: the originals are retained and the active rows are
 	// gone, while both Project Activity assignments remain.
@@ -415,7 +708,12 @@ test('history shows and deletes historical Daily Activity Entries and Work Perio
 		activityName: seeded.secondary.name,
 		subActivityName: null,
 	});
-	expect(archivedLegacy.entry).toMatchObject({ date, hours: 1.25 });
+	expect(archivedLegacy.entry).toMatchObject({
+		date: editedDate,
+		hours: editedHours,
+		qty_done: editedQuantity,
+		remarks: editedRemarks,
+	});
 
 	expect(await readWorkPeriods(db, { employeeId: seeded.employee.id })).toEqual(
 		[]
@@ -433,4 +731,11 @@ test('history shows and deletes historical Daily Activity Entries and Work Perio
 		expect(state.assignment?.dailyEntries).toEqual([]);
 		expect(state.assignment?.totalHours).toBe(0);
 	}
+	const deletedLegacy = await readLegacyAssignment(
+		db,
+		seeded.secondary.assignmentId
+	);
+	expect(deletedLegacy.entries).toEqual([]);
+	expect(deletedLegacy.actualHours).toBe(0);
+	expect(deletedLegacy.qtyCompleted).toBe(startingQtyCompleted);
 });

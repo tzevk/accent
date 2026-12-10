@@ -2,10 +2,14 @@ import type { PoolConnection } from 'mysql2/promise';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	createWorkPeriod,
+	deleteLegacyDailyEntry,
 	deleteWorkPeriodCommand,
+	parseWorkPeriodInput,
+	updateLegacyDailyEntry,
 	updateWorkPeriodCommand,
 	WorkPeriodCommandError,
 } from '@/server/work-periods/commands';
+import { legacyEntriesRevision } from '@/server/work-periods/deleted-entries';
 import type { WorkPeriodRecord } from '@/server/work-periods/store';
 
 const mocks = vi.hoisted(() => ({
@@ -86,6 +90,34 @@ function period(): WorkPeriodRecord {
 	};
 }
 
+const lockedProject = {
+	project_team: JSON.stringify([{ user_id: 42 }]),
+	project_activities_list: '[]',
+};
+
+function queueSelfCreateReads() {
+	const selected = assignment();
+	mocks.execute
+		.mockResolvedValueOnce([[{ id: 42 }]])
+		.mockResolvedValueOnce([[lockedProject]])
+		.mockResolvedValueOnce([
+			[
+				{
+					discipline_id: 'discipline-1',
+					discipline_name: 'Structures',
+					activity_id: 'activity-1',
+					activity_name: 'Structural design',
+					default_manhours: '8',
+				},
+			],
+		])
+		.mockResolvedValueOnce([[]])
+		.mockResolvedValueOnce([[selected]])
+		.mockResolvedValueOnce([[selected]])
+		.mockResolvedValueOnce([{ affectedRows: 1 }])
+		.mockResolvedValueOnce([{ affectedRows: 1 }]);
+}
+
 function queueCreateReads(
 	linkedEmployeeId = 9,
 	assignmentEmployeeId: number | null = null
@@ -140,60 +172,91 @@ describe('Work Period self-service date policy', () => {
 		projectId: 7,
 		manager: false,
 		employeeId: 9,
-		nowMs: Date.parse('2026-10-02T12:00:00+05:30'),
 	};
-	const lockedProject = {
-		project_team: JSON.stringify([{ user_id: 42 }]),
-		project_activities_list: '[]',
-	};
-	const todayInput = {
+	const historicalInput = {
 		...input,
-		startMs: Date.parse('2026-10-02T09:00:00+05:30'),
-		endMs: Date.parse('2026-10-02T11:00:00+05:30'),
-		dateCompleted: '2026-10-02',
+		startMs: Date.parse('2026-09-26T09:00:00+05:30'),
+		endMs: Date.parse('2026-09-26T11:00:00+05:30'),
+		dateCompleted: '2026-09-26',
 	};
 
-	it.each([
-		['yesterday', input],
-		['overnight', { ...todayInput, startMs: input.startMs }],
-		[
-			'today with an earlier Date Completed',
-			{ ...todayInput, dateCompleted: input.dateCompleted },
-		],
-	] as const)(
-		'rejects logging %s without writing a period',
-		async (_, rejected) => {
-			mocks.execute
-				.mockResolvedValueOnce([[{ id: 42 }]])
-				.mockResolvedValueOnce([[lockedProject]]);
+	it('lets an employee log work on an earlier IST work date', async () => {
+		queueSelfCreateReads();
 
-			await expect(
-				createWorkPeriod({
-					...selfOptions,
-					input: rejected,
-					disciplineId: 'discipline-1',
-					activityId: 'activity-1',
-					subActivityId: null,
-				})
-			).rejects.toMatchObject({ code: 'OUTSIDE_SELF_SERVICE_WINDOW' });
-			expect(mocks.insertWorkPeriod).not.toHaveBeenCalled();
-		}
-	);
+		await expect(
+			createWorkPeriod({
+				...selfOptions,
+				input: historicalInput,
+				disciplineId: 'discipline-1',
+				activityId: 'activity-1',
+				subActivityId: null,
+			})
+		).resolves.toEqual({ id: expect.any(String) });
 
-	it('does not let employees edit yesterday’s period', async () => {
+		expect(mocks.insertWorkPeriod).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({
+				employeeId: 9,
+				startMs: historicalInput.startMs,
+				endMs: historicalInput.endMs,
+				dateCompleted: '2026-09-26',
+			})
+		);
+	});
+
+	it('lets an employee correct a past-dated period to a new date', async () => {
+		const stored = {
+			...period(),
+			startMs: historicalInput.startMs,
+			endMs: historicalInput.endMs,
+			dateCompleted: historicalInput.dateCompleted,
+		};
+		mocks.getWorkPeriod.mockResolvedValue(stored);
+		const corrected = {
+			...input,
+			startMs: Date.parse('2026-09-27T09:00:00+05:30'),
+			endMs: Date.parse('2026-09-27T11:30:00+05:30'),
+			quantity: '3',
+			dateCompleted: '2026-09-27',
+		};
 		mocks.execute
 			.mockResolvedValueOnce([[assignment()]])
 			.mockResolvedValueOnce([[{ id: 42 }]])
 			.mockResolvedValueOnce([[lockedProject]])
-			.mockResolvedValueOnce([[assignment()]]);
+			.mockResolvedValueOnce([[assignment()]])
+			.mockResolvedValueOnce([[assignment()]])
+			.mockResolvedValueOnce([{ affectedRows: 1 }])
+			.mockResolvedValueOnce([{ affectedRows: 1 }]);
 
 		await expect(
 			updateWorkPeriodCommand({
 				...selfOptions,
 				id: 'period-1',
-				input: todayInput,
+				input: corrected,
 			})
-		).rejects.toMatchObject({ code: 'OUTSIDE_SELF_SERVICE_WINDOW' });
+		).resolves.toEqual({ id: 'period-1' });
+
+		expect(mocks.updateWorkPeriod).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({
+				id: 'period-1',
+				employeeId: 9,
+				startMs: corrected.startMs,
+				endMs: corrected.endMs,
+				quantity: '3',
+				dateCompleted: '2026-09-27',
+			})
+		);
+	});
+
+	it('does not let an employee change another employee’s period', async () => {
+		mocks.getWorkPeriod.mockResolvedValue({ ...period(), employeeId: 10 });
+		mocks.execute.mockResolvedValueOnce([[assignment(10)]]);
+
+		await expect(
+			updateWorkPeriodCommand({ ...selfOptions, id: 'period-1', input })
+		).rejects.toMatchObject({ code: 'WORK_PERIOD_NOT_FOUND' });
+		expect(mocks.beginTransaction).not.toHaveBeenCalled();
 		expect(mocks.updateWorkPeriod).not.toHaveBeenCalled();
 	});
 
@@ -227,6 +290,411 @@ describe('Work Period self-service date policy', () => {
 	});
 });
 
+describe('parseWorkPeriodInput', () => {
+	const body = {
+		start: '2026-09-26T09:00',
+		end: '2026-09-26T11:00',
+		quantity: 2,
+		dateCompleted: '2026-09-26',
+		remarks: ' Missed activity ',
+	};
+
+	it('accepts historical work on its actual IST work date', () => {
+		expect(
+			parseWorkPeriodInput(body, Date.parse('2026-10-02T12:00:00+05:30'))
+		).toEqual({
+			startMs: Date.parse('2026-09-26T09:00:00+05:30'),
+			endMs: Date.parse('2026-09-26T11:00:00+05:30'),
+			quantity: '2',
+			dateCompleted: '2026-09-26',
+			remarks: 'Missed activity',
+		});
+	});
+
+	it('accepts an end at the current instant and rejects a later end', () => {
+		const nowMs = Date.parse('2026-10-01T18:30:00Z'); // 2026-10-02 00:00 IST
+		const boundary = {
+			start: '2026-10-01T23:00',
+			end: '2026-10-02T00:00',
+			quantity: 1,
+			dateCompleted: '2026-10-02',
+			remarks: 'Boundary',
+		};
+
+		expect(parseWorkPeriodInput(boundary, nowMs)).toMatchObject({
+			startMs: Date.parse('2026-10-01T23:00:00+05:30'),
+			endMs: nowMs,
+			dateCompleted: '2026-10-02',
+		});
+		expect(() =>
+			parseWorkPeriodInput({ ...boundary, end: '2026-10-02T00:01' }, nowMs)
+		).toThrow(/later than now/);
+	});
+
+	it('rejects a Date Completed after the current IST date', () => {
+		const nowMs = Date.parse('2026-10-01T18:30:00Z'); // 2026-10-02 00:00 IST
+
+		expect(() =>
+			parseWorkPeriodInput({ ...body, dateCompleted: '2026-10-03' }, nowMs)
+		).toThrow('Date Completed cannot be in the future.');
+		expect(
+			parseWorkPeriodInput(
+				{
+					start: '2026-10-01T23:00',
+					end: '2026-10-02T00:00',
+					quantity: 1,
+					dateCompleted: '2026-10-02',
+					remarks: 'Boundary',
+				},
+				nowMs
+			).dateCompleted
+		).toBe('2026-10-02');
+	});
+
+	it('rejects an end that is not after the start', () => {
+		const nowMs = Date.parse('2026-10-02T12:00:00+05:30');
+
+		for (const end of ['2026-09-26T09:00', '2026-09-26T08:59']) {
+			expect(() => parseWorkPeriodInput({ ...body, end }, nowMs)).toThrow(
+				'End must be after Start.'
+			);
+		}
+	});
+});
+
+describe('Legacy daily entry delete', () => {
+	it('deletes an owned legacy entry without an Employee link and archives it', async () => {
+		const entries = [
+			{ date: '2026-09-26', hours: 2, qty_done: 0, remarks: '' },
+		];
+		mocks.execute
+			.mockResolvedValueOnce([[lockedProject]])
+			.mockResolvedValueOnce([
+				[
+					{
+						activity_name: 'Structural design',
+						sub_activity_name: null,
+						employee_id: null,
+						daily_entries: JSON.stringify(entries),
+					},
+				],
+			])
+			.mockResolvedValueOnce([{ affectedRows: 1 }])
+			.mockResolvedValueOnce([{ affectedRows: 1 }])
+			.mockResolvedValueOnce([[assignment()]])
+			.mockResolvedValueOnce([{ affectedRows: 1 }]);
+
+		await expect(
+			deleteLegacyDailyEntry({
+				db,
+				actor: { id: 42, email: 'asha@example.com' },
+				project,
+				assignmentId: 'assignment-1',
+				entryIndex: 0,
+				revision: legacyEntriesRevision(entries),
+			})
+		).resolves.toEqual({ id: expect.any(String) });
+
+		const archiveWrite = mocks.execute.mock.calls.find(([query]) =>
+			query.sql.includes('INSERT INTO deleted_project_activity_entries')
+		);
+		expect(archiveWrite?.[1]?.[1]).toBe('legacy_daily_entry');
+		expect(archiveWrite?.[1]?.[5]).toBeNull();
+		const entryUpdate = mocks.execute.mock.calls.find(([query]) =>
+			query.sql.includes('UPDATE user_activity_assignments')
+		);
+		expect(entryUpdate?.[1]).toContain('[]');
+	});
+
+	it('rejects a stale revision without archiving or removing the entry', async () => {
+		const entries = [
+			{ date: '2026-09-26', hours: 2, qty_done: 0, remarks: '' },
+		];
+		mocks.execute
+			.mockResolvedValueOnce([[lockedProject]])
+			.mockResolvedValueOnce([
+				[
+					{
+						activity_name: 'Structural design',
+						sub_activity_name: null,
+						employee_id: 9,
+						daily_entries: JSON.stringify(entries),
+					},
+				],
+			]);
+
+		await expect(
+			deleteLegacyDailyEntry({
+				db,
+				actor: { id: 42, email: 'asha@example.com' },
+				project,
+				assignmentId: 'assignment-1',
+				entryIndex: 0,
+				revision: legacyEntriesRevision([{ ...entries[0], hours: 3 }]),
+			})
+		).rejects.toMatchObject({ code: 'WORK_PERIOD_WRITE_FAILED' });
+
+		expect(
+			mocks.execute.mock.calls.some(([query]) =>
+				query.sql.includes('INSERT INTO deleted_project_activity_entries')
+			)
+		).toBe(false);
+		expect(
+			mocks.execute.mock.calls.some(([query]) =>
+				query.sql.includes('UPDATE user_activity_assignments')
+			)
+		).toBe(false);
+		expect(mocks.rollback).toHaveBeenCalledOnce();
+	});
+});
+
+describe('Legacy daily entry update', () => {
+	const entries = [
+		{
+			date: '2026-09-20',
+			hours: 2,
+			qty_done: 1,
+			remarks: 'old',
+			source: 'legacy',
+		},
+		{ date: '2026-09-21', hours: 3, qty_done: 0, remarks: 'keep' },
+	];
+	const legacyActor = { id: 42, email: 'asha@example.com' };
+
+	function legacyAssignmentRow(dailyEntries: unknown) {
+		return {
+			employee_id: null,
+			daily_entries: JSON.stringify(dailyEntries),
+		};
+	}
+
+	function assignmentUpdate() {
+		return mocks.execute.mock.calls.find(([query]) =>
+			query.sql.includes('UPDATE user_activity_assignments')
+		);
+	}
+
+	it('edits only the selected entry and aggregates the duration delta', async () => {
+		mocks.execute
+			.mockResolvedValueOnce([[lockedProject]])
+			.mockResolvedValueOnce([[legacyAssignmentRow(entries)]])
+			.mockResolvedValueOnce([{ affectedRows: 1 }])
+			.mockResolvedValueOnce([[assignment()]])
+			.mockResolvedValueOnce([{ affectedRows: 1 }])
+			.mockResolvedValueOnce([{ affectedRows: 1 }]);
+
+		await expect(
+			updateLegacyDailyEntry({
+				db,
+				actor: legacyActor,
+				project,
+				assignmentId: 'assignment-1',
+				entryIndex: 0,
+				revision: legacyEntriesRevision(entries),
+				date: '2020-01-01',
+				hours: 4,
+				qtyDone: 2,
+				remarks: 'new',
+			})
+		).resolves.toEqual({ id: 'assignment-1' });
+
+		const update = assignmentUpdate();
+		expect(update?.[0]?.sql).toContain('GREATEST(0');
+		expect(JSON.parse(update?.[1]?.[0] as string)).toEqual([
+			{
+				date: '2020-01-01',
+				hours: 4,
+				qty_done: 2,
+				remarks: 'new',
+				source: 'legacy',
+			},
+			{ date: '2026-09-21', hours: 3, qty_done: 0, remarks: 'keep' },
+		]);
+		expect(update?.[1]?.[1]).toBe(2);
+		expect(update?.[1]?.[2]).toBe(1);
+		const evidence = mocks.execute.mock.calls.find(([query]) =>
+			query.sql.includes('INSERT INTO user_activity_logs')
+		);
+		expect(evidence?.[1]?.[1]).toBe('update');
+	});
+
+	it('subtracts a reduced duration and quantity from the aggregates', async () => {
+		const reduced = [{ date: '2026-09-20', hours: 5, qty_done: 3 }];
+		mocks.execute
+			.mockResolvedValueOnce([[lockedProject]])
+			.mockResolvedValueOnce([[legacyAssignmentRow(reduced)]])
+			.mockResolvedValueOnce([{ affectedRows: 1 }])
+			.mockResolvedValueOnce([[assignment()]])
+			.mockResolvedValueOnce([{ affectedRows: 1 }])
+			.mockResolvedValueOnce([{ affectedRows: 1 }]);
+
+		await updateLegacyDailyEntry({
+			db,
+			actor: legacyActor,
+			project,
+			assignmentId: 'assignment-1',
+			entryIndex: 0,
+			revision: legacyEntriesRevision(reduced),
+			date: '2020-01-01',
+			hours: 1,
+			qtyDone: 0,
+		});
+
+		const update = assignmentUpdate();
+		expect(update?.[1]?.[1]).toBe(-4);
+		expect(update?.[1]?.[2]).toBe(-3);
+		expect(JSON.parse(update?.[1]?.[0] as string)).toEqual([
+			{ date: '2020-01-01', hours: 1, qty_done: 0, remarks: '' },
+		]);
+	});
+
+	it('rejects a stale revision without writing', async () => {
+		mocks.execute
+			.mockResolvedValueOnce([[lockedProject]])
+			.mockResolvedValueOnce([[legacyAssignmentRow(entries)]]);
+
+		await expect(
+			updateLegacyDailyEntry({
+				db,
+				actor: legacyActor,
+				project,
+				assignmentId: 'assignment-1',
+				entryIndex: 0,
+				revision: legacyEntriesRevision([{ ...entries[0], hours: 9 }]),
+				date: '2020-01-01',
+				hours: 4,
+				qtyDone: 2,
+			})
+		).rejects.toMatchObject({
+			code: 'WORK_PERIOD_WRITE_FAILED',
+			message:
+				'The Daily Activity Entry changed. Refresh the list and try again.',
+		});
+
+		expect(assignmentUpdate()).toBeUndefined();
+		expect(
+			mocks.execute.mock.calls.some(([query]) =>
+				query.sql.includes('INSERT INTO user_activity_logs')
+			)
+		).toBe(false);
+		expect(mocks.rollback).toHaveBeenCalledOnce();
+	});
+
+	it.each([
+		['a future date', '2999-01-01', 1, 0, 'Date cannot be in the future.'],
+		[
+			'an invalid date',
+			'2026-02-31',
+			1,
+			0,
+			'Date must be a valid IST date in YYYY-MM-DD format.',
+		],
+		[
+			'a negative duration',
+			'2020-01-01',
+			-1,
+			0,
+			'Hours must be a non-negative number.',
+		],
+		[
+			'a negative quantity',
+			'2020-01-01',
+			1,
+			-1,
+			'Quantity must be a non-negative number.',
+		],
+		[
+			'a non-finite duration',
+			'2020-01-01',
+			Number.NaN,
+			0,
+			'Hours must be a non-negative number.',
+		],
+		[
+			'a non-finite quantity',
+			'2020-01-01',
+			1,
+			Number.POSITIVE_INFINITY,
+			'Quantity must be a non-negative number.',
+		],
+	] as const)(
+		'rejects %s without writing',
+		async (_case, date, hours, qtyDone, message) => {
+			mocks.execute
+				.mockResolvedValueOnce([[lockedProject]])
+				.mockResolvedValueOnce([[legacyAssignmentRow(entries)]]);
+
+			await expect(
+				updateLegacyDailyEntry({
+					db,
+					actor: legacyActor,
+					project,
+					assignmentId: 'assignment-1',
+					entryIndex: 0,
+					revision: legacyEntriesRevision(entries),
+					date,
+					hours,
+					qtyDone,
+				})
+			).rejects.toMatchObject({ code: 'INVALID_WORK_PERIOD', message });
+
+			expect(assignmentUpdate()).toBeUndefined();
+			expect(mocks.rollback).toHaveBeenCalledOnce();
+		}
+	);
+
+	it('refuses an assignment owned by another user without writing', async () => {
+		mocks.execute
+			.mockResolvedValueOnce([[lockedProject]])
+			.mockResolvedValueOnce([[]]);
+
+		await expect(
+			updateLegacyDailyEntry({
+				db,
+				actor: legacyActor,
+				project,
+				assignmentId: 'assignment-1',
+				entryIndex: 0,
+				revision: legacyEntriesRevision(entries),
+				date: '2020-01-01',
+				hours: 4,
+				qtyDone: 2,
+			})
+		).rejects.toMatchObject({ code: 'ASSIGNMENT_NOT_AVAILABLE' });
+
+		expect(assignmentUpdate()).toBeUndefined();
+		expect(mocks.rollback).toHaveBeenCalledOnce();
+	});
+
+	it('refuses an actor outside the current Project Team without writing', async () => {
+		mocks.execute.mockResolvedValueOnce([
+			[
+				{
+					...lockedProject,
+					project_team: JSON.stringify([{ user_id: 99 }]),
+				},
+			],
+		]);
+
+		await expect(
+			updateLegacyDailyEntry({
+				db,
+				actor: legacyActor,
+				project,
+				assignmentId: 'assignment-1',
+				entryIndex: 0,
+				revision: legacyEntriesRevision(entries),
+				date: '2020-01-01',
+				hours: 4,
+				qtyDone: 2,
+			})
+		).rejects.toMatchObject({ code: 'PROJECT_ACCESS_DENIED' });
+
+		expect(mocks.execute).toHaveBeenCalledTimes(1);
+		expect(mocks.rollback).toHaveBeenCalledOnce();
+	});
+});
+
 describe('Work Period manager attribution', () => {
 	it('backfills older work for the linked Employee when the assignment has no Employee ID', async () => {
 		queueCreateReads();
@@ -238,7 +706,6 @@ describe('Work Period manager attribution', () => {
 				project,
 				projectId: 7,
 				input,
-				nowMs: Date.parse('2026-10-02T00:00:00+05:30'),
 				manager: true,
 				assignmentId: 'assignment-1',
 			})
@@ -267,7 +734,6 @@ describe('Work Period manager attribution', () => {
 				project,
 				projectId: 7,
 				input,
-				nowMs: Date.parse('2026-10-02T00:00:00+05:30'),
 				manager: true,
 				assignmentId: 'assignment-1',
 			})
@@ -318,7 +784,6 @@ describe('Work Period manager attribution', () => {
 			projectId: 7,
 			id: 'period-1',
 			manager: true,
-			nowMs: Date.parse('2026-10-02T00:00:00+05:30'),
 		};
 		await updateWorkPeriodCommand({ ...options, input });
 		await deleteWorkPeriodCommand(options);
@@ -350,7 +815,6 @@ describe('Work Period manager attribution', () => {
 				projectId: 7,
 				id: 'period-1',
 				manager: true,
-				nowMs: Date.parse('2026-10-02T00:00:00+05:30'),
 				input,
 			})
 		).rejects.toEqual(expect.any(WorkPeriodCommandError));

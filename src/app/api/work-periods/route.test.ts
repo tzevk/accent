@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => ({
 	updateWorkPeriodCommand: vi.fn(),
 	deleteWorkPeriodCommand: vi.fn(),
 	deleteLegacyDailyEntry: vi.fn(),
+	updateLegacyDailyEntry: vi.fn(),
 }));
 
 vi.mock('@/utils/database', () => ({ dbConnect: mocks.dbConnect }));
@@ -55,6 +56,7 @@ vi.mock('@/server/work-periods/commands', async (importOriginal) => {
 		updateWorkPeriodCommand: mocks.updateWorkPeriodCommand,
 		deleteWorkPeriodCommand: mocks.deleteWorkPeriodCommand,
 		deleteLegacyDailyEntry: mocks.deleteLegacyDailyEntry,
+		updateLegacyDailyEntry: mocks.updateLegacyDailyEntry,
 	};
 });
 
@@ -134,6 +136,7 @@ beforeEach(() => {
 	mocks.updateWorkPeriodCommand.mockResolvedValue({ id: 'period-1' });
 	mocks.deleteWorkPeriodCommand.mockResolvedValue({ id: 'period-1' });
 	mocks.deleteLegacyDailyEntry.mockResolvedValue({ id: 'legacy-deleted-1' });
+	mocks.updateLegacyDailyEntry.mockResolvedValue({ id: 'assignment-1' });
 });
 
 afterEach(() => {
@@ -391,7 +394,7 @@ describe('work periods route weekly contract', () => {
 						quantity: 2,
 						weekQuantity: 0,
 						remarks: '',
-						editable: false,
+						editable: true,
 					},
 				],
 			},
@@ -423,7 +426,7 @@ describe('work periods route weekly contract', () => {
 		});
 	});
 
-	it('shows yesterday and overnight work but marks both read-only', async () => {
+	it('marks yesterday and overnight work editable for the own current team', async () => {
 		mocks.readWorkPeriods.mockResolvedValue([
 			period({
 				id: 'yesterday',
@@ -448,15 +451,15 @@ describe('work periods route weekly contract', () => {
 		expect(await response.json()).toMatchObject({
 			data: {
 				periods: [
-					{ id: 'yesterday', editable: false },
-					{ id: 'overnight', editable: false },
-					{ id: 'older-quantity', editable: false },
+					{ id: 'yesterday', editable: true, deletable: true },
+					{ id: 'overnight', editable: true, deletable: true },
+					{ id: 'older-quantity', editable: true, deletable: true },
 				],
 			},
 		});
 	});
 
-	it('offers delete only for own current-team rows, independent of the day', async () => {
+	it('offers edit and delete only for own current-team rows, independent of the day', async () => {
 		mocks.readWorkPeriods.mockResolvedValue([
 			period({
 				id: 'own-historic',
@@ -474,7 +477,7 @@ describe('work periods route weekly contract', () => {
 		expect(await response.json()).toMatchObject({
 			data: {
 				periods: [
-					{ id: 'own-historic', editable: false, deletable: true },
+					{ id: 'own-historic', editable: true, deletable: true },
 					{ id: 'other-user', editable: false, deletable: false },
 					{ id: 'own-other-project', editable: false, deletable: false },
 				],
@@ -606,7 +609,7 @@ describe('work periods route dashboard range contract', () => {
 				readOnly: false,
 				today: '2026-11-26',
 				periods: [
-					{ id: 'first-week', editable: false },
+					{ id: 'first-week', editable: true },
 					{
 						id: 'inclusive-end',
 						start: '2026-11-30T10:00',
@@ -614,9 +617,9 @@ describe('work periods route dashboard range contract', () => {
 						quantity: 2,
 						dateCompleted: '2026-11-30',
 						durationSeconds: 3600,
-						editable: false,
+						editable: true,
 					},
-					{ id: 'quantity-only-end', quantity: 3, editable: false },
+					{ id: 'quantity-only-end', quantity: 3, editable: true },
 					{ id: 'today', editable: true },
 				],
 			},
@@ -820,10 +823,10 @@ describe('work periods route activity history contract', () => {
 				activityId: 'activity-1',
 				employeeId: 9,
 				userId: 42,
-				start: '2026-11-26T10:00',
-				end: '2026-11-26T11:30',
+				start: '2026-11-20T10:00',
+				end: '2026-11-20T11:30',
 				quantity: 2,
-				dateCompleted: '2026-11-26',
+				dateCompleted: '2026-11-20',
 				remarks: 'Checked fabrication drawings against the issued revision.',
 				durationSeconds: 5400,
 				editable: true,
@@ -849,13 +852,13 @@ describe('work periods route activity history contract', () => {
 			activityName: 'Design',
 			subActivityName: 'Concept',
 			defaultManhours: 12.5,
-			start: '2026-11-26T10:00',
-			end: '2026-11-26T11:30',
+			start: '2026-11-20T10:00',
+			end: '2026-11-20T11:30',
 			manhours: 1.5,
 			rangeManhours: 1.5,
 			quantity: 2,
 			rangeQuantity: 2,
-			dateCompleted: '2026-11-26',
+			dateCompleted: '2026-11-20',
 			addedOrder: 1,
 			remarks: 'Checked fabrication drawings against the issued revision.',
 			status: 'In Progress',
@@ -885,7 +888,14 @@ describe('work periods route activity history contract', () => {
 			limit: 50,
 			sort: 'added',
 			direction: 'desc',
+			revisionActor: { id: 42, email: 'employee@example.com' },
 		});
+		expect(mocks.readDashboardHistory.mock.calls[0][1]).not.toHaveProperty(
+			'today'
+		);
+		expect(mocks.readDashboardHistory.mock.calls[0][1]).not.toHaveProperty(
+			'nowMs'
+		);
 		expect(mocks.readWorkPeriods).not.toHaveBeenCalled();
 
 		const body = await response.json();
@@ -922,9 +932,12 @@ describe('work periods route activity history contract', () => {
 			limit: 50,
 			sort: 'added',
 			direction: 'desc',
+			revisionActor: { id: 42, email: 'employee@example.com' },
 		});
 		expect(options.fromMs).toBeUndefined();
 		expect(options.toMsExclusive).toBeUndefined();
+		expect(options).not.toHaveProperty('today');
+		expect(options).not.toHaveProperty('nowMs');
 		expect(mocks.readWorkPeriods).not.toHaveBeenCalled();
 		expect(await response.json()).toMatchObject({
 			success: true,
@@ -1118,6 +1131,7 @@ describe('work periods route activity history contract', () => {
 			offset: 0,
 			limit: 50,
 			canLog: false,
+			revisionActor: null,
 		});
 		expect(mocks.readWorkPeriods).not.toHaveBeenCalled();
 		const body = await response.json();
@@ -1145,11 +1159,12 @@ describe('work periods route activity history contract', () => {
 		});
 	});
 
-	it('still serves legacy history read-only when the caller has no Employee link', async () => {
+	it('exposes own legacy revisions in history without an Employee link', async () => {
+		const revision = 'b'.repeat(64);
 		mocks.getLinkedEmployee.mockResolvedValue(null);
 		mocks.readDashboardHistory.mockResolvedValue(
 			emptyHistoryPage({
-				rows: [historyLegacyRow()],
+				rows: [{ ...historyLegacyRow(), revision, deletable: true }],
 				totalCount: 1,
 				totalManhours: 1,
 				totalQuantity: 1,
@@ -1163,10 +1178,14 @@ describe('work periods route activity history contract', () => {
 
 		expect(response.status).toBe(200);
 		expect(mocks.readDashboardHistory).toHaveBeenCalledTimes(1);
-		expect(mocks.readDashboardHistory.mock.calls[0][1]).toMatchObject({
+		const options = mocks.readDashboardHistory.mock.calls[0][1];
+		expect(options).toMatchObject({
 			userId: 42,
 			canLog: false,
+			revisionActor: { id: 42, email: 'employee@example.com' },
 		});
+		expect(options).not.toHaveProperty('today');
+		expect(options).not.toHaveProperty('nowMs');
 		expect(mocks.readWorkPeriods).not.toHaveBeenCalled();
 		expect(await response.json()).toMatchObject({
 			success: true,
@@ -1179,8 +1198,8 @@ describe('work periods route activity history contract', () => {
 						kind: 'legacy',
 						assignmentId: 'assignment-1',
 						entryIndex: 0,
-						revision: null,
-						deletable: false,
+						revision,
+						deletable: true,
 					},
 				],
 				totalCount: 1,
@@ -1368,34 +1387,67 @@ describe('work periods route mutations', () => {
 		expect(body.details).toBeUndefined();
 	});
 
-	it('explains when work is outside the self-service window', async () => {
-		mocks.createWorkPeriod.mockRejectedValue(
-			new WorkPeriodCommandError(
-				403,
-				'OUTSIDE_SELF_SERVICE_WINDOW',
-				'You can only log or change work for today (IST). Contact an authorized manager for older work.'
-			)
-		);
-
+	it('rejects an end before the start without writing', async () => {
 		const response = await POST(
 			request('POST', {
 				projectId: 7,
 				disciplineId: 'discipline-1',
 				activityId: 'activity-1',
 				subActivityId: null,
-				start: '2026-11-23T10:00',
-				end: '2026-11-23T11:00',
+				start: '2026-11-26T11:00',
+				end: '2026-11-26T10:00',
 				remarks: 'Reviewed the drawing.',
 			})
 		);
 
-		expect(response.status).toBe(403);
+		expect(response.status).toBe(400);
 		expect(await response.json()).toMatchObject({
-			success: false,
-			code: 'OUTSIDE_SELF_SERVICE_WINDOW',
-			error: expect.stringContaining('authorized manager'),
+			code: 'INVALID_WORK_PERIOD',
+			error: 'End must be after Start.',
 		});
+		expect(mocks.createWorkPeriod).not.toHaveBeenCalled();
 	});
+
+	it.each(['POST', 'PUT'] as const)(
+		'accepts past-dated self work on %s',
+		async (method) => {
+			const response = await (method === 'POST' ? POST : PUT)(
+				request(method, {
+					id: 'period-1',
+					projectId: 7,
+					disciplineId: 'discipline-1',
+					activityId: 'activity-1',
+					subActivityId: null,
+					start: '2026-11-20T10:00',
+					end: '2026-11-20T11:00',
+					remarks: 'Reviewed the drawing.',
+				})
+			);
+
+			expect(response.status).toBe(200);
+			expect(await response.json()).toEqual({
+				success: true,
+				data: { id: 'period-1' },
+				affected_rows: 1,
+			});
+			const command =
+				method === 'POST'
+					? mocks.createWorkPeriod
+					: mocks.updateWorkPeriodCommand;
+			expect(command).toHaveBeenCalledTimes(1);
+			const options = command.mock.calls[0][0];
+			expect(options).toMatchObject({
+				manager: false,
+				employeeId: 9,
+				input: {
+					startMs: Date.parse('2026-11-20T10:00:00+05:30'),
+					endMs: Date.parse('2026-11-20T11:00:00+05:30'),
+					dateCompleted: '2026-11-20',
+				},
+			});
+			expect(options).not.toHaveProperty('nowMs');
+		}
+	);
 
 	it('maps a stale or mismatching correction to a non-disclosing not-found response', async () => {
 		mocks.updateWorkPeriodCommand.mockRejectedValue(
@@ -1727,6 +1779,206 @@ describe('work periods route mutations', () => {
 			success: false,
 			code: 'WORK_PERIOD_WRITE_FAILED',
 		});
+	});
+
+	it('dispatches a legacy entry edit without an Employee link and returns the assignment id', async () => {
+		const revision = 'b'.repeat(64);
+		mocks.getLinkedEmployee.mockResolvedValue(null);
+
+		const response = await PUT(
+			request('PUT', {
+				kind: 'legacy',
+				manager: false,
+				projectId: 7,
+				assignmentId: 'assignment-1',
+				entryIndex: 1,
+				revision,
+				date: '2026-11-20',
+				hours: 3,
+				qty_done: 1,
+				remarks: 'Adjusted the entry.',
+			})
+		);
+
+		expect(response.status).toBe(200);
+		expect(await response.json()).toEqual({
+			success: true,
+			data: { id: 'assignment-1' },
+			affected_rows: 1,
+		});
+		expect(mocks.updateLegacyDailyEntry).toHaveBeenCalledWith({
+			db,
+			actor,
+			project,
+			assignmentId: 'assignment-1',
+			entryIndex: 1,
+			revision,
+			date: '2026-11-20',
+			hours: 3,
+			qtyDone: 1,
+			remarks: 'Adjusted the entry.',
+		});
+		expect(mocks.getLinkedEmployee).not.toHaveBeenCalled();
+		expect(mocks.updateWorkPeriodCommand).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		[
+			'a negative duration',
+			{ hours: -1 },
+			'Hours must be a non-negative number.',
+		],
+		[
+			'a negative quantity',
+			{ qty_done: -1 },
+			'Quantity must be a non-negative number.',
+		],
+		[
+			'a missing date',
+			{ date: undefined },
+			'Date must be a valid IST date in YYYY-MM-DD format.',
+		],
+		[
+			'a malformed date',
+			{ date: '20-11-2026' },
+			'Date must be a valid IST date in YYYY-MM-DD format.',
+		],
+	] as const)(
+		'rejects %s on a legacy edit before opening the database',
+		async (_case, overrides, error) => {
+			const response = await PUT(
+				request('PUT', {
+					kind: 'legacy',
+					manager: false,
+					projectId: 7,
+					assignmentId: 'assignment-1',
+					entryIndex: 0,
+					revision: 'b'.repeat(64),
+					date: '2026-11-20',
+					hours: 2,
+					qty_done: 0,
+					...overrides,
+				})
+			);
+
+			expect(response.status).toBe(400);
+			expect(await response.json()).toMatchObject({
+				code: 'INVALID_WORK_PERIOD',
+				error,
+			});
+			expect(mocks.dbConnect).not.toHaveBeenCalled();
+			expect(mocks.updateLegacyDailyEntry).not.toHaveBeenCalled();
+		}
+	);
+
+	it('refuses manager scope for a legacy edit before opening the database', async () => {
+		const response = await PUT(
+			request('PUT', {
+				kind: 'legacy',
+				manager: true,
+				projectId: 7,
+				assignmentId: 'assignment-1',
+				entryIndex: 0,
+				revision: 'b'.repeat(64),
+				date: '2026-11-20',
+				hours: 2,
+				qty_done: 0,
+			})
+		);
+
+		expect(response.status).toBe(400);
+		expect(await response.json()).toMatchObject({
+			code: 'INVALID_WORK_PERIOD',
+			error: 'Legacy entries can only be edited from your own dashboard.',
+		});
+		expect(mocks.dbConnect).not.toHaveBeenCalled();
+		expect(mocks.updateLegacyDailyEntry).not.toHaveBeenCalled();
+	});
+
+	it('refuses legacy edits outside the current Project Team', async () => {
+		mocks.requireProjectAccess.mockResolvedValue({
+			...access(),
+			project: {
+				...project,
+				project_team: JSON.stringify([{ user_id: 99 }]),
+			},
+		});
+
+		const response = await PUT(
+			request('PUT', {
+				kind: 'legacy',
+				manager: false,
+				projectId: 7,
+				assignmentId: 'assignment-1',
+				entryIndex: 0,
+				revision: 'b'.repeat(64),
+				date: '2026-11-20',
+				hours: 2,
+				qty_done: 0,
+			})
+		);
+
+		expect(response.status).toBe(403);
+		expect(await response.json()).toMatchObject({
+			code: 'PROJECT_ACCESS_DENIED',
+		});
+		expect(mocks.updateLegacyDailyEntry).not.toHaveBeenCalled();
+		expect(mocks.updateWorkPeriodCommand).not.toHaveBeenCalled();
+	});
+
+	it('maps a stale legacy revision on update to the command refusal', async () => {
+		mocks.updateLegacyDailyEntry.mockRejectedValue(
+			new WorkPeriodCommandError(
+				409,
+				'WORK_PERIOD_WRITE_FAILED',
+				'The Daily Activity Entry changed. Refresh the list and try again.'
+			)
+		);
+
+		const response = await PUT(
+			request('PUT', {
+				kind: 'legacy',
+				manager: false,
+				projectId: 7,
+				assignmentId: 'assignment-1',
+				entryIndex: 0,
+				revision: 'b'.repeat(64),
+				date: '2026-11-20',
+				hours: 2,
+				qty_done: 0,
+			})
+		);
+
+		expect(response.status).toBe(409);
+		expect(await response.json()).toMatchObject({
+			success: false,
+			code: 'WORK_PERIOD_WRITE_FAILED',
+			error:
+				'The Daily Activity Entry changed. Refresh the list and try again.',
+		});
+	});
+
+	it('keeps a period PUT on the existing correction path', async () => {
+		const response = await PUT(
+			request('PUT', {
+				id: 'period-1',
+				projectId: 7,
+				start: '2026-11-20T10:00',
+				end: '2026-11-20T11:00',
+				remarks: 'Reviewed the drawing.',
+			})
+		);
+
+		expect(response.status).toBe(200);
+		expect(await response.json()).toEqual({
+			success: true,
+			data: { id: 'period-1' },
+			affected_rows: 1,
+		});
+		expect(mocks.updateWorkPeriodCommand).toHaveBeenCalledWith(
+			expect.objectContaining({ id: 'period-1', manager: false, employeeId: 9 })
+		);
+		expect(mocks.updateLegacyDailyEntry).not.toHaveBeenCalled();
 	});
 
 	it('does not leak unexpected database errors', async () => {

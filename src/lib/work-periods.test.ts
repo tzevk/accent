@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
 	formatIstLocal,
-	isSelfServicePeriod,
 	istDate,
 	parseIstLocal,
 	shiftIstDate,
@@ -92,59 +91,6 @@ describe('IST calendar helpers', () => {
 		expect(() => weekStartFor('2026-04-31')).toThrow(RangeError);
 		expect(() => shiftIstDate('2026-13-01', 1)).toThrow(RangeError);
 		expect(() => shiftIstDate('2026-06-01', 0.5)).toThrow(RangeError);
-	});
-});
-
-describe('isSelfServicePeriod', () => {
-	it('rejects an overnight period even on the day it ends', () => {
-		const startMs = Date.UTC(2026, 5, 1, 16, 30);
-		const endMs = Date.UTC(2026, 5, 1, 20, 30);
-
-		expect(
-			isSelfServicePeriod(startMs, endMs, Date.UTC(2026, 5, 2, 6, 30))
-		).toBe(false);
-		expect(
-			isSelfServicePeriod(startMs, endMs, Date.UTC(2026, 5, 3, 6, 30))
-		).toBe(false);
-	});
-
-	it('accepts a finished period starting at IST midnight on the first of the month', () => {
-		const startMs = Date.UTC(2026, 4, 31, 18, 30);
-		const endMs = Date.UTC(2026, 4, 31, 19, 0);
-
-		expect(isSelfServicePeriod(startMs, endMs, endMs)).toBe(true);
-		expect(
-			isSelfServicePeriod(startMs, endMs, Date.UTC(2026, 5, 2, 6, 30))
-		).toBe(false);
-	});
-
-	it('rejects yesterday, older dates, and future work', () => {
-		const yesterdayStart = Date.UTC(2026, 5, 1, 3, 30);
-		const yesterdayEnd = Date.UTC(2026, 5, 1, 4, 30);
-		const nowMs = Date.UTC(2026, 5, 2, 6, 30);
-
-		expect(isSelfServicePeriod(yesterdayStart, yesterdayEnd, nowMs)).toBe(
-			false
-		);
-		expect(
-			isSelfServicePeriod(Date.UTC(2026, 4, 31, 16, 30), yesterdayEnd, nowMs)
-		).toBe(false);
-		expect(
-			isSelfServicePeriod(
-				Date.UTC(2026, 5, 2, 3, 30),
-				Date.UTC(2026, 5, 2, 4, 30),
-				Date.UTC(2026, 5, 2, 4, 0)
-			)
-		).toBe(false);
-	});
-
-	it('rejects invalid or non-positive intervals', () => {
-		const nowMs = Date.UTC(2026, 5, 2, 6, 30);
-
-		expect(isSelfServicePeriod(NaN, nowMs, nowMs)).toBe(false);
-		expect(isSelfServicePeriod(nowMs, nowMs, nowMs)).toBe(false);
-		expect(isSelfServicePeriod(nowMs, nowMs - 60_000, nowMs)).toBe(false);
-		expect(isSelfServicePeriod(nowMs - 60_000, nowMs, NaN)).toBe(false);
 	});
 });
 
