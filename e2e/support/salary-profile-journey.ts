@@ -820,11 +820,9 @@ export async function correctUnusedAgreementWithConflict(
  * Payroll Run page then proves the persisted slip is visible. The exclusive
  * fixture month and production handler remain authoritative.
  *
- * Generation records a draft; Salary Use Protection and the submitted state are
- * recorded when the run is submitted. Submitting the same page's run is
- * therefore part of this journey: the fixture's other expected Employees keep
- * the run partial, while this Employee's slip is recorded and its agreement
- * becomes durable payroll use.
+ * Generation records a draft and the agreement's first use. Submission
+ * preserves that evidence and records the slip. The fixture's other expected
+ * Employees keep the run partial.
  */
 export async function generateSingleEmployeePayrollThroughBrowser(
 	page: Page,
@@ -1576,10 +1574,19 @@ export function expectGeneratedState(
 		month: fixture.month,
 		agreementId: corrected.agreement_id,
 		agreementSource: 'employee_salary_profile',
-		evidence: 'payroll_finalization',
+		evidence: 'payroll_generation',
 		isAmbiguous: 0,
 		firstUsedBy: fixture.editor.userId,
 	});
+	expect(state.audits).toContainEqual(
+		expect.objectContaining({
+			entityType: 'payroll_slip',
+			entityId: slip.id,
+			employeeId: fixture.employees.noProfile.id,
+			action: 'submit',
+			performedBy: fixture.editor.userId,
+		})
+	);
 	expect(
 		timelineVersion(state, fixture.employees.noProfile.id)
 	).toBeGreaterThan(corrected.timeline_version);
