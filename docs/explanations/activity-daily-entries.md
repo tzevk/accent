@@ -149,21 +149,27 @@ Hover over a column heading or focus it with the keyboard for a short explanatio
 
 ### Activity history and date filters
 
-**My Project Activities** opens on the current IST month, with **Month**,
-**From**, and **To** already filled. It sorts by **Date Completed**, newest
-first. Selecting a column heading re-sorts by that column; a third click on
-the same heading returns the default order. Scroll down or select **Load more**
-for more entries. Search, status filters, and totals apply to all matching
-entries, including unloaded rows.
+**My Project Activities** opens on the current IST month, with **Month**
+already filled and no custom **From** or **To** fields. It sorts by **Date
+Completed**, newest first. Selecting a column heading re-sorts by that column;
+a third click on the same heading returns the default order. Scroll down or
+select **Load more** for more entries. Search, status filters, and totals
+apply to all matching entries, including unloaded rows.
 
-Choose **Month** to fill **From** and **To** with the month's first and last
-dates in IST. Edit either date to use a custom range, or choose **All time**
-to remove the date restriction.
+Choosing another **Month** limits the table to that month. The single date
+quick action reads **All time** while **Month** is filled; it clears the
+month. When **Month** is empty, the same action reads **This month** and
+returns to the current IST month. Either way, the action changes only the
+date selection and preserves Search, Status, and sort.
 
-**From** and **To** include both dates. Totals count only hours worked inside
-that range. A Work Period also appears when its quantity counts toward a date
-in the range, even when none of its hours do. Historical Daily Activity
-Entries appear on their recorded dates.
+A selected month still uses inclusive bounds: the dashboard derives the
+month's first and last IST dates and sends them as the history API's `from`
+and `to` parameters. Removing the custom **From**/**To** UI fields does not
+remove those API bounds. With a month selected, totals count only hours
+worked inside the inclusive month; **All time** removes the date
+restriction. A Work Period also appears when its quantity counts toward a
+date in the selected range, even when none of its hours do. Historical Daily
+Activity Entries appear on their recorded dates.
 
 Assignments without recorded work do not appear as rows. Their Projects
 remain available in **Add**.
@@ -193,9 +199,9 @@ text labels.
 - **Generation span.** With loaded rows, markers fill only the gaps between
   the newest and oldest loaded **Date Completed** values. No marker appears
   above the newest row or below the oldest, and the span extends as older pages
-  load. A chosen **Month** fills **From** and **To**, which clamp the span to
-  the inclusive range. With no loaded rows, an active range supplies the span;
-  otherwise the current IST month is used. Nothing is marked after today.
+  load. A chosen **Month** clamps the span to its inclusive first-to-last-day
+  bounds. With no loaded rows, a selected month supplies the span; otherwise
+  the current IST month is used. Nothing is marked after today.
 - **Recorded work wins.** A date that a Work Period's `[Start, End)` interval
   touches in IST, or that a historical Daily Activity Entry records, gets no
   marker. That includes the second date of an overnight Work Period. Recorded

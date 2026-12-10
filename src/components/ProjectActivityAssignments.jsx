@@ -593,27 +593,6 @@ function periodClock(endpoint) {
 	return endpoint?.slice(11, 16) ?? '';
 }
 
-const MONTH_NAMES = [
-	'January',
-	'February',
-	'March',
-	'April',
-	'May',
-	'June',
-	'July',
-	'August',
-	'September',
-	'October',
-	'November',
-	'December',
-];
-
-function monthLabel(month) {
-	const range = monthDateRange(month);
-	if (!range) return '';
-	return `${MONTH_NAMES[Number(month.slice(5, 7)) - 1]} ${month.slice(0, 4)}`;
-}
-
 function monthDateRange(month) {
 	const match = /^(\d{4})-(\d{2})$/.exec(month || '');
 	if (!match) return null;
@@ -638,24 +617,6 @@ function monthDateRange(month) {
 	return {
 		from: `${match[1]}-${match[2]}-01`,
 		to: `${match[1]}-${match[2]}-${String(daysInMonth).padStart(2, '0')}`,
-	};
-}
-
-const ALL_TIME_DATES = {
-	month: '',
-	monthText: '',
-	monthInvalid: false,
-	fromDate: '',
-	toDate: '',
-};
-
-function selectedMonthDates(month, range) {
-	return {
-		month,
-		monthText: month,
-		monthInvalid: false,
-		fromDate: range.from,
-		toDate: range.to,
 	};
 }
 
@@ -732,13 +693,12 @@ function ProjectActivityAssignmentsForUser({
 	const descriptionId = `${formId}-description`;
 	const actionErrorId = `${formId}-error`;
 	const periodsCaptionId = `${formId}-periods-caption`;
-	const rangeErrorId = `${formId}-range-error`;
 	const monthErrorId = `${formId}-month-error`;
-	const [{ month, monthText, monthInvalid, fromDate, toDate }, setDates] =
-		useState(() => {
-			const currentMonth = currentIstDate().slice(0, 7);
-			return selectedMonthDates(currentMonth, monthDateRange(currentMonth));
-		});
+	const [month, setMonth] = useState(() => currentIstDate().slice(0, 7));
+	const monthRange = month ? monthDateRange(month) : null;
+	const monthInvalid = Boolean(month) && !monthRange;
+	const fromDate = monthRange?.from ?? '';
+	const toDate = monthRange?.to ?? '';
 	const [search, setSearch] = useState('');
 	const [debouncedSearch, setDebouncedSearch] = useState('');
 	const [statusFilter, setStatusFilter] = useState('all');
@@ -771,14 +731,6 @@ function ProjectActivityAssignmentsForUser({
 	const descriptionRequiredError = 'Enter an Activity Description.';
 	const descriptionInvalid = actionError === descriptionRequiredError;
 	const editorOpen = isAdding || Boolean(editing) || Boolean(legacyEditing);
-	const rangeError =
-		!fromDate && !toDate
-			? ''
-			: !fromDate || !toDate
-				? 'Choose both dates.'
-				: fromDate > toDate
-					? 'From must be on or before To.'
-					: '';
 
 	useEffect(() => {
 		if (descriptionInvalid) {
@@ -793,30 +745,10 @@ function ProjectActivityAssignmentsForUser({
 		return () => clearTimeout(timeout);
 	}, [search]);
 
-	const clearDates = () => setDates(ALL_TIME_DATES);
+	const clearDates = () => setMonth('');
 
-	const applyMonthRange = (value) => {
-		if (!value) {
-			clearDates();
-			return;
-		}
-		const range = monthDateRange(value);
-		if (range) setDates(selectedMonthDates(value, range));
-		else {
-			setDates((previous) => ({
-				...previous,
-				monthText: value,
-				monthInvalid: true,
-			}));
-		}
-	};
-	const handleDateChange = (which, value) => {
-		setDates((previous) => ({
-			...ALL_TIME_DATES,
-			fromDate: which === 'from' ? value : previous.fromDate,
-			toDate: which === 'to' ? value : previous.toDate,
-		}));
-	};
+	const applyQuickDate = () =>
+		setMonth(month ? '' : currentIstDate().slice(0, 7));
 
 	const clearFilters = () => {
 		clearDates();
@@ -892,7 +824,7 @@ function ProjectActivityAssignmentsForUser({
 		},
 		initialPageParam: 0,
 		getNextPageParam: (last) => last?.nextOffset ?? undefined,
-		enabled: Boolean(userId && !fetchFailed && !rangeError && !monthInvalid),
+		enabled: Boolean(userId && !fetchFailed && !monthInvalid),
 	});
 	const { fetchNextPage } = historyQuery;
 
@@ -1124,7 +1056,6 @@ function ProjectActivityAssignmentsForUser({
 		sort.dir === 'desc' &&
 		debouncedSearch === '' &&
 		statusFilter === 'all' &&
-		!rangeError &&
 		!monthInvalid &&
 		!loadingFirstPage &&
 		!firstPageError &&
@@ -1141,17 +1072,7 @@ function ProjectActivityAssignmentsForUser({
 		: [];
 	const historyEntries = mergeHistoryEntries(rows, activityMarkers, sort.dir);
 
-	const rangeLabelText = month
-		? monthLabel(month)
-		: rangeActive
-			? 'Selected range'
-			: 'All time';
-	const dateRangeActive = Boolean(monthText || fromDate || toDate);
-	const filtersChanged = Boolean(
-		month ||
-		monthInvalid ||
-		fromDate ||
-		toDate ||
+	const showClearFilters = Boolean(
 		search ||
 		statusFilter !== 'all' ||
 		sort.key !== DEFAULT_ACTIVITY_SORT.key ||
@@ -1974,7 +1895,7 @@ function ProjectActivityAssignmentsForUser({
 				</div>
 			)}
 
-			{!rangeError && !monthInvalid && historyReadError && (
+			{!monthInvalid && historyReadError && (
 				<div
 					role="alert"
 					className="mx-3 mt-2 flex flex-wrap items-center gap-2 rounded border border-red-200 bg-red-50 px-2 py-1 text-xs text-red-800"
@@ -2028,84 +1949,40 @@ function ProjectActivityAssignmentsForUser({
 					<div
 						role="search"
 						aria-label="Filter project activities"
-						className="px-3 py-2 border-b border-purple-100 bg-white/60 flex flex-wrap items-end gap-2"
+						className="flex flex-wrap items-end gap-2 border-b border-purple-100 bg-white/60 px-3 py-2"
 					>
-						<div className="flex h-8 items-center gap-1">
-							<span
-								role="status"
-								className="px-1 text-xs font-semibold text-[#4A1254] whitespace-nowrap"
-							>
-								{rangeError ? 'Custom range' : rangeLabelText}
-							</span>
-							{dateRangeActive && (
-								<button
-									type="button"
-									onClick={clearDates}
-									className="px-1 text-xs font-semibold text-[#64126D] hover:bg-purple-50 rounded"
+						<div className="flex flex-wrap items-end gap-1">
+							<div className="min-w-0">
+								<label
+									htmlFor={`${formId}-month`}
+									className="mb-1 block text-xs font-semibold uppercase tracking-wide text-gray-500"
 								>
-									All time
-								</button>
-							)}
-						</div>
-						<div>
-							<label
-								htmlFor={`${formId}-month`}
-								className="block text-xs font-semibold uppercase tracking-wide text-gray-500 mb-1"
+									Month
+								</label>
+								<input
+									id={`${formId}-month`}
+									type="month"
+									placeholder="YYYY-MM"
+									pattern="[0-9]{4}-(0[1-9]|1[0-2])"
+									maxLength={7}
+									value={month}
+									onChange={(event) => setMonth(event.target.value)}
+									aria-invalid={monthInvalid ? true : undefined}
+									aria-describedby={monthInvalid ? monthErrorId : undefined}
+									className="block h-11 w-36 max-w-full min-w-0 rounded border border-gray-300 px-2 text-xs focus:border-purple-500 focus:ring-1 focus:ring-purple-200 focus:outline-none sm:h-8"
+								/>
+							</div>
+							<button
+								type="button"
+								onClick={applyQuickDate}
+								className="inline-flex h-11 shrink-0 items-center rounded px-2 text-xs font-semibold whitespace-nowrap text-[#64126D] hover:bg-purple-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-purple-500 sm:h-8"
 							>
-								Month
-							</label>
-							<input
-								id={`${formId}-month`}
-								type="month"
-								placeholder="YYYY-MM"
-								pattern="[0-9]{4}-(0[1-9]|1[0-2])"
-								maxLength={7}
-								value={monthText}
-								onChange={(event) => applyMonthRange(event.target.value)}
-								aria-invalid={monthInvalid ? true : undefined}
-								aria-describedby={monthInvalid ? monthErrorId : undefined}
-								className="block h-8 px-2 text-xs border border-gray-300 rounded focus:border-purple-500 focus:ring-1 focus:ring-purple-200 focus:outline-none"
-							/>
-						</div>
-						<div>
-							<label
-								htmlFor={`${formId}-from`}
-								className="block text-xs font-semibold uppercase tracking-wide text-gray-500 mb-1"
-							>
-								From
-							</label>
-							<input
-								id={`${formId}-from`}
-								type="date"
-								value={fromDate}
-								onChange={(event) =>
-									handleDateChange('from', event.target.value)
-								}
-								aria-invalid={rangeError ? true : undefined}
-								aria-describedby={rangeError ? rangeErrorId : undefined}
-								className="block h-8 px-2 text-xs border border-gray-300 rounded focus:border-purple-500 focus:ring-1 focus:ring-purple-200 focus:outline-none"
-							/>
-						</div>
-						<div>
-							<label
-								htmlFor={`${formId}-to`}
-								className="block text-xs font-semibold uppercase tracking-wide text-gray-500 mb-1"
-							>
-								To
-							</label>
-							<input
-								id={`${formId}-to`}
-								type="date"
-								value={toDate}
-								onChange={(event) => handleDateChange('to', event.target.value)}
-								aria-invalid={rangeError ? true : undefined}
-								aria-describedby={rangeError ? rangeErrorId : undefined}
-								className="block h-8 px-2 text-xs border border-gray-300 rounded focus:border-purple-500 focus:ring-1 focus:ring-purple-200 focus:outline-none"
-							/>
+								{month ? 'All time' : 'This month'}
+							</button>
 						</div>
 						<div className="relative min-w-0 grow basis-48">
 							<MagnifyingGlassIcon
-								className="w-4 h-4 absolute left-2 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none"
+								className="absolute left-2 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400 pointer-events-none"
 								aria-hidden="true"
 							/>
 							<input
@@ -2115,13 +1992,13 @@ function ProjectActivityAssignmentsForUser({
 								placeholder="Search code, project, activity…"
 								aria-label="Search activities"
 								maxLength={200}
-								className="block h-8 w-full pl-7 pr-2 text-xs border border-gray-300 rounded focus:border-purple-500 focus:ring-1 focus:ring-purple-200 focus:outline-none"
+								className="block h-11 w-full min-w-0 rounded border border-gray-300 pl-7 pr-2 text-xs focus:border-purple-500 focus:ring-1 focus:ring-purple-200 focus:outline-none sm:h-8"
 							/>
 						</div>
 						<select
 							value={statusFilter}
 							onChange={(event) => setStatusFilter(event.target.value)}
-							className="h-8 px-2 text-xs border border-gray-300 rounded focus:border-purple-500 focus:ring-1 focus:ring-purple-200 focus:outline-none"
+							className="h-11 max-w-full min-w-0 rounded border border-gray-300 px-2 text-xs focus:border-purple-500 focus:ring-1 focus:ring-purple-200 focus:outline-none sm:h-8"
 							title="Filter by status"
 							aria-label="Filter by status"
 						>
@@ -2132,28 +2009,19 @@ function ProjectActivityAssignmentsForUser({
 								</option>
 							))}
 						</select>
-						{filtersChanged && (
+						{showClearFilters && (
 							<button
 								type="button"
 								onClick={clearFilters}
-								className="inline-flex h-8 items-center rounded px-2 text-xs font-semibold text-[#64126D] hover:bg-purple-50"
+								className="inline-flex h-11 shrink-0 items-center rounded px-2 text-xs font-semibold whitespace-nowrap text-[#64126D] hover:bg-purple-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-purple-500 sm:h-8"
 							>
-								Clear
+								Clear filters
 							</button>
 						)}
-						<span className="ml-auto inline-flex h-8 items-center whitespace-pre text-xs text-gray-500">
+						<span className="ml-auto inline-flex h-11 items-center whitespace-nowrap text-xs text-gray-500 tabular-nums sm:h-8">
 							{displayedCount}{' '}
 							{displayedCount === 1 ? 'activity' : 'activities'}
 						</span>
-						{rangeError && (
-							<p
-								id={rangeErrorId}
-								role="alert"
-								className="basis-full text-xs text-red-800"
-							>
-								{rangeError}
-							</p>
-						)}
 						{monthInvalid && (
 							<p
 								id={monthErrorId}
@@ -2238,8 +2106,7 @@ function ProjectActivityAssignmentsForUser({
 								</thead>
 								<tbody className="divide-y divide-gray-300">
 									{isAdding && renderAddForm()}
-									{!rangeError &&
-										!monthInvalid &&
+									{!monthInvalid &&
 										loadingFirstPage &&
 										!isAdding &&
 										rows.length === 0 && (
@@ -2252,21 +2119,17 @@ function ProjectActivityAssignmentsForUser({
 												</td>
 											</tr>
 										)}
-									{!rangeError &&
-										!monthInvalid &&
-										firstPageError &&
-										!isAdding && (
-											<tr>
-												<td
-													colSpan={COLS}
-													className="py-6 px-4 text-center text-sm text-red-800"
-												>
-													Work Periods could not load. Use Try again above.
-												</td>
-											</tr>
-										)}
+									{!monthInvalid && firstPageError && !isAdding && (
+										<tr>
+											<td
+												colSpan={COLS}
+												className="py-6 px-4 text-center text-sm text-red-800"
+											>
+												Work Periods could not load. Use Try again above.
+											</td>
+										</tr>
+									)}
 									{historyEntries.length === 0 &&
-										!rangeError &&
 										!monthInvalid &&
 										!isAdding &&
 										!loadingFirstPage &&
@@ -2280,7 +2143,7 @@ function ProjectActivityAssignmentsForUser({
 													{totalsFiltered
 														? 'No recorded work matches the current filters.'
 														: rangeActive
-															? 'No work recorded in this date range.'
+															? 'No work recorded this month.'
 															: 'No work recorded.'}
 												</td>
 											</tr>

@@ -152,15 +152,6 @@ async function expectMutation(
 	return id;
 }
 
-function monthBounds(month: string): { from: string; to: string } {
-	const [year, monthNumber] = month.split('-').map(Number);
-	const lastDay = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
-	return {
-		from: `${month}-01`,
-		to: `${month}-${String(lastDay).padStart(2, '0')}`,
-	};
-}
-
 function shiftIstDate(date: string, days: number): string {
 	const [year, month, day] = date.split('-').map(Number);
 	return new Date(Date.UTC(year, month - 1, day + days))
@@ -404,21 +395,20 @@ test('work period reaches My Timesheet across IST midnight', async ({
 	await expect(
 		page.getByRole('heading', { name: 'My Project Activities', exact: true })
 	).toBeVisible();
-	const from = page.getByLabel('From', { exact: true });
-	const to = page.getByLabel('To', { exact: true });
 	const monthControl = page.getByLabel('Month', { exact: true });
 	const currentMonth = currentIstDate().slice(0, 7);
-	const currentBounds = monthBounds(currentMonth);
 	await expect(monthControl).toHaveValue(currentMonth);
-	await expect(from).toHaveValue(currentBounds.from);
-	await expect(to).toHaveValue(currentBounds.to);
+	await expect(
+		page.getByRole('button', { name: 'All time', exact: true })
+	).toBeVisible();
+	await expect(
+		page.getByRole('button', { name: 'Clear filters', exact: true })
+	).toHaveCount(0);
 	await page.getByRole('button', { name: 'All time', exact: true }).click();
-	await expect(from).toHaveValue('');
-	await expect(to).toHaveValue('');
 	await expect(monthControl).toHaveValue('');
 	await expect(
-		page.getByRole('button', { name: 'Previous week', exact: true })
-	).toHaveCount(0);
+		page.getByRole('button', { name: 'This month', exact: true })
+	).toBeVisible();
 	const reopened = activityTable
 		.getByRole('row')
 		.filter({ hasText: seeded.self.remarks });
@@ -434,22 +424,37 @@ test('work period reaches My Timesheet across IST midnight', async ({
 		.filter({ hasText: seeded.secondary.name });
 	await expect(historical).toHaveCount(1);
 
-	const bounds = monthBounds(seeded.self.month);
+	// This month returns to the current IST month from all time. Accept
+	// either side of an IST month boundary crossed during the click.
+	const monthBeforeReturn = currentIstDate().slice(0, 7);
+	await page.getByRole('button', { name: 'This month', exact: true }).click();
+	await expect
+		.poll(async () => {
+			const value = await monthControl.inputValue();
+			return (
+				value === monthBeforeReturn || value === currentIstDate().slice(0, 7)
+			);
+		})
+		.toBe(true);
+	await expect(historical).toHaveCount(0);
+
 	await monthControl.fill(seeded.self.month);
-	await expect(from).toHaveValue(bounds.from);
-	await expect(to).toHaveValue(bounds.to);
+	await expect(monthControl).toHaveValue(seeded.self.month);
 	await expect(reopened).toHaveCount(1);
 	await expect(historical).toHaveCount(0);
 
-	await from.fill(seeded.self.date);
-	await to.fill(seeded.self.date);
-	await expect(monthControl).toHaveValue('');
+	// Clear filters appears once the search differs from its default and
+	// returns the dashboard to all time with the search reset.
+	const search = page.getByRole('textbox', {
+		name: 'Search activities',
+		exact: true,
+	});
+	await search.fill(seeded.primary.project.code);
 	await expect(reopened).toHaveCount(1);
-	await expect(historical).toHaveCount(0);
-
-	await page.getByRole('button', { name: 'Clear', exact: true }).click();
-	await expect(from).toHaveValue('');
-	await expect(to).toHaveValue('');
+	await page
+		.getByRole('button', { name: 'Clear filters', exact: true })
+		.click();
+	await expect(search).toHaveValue('');
 	await expect(monthControl).toHaveValue('');
 	await expect(reopened).toHaveCount(1);
 	await expect(historical).toHaveCount(1);
@@ -540,8 +545,7 @@ test('work period reaches My Timesheet across IST midnight', async ({
 		page.getByRole('heading', { name: 'My Project Activities', exact: true })
 	).toBeVisible();
 	await expect(activityTable).toBeVisible();
-	await from.fill(AUTHORED_OVERNIGHT_PERIOD.dateCompleted);
-	await to.fill(AUTHORED_OVERNIGHT_PERIOD.dateCompleted);
+	await monthControl.fill(AUTHORED_OVERNIGHT_PERIOD.dateCompleted.slice(0, 7));
 	const overnightRow = activityTable
 		.getByRole('row')
 		.filter({ hasText: AUTHORED_OVERNIGHT_PERIOD.remarks });
@@ -573,8 +577,8 @@ test('work period reaches My Timesheet across IST midnight', async ({
 		.getByRole('button', { name: 'Save Work Period', exact: true })
 		.click();
 	expect(await expectMutation(await movedResponse)).toBe(overnightId);
-	await from.fill(movedDate);
-	await to.fill(movedDate);
+	// The July month filter is unchanged by the edit, so the moved date
+	// cell proves this is the refreshed row rather than the pre-edit one.
 	const movedRow = activityTable
 		.getByRole('row')
 		.filter({ hasText: AUTHORED_OVERNIGHT_PERIOD.remarks });
@@ -582,6 +586,7 @@ test('work period reaches My Timesheet across IST midnight', async ({
 	await expect(movedRow).toContainText('11:30 PM');
 	await expect(movedRow).toContainText('01:30 AM');
 	await expect(movedRow).toContainText('Previous day');
+	await expect(movedRow).toContainText('08 Jul 2024');
 
 	// The same two-hour duration now clips across the new midnight: 00:30 on
 	// 7 July and 01:30 on 8 July in July. The exact stored endpoints below
@@ -672,8 +677,6 @@ test('employee backfills and corrects past sub-activity Work Periods', async ({
 		name: 'Project activity table',
 	});
 	await expect(activityTable).toBeVisible();
-	const from = page.getByLabel('From', { exact: true });
-	const to = page.getByLabel('To', { exact: true });
 	const monthControl = page.getByLabel('Month', { exact: true });
 	await dismissActivityReminder(page);
 
@@ -728,8 +731,7 @@ test('employee backfills and corrects past sub-activity Work Periods', async ({
 
 	// Five days ago: the Work Date defaults to the current IST date and accepts
 	// an earlier day. Both stored endpoints stay on the chosen day.
-	await from.fill(fiveDaysAgo);
-	await to.fill(fiveDaysAgo);
+	await monthControl.fill(fiveDaysAgo.slice(0, 7));
 	const fiveEditor = await openAdd();
 	const fiveDate = fiveEditor.getByLabel('Work Date (IST)', { exact: true });
 	await expect(fiveDate).toHaveValue(today);
@@ -780,8 +782,7 @@ test('employee backfills and corrects past sub-activity Work Periods', async ({
 	expect(periods[0].endMs - periods[0].startMs).toBe(3_600_000);
 
 	// Six days ago: a second independent backdated save with its own duration.
-	await from.fill(sixDaysAgo);
-	await to.fill(sixDaysAgo);
+	await monthControl.fill(sixDaysAgo.slice(0, 7));
 	const sixEditor = await openAdd();
 	const sixDate = sixEditor.getByLabel('Work Date (IST)', { exact: true });
 	await expect(sixDate).toHaveValue(today);
@@ -850,8 +851,7 @@ test('employee backfills and corrects past sub-activity Work Periods', async ({
 	).toBeVisible();
 	await expect(activityTable).toBeVisible();
 	await dismissActivityReminder(page);
-	await from.fill(fiveDaysAgo);
-	await to.fill(fiveDaysAgo);
+	await monthControl.fill(fiveDaysAgo.slice(0, 7));
 	const fiveEditRow = activityTable
 		.getByRole('row')
 		.filter({ hasText: fiveRemarks });
@@ -880,8 +880,7 @@ test('employee backfills and corrects past sub-activity Work Periods', async ({
 		.getByRole('button', { name: 'Save Work Period', exact: true })
 		.click();
 	expect(await expectMutation(await updateResponse)).toBe(fiveId);
-	await from.fill(fourDaysAgo);
-	await to.fill(fourDaysAgo);
+	await monthControl.fill(fourDaysAgo.slice(0, 7));
 	const correctedRow = activityTable
 		.getByRole('row')
 		.filter({ hasText: correctedRemarks });
@@ -890,11 +889,32 @@ test('employee backfills and corrects past sub-activity Work Periods', async ({
 	await expect(correctedRow.getByRole('cell').nth(7)).toHaveText('2.5');
 	await expect(correctedRow).toContainText('09:00 AM');
 	await expect(correctedRow).toContainText('11:00 AM');
-	await from.fill(fiveDaysAgo);
-	await to.fill(fiveDaysAgo);
-	await expect(
-		activityTable.getByRole('row').filter({ hasText: correctedRemarks })
-	).toHaveCount(0);
+	// The corrected row is under its new month above. A month filter cannot
+	// prove it left the old day when both days share a month, so the
+	// unchanged history API day range carries that proof: the same search
+	// finds the row on its new day and not on the old one.
+	for (const [day, expectedCount] of [
+		[fourDaysAgo, 1],
+		[fiveDaysAgo, 0],
+	] as const) {
+		const dayResponse = await page.context().request.get(
+			`/api/work-periods?${new URLSearchParams({
+				history: '1',
+				userId: String(seeded.login.userId),
+				offset: '0',
+				limit: '10',
+				sort: 'added',
+				direction: 'desc',
+				from: day,
+				to: day,
+				search: correctedRemarks,
+			}).toString()}`
+		);
+		expect(dayResponse.status()).toBe(200);
+		const dayBody = await dayResponse.json();
+		expect(dayBody.success).toBe(true);
+		expect(dayBody.data.totalCount).toBe(expectedCount);
+	}
 
 	periods = await readWorkPeriods(db, { employeeId: seeded.employee.id });
 	expect(periods).toHaveLength(2);
@@ -924,20 +944,19 @@ test('employee backfills and corrects past sub-activity Work Periods', async ({
 		}
 	);
 
-	// Delete the corrected period and then the six-day period.
+	// Delete the corrected period and then the six-day period. Navigation
+	// resets the dashboard to the current month, so select each row's month.
 	await page.goto('/user/dashboard');
 	await expect(
 		page.getByRole('heading', { name: 'My Project Activities', exact: true })
 	).toBeVisible();
 	await expect(activityTable).toBeVisible();
 	await dismissActivityReminder(page);
-	await from.fill(fourDaysAgo);
-	await to.fill(fourDaysAgo);
+	await monthControl.fill(fourDaysAgo.slice(0, 7));
 	await expect(correctedRow).toHaveCount(1);
 	expect(await deletePeriod(correctedRow)).toBe(fiveId);
 	await expect(correctedRow).toHaveCount(0);
-	await from.fill(sixDaysAgo);
-	await to.fill(sixDaysAgo);
+	await monthControl.fill(sixDaysAgo.slice(0, 7));
 	await expect(sixRow).toHaveCount(1);
 	expect(await deletePeriod(sixRow)).toBe(sixId);
 	await expect(sixRow).toHaveCount(0);
@@ -1051,17 +1070,12 @@ test('employee backfills and corrects past sub-activity Work Periods', async ({
 	await expect(activityTable).toBeVisible();
 	await dismissActivityReminder(page);
 	const dashboardMonth = currentIstDate().slice(0, 7);
-	const dashboardBounds = monthBounds(dashboardMonth);
 	await expect(monthControl).toHaveValue(dashboardMonth);
-	await expect(from).toHaveValue(dashboardBounds.from);
-	await expect(to).toHaveValue(dashboardBounds.to);
 	await page.getByRole('button', { name: 'All time', exact: true }).click();
-	await expect(from).toHaveValue('');
-	await expect(to).toHaveValue('');
 	await expect(monthControl).toHaveValue('');
 	await expect(
-		page.getByRole('button', { name: 'Previous week', exact: true })
-	).toHaveCount(0);
+		page.getByRole('button', { name: 'This month', exact: true })
+	).toBeVisible();
 	for (const remarks of [
 		fiveRemarks,
 		sixRemarks,

@@ -37,8 +37,8 @@ function istMs(local: string): number {
  * page, selects Project Activity, and uses its Work periods form to add an
  * older IST period for the blank-linked Employee, then corrects its Start,
  * End, and Remarks. The Employee signs in through `/signin` in a separate
- * context, dismisses the daily activity reminder, sets the dashboard From/To
- * range to the saved date, and reads the corrected row.
+ * context, dismisses the daily activity reminder, sets the dashboard Month
+ * to the saved date's month, and reads the corrected row.
  *
  * Proof: the manager's rows show the saved and corrected period, and the
  * independent SQL readback shows one canonical row with the same ID and the
@@ -250,9 +250,9 @@ test('a Project Lead backfills older work for a blank-linked Employee and the Em
 			.click();
 		await expect(activityReminder).toBeHidden();
 
-		// The dashboard defaults to the current week, so set the real From/To
-		// filters to the corrected date. That range request is the Employee's
-		// fresh read of the manager's correction.
+		// The dashboard defaults to the current IST month, so set the Month
+		// filter to the corrected date's month. That month request is the
+		// Employee's fresh read of the manager's correction.
 		const activitySection = employeePage.locator(
 			'[data-section="project-activities"]'
 		);
@@ -260,8 +260,9 @@ test('a Project Lead backfills older work for a blank-linked Employee and the Em
 			name: 'Filter project activities',
 			exact: true,
 		});
-		await rangeFilter.getByLabel('From', { exact: true }).fill(SAVED_DATE);
-		await rangeFilter.getByLabel('To', { exact: true }).fill(SAVED_DATE);
+		await rangeFilter
+			.getByLabel('Month', { exact: true })
+			.fill(SAVED_DATE.slice(0, 7));
 
 		const employeeRow = activitySection
 			.getByRole('row')

@@ -66,6 +66,8 @@ interface HistoryPageRow {
 	projectCode: string;
 	dateCompleted: string;
 	manhours: number;
+	rangeManhours: number;
+	rangeQuantity: number;
 	quantity: number;
 	remarks: string;
 }
@@ -134,19 +136,10 @@ interface HistoryPage {
 	};
 }
 
-function monthBounds(month: string): { from: string; to: string } {
-	const [year, monthNumber] = month.split('-').map(Number);
-	const lastDay = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
-	return {
-		from: `${month}-01`,
-		to: `${month}-${String(lastDay).padStart(2, '0')}`,
-	};
-}
-
 async function readHistoryPage(
 	client: APIRequestContext,
 	login: TimeLogin,
-	input: { offset: number; search?: string }
+	input: { offset: number; search?: string; from?: string; to?: string }
 ): Promise<HistoryPage> {
 	const params = new URLSearchParams({
 		history: '1',
@@ -157,6 +150,8 @@ async function readHistoryPage(
 		direction: 'desc',
 	});
 	if (input.search !== undefined) params.set('search', input.search);
+	if (input.from !== undefined) params.set('from', input.from);
+	if (input.to !== undefined) params.set('to', input.to);
 	const response = await client.get(`/api/work-periods?${params.toString()}`);
 	expect(response.status()).toBe(200);
 	const body = (await response.json()) as HistoryPage;
@@ -169,9 +164,9 @@ async function readHistoryPage(
 // duration-only Daily Activity Entry in a fixed older IST month.
 // Action: open the dashboard on its default current IST month, switch to all
 // time, page through that history through the authenticated API, filter it by
-// month and an exact date, confirm the canonical period is editable, edit the
-// duration-only entry through the dashboard, reload, then delete both through
-// the dashboard.
+// month, prove the single-day clipped hours through that API, confirm the
+// canonical period is editable, edit the duration-only entry through the
+// dashboard, reload, then delete both through the dashboard.
 // Proof: the API pages are stable and globally totalled, the default current
 // month hides the fixed older rows until All time, search finds the older
 // legacy row, the filters select the recorded month, the edited legacy
@@ -215,14 +210,15 @@ test('history edits and deletes historical Daily Activity Entries and Work Perio
 	await signInThroughUi(page, seeded.login);
 	const table = page.getByRole('table', { name: 'Project activity table' });
 	await expect(table).toBeVisible();
-	const from = page.getByLabel('From', { exact: true });
-	const to = page.getByLabel('To', { exact: true });
 	const monthControl = page.getByLabel('Month', { exact: true });
 	const currentMonth = istDate(Date.now()).slice(0, 7);
-	const currentBounds = monthBounds(currentMonth);
 	await expect(monthControl).toHaveValue(currentMonth);
-	await expect(from).toHaveValue(currentBounds.from);
-	await expect(to).toHaveValue(currentBounds.to);
+	await expect(
+		page.getByRole('button', { name: 'All time', exact: true })
+	).toBeVisible();
+	await expect(
+		page.getByRole('button', { name: 'Clear filters', exact: true })
+	).toHaveCount(0);
 
 	const reminder = page.getByRole('dialog', {
 		name: 'Activity Update Required',
@@ -242,9 +238,10 @@ test('history edits and deletes historical Daily Activity Entries and Work Perio
 	await expect(recorded).toHaveCount(0);
 	await expect(legacy).toHaveCount(0);
 	await page.getByRole('button', { name: 'All time', exact: true }).click();
-	await expect(from).toHaveValue('');
-	await expect(to).toHaveValue('');
 	await expect(monthControl).toHaveValue('');
+	await expect(
+		page.getByRole('button', { name: 'This month', exact: true })
+	).toBeVisible();
 	await expect(recorded).toHaveCount(1);
 	await expect(legacy).toHaveCount(1);
 
@@ -389,9 +386,6 @@ test('history edits and deletes historical Daily Activity Entries and Work Perio
 		remarks,
 	});
 
-	await expect(
-		page.getByRole('button', { name: 'Previous week', exact: true })
-	).toHaveCount(0);
 	await expect(table.getByText(/^No work recorded/)).toHaveCount(0);
 
 	const dateLabel = new Intl.DateTimeFormat('en-IN', {
@@ -418,19 +412,16 @@ test('history edits and deletes historical Daily Activity Entries and Work Perio
 	const total = table.getByRole('row').filter({ hasText: 'Total Manhours' });
 	await expect(total.getByRole('cell').nth(1)).toHaveText('3.25');
 
-	// The visible Month control owns the same inclusive From/To dates and
-	// filters by the selected month.
+	// The Month control filters by the selected month. The earlier month
+	// has day-off markers but no recorded rows or totals.
 	const month = date.slice(0, 7);
-	const bounds = monthBounds(month);
 	const [year, monthNumber] = month.split('-').map(Number);
 	const earlierMonth =
 		monthNumber === 1
 			? `${year - 1}-12`
 			: `${year}-${String(monthNumber - 1).padStart(2, '0')}`;
-	const earlierBounds = monthBounds(earlierMonth);
 	await monthControl.fill(earlierMonth);
-	await expect(from).toHaveValue(earlierBounds.from);
-	await expect(to).toHaveValue(earlierBounds.to);
+	await expect(monthControl).toHaveValue(earlierMonth);
 	await expect(recorded).toHaveCount(0);
 	await expect(legacy).toHaveCount(0);
 	await expect(total).toHaveCount(0);
@@ -439,28 +430,41 @@ test('history edits and deletes historical Daily Activity Entries and Work Perio
 	).toBeVisible();
 
 	await monthControl.fill(month);
-	await expect(from).toHaveValue(bounds.from);
-	await expect(to).toHaveValue(bounds.to);
+	await expect(monthControl).toHaveValue(month);
 	await expect(recorded).toHaveCount(1);
 	await expect(legacy).toHaveCount(1);
-
-	// Editing a date switches to a custom range and clears the month value.
-	await from.fill(date);
-	await to.fill(date);
-	await expect(monthControl).toHaveValue('');
-	await expect(recorded).toHaveCount(1);
-	await expect(legacy).toHaveCount(1);
-	// The overnight period keeps its full all-time hours, while the inclusive
-	// selected range shows the clipped one-hour overlap as a secondary value.
 	await expect(recorded.getByRole('cell').nth(6)).toContainText('2');
-	await expect(
-		recorded.getByText('Selected: 1', { exact: true })
-	).toBeVisible();
 
-	// Clear returns the dashboard to all time.
-	await page.getByRole('button', { name: 'Clear', exact: true }).click();
-	await expect(from).toHaveValue('');
-	await expect(to).toHaveValue('');
+	// The single-day clipping is unchanged in the history API: the
+	// overnight period is two hours in full and one clipped hour inside
+	// its completion date.
+	const clippedPage = await readHistoryPage(historyClient, seeded.login, {
+		offset: 0,
+		search: remarks,
+		from: date,
+		to: date,
+	});
+	expect(clippedPage.data.totalCount).toBe(1);
+	expect(clippedPage.data.totalManhours).toBeCloseTo(1, 6);
+	expect(clippedPage.data.rows).toHaveLength(1);
+	const clippedRow = clippedPage.data.rows[0];
+	expect(clippedRow.kind).toBe('period');
+	expect(clippedRow.manhours).toBeCloseTo(2, 6);
+	expect(clippedRow.rangeManhours).toBeCloseTo(1, 6);
+
+	// Clear filters appears for a changed search and returns the dashboard
+	// to all time with the search reset; a month choice alone shows none.
+	const search = page.getByRole('textbox', {
+		name: 'Search activities',
+		exact: true,
+	});
+	await search.fill(seeded.secondary.project.code);
+	await expect(recorded).toHaveCount(0);
+	await expect(legacy).toHaveCount(1);
+	await page
+		.getByRole('button', { name: 'Clear filters', exact: true })
+		.click();
+	await expect(search).toHaveValue('');
 	await expect(monthControl).toHaveValue('');
 	await expect(recorded).toHaveCount(1);
 	await expect(legacy).toHaveCount(1);
@@ -535,13 +539,8 @@ test('history edits and deletes historical Daily Activity Entries and Work Perio
 	).toBeVisible();
 	await expect(table).toBeVisible();
 	const reloadedMonth = istDate(Date.now()).slice(0, 7);
-	const reloadedBounds = monthBounds(reloadedMonth);
 	await expect(monthControl).toHaveValue(reloadedMonth);
-	await expect(from).toHaveValue(reloadedBounds.from);
-	await expect(to).toHaveValue(reloadedBounds.to);
 	await page.getByRole('button', { name: 'All time', exact: true }).click();
-	await expect(from).toHaveValue('');
-	await expect(to).toHaveValue('');
 	await expect(monthControl).toHaveValue('');
 	const editedDateLabel = new Intl.DateTimeFormat('en-IN', {
 		day: '2-digit',
@@ -649,17 +648,12 @@ test('history edits and deletes historical Daily Activity Entries and Work Perio
 	).toBeVisible();
 	await expect(table).toBeVisible();
 	const emptyMonth = istDate(Date.now()).slice(0, 7);
-	const emptyBounds = monthBounds(emptyMonth);
 	await expect(monthControl).toHaveValue(emptyMonth);
-	await expect(from).toHaveValue(emptyBounds.from);
-	await expect(to).toHaveValue(emptyBounds.to);
 	await page.getByRole('button', { name: 'All time', exact: true }).click();
-	await expect(from).toHaveValue('');
-	await expect(to).toHaveValue('');
 	await expect(monthControl).toHaveValue('');
 	await expect(
-		page.getByRole('button', { name: 'Previous week', exact: true })
-	).toHaveCount(0);
+		page.getByRole('button', { name: 'This month', exact: true })
+	).toBeVisible();
 	await expect(total).toHaveCount(0);
 	await expect(recorded).toHaveCount(0);
 	await expect(legacy).toHaveCount(0);

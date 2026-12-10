@@ -299,6 +299,24 @@ async function clickAllTime(user) {
 	return historyRequests().length - 1;
 }
 
+function expectNoFromToControls() {
+	expect(screen.queryByLabelText('From')).not.toBeInTheDocument();
+	expect(screen.queryByLabelText('To')).not.toBeInTheDocument();
+}
+
+async function clickThisMonth(user) {
+	await user.click(await screen.findByRole('button', { name: 'This month' }));
+	await waitFor(() => {
+		const lastRequest = historyRequests().at(-1);
+		expect(lastRequest).toMatchObject({
+			offset: 0,
+			from: CURRENT_MONTH_FROM,
+			to: CURRENT_MONTH_TO,
+		});
+	});
+	return historyRequests().length - 1;
+}
+
 function mockHistory(handler = () => DEFAULT_HISTORY, holidays = []) {
 	apiGet.mockImplementation(async (url, params) => {
 		if (url === '/api/work-periods') return handler(params);
@@ -522,10 +540,16 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		expect(initialRequest).not.toHaveProperty('status');
 
 		expect(screen.getByLabelText('Month')).toHaveValue(CURRENT_MONTH);
-		expect(screen.getByLabelText('From')).toHaveValue(CURRENT_MONTH_FROM);
-		expect(screen.getByLabelText('To')).toHaveValue(CURRENT_MONTH_TO);
-		expect(screen.getByRole('status')).toHaveTextContent('December 2026');
+		expect(screen.getByLabelText('Month')).toHaveAttribute('type', 'month');
+		expectNoFromToControls();
+		expect(screen.queryByText('December 2026')).not.toBeInTheDocument();
 		expect(screen.getByRole('button', { name: 'All time' })).toBeVisible();
+		expect(
+			screen.queryByRole('button', { name: 'This month' })
+		).not.toBeInTheDocument();
+		expect(
+			screen.queryByRole('button', { name: 'Clear filters' })
+		).not.toBeInTheDocument();
 
 		await expectTotals('6.5', '7');
 		expect(screen.getByText('2 activities')).toBeVisible();
@@ -566,9 +590,12 @@ describe('ProjectActivityAssignments Work Periods', () => {
 			await expectHistoryRequest({ from, to });
 			expect(historyRequests()).toHaveLength(1);
 			expect(screen.getByLabelText('Month')).toHaveValue(month);
-			expect(screen.getByLabelText('From')).toHaveValue(from);
-			expect(screen.getByLabelText('To')).toHaveValue(to);
-			expect(screen.getByRole('status')).toHaveTextContent(label);
+			expectNoFromToControls();
+			expect(screen.queryByText(label)).not.toBeInTheDocument();
+			expect(screen.getByRole('button', { name: 'All time' })).toBeVisible();
+			expect(
+				screen.queryByRole('button', { name: 'This month' })
+			).not.toBeInTheDocument();
 		}
 	);
 
@@ -594,9 +621,15 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		expect(allTimeRequest).not.toHaveProperty('search');
 		expect(allTimeRequest).not.toHaveProperty('status');
 
-		expect(screen.getByLabelText('From')).toHaveValue('');
-		expect(screen.getByLabelText('To')).toHaveValue('');
+		expectNoFromToControls();
 		expect(screen.getByLabelText('Month')).toHaveValue('');
+		expect(screen.getByRole('button', { name: 'This month' })).toBeVisible();
+		expect(
+			screen.queryByRole('button', { name: 'All time' })
+		).not.toBeInTheDocument();
+		expect(
+			screen.queryByRole('button', { name: 'Clear filters' })
+		).not.toBeInTheDocument();
 		expect(
 			screen.queryByRole('button', { name: 'Previous week' })
 		).not.toBeInTheDocument();
@@ -813,7 +846,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		await expectTotals('1.5', '2');
 	});
 
-	it('sends column sorting to history and resets to Date Completed sorting on Clear', async () => {
+	it('sends column sorting to history and resets to Date Completed sorting on Clear filters', async () => {
 		const lowHours = periodHistoryRow({
 			...OVERNIGHT_PERIOD,
 			id: 'wp-low-hours',
@@ -839,12 +872,18 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		renderAssignments();
 		await rowContaining('Overnight work');
 		expect(screen.getByLabelText('Month')).toHaveValue(CURRENT_MONTH);
+		expectNoFromToControls();
+		expect(
+			screen.queryByRole('button', { name: 'Clear filters' })
+		).not.toBeInTheDocument();
 
 		await user.click(screen.getByRole('button', { name: 'Manhours' }));
 		await expectHistoryRequest({
 			sort: 'planned_hours',
 			direction: 'asc',
 			offset: 0,
+			from: CURRENT_MONTH_FROM,
+			to: CURRENT_MONTH_TO,
 		});
 		expect(await screen.findByText('Low hours work')).toBeVisible();
 		expect(within(activityTable()).getAllByRole('row')[1]).toHaveTextContent(
@@ -859,6 +898,8 @@ describe('ProjectActivityAssignments Work Periods', () => {
 			sort: 'planned_hours',
 			direction: 'desc',
 			offset: 0,
+			from: CURRENT_MONTH_FROM,
+			to: CURRENT_MONTH_TO,
 		});
 		await waitFor(() =>
 			expect(within(activityTable()).getAllByRole('row')[1]).toHaveTextContent(
@@ -868,8 +909,9 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		expect(
 			screen.getByRole('columnheader', { name: 'Manhours' })
 		).toHaveAttribute('aria-sort', 'descending');
+		expect(screen.getByRole('button', { name: 'Clear filters' })).toBeVisible();
 
-		await user.click(screen.getByRole('button', { name: 'Clear' }));
+		await user.click(screen.getByRole('button', { name: 'Clear filters' }));
 		await rowContaining('Overnight work');
 		await waitFor(() => {
 			const lastRequest = historyRequests()[historyRequests().length - 1];
@@ -888,8 +930,11 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		).toHaveValue('');
 		expect(screen.getByLabelText('Filter by status')).toHaveValue('all');
 		expect(screen.getByLabelText('Month')).toHaveValue('');
-		expect(screen.getByLabelText('From')).toHaveValue('');
-		expect(screen.getByLabelText('To')).toHaveValue('');
+		expectNoFromToControls();
+		expect(screen.getByRole('button', { name: 'This month' })).toBeVisible();
+		expect(
+			screen.queryByRole('button', { name: 'Clear filters' })
+		).not.toBeInTheDocument();
 	});
 
 	it('loads older pages through Load more and keeps whole-selection totals', async () => {
@@ -1103,7 +1148,9 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		);
 	});
 
-	it('preserves both dates and renders every history row in the selected range', async () => {
+	it('renders every history row in the selected month', async () => {
+		const monthFrom = '2026-11-01';
+		const monthTo = '2026-11-30';
 		const olderDate = '2026-11-26';
 		const olderPeriod = periodHistoryRow({
 			...OVERNIGHT_PERIOD,
@@ -1118,10 +1165,18 @@ describe('ProjectActivityAssignments Work Periods', () => {
 			entryIndex: 1,
 			entry: { date: olderDate, hours: 8, remarks: 'Older daily entry' },
 		});
+		const earlyPeriod = periodHistoryRow({
+			...EDITABLE_PERIOD,
+			id: 'wp-early-month',
+			start: '2026-11-02T09:00',
+			end: '2026-11-02T11:00',
+			dateCompleted: '2026-11-02',
+			remarks: 'Early November work',
+		});
 		const lastDayLegacy = legacyHistoryRow({
 			entryIndex: 2,
 			entry: {
-				date: TODAY,
+				date: monthTo,
 				hours: 1,
 				qty_done: 1,
 				remarks: 'Last day entry',
@@ -1131,15 +1186,15 @@ describe('ProjectActivityAssignments Work Periods', () => {
 			olderPeriod,
 			olderLegacy,
 			periodHistoryRow(BOUNDARY_PERIOD),
-			periodHistoryRow(EDITABLE_PERIOD),
+			earlyPeriod,
 			lastDayLegacy,
 		];
 		mockHistory((params) =>
-			params.from === olderDate && params.to === TODAY
+			params.from === monthFrom && params.to === monthTo
 				? historyPayload(selectedRows, {
 						totalCount: 5,
-						totalManhours: 19.5,
-						totalQuantity: 17.5,
+						totalManhours: 17,
+						totalQuantity: 13.5,
 						statusOptions: ['In Progress'],
 					})
 				: DEFAULT_HISTORY
@@ -1147,40 +1202,49 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		renderAssignments();
 		await rowContaining('Overnight work');
 
-		const from = screen.getByLabelText('From');
-		const to = screen.getByLabelText('To');
-		fireEvent.change(from, { target: { value: olderDate } });
-		expect(to).toHaveValue(CURRENT_MONTH_TO);
-		fireEvent.change(to, { target: { value: TODAY } });
-		expect(from).toHaveValue(olderDate);
-		expect(to).toHaveValue(TODAY);
-		await expectHistoryRequest({ from: olderDate, to: TODAY });
-		const rangeRequest = historyRequests()[historyRequests().length - 1];
-		expect(rangeRequest).not.toHaveProperty('week');
+		fireEvent.change(screen.getByLabelText('Month'), {
+			target: { value: '2026-11' },
+		});
+		expect(screen.getByLabelText('Month')).toHaveValue('2026-11');
+		expectNoFromToControls();
+		expect(screen.getByRole('button', { name: 'All time' })).toBeVisible();
+		await expectHistoryRequest({ from: monthFrom, to: monthTo });
+		const monthRequest = historyRequests()[historyRequests().length - 1];
+		expect(monthRequest).not.toHaveProperty('week');
+		expect(monthRequest).not.toHaveProperty('month');
 
 		expect(await screen.findByText('Older Work Period')).toBeVisible();
 		expect(screen.getByText('Older daily entry')).toBeVisible();
 		expect(screen.getAllByText('Sunday to Monday')).toHaveLength(1);
-		expect(screen.getByText('Today’s work')).toBeVisible();
+		expect(screen.getByText('Early November work')).toBeVisible();
 		expect(screen.getByText('Last day entry')).toBeVisible();
 		expect(screen.queryByText('Before range')).not.toBeInTheDocument();
 		expect(screen.queryByText('After range')).not.toBeInTheDocument();
-		await expectTotals('19.5', '17.5');
+		await expectTotals('17', '13.5');
 	});
 
-	it('renders server-clipped selected values and whole-selection totals for a custom range', async () => {
-		const clippedOvernight = periodHistoryRow(OVERNIGHT_PERIOD, {
-			rangeManhours: 2,
-			rangeQuantity: 3,
-		});
+	it('renders server-clipped selected values and whole-selection totals for a selected month', async () => {
+		const monthFirstDay = '2026-11-01';
+		const clippedOvernight = periodHistoryRow(
+			{
+				...OVERNIGHT_PERIOD,
+				start: '2026-10-31T22:00',
+				end: '2026-11-01T02:00',
+				dateCompleted: monthFirstDay,
+			},
+			{
+				rangeManhours: 2,
+				rangeQuantity: 3,
+			}
+		);
 		const sameDay = periodHistoryRow(
 			{
 				...OVERNIGHT_PERIOD,
 				id: 'wp-same-day',
 				remarks: 'Same-day selected work',
-				start: `${YESTERDAY}T09:00`,
-				end: `${YESTERDAY}T11:00`,
-				dateCompleted: YESTERDAY,
+				start: `${monthFirstDay}T09:00`,
+				end: `${monthFirstDay}T11:00`,
+				dateCompleted: monthFirstDay,
 				durationSeconds: 7200,
 				quantity: 2,
 			},
@@ -1191,9 +1255,9 @@ describe('ProjectActivityAssignments Work Periods', () => {
 				...OVERNIGHT_PERIOD,
 				id: 'wp-quantity-only',
 				remarks: 'Quantity-only selected work',
-				start: `${YESTERDAY}T09:00`,
-				end: `${YESTERDAY}T10:00`,
-				dateCompleted: YESTERDAY,
+				start: `${monthFirstDay}T09:00`,
+				end: `${monthFirstDay}T10:00`,
+				dateCompleted: monthFirstDay,
 				durationSeconds: 3600,
 				quantity: 3,
 			},
@@ -1203,17 +1267,17 @@ describe('ProjectActivityAssignments Work Periods', () => {
 			{
 				...OVERNIGHT_PERIOD,
 				id: 'wp-next-completion',
-				remarks: 'Next-day completion',
-				start: `${YESTERDAY}T23:00`,
-				end: `${TODAY}T01:00`,
-				dateCompleted: TODAY,
+				remarks: 'Next-month completion',
+				start: '2026-11-30T23:00',
+				end: '2026-12-01T01:00',
+				dateCompleted: '2026-12-01',
 				durationSeconds: 7200,
 				quantity: 1,
 			},
 			{ rangeManhours: 1, rangeQuantity: 0 }
 		);
 		mockHistory((params) => {
-			if (params.from === YESTERDAY && params.to === YESTERDAY) {
+			if (params.from === '2026-11-01' && params.to === '2026-11-30') {
 				return historyPayload(
 					[clippedOvernight, sameDay, quantityOnly, nextCompletion],
 					{
@@ -1229,13 +1293,17 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		renderAssignments();
 		await rowContaining('Overnight work');
 
-		const from = screen.getByLabelText('From');
-		const to = screen.getByLabelText('To');
-		fireEvent.change(from, { target: { value: YESTERDAY } });
-		fireEvent.change(to, { target: { value: YESTERDAY } });
-		await expectHistoryRequest({ from: YESTERDAY, to: YESTERDAY });
+		fireEvent.change(screen.getByLabelText('Month'), {
+			target: { value: '2026-11' },
+		});
+		expect(screen.getByLabelText('Month')).toHaveValue('2026-11');
+		expectNoFromToControls();
+		await expectHistoryRequest({ from: '2026-11-01', to: '2026-11-30' });
 		expect(historyRequests()[historyRequests().length - 1]).not.toHaveProperty(
 			'week'
+		);
+		expect(historyRequests()[historyRequests().length - 1]).not.toHaveProperty(
+			'month'
 		);
 		expect(
 			await screen.findByText('Quantity-only selected work')
@@ -1255,7 +1323,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		expect(quantityCells[6]).toHaveTextContent('Selected: 0');
 		expect(quantityCells[7].textContent.trim()).toBe('3');
 
-		const nextCompletionRow = await rowContaining('Next-day completion');
+		const nextCompletionRow = await rowContaining('Next-month completion');
 		expect(
 			within(nextCompletionRow).getByText('Selected: 1')
 		).toBeInTheDocument();
@@ -1269,36 +1337,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		expect(screen.getByText(/6 activities/)).toBeVisible();
 	});
 
-	it('keeps a reversed or partial selection editable without requesting history', async () => {
-		const user = userEvent.setup();
-		renderAssignments();
-		await screen.findByText('Overnight work');
-		await clickAllTime(user);
-		const requestCount = historyRequests().length;
-		const from = screen.getByLabelText('From');
-		const to = screen.getByLabelText('To');
-		fireEvent.change(to, { target: { value: YESTERDAY } });
-		fireEvent.change(from, { target: { value: TODAY } });
-
-		expect(to).toHaveValue(YESTERDAY);
-		expect(from).toHaveAccessibleDescription('From must be on or before To.');
-		expect(screen.queryByText('Overnight work')).not.toBeInTheDocument();
-		expect(
-			screen.queryByText('No work recorded in this date range.')
-		).not.toBeInTheDocument();
-		expect(historyRequests()).toHaveLength(requestCount);
-
-		fireEvent.change(from, { target: { value: '' } });
-		expect(from).toHaveAccessibleDescription('Choose both dates.');
-		expect(historyRequests()).toHaveLength(requestCount);
-
-		fireEvent.change(from, { target: { value: YESTERDAY } });
-		await expectHistoryRequest({ from: YESTERDAY, to: YESTERDAY });
-		expect(await screen.findByText('Overnight work')).toBeVisible();
-		expect(from).not.toHaveAttribute('aria-invalid');
-	});
-
-	it('fills inclusive month bounds for leap February and December and switches to custom dates', async () => {
+	it('fills inclusive month bounds for leap February and December', async () => {
 		const leapRow = periodHistoryRow({
 			...EDITABLE_PERIOD,
 			id: 'wp-leap',
@@ -1315,14 +1354,6 @@ describe('ProjectActivityAssignments Work Periods', () => {
 			dateCompleted: '2026-12-31',
 			remarks: 'December work',
 		});
-		const customRow = periodHistoryRow({
-			...EDITABLE_PERIOD,
-			id: 'wp-custom-december',
-			start: '2026-12-10T09:00',
-			end: '2026-12-10T10:00',
-			dateCompleted: '2026-12-10',
-			remarks: 'Custom December work',
-		});
 		mockHistory((params) => {
 			if (params.from === '2028-02-01' && params.to === '2028-02-29') {
 				return historyPayload([leapRow]);
@@ -1330,26 +1361,18 @@ describe('ProjectActivityAssignments Work Periods', () => {
 			if (params.from === '2026-12-01' && params.to === '2026-12-31') {
 				return historyPayload([decemberRow]);
 			}
-			if (params.from === '2026-12-05' && params.to === '2026-12-20') {
-				return historyPayload([customRow]);
-			}
-			if (params.from === '2026-12-05' && params.to === '2026-12-31') {
-				return historyPayload([decemberRow]);
-			}
 			return DEFAULT_HISTORY;
 		});
 		renderAssignments();
 		await screen.findByText('December work');
 		const month = screen.getByLabelText('Month');
-		const from = screen.getByLabelText('From');
-		const to = screen.getByLabelText('To');
 		expect(month).toHaveValue(CURRENT_MONTH);
-		expect(from).toHaveValue(CURRENT_MONTH_FROM);
-		expect(to).toHaveValue(CURRENT_MONTH_TO);
+		expectNoFromToControls();
+		expect(screen.getByRole('button', { name: 'All time' })).toBeVisible();
 
 		fireEvent.change(month, { target: { value: '2028-02' } });
-		expect(from).toHaveValue('2028-02-01');
-		expect(to).toHaveValue('2028-02-29');
+		expect(month).toHaveValue('2028-02');
+		expectNoFromToControls();
 		await expectHistoryRequest({
 			from: '2028-02-01',
 			to: '2028-02-29',
@@ -1357,34 +1380,32 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		expect(historyRequests()[historyRequests().length - 1]).not.toHaveProperty(
 			'month'
 		);
+		expect(historyRequests()[historyRequests().length - 1]).not.toHaveProperty(
+			'week'
+		);
 		expect(await screen.findByText('Leap February work')).toBeVisible();
 
 		fireEvent.change(month, { target: { value: '2026-12' } });
-		expect(from).toHaveValue('2026-12-01');
-		expect(to).toHaveValue('2026-12-31');
+		expect(month).toHaveValue('2026-12');
+		expectNoFromToControls();
 		await expectHistoryRequest({
 			from: '2026-12-01',
 			to: '2026-12-31',
 		});
 		expect(await screen.findByText('December work')).toBeVisible();
 
-		fireEvent.change(from, { target: { value: '2026-12-05' } });
+		fireEvent.change(month, { target: { value: '' } });
 		expect(month).toHaveValue('');
-		expect(to).toHaveValue('2026-12-31');
-		await expectHistoryRequest({
-			from: '2026-12-05',
-			to: '2026-12-31',
+		expectNoFromToControls();
+		expect(screen.getByRole('button', { name: 'This month' })).toBeVisible();
+		await waitFor(() => {
+			const lastRequest = historyRequests()[historyRequests().length - 1];
+			expect(lastRequest).not.toHaveProperty('from');
+			expect(lastRequest).not.toHaveProperty('to');
 		});
-
-		fireEvent.change(to, { target: { value: '2026-12-20' } });
-		await expectHistoryRequest({
-			from: '2026-12-05',
-			to: '2026-12-20',
-		});
-		expect(await screen.findByText('Custom December work')).toBeVisible();
 	});
 
-	it('clears dates to all time with All time and resets every filter with Clear', async () => {
+	it('switches between All time and This month and resets every filter with Clear filters', async () => {
 		const leapRow = periodHistoryRow({
 			...EDITABLE_PERIOD,
 			id: 'wp-clear',
@@ -1399,14 +1420,46 @@ describe('ProjectActivityAssignments Work Periods', () => {
 					statusOptions: ['Completed', 'In Progress'],
 				});
 			}
+			if (params.search === 'Beta') {
+				return historyPayload([periodHistoryRow(BOUNDARY_PERIOD)], {
+					totalCount: 7,
+					totalManhours: 5,
+					totalQuantity: 10,
+					statusOptions: ['Completed', 'In Progress'],
+				});
+			}
+			if (params.status === 'Completed') {
+				return historyPayload(
+					[
+						periodHistoryRow({
+							...OVERNIGHT_PERIOD,
+							remarks: 'Completed work',
+							status: 'Completed',
+						}),
+					],
+					{
+						totalCount: 1,
+						totalManhours: 1.5,
+						totalQuantity: 2,
+						statusOptions: ['Completed', 'In Progress'],
+					}
+				);
+			}
 			return DEFAULT_HISTORY;
 		});
 		const user = userEvent.setup();
 		renderAssignments();
 		await screen.findByText('Overnight work');
 		expect(screen.getByLabelText('Month')).toHaveValue(CURRENT_MONTH);
-		expect(screen.getByLabelText('From')).toHaveValue(CURRENT_MONTH_FROM);
-		expect(screen.getByLabelText('To')).toHaveValue(CURRENT_MONTH_TO);
+		expectNoFromToControls();
+		expect(screen.queryByText('December 2026')).not.toBeInTheDocument();
+		expect(screen.getByRole('button', { name: 'All time' })).toBeVisible();
+		expect(
+			screen.queryByRole('button', { name: 'This month' })
+		).not.toBeInTheDocument();
+		expect(
+			screen.queryByRole('button', { name: 'Clear filters' })
+		).not.toBeInTheDocument();
 
 		fireEvent.change(screen.getByLabelText('Month'), {
 			target: { value: '2028-02' },
@@ -1416,18 +1469,37 @@ describe('ProjectActivityAssignments Work Periods', () => {
 			to: '2028-02-29',
 		});
 		await screen.findByText('Clearable work');
+		expect(screen.getByLabelText('Month')).toHaveValue('2028-02');
+		expect(
+			screen.queryByRole('button', { name: 'Clear filters' })
+		).not.toBeInTheDocument();
 
 		await user.click(screen.getByRole('button', { name: 'All time' }));
 		expect(screen.getByLabelText('Month')).toHaveValue('');
-		expect(screen.getByLabelText('From')).toHaveValue('');
-		expect(screen.getByLabelText('To')).toHaveValue('');
+		expectNoFromToControls();
+		expect(screen.getByRole('button', { name: 'This month' })).toBeVisible();
+		expect(
+			screen.queryByRole('button', { name: 'All time' })
+		).not.toBeInTheDocument();
+		expect(
+			screen.queryByRole('button', { name: 'Clear filters' })
+		).not.toBeInTheDocument();
 		await waitFor(() => {
 			const lastRequest = historyRequests()[historyRequests().length - 1];
 			expect(lastRequest).not.toHaveProperty('from');
 			expect(lastRequest).not.toHaveProperty('to');
 		});
+		await rowContaining('Overnight work');
+
+		await clickThisMonth(user);
+		expect(screen.getByLabelText('Month')).toHaveValue(CURRENT_MONTH);
+		expectNoFromToControls();
+		expect(screen.getByRole('button', { name: 'All time' })).toBeVisible();
 		expect(
-			screen.queryByRole('button', { name: 'All time' })
+			screen.queryByRole('button', { name: 'This month' })
+		).not.toBeInTheDocument();
+		expect(
+			screen.queryByRole('button', { name: 'Clear filters' })
 		).not.toBeInTheDocument();
 		await rowContaining('Overnight work');
 
@@ -1435,20 +1507,46 @@ describe('ProjectActivityAssignments Work Periods', () => {
 			screen.getByLabelText('Filter by status'),
 			'Completed'
 		);
+		await expectHistoryRequest({
+			status: 'Completed',
+			offset: 0,
+			from: CURRENT_MONTH_FROM,
+			to: CURRENT_MONTH_TO,
+		});
 		await user.type(
 			screen.getByRole('textbox', { name: 'Search activities' }),
 			'Beta'
 		);
+		await expectHistoryRequest({
+			search: 'Beta',
+			status: 'Completed',
+			offset: 0,
+			from: CURRENT_MONTH_FROM,
+			to: CURRENT_MONTH_TO,
+		});
 		await user.click(screen.getByRole('button', { name: 'Manhours' }));
 		await expectHistoryRequest({
 			sort: 'planned_hours',
 			direction: 'asc',
+			search: 'Beta',
+			status: 'Completed',
+			offset: 0,
+			from: CURRENT_MONTH_FROM,
+			to: CURRENT_MONTH_TO,
 		});
+		expect(await screen.findByText('Steel Erection')).toBeVisible();
+		expect(screen.getByRole('button', { name: 'Clear filters' })).toBeVisible();
 
-		await user.click(screen.getByRole('button', { name: 'Clear' }));
+		await user.click(screen.getByRole('button', { name: 'Clear filters' }));
 		expect(screen.getByLabelText('Month')).toHaveValue('');
-		expect(screen.getByLabelText('From')).toHaveValue('');
-		expect(screen.getByLabelText('To')).toHaveValue('');
+		expectNoFromToControls();
+		expect(screen.getByRole('button', { name: 'This month' })).toBeVisible();
+		expect(
+			screen.queryByRole('button', { name: 'All time' })
+		).not.toBeInTheDocument();
+		expect(
+			screen.queryByRole('button', { name: 'Clear filters' })
+		).not.toBeInTheDocument();
 		expect(
 			screen.getByRole('textbox', { name: 'Search activities' })
 		).toHaveValue('');
@@ -1466,6 +1564,117 @@ describe('ProjectActivityAssignments Work Periods', () => {
 			expect(lastRequest).not.toHaveProperty('status');
 		});
 		expect(await screen.findByText('Overnight work')).toBeVisible();
+	});
+
+	it('preserves search, status, and sort when switching dates with All time and This month', async () => {
+		mockHistory((params) => {
+			if (params.search === 'Beta') {
+				return historyPayload([periodHistoryRow(BOUNDARY_PERIOD)], {
+					totalCount: 7,
+					totalManhours: 5,
+					totalQuantity: 10,
+					statusOptions: ['Completed', 'In Progress'],
+				});
+			}
+			if (params.status === 'Completed') {
+				return historyPayload(
+					[
+						periodHistoryRow({
+							...OVERNIGHT_PERIOD,
+							remarks: 'Completed work',
+							status: 'Completed',
+						}),
+					],
+					{
+						totalCount: 1,
+						totalManhours: 1.5,
+						totalQuantity: 2,
+						statusOptions: ['Completed', 'In Progress'],
+					}
+				);
+			}
+			return DEFAULT_HISTORY;
+		});
+		const user = userEvent.setup();
+		renderAssignments();
+		await rowContaining('Overnight work');
+		await clickAllTime(user);
+
+		const search = screen.getByRole('textbox', {
+			name: 'Search activities',
+		});
+		await user.type(search, 'Beta');
+		await expectHistoryRequest({ search: 'Beta', offset: 0 });
+		expect(historyRequests().at(-1)).not.toHaveProperty('from');
+		expect(historyRequests().at(-1)).not.toHaveProperty('to');
+		expect(await screen.findByText('Steel Erection')).toBeVisible();
+
+		await user.selectOptions(
+			screen.getByLabelText('Filter by status'),
+			'Completed'
+		);
+		await expectHistoryRequest({
+			search: 'Beta',
+			status: 'Completed',
+			offset: 0,
+		});
+		expect(historyRequests().at(-1)).not.toHaveProperty('from');
+		expect(historyRequests().at(-1)).not.toHaveProperty('to');
+
+		await user.click(screen.getByRole('button', { name: 'Manhours' }));
+		await expectHistoryRequest({
+			search: 'Beta',
+			status: 'Completed',
+			sort: 'planned_hours',
+			direction: 'asc',
+			offset: 0,
+		});
+		expect(historyRequests().at(-1)).not.toHaveProperty('from');
+		expect(historyRequests().at(-1)).not.toHaveProperty('to');
+		expect(
+			screen.getByRole('columnheader', { name: 'Manhours' })
+		).toHaveAttribute('aria-sort', 'ascending');
+		expect(screen.getByRole('button', { name: 'Clear filters' })).toBeVisible();
+
+		await clickThisMonth(user);
+		expect(historyRequests().at(-1)).toMatchObject({
+			from: CURRENT_MONTH_FROM,
+			to: CURRENT_MONTH_TO,
+			search: 'Beta',
+			status: 'Completed',
+			sort: 'planned_hours',
+			direction: 'asc',
+			offset: 0,
+		});
+		expect(screen.getByLabelText('Month')).toHaveValue(CURRENT_MONTH);
+		expect(search).toHaveValue('Beta');
+		expect(screen.getByLabelText('Filter by status')).toHaveValue('Completed');
+		expect(
+			screen.getByRole('columnheader', { name: 'Manhours' })
+		).toHaveAttribute('aria-sort', 'ascending');
+		expect(screen.getByRole('button', { name: 'All time' })).toBeVisible();
+		expect(await screen.findByText('Steel Erection')).toBeVisible();
+
+		await user.click(screen.getByRole('button', { name: 'All time' }));
+		await waitFor(() => {
+			const lastRequest = historyRequests().at(-1);
+			expect(lastRequest).toMatchObject({
+				offset: 0,
+				search: 'Beta',
+				status: 'Completed',
+				sort: 'planned_hours',
+				direction: 'asc',
+			});
+			expect(lastRequest).not.toHaveProperty('from');
+			expect(lastRequest).not.toHaveProperty('to');
+		});
+		expect(screen.getByLabelText('Month')).toHaveValue('');
+		expect(search).toHaveValue('Beta');
+		expect(screen.getByLabelText('Filter by status')).toHaveValue('Completed');
+		expect(
+			screen.getByRole('columnheader', { name: 'Manhours' })
+		).toHaveAttribute('aria-sort', 'ascending');
+		expect(screen.getByRole('button', { name: 'This month' })).toBeVisible();
 	});
 
 	it('keeps same-day endpoints time-only when Date Completed is different', async () => {
@@ -1556,7 +1765,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		});
 
 		expect(
-			await screen.findByText('No work recorded in this date range.')
+			await screen.findByText('No work recorded this month.')
 		).toBeVisible();
 		expect(screen.queryByText('Assigned projects')).not.toBeInTheDocument();
 		expect(
@@ -1634,7 +1843,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		renderAssignments();
 
 		expect(
-			await screen.findByText('No work recorded in this date range.')
+			await screen.findByText('No work recorded this month.')
 		).toBeVisible();
 		expect(screen.queryByText('Recorded duration')).not.toBeInTheDocument();
 	});
@@ -2231,9 +2440,9 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		expect(
 			within(alert).getByRole('button', { name: 'Try again' })
 		).toBeInTheDocument();
-		expect(screen.getByLabelText('From')).toBeVisible();
-		expect(screen.getByLabelText('To')).toBeVisible();
 		expect(screen.getByLabelText('Month')).toBeVisible();
+		expectNoFromToControls();
+		expect(screen.getByRole('button', { name: 'All time' })).toBeVisible();
 		expect(
 			screen.getByRole('textbox', { name: 'Search activities' })
 		).toBeVisible();
@@ -3016,7 +3225,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		renderAssignments();
 
 		expect(
-			await screen.findByText('No work recorded in this date range.')
+			await screen.findByText('No work recorded this month.')
 		).toBeVisible();
 		expect(markerLabels()).toEqual([]);
 
@@ -3026,20 +3235,20 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		expect(markerLabels()).toEqual([]);
 	});
 
-	it('shows no markers for an empty active range', async () => {
+	it('shows no markers for an empty selected month', async () => {
 		vi.setSystemTime(new Date('2026-12-31T12:00:00Z'));
 		mockHistory(() => historyPayload([]));
 		renderAssignments();
 
-		fireEvent.change(screen.getByLabelText('From'), {
-			target: { value: '2026-12-01' },
+		await waitFor(() => expect(markerLabels()).toHaveLength(6));
+		fireEvent.change(screen.getByLabelText('Month'), {
+			target: { value: '2027-02' },
 		});
-		fireEvent.change(screen.getByLabelText('To'), {
-			target: { value: '2026-12-03' },
-		});
-		await expectHistoryRequest({ from: '2026-12-01', to: '2026-12-03' });
+		expect(screen.getByLabelText('Month')).toHaveValue('2027-02');
+		expectNoFromToControls();
+		await expectHistoryRequest({ from: '2027-02-01', to: '2027-02-28' });
 		expect(
-			await screen.findByText('No work recorded in this date range.')
+			await screen.findByText('No work recorded this month.')
 		).toBeVisible();
 		expect(markerLabels()).toEqual([]);
 	});
