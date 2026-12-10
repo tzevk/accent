@@ -149,11 +149,12 @@ Hover over a column heading or focus it with the keyboard for a short explanatio
 
 ### Activity history and date filters
 
-**My Project Activities** opens on all recorded history ordered by **Date
-Completed**, newest first. Selecting a column heading re-sorts by that column; a
-third click on the same heading returns the table to the default order. Scroll
-down to load older entries, or select **Load more**. Search, status filters, and
-totals apply to all matching entries, including unloaded rows.
+**My Project Activities** opens on the current IST month, with **Month**,
+**From**, and **To** already filled. It sorts by **Date Completed**, newest
+first. Selecting a column heading re-sorts by that column; a third click on
+the same heading returns the default order. Scroll down or select **Load more**
+for more entries. Search, status filters, and totals apply to all matching
+entries, including unloaded rows.
 
 Choose **Month** to fill **From** and **To** with the month's first and last
 dates in IST. Edit either date to use a custom range, or choose **All time**
@@ -173,6 +174,8 @@ When the table is ordered newest-first by **Date Completed**, My Project
 Activities (`src/components/ProjectActivityAssignments.jsx`) also shows
 read-only day-off rows. Each marker is one centered row with no Project,
 activity, or action content, and it cannot be edited or added to.
+Saturday, Sunday, and named holiday rows use distinct tints and keep their
+text labels.
 
 - **Weekly offs.** Sundays and the 2nd and 4th Saturdays of the month follow
   the shared company rule in `src/utils/weekly-off.ts`

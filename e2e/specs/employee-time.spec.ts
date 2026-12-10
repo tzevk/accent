@@ -398,7 +398,8 @@ test('work period reaches My Timesheet across IST midnight', async ({
 		catalogSubActivityId: null,
 	});
 
-	// Reopen the saved history on all time even if midnight passed.
+	// Reopen on the default current IST month, then switch to all time so the
+	// saved and fixed historical rows are both visible even if midnight passed.
 	await page.reload();
 	await expect(
 		page.getByRole('heading', { name: 'My Project Activities', exact: true })
@@ -406,6 +407,12 @@ test('work period reaches My Timesheet across IST midnight', async ({
 	const from = page.getByLabel('From', { exact: true });
 	const to = page.getByLabel('To', { exact: true });
 	const monthControl = page.getByLabel('Month', { exact: true });
+	const currentMonth = currentIstDate().slice(0, 7);
+	const currentBounds = monthBounds(currentMonth);
+	await expect(monthControl).toHaveValue(currentMonth);
+	await expect(from).toHaveValue(currentBounds.from);
+	await expect(to).toHaveValue(currentBounds.to);
+	await page.getByRole('button', { name: 'All time', exact: true }).click();
 	await expect(from).toHaveValue('');
 	await expect(to).toHaveValue('');
 	await expect(monthControl).toHaveValue('');
@@ -1035,14 +1042,20 @@ test('employee backfills and corrects past sub-activity Work Periods', async ({
 		}
 	);
 
-	// The dashboard reopens on all time with no active canonical rows, while
-	// the untouched duration-only entry remains.
+	// The dashboard reopens on the current IST month. All time proves no active
+	// canonical rows remain, while the untouched duration-only entry remains.
 	await page.goto('/user/dashboard');
 	await expect(
 		page.getByRole('heading', { name: 'My Project Activities', exact: true })
 	).toBeVisible();
 	await expect(activityTable).toBeVisible();
 	await dismissActivityReminder(page);
+	const dashboardMonth = currentIstDate().slice(0, 7);
+	const dashboardBounds = monthBounds(dashboardMonth);
+	await expect(monthControl).toHaveValue(dashboardMonth);
+	await expect(from).toHaveValue(dashboardBounds.from);
+	await expect(to).toHaveValue(dashboardBounds.to);
+	await page.getByRole('button', { name: 'All time', exact: true }).click();
 	await expect(from).toHaveValue('');
 	await expect(to).toHaveValue('');
 	await expect(monthControl).toHaveValue('');

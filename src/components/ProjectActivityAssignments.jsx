@@ -9,6 +9,7 @@ import {
 } from '@tanstack/react-query';
 import { toast } from 'react-hot-toast';
 import { apiDelete, apiGet, apiPost, apiPut } from '@/lib/api-client';
+import { cn } from '@/lib/cn';
 import {
 	istDate,
 	parseIstLocal,
@@ -444,17 +445,18 @@ const DEFAULT_ACTIVITY_SORT = { key: 'due_date', dir: 'desc' };
 
 const IST_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
+const DAY_OFF_ROW_COLORS = {
+	Saturday:
+		'bg-violet-100 text-violet-950 dark:bg-violet-950 dark:text-violet-100',
+	Sunday: 'bg-sky-100 text-sky-950 dark:bg-sky-950 dark:text-sky-100',
+	holiday: 'bg-amber-100 text-amber-950 dark:bg-amber-950 dark:text-amber-100',
+};
+
 /** The weekday word a weekly-off marker shows instead of a holiday name. */
 function weeklyOffLabel(date) {
 	return new Date(`${date}T00:00:00Z`).getUTCDay() === 0
 		? 'Sunday'
 		: 'Saturday';
-}
-
-/** Marker label for a date: weekly-off weekday words win over holiday names. */
-function markerLabel(date, holidayByDate) {
-	if (isWeeklyOff(date)) return weeklyOffLabel(date);
-	return holidayByDate.get(date) || '';
 }
 
 /**
@@ -490,9 +492,8 @@ function touchedWorkDates(rows) {
 }
 
 /**
- * Weekly-off and holiday markers between the active range (or the oldest
- * loaded Work Date, or the current month) and today. Never future-dated, and
- * never on a date any loaded row already touches.
+ * Markers fill gaps between loaded rows, or use the selected range when empty.
+ * Never future-dated or on a date covered by a loaded row.
  */
 function buildActivityMarkers({
 	rows,
@@ -526,9 +527,16 @@ function buildActivityMarkers({
 	const markers = [];
 	for (let date = lower; date <= markerUpper; date = shiftIstDate(date, 1)) {
 		if (touched.has(date)) continue;
-		const label = markerLabel(date, holidayByDate);
+		const weeklyOff = isWeeklyOff(date);
+		const label = weeklyOff ? weeklyOffLabel(date) : holidayByDate.get(date);
 		if (!label) continue;
-		markers.push({ kind: 'marker', key: `marker-${date}`, date, label });
+		markers.push({
+			kind: 'marker',
+			key: `marker-${date}`,
+			date,
+			label,
+			markerType: weeklyOff ? label : 'holiday',
+		});
 	}
 	return markers;
 }
@@ -634,6 +642,24 @@ function monthDateRange(month) {
 	};
 }
 
+const ALL_TIME_DATES = {
+	month: '',
+	monthText: '',
+	monthInvalid: false,
+	fromDate: '',
+	toDate: '',
+};
+
+function selectedMonthDates(month, range) {
+	return {
+		month,
+		monthText: month,
+		monthInvalid: false,
+		fromDate: range.from,
+		toDate: range.to,
+	};
+}
+
 function endpointDateFor(dateCompleted, offset) {
 	if (!dateCompleted) return '';
 	try {
@@ -709,11 +735,11 @@ function ProjectActivityAssignmentsForUser({
 	const periodsCaptionId = `${formId}-periods-caption`;
 	const rangeErrorId = `${formId}-range-error`;
 	const monthErrorId = `${formId}-month-error`;
-	const [month, setMonth] = useState('');
-	const [monthText, setMonthText] = useState('');
-	const [monthInvalid, setMonthInvalid] = useState(false);
-	const [fromDate, setFromDate] = useState('');
-	const [toDate, setToDate] = useState('');
+	const [{ month, monthText, monthInvalid, fromDate, toDate }, setDates] =
+		useState(() => {
+			const currentMonth = currentIstDate().slice(0, 7);
+			return selectedMonthDates(currentMonth, monthDateRange(currentMonth));
+		});
 	const [search, setSearch] = useState('');
 	const [debouncedSearch, setDebouncedSearch] = useState('');
 	const [statusFilter, setStatusFilter] = useState('all');
@@ -768,39 +794,29 @@ function ProjectActivityAssignmentsForUser({
 		return () => clearTimeout(timeout);
 	}, [search]);
 
+	const clearDates = () => setDates(ALL_TIME_DATES);
+
 	const applyMonthRange = (value) => {
-		setMonthText(value);
 		if (!value) {
-			setMonth('');
-			setMonthInvalid(false);
-			setFromDate('');
-			setToDate('');
+			clearDates();
 			return;
 		}
 		const range = monthDateRange(value);
-		if (!range) {
-			setMonthInvalid(true);
-			return;
+		if (range) setDates(selectedMonthDates(value, range));
+		else {
+			setDates((previous) => ({
+				...previous,
+				monthText: value,
+				monthInvalid: true,
+			}));
 		}
-		setMonth(value);
-		setMonthInvalid(false);
-		setFromDate(range.from);
-		setToDate(range.to);
 	};
 	const handleDateChange = (which, value) => {
-		setMonth('');
-		setMonthText('');
-		setMonthInvalid(false);
-		if (which === 'from') setFromDate(value);
-		else setToDate(value);
-	};
-
-	const clearDates = () => {
-		setMonth('');
-		setMonthText('');
-		setMonthInvalid(false);
-		setFromDate('');
-		setToDate('');
+		setDates((previous) => ({
+			...ALL_TIME_DATES,
+			fromDate: which === 'from' ? value : previous.fromDate,
+			toDate: which === 'to' ? value : previous.toDate,
+		}));
 	};
 
 	const clearFilters = () => {
@@ -2273,10 +2289,13 @@ function ProjectActivityAssignmentsForUser({
 									{historyEntries.map((row) => {
 										if (row.kind === 'marker')
 											return (
-												<tr key={row.key} className="bg-purple-50/60">
+												<tr key={row.key}>
 													<td
 														colSpan={COLS}
-														className="py-1 px-2 text-center text-xs font-semibold text-[#4A1254]"
+														className={cn(
+															'py-1 px-2 text-center text-xs font-semibold',
+															DAY_OFF_ROW_COLORS[row.markerType]
+														)}
 													>
 														{row.label} · {formatDateLabel(row.date)}
 													</td>

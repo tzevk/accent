@@ -35,6 +35,9 @@ import { WorkPeriodFields } from '@/components/WorkPeriodFields';
 const FIXED_NOW = new Date('2026-12-02T12:00:00Z');
 const YESTERDAY = '2026-12-01';
 const TODAY = '2026-12-02';
+const CURRENT_MONTH = '2026-12';
+const CURRENT_MONTH_FROM = '2026-12-01';
+const CURRENT_MONTH_TO = '2026-12-31';
 const LEGACY_REVISION = 'a'.repeat(64);
 
 const DISCIPLINE_OPTIONS = [
@@ -285,6 +288,17 @@ async function expectHistoryRequest(expected) {
 	});
 }
 
+async function clickAllTime(user) {
+	await user.click(await screen.findByRole('button', { name: 'All time' }));
+	await waitFor(() => {
+		const lastRequest = historyRequests().at(-1);
+		expect(lastRequest).toMatchObject({ offset: 0 });
+		expect(lastRequest).not.toHaveProperty('from');
+		expect(lastRequest).not.toHaveProperty('to');
+	});
+	return historyRequests().length - 1;
+}
+
 function mockHistory(handler = () => DEFAULT_HISTORY, holidays = []) {
 	apiGet.mockImplementation(async (url, params) => {
 		if (url === '/api/work-periods') return handler(params);
@@ -476,11 +490,96 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		}
 	);
 
-	it('opens on all recorded history with server totals, options, and legacy rows', async () => {
+	it('opens on the current IST month with its full range, request, and totals', async () => {
+		const currentMonthRows = [
+			periodHistoryRow(OVERNIGHT_PERIOD),
+			DEFAULT_LEGACY_ROW,
+		];
+		mockHistory((params) =>
+			params.from === CURRENT_MONTH_FROM && params.to === CURRENT_MONTH_TO
+				? historyPayload(currentMonthRows)
+				: DEFAULT_HISTORY
+		);
 		renderAssignments();
 
-		expect(await screen.findByText('Overnight work')).toBeInTheDocument();
-		await expectHistoryRequest({
+		expect(await screen.findByText('Overnight work')).toBeVisible();
+		expect(historyRequests()).toHaveLength(1);
+		const initialRequest = historyRequests()[0];
+		expect(initialRequest).toEqual({
+			history: '1',
+			userId: 42,
+			offset: 0,
+			limit: 50,
+			sort: 'due_date',
+			direction: 'desc',
+			from: CURRENT_MONTH_FROM,
+			to: CURRENT_MONTH_TO,
+		});
+		expect(initialRequest).not.toHaveProperty('week');
+		expect(initialRequest).not.toHaveProperty('projectId');
+		expect(initialRequest).not.toHaveProperty('month');
+		expect(initialRequest).not.toHaveProperty('search');
+		expect(initialRequest).not.toHaveProperty('status');
+
+		expect(screen.getByLabelText('Month')).toHaveValue(CURRENT_MONTH);
+		expect(screen.getByLabelText('From')).toHaveValue(CURRENT_MONTH_FROM);
+		expect(screen.getByLabelText('To')).toHaveValue(CURRENT_MONTH_TO);
+		expect(screen.getByRole('status')).toHaveTextContent('December 2026');
+		expect(screen.getByRole('button', { name: 'All time' })).toBeVisible();
+
+		await expectTotals('6.5', '7');
+		expect(screen.getByText('2 activities')).toBeVisible();
+	});
+
+	it.each([
+		[
+			'UTC 18:29 still inside the IST month',
+			'2026-12-31T18:29:59Z',
+			'2026-12',
+			'2026-12-01',
+			'2026-12-31',
+			'December 2026',
+		],
+		[
+			'UTC 18:30 crossing into a new IST year',
+			'2026-12-31T18:30:00Z',
+			'2027-01',
+			'2027-01-01',
+			'2027-01-31',
+			'January 2027',
+		],
+		[
+			'leap February',
+			'2028-02-29T12:00:00Z',
+			'2028-02',
+			'2028-02-01',
+			'2028-02-29',
+			'February 2028',
+		],
+	])(
+		'defaults the month filter to the current IST month: %s',
+		async (_, instant, month, from, to, label) => {
+			vi.setSystemTime(new Date(instant));
+			mockHistory(() => historyPayload([]));
+			renderAssignments();
+
+			await expectHistoryRequest({ from, to });
+			expect(historyRequests()).toHaveLength(1);
+			expect(screen.getByLabelText('Month')).toHaveValue(month);
+			expect(screen.getByLabelText('From')).toHaveValue(from);
+			expect(screen.getByLabelText('To')).toHaveValue(to);
+			expect(screen.getByRole('status')).toHaveTextContent(label);
+		}
+	);
+
+	it('shows all recorded history with server totals, options, and legacy rows after All time', async () => {
+		const user = userEvent.setup();
+		renderAssignments();
+
+		expect(await screen.findByText('Overnight work')).toBeVisible();
+		await clickAllTime(user);
+		const allTimeRequest = historyRequests().at(-1);
+		expect(allTimeRequest).toMatchObject({
 			history: '1',
 			userId: 42,
 			offset: 0,
@@ -488,13 +587,12 @@ describe('ProjectActivityAssignments Work Periods', () => {
 			sort: 'due_date',
 			direction: 'desc',
 		});
-		const initialRequest = historyRequests()[0];
-		expect(initialRequest).not.toHaveProperty('week');
-		expect(initialRequest).not.toHaveProperty('projectId');
-		expect(initialRequest).not.toHaveProperty('from');
-		expect(initialRequest).not.toHaveProperty('to');
-		expect(initialRequest).not.toHaveProperty('search');
-		expect(initialRequest).not.toHaveProperty('status');
+		expect(allTimeRequest).not.toHaveProperty('week');
+		expect(allTimeRequest).not.toHaveProperty('projectId');
+		expect(allTimeRequest).not.toHaveProperty('from');
+		expect(allTimeRequest).not.toHaveProperty('to');
+		expect(allTimeRequest).not.toHaveProperty('search');
+		expect(allTimeRequest).not.toHaveProperty('status');
 
 		expect(screen.getByLabelText('From')).toHaveValue('');
 		expect(screen.getByLabelText('To')).toHaveValue('');
@@ -689,10 +787,13 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		const user = userEvent.setup();
 		renderAssignments();
 		await rowContaining('Overnight work');
+		await clickAllTime(user);
 
 		const search = screen.getByRole('textbox', { name: 'Search activities' });
 		await user.type(search, 'Beta');
 		await expectHistoryRequest({ search: 'Beta', offset: 0 });
+		expect(historyRequests().at(-1)).not.toHaveProperty('from');
+		expect(historyRequests().at(-1)).not.toHaveProperty('to');
 		expect(await screen.findByText('Steel Erection')).toBeVisible();
 		expect(screen.queryByText('Foundation Work')).not.toBeInTheDocument();
 		expect(screen.queryByText('Recorded duration')).not.toBeInTheDocument();
@@ -737,6 +838,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		const user = userEvent.setup();
 		renderAssignments();
 		await rowContaining('Overnight work');
+		expect(screen.getByLabelText('Month')).toHaveValue(CURRENT_MONTH);
 
 		await user.click(screen.getByRole('button', { name: 'Manhours' }));
 		await expectHistoryRequest({
@@ -785,6 +887,9 @@ describe('ProjectActivityAssignments Work Periods', () => {
 			screen.getByRole('textbox', { name: 'Search activities' })
 		).toHaveValue('');
 		expect(screen.getByLabelText('Filter by status')).toHaveValue('all');
+		expect(screen.getByLabelText('Month')).toHaveValue('');
+		expect(screen.getByLabelText('From')).toHaveValue('');
+		expect(screen.getByLabelText('To')).toHaveValue('');
 	});
 
 	it('loads older pages through Load more and keeps whole-selection totals', async () => {
@@ -823,6 +928,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		});
 		const user = userEvent.setup();
 		renderAssignments();
+		const firstPageRequest = await clickAllTime(user);
 
 		expect(await screen.findByText('All-time first page work')).toBeVisible();
 		await expectTotals('41.5', '123');
@@ -834,7 +940,11 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		).toBeInTheDocument();
 		const loadMore = screen.getByRole('button', { name: 'Load more' });
 		expect(loadMore).toBeVisible();
-		expect(historyRequests().map((request) => request.offset)).toEqual([0]);
+		expect(
+			historyRequests()
+				.slice(firstPageRequest)
+				.map((request) => request.offset)
+		).toEqual([0]);
 
 		await user.click(loadMore);
 
@@ -842,9 +952,11 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		expect(screen.getByText('All-time first page work')).toBeVisible();
 		await expectTotals('41.5', '123');
 		await waitFor(() =>
-			expect(historyRequests().map((request) => request.offset)).toEqual([
-				0, 50,
-			])
+			expect(
+				historyRequests()
+					.slice(firstPageRequest)
+					.map((request) => request.offset)
+			).toEqual([0, 50])
 		);
 		expect(
 			screen.queryByRole('button', { name: 'Load more' })
@@ -892,6 +1004,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		vi.stubGlobal('IntersectionObserver', MockIntersectionObserver);
 		const user = userEvent.setup();
 		renderAssignments();
+		const firstPageRequest = await clickAllTime(user);
 
 		expect(await screen.findByText('Auto first page work')).toBeVisible();
 		expect(screen.getByRole('button', { name: 'Load more' })).toBeVisible();
@@ -903,17 +1016,21 @@ describe('ProjectActivityAssignments Work Periods', () => {
 
 		expect(await screen.findByText('Auto second page work')).toBeVisible();
 		await waitFor(() =>
-			expect(historyRequests().map((request) => request.offset)).toEqual([
-				0, 50,
-			])
+			expect(
+				historyRequests()
+					.slice(firstPageRequest)
+					.map((request) => request.offset)
+			).toEqual([0, 50])
 		);
 
 		await user.click(screen.getByRole('button', { name: 'Load more' }));
 		expect(await screen.findByText('Auto third page work')).toBeVisible();
 		await waitFor(() =>
-			expect(historyRequests().map((request) => request.offset)).toEqual([
-				0, 50, 100,
-			])
+			expect(
+				historyRequests()
+					.slice(firstPageRequest)
+					.map((request) => request.offset)
+			).toEqual([0, 50, 100])
 		);
 	});
 
@@ -954,6 +1071,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		});
 		const user = userEvent.setup();
 		renderAssignments();
+		const firstPageRequest = await clickAllTime(user);
 
 		await screen.findByText('First page work');
 		await expectTotals('10', '2');
@@ -977,9 +1095,11 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		);
 		await expectTotals('12', '3');
 		await waitFor(() =>
-			expect(historyRequests().map((request) => request.offset)).toEqual([
-				0, 50, 50,
-			])
+			expect(
+				historyRequests()
+					.slice(firstPageRequest)
+					.map((request) => request.offset)
+			).toEqual([0, 50, 50])
 		);
 	});
 
@@ -1030,7 +1150,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		const from = screen.getByLabelText('From');
 		const to = screen.getByLabelText('To');
 		fireEvent.change(from, { target: { value: olderDate } });
-		expect(to).toHaveValue('');
+		expect(to).toHaveValue(CURRENT_MONTH_TO);
 		fireEvent.change(to, { target: { value: TODAY } });
 		expect(from).toHaveValue(olderDate);
 		expect(to).toHaveValue(TODAY);
@@ -1150,9 +1270,11 @@ describe('ProjectActivityAssignments Work Periods', () => {
 	});
 
 	it('keeps a reversed or partial selection editable without requesting history', async () => {
+		const user = userEvent.setup();
 		renderAssignments();
 		await screen.findByText('Overnight work');
-		expect(historyRequests()).toHaveLength(1);
+		await clickAllTime(user);
+		const requestCount = historyRequests().length;
 		const from = screen.getByLabelText('From');
 		const to = screen.getByLabelText('To');
 		fireEvent.change(to, { target: { value: YESTERDAY } });
@@ -1164,11 +1286,11 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		expect(
 			screen.queryByText('No work recorded in this date range.')
 		).not.toBeInTheDocument();
-		expect(historyRequests()).toHaveLength(1);
+		expect(historyRequests()).toHaveLength(requestCount);
 
 		fireEvent.change(from, { target: { value: '' } });
 		expect(from).toHaveAccessibleDescription('Choose both dates.');
-		expect(historyRequests()).toHaveLength(1);
+		expect(historyRequests()).toHaveLength(requestCount);
 
 		fireEvent.change(from, { target: { value: YESTERDAY } });
 		await expectHistoryRequest({ from: YESTERDAY, to: YESTERDAY });
@@ -1217,10 +1339,13 @@ describe('ProjectActivityAssignments Work Periods', () => {
 			return DEFAULT_HISTORY;
 		});
 		renderAssignments();
-		await screen.findByText('Overnight work');
+		await screen.findByText('December work');
 		const month = screen.getByLabelText('Month');
 		const from = screen.getByLabelText('From');
 		const to = screen.getByLabelText('To');
+		expect(month).toHaveValue(CURRENT_MONTH);
+		expect(from).toHaveValue(CURRENT_MONTH_FROM);
+		expect(to).toHaveValue(CURRENT_MONTH_TO);
 
 		fireEvent.change(month, { target: { value: '2028-02' } });
 		expect(from).toHaveValue('2028-02-01');
@@ -1279,6 +1404,9 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		const user = userEvent.setup();
 		renderAssignments();
 		await screen.findByText('Overnight work');
+		expect(screen.getByLabelText('Month')).toHaveValue(CURRENT_MONTH);
+		expect(screen.getByLabelText('From')).toHaveValue(CURRENT_MONTH_FROM);
+		expect(screen.getByLabelText('To')).toHaveValue(CURRENT_MONTH_TO);
 
 		fireEvent.change(screen.getByLabelText('Month'), {
 			target: { value: '2028-02' },
@@ -1386,6 +1514,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		for (const link of alphaLinks) {
 			expect(link).toHaveAttribute('href', '/projects/1?tab=upload_documents');
 		}
+		await clickAllTime(user);
 		expect(
 			await screen.findByRole('link', { name: 'Open documents for Beta Tower' })
 		).toHaveAttribute('href', '/projects/2?tab=upload_documents');
@@ -1427,7 +1556,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		});
 
 		expect(
-			await screen.findByText(/^No work recorded(?: yet)?\.?$/)
+			await screen.findByText('No work recorded in this date range.')
 		).toBeVisible();
 		expect(screen.queryByText('Assigned projects')).not.toBeInTheDocument();
 		expect(
@@ -1505,7 +1634,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		renderAssignments();
 
 		expect(
-			await screen.findByText(/^No work recorded(?: yet)?\.?$/)
+			await screen.findByText('No work recorded in this date range.')
 		).toBeVisible();
 		expect(screen.queryByText('Recorded duration')).not.toBeInTheDocument();
 	});
@@ -2262,6 +2391,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		mockHistory(() => historyPayload([periodHistoryRow(olderPeriod)]));
 		const user = userEvent.setup();
 		renderAssignments();
+		await clickAllTime(user);
 
 		await user.click(
 			await screen.findByRole('button', {
@@ -2351,6 +2481,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		mockHistory(() => historyPayload([periodHistoryRow(creditedPeriod)]));
 		const user = userEvent.setup();
 		renderAssignments();
+		await clickAllTime(user);
 
 		await user.click(
 			await screen.findByRole('button', {
@@ -2884,6 +3015,13 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		mockHistory(() => historyPayload([]));
 		renderAssignments();
 
+		expect(
+			await screen.findByText('No work recorded in this date range.')
+		).toBeVisible();
+		expect(markerLabels()).toEqual([]);
+
+		const user = userEvent.setup();
+		await clickAllTime(user);
 		expect(await screen.findByText('No work recorded.')).toBeVisible();
 		expect(markerLabels()).toEqual([]);
 	});
