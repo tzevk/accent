@@ -54,6 +54,14 @@ vi.mock('@/utils/api-permissions', async (importOriginal) => {
 	};
 });
 
+// Load routes after mocks initialize, outside timed requests.
+const usersRoute = await import('@/app/api/users/route');
+const userRoute = await import('@/app/api/users/[id]/route');
+const usersListRoute = await import('@/app/api/users/list/route');
+const employeesRoute = await import('@/app/api/employees/route');
+const employeesListRoute = await import('@/app/api/employees/list/route');
+const employeeRoute = await import('@/app/api/employees/[id]/route');
+
 describe('SEC-07 — Password Hash and Sensitive PII Leakage Protection', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
@@ -93,7 +101,7 @@ describe('SEC-07 — Password Hash and Sensitive PII Leakage Protection', () => 
 			]); // SELECT users
 			mockExecute.mockResolvedValueOnce([[{ total: 1 }]]); // COUNT
 
-			const { GET } = await import('@/app/api/users/route');
+			const { GET } = usersRoute;
 			const req = new Request('http://localhost/api/users');
 			const res = await GET(req);
 
@@ -132,7 +140,7 @@ describe('SEC-07 — Password Hash and Sensitive PII Leakage Protection', () => 
 					],
 				]); // created account response
 
-			const { POST } = await import('@/app/api/users/route');
+			const { POST } = usersRoute;
 			const req = new Request('http://localhost/api/users', {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
@@ -164,7 +172,7 @@ describe('SEC-07 — Password Hash and Sensitive PII Leakage Protection', () => 
 				],
 			]); // SELECT updated user
 
-			const { PUT } = await import('@/app/api/users/route');
+			const { PUT } = usersRoute;
 			const req = new Request('http://localhost/api/users', {
 				method: 'PUT',
 				headers: { 'Content-Type': 'application/json' },
@@ -192,7 +200,7 @@ describe('SEC-07 — Password Hash and Sensitive PII Leakage Protection', () => 
 				],
 			]);
 
-			const { GET } = await import('@/app/api/users/[id]/route');
+			const { GET } = userRoute;
 			const req = new Request('http://localhost/api/users/10');
 			const res = await GET(req, { params: Promise.resolve({ id: '10' }) });
 
@@ -216,7 +224,7 @@ describe('SEC-07 — Password Hash and Sensitive PII Leakage Protection', () => 
 				[{ total: 1, active: 1, inactive: 0, admins: 0 }],
 			]); // stats
 
-			const { GET } = await import('@/app/api/users/list/route');
+			const { GET } = usersListRoute;
 			const req = new Request('http://localhost/api/users/list');
 			const res = await GET(req);
 
@@ -244,7 +252,7 @@ describe('SEC-07 — Password Hash and Sensitive PII Leakage Protection', () => 
 			mockExecute.mockResolvedValueOnce([[{ department: 'Engineering' }]]); // departments
 			mockExecute.mockResolvedValueOnce([[{ workplace: 'Office' }]]); // workplaces
 
-			const { GET } = await import('@/app/api/employees/route');
+			const { GET } = employeesRoute;
 			const req = new Request('http://localhost/api/employees');
 			const res = await GET(req);
 
@@ -275,7 +283,7 @@ describe('SEC-07 — Password Hash and Sensitive PII Leakage Protection', () => 
 				[{ total: 1, active: 1, inactive: 0, terminated: 0 }],
 			]); // stats
 
-			const { GET } = await import('@/app/api/employees/list/route');
+			const { GET } = employeesListRoute;
 			const req = new Request('http://localhost/api/employees/list');
 			const res = await GET(req);
 
@@ -312,7 +320,7 @@ describe('SEC-07 — Password Hash and Sensitive PII Leakage Protection', () => 
 				],
 			]);
 
-			const { GET } = await import('@/app/api/employees/[id]/route');
+			const { GET } = employeeRoute;
 			const req = new Request('http://localhost/api/employees/99');
 			const res = await GET(req, { params: Promise.resolve({ id: '99' }) });
 
@@ -349,7 +357,7 @@ describe('SEC-07 — Password Hash and Sensitive PII Leakage Protection', () => 
 				],
 			]);
 
-			const { GET } = await import('@/app/api/employees/[id]/route');
+			const { GET } = employeeRoute;
 			const req = new Request('http://localhost/api/employees/99');
 			const res = await GET(req, { params: Promise.resolve({ id: '99' }) });
 
@@ -385,7 +393,7 @@ describe('SEC-07 — Password Hash and Sensitive PII Leakage Protection', () => 
 				],
 			]);
 
-			const { GET } = await import('@/app/api/employees/[id]/route');
+			const { GET } = employeeRoute;
 			const req = new Request('http://localhost/api/employees/99');
 			const res = await GET(req, { params: Promise.resolve({ id: '99' }) });
 

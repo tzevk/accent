@@ -464,7 +464,7 @@ Dispute Resolution
 									<p className="text-xs text-gray-500 mt-1">
 										Linked Lead:{' '}
 										<a
-											href={`/leads/${linkedLead?.id || proposalData.lead_id}/edit`}
+											href={`/leads/${linkedLead?.id || proposalData.lead_id}?edit=details`}
 											className="text-indigo-600 hover:underline"
 										>
 											{linkedLead?.id

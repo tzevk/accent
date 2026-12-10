@@ -103,7 +103,7 @@ test('converting a qualified lead opens its named proposal and keeps the canonic
 				name: `Linked Lead: ${fixture.companyName}`,
 				exact: true,
 			})
-		).toHaveAttribute('href', `/leads/${fixture.leadId}/edit`);
+		).toHaveAttribute('href', `/leads/${fixture.leadId}?edit=details`);
 
 		// Independent persisted evidence: the Lead points at the Proposal,
 		// the Proposal points back at the Lead, and one conversion names
@@ -165,7 +165,7 @@ test('converting a qualified lead opens its named proposal and keeps the canonic
 				name: `Linked Lead: ${fixture.companyName}`,
 				exact: true,
 			})
-		).toHaveAttribute('href', `/leads/${fixture.leadId}/edit`);
+		).toHaveAttribute('href', `/leads/${fixture.leadId}?edit=details`);
 	} finally {
 		await fixture.dispose();
 	}

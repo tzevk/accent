@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
@@ -113,10 +114,7 @@ describe('ProjectTeamTab', () => {
 		});
 		expect(confirm).toBeDisabled();
 
-		await user.selectOptions(
-			screen.getByLabelText(/Replacement lead/i),
-			'42'
-		);
+		await user.selectOptions(screen.getByLabelText(/Replacement lead/i), '42');
 		await user.click(confirm);
 
 		expect(onConfirmLeadReplacement).toHaveBeenCalledWith('42');

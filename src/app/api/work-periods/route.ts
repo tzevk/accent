@@ -16,6 +16,7 @@ import {
 	parseWorkPeriodSchema,
 	updateWorkPeriodSchema,
 	workPeriodCreateScopeSchema,
+	workPeriodHistoryQuerySchema,
 	workPeriodJsonObjectSchema,
 	workPeriodMutationScopeSchema,
 	workPeriodQuerySchema,
@@ -29,6 +30,7 @@ import {
 	weekStartFor,
 	workPeriodWeekSeconds,
 } from '@/lib/work-periods';
+import { readDashboardHistory } from '@/server/work-periods/history';
 import {
 	readWorkPeriods,
 	type WorkPeriodListingRecord,
@@ -202,10 +204,69 @@ export async function GET(request: Request): Promise<Response> {
 		const user = await getCurrentUser(request);
 		if (!user) return jsonError(401, 'UNAUTHORIZED', 'Unauthorized');
 
-		const query = parseWorkPeriodSchema(
-			workPeriodQuerySchema,
-			Object.fromEntries(new URL(request.url).searchParams)
-		);
+		const params = Object.fromEntries(new URL(request.url).searchParams);
+		if (params.history === '1') {
+			const historyQuery = parseWorkPeriodSchema(
+				workPeriodHistoryQuerySchema,
+				params
+			);
+			const targetUserId = historyQuery.userId ?? user.id;
+			const readOnly = targetUserId !== user.id;
+			if (readOnly && !user.is_super_admin && user.role?.code !== 'admin') {
+				return jsonError(403, 'FORBIDDEN', 'Forbidden');
+			}
+
+			const nowMs = Date.now();
+			const today = istDate(nowMs);
+			const hasRange =
+				historyQuery.from !== undefined && historyQuery.to !== undefined;
+			const sort = historyQuery.sort;
+			const direction =
+				historyQuery.direction ?? (sort === 'added' ? 'desc' : 'asc');
+			const search = historyQuery.search?.trim();
+			const status =
+				historyQuery.status && historyQuery.status !== 'all'
+					? historyQuery.status
+					: undefined;
+
+			db = await dbConnect();
+			const ddb = drizzle({ client: db });
+			const employee = await getLinkedEmployee(db, targetUserId);
+			const canLog = !readOnly && employee !== null;
+			const history = await readDashboardHistory(ddb, {
+				userId: targetUserId,
+				employeeId: employee?.employeeId ?? null,
+				offset: historyQuery.offset,
+				limit: historyQuery.limit,
+				sort,
+				direction,
+				...(hasRange
+					? {
+							fromMs: historyQuery.from,
+							toMsExclusive: historyQuery.to! + DAY_MS,
+						}
+					: {}),
+				...(search ? { search } : {}),
+				...(status ? { status } : {}),
+				revisionActor: canLog
+					? { id: user.id, email: user.email ?? null }
+					: null,
+				canLog,
+				today,
+				nowMs,
+			});
+			return Response.json({
+				success: true,
+				data: {
+					canLog,
+					readOnly,
+					today,
+					...history,
+				},
+			});
+		}
+
+		const query = parseWorkPeriodSchema(workPeriodQuerySchema, params);
 		const projectParam = query.projectId;
 		const targetUserId = query.userId ?? user.id;
 		if (projectParam && query.userId !== undefined) {

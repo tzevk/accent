@@ -18,9 +18,10 @@ Ask only when blocked on a safe or correct choice. Otherwise proceed with a stat
 
 ## Task references
 
+- **Inspect, change, or delegate repository files:** read the [repository map](docs/map/README.md) and nearest mirrored folder guide first. Follow [map maintenance](CODING_STANDARDS.md#architecture-map) in the same change.
 - **Implement, fix, refactor, or delegate code:** read [new files and implementation](CODING_STANDARDS.md#new-files-and-implementation) and the [development loop](CODING_STANDARDS.md#development-loop).
 - **Format values, style UI, fetch client data, or build forms:** read [formatting and presentation](CODING_STANDARDS.md#formatting-and-presentation) and [client data and forms](CODING_STANDARDS.md#client-data-and-forms).
-- **Change API handlers, authorization, or the route-auth ESLint rule:** follow [authentication and security](CODING_STANDARDS.md#authentication-and-security).
+- **Change API handlers, authorization, or the route-auth lint rule:** follow [authentication and security](CODING_STANDARDS.md#authentication-and-security).
 - **Change sessions, rate limits, or uploads:** read [authentication and security](CODING_STANDARDS.md#authentication-and-security).
 - **Change queries, migrations, schemas, pools, or database-backed behavior:** use Drizzle for new queries and migrations. Leave existing SQL queries alone unless the task calls for changing them. Follow [database and data invariants](CODING_STANDARDS.md#database-and-data-invariants) for translated Drizzle history, prior-ledger adoption, and Zod validation.
 - **Use the Drizzle agent skill or MCP:** follow Accent's migration commands in [database and data invariants](CODING_STANDARDS.md#database-and-data-invariants) over the skill's generic examples. Use `npm run migrate:make` for custom SQL. Never use Kit or MCP to push, pull, rewrite, or apply migrations against this partial schema.

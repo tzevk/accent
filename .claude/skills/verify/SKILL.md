@@ -11,9 +11,10 @@ Prove the change produces the result a person or caller observes. Verification
 runs the change on the real system and records evidence; a green check that
 cannot see the change proves nothing.
 
-Use this before committing, or when asked to verify a commit or branch. Run the
-pre-push local gates before pushing. When proof needs CI or a browser, push and
-report that evidence as pending until its artifact exists.
+Use this before committing, or when asked to verify a commit or branch. Run
+`npm run verify` before pushing runtime changes: Oxlint, affected Vitest
+tests, then the production build. The build checks TypeScript, not Oxlint.
+When proof needs CI or a browser, report it as pending until its artifact exists.
 
 ## 1. Read the diff
 
@@ -61,8 +62,8 @@ Property tests cover invariants and edge cases the author did not imagine.
 Differential tests cover migrations where the old system is the oracle.
 
 For a documentation-only change, check affected links, anchors, and
-formatting. Skip the app build, database, and browser run unless the task
-needs runtime proof.
+formatting. Skip `npm run verify`, the app build, database, and browser run
+unless the task needs runtime proof.
 
 **Done when:** each planned check has a reason tied to a changed surface, and
 any surface with no matching existing evidence is named as a gap.
@@ -76,8 +77,14 @@ inspect the result — not startup, a passing build, or a log line.
 - Use the test layers and development loop in
   [testing and verification](../../../CODING_STANDARDS.md#testing-and-verification).
   The environment and command definitions there are the source of truth.
-- Before every push, run the local gates it requires. A local pass is not
-  browser proof.
+- Run `npm run verify` before pushing runtime changes. It runs lint,
+  affected tests, then the production build, as defined by the
+  [local push gate](../../../CODING_STANDARDS.md#local-push-gate). The separate
+  lint step includes route authorization. A local pass is not browser proof.
+- Run `npm run test:unit` for dependency, config, or environment changes, or
+  when cache invalidation is uncertain. Run the full `npm run lint` after
+  changing lint tooling, rules, plugins, or allowlists. `npm run verify:full`
+  is the optional full local diagnostic.
 - Routine browser verification runs in the GitHub Actions `e2e` job. Reuse its
   failure artifacts. A local browser run requires explicit user authorization
   for debugging; follow
@@ -112,7 +119,7 @@ recorded, or the remaining proof is a named pending CI run or a precise gap.
   human decides the next step. Do not retry blindly or weaken the check.
 
 Never edit a test, harness, assertion, or CI workflow to obtain a green result.
-A verification change needs human review before the `test-change` label.
+A verification change needs human review in the pull request.
 Preserve first-failure evidence.
 
 ## 6. Stamp the commit

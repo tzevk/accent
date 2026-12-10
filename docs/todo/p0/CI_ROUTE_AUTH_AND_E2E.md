@@ -35,7 +35,7 @@ Applied:
       while the existing `@typescript-eslint/no-explicit-any` directives remain,
       so hardening that gap is deferred.
 - [x] Cover the rule with `scripts/testing/require-route-auth.test.ts`, run by
-      Vitest and selected by `test-integrity` as a verification change.
+      Vitest as verification coverage.
 - [x] Remove the standalone `route-auth` job, the `npm run check:route-auth`
       command, and `scripts/check-route-auth.mjs`. Update `verify` and job
       dependencies. `npm run lint` now carries the check.

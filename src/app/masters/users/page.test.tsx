@@ -1,4 +1,6 @@
+// @vitest-environment jsdom
 import {
+	act,
 	fireEvent,
 	render,
 	screen,
@@ -60,6 +62,21 @@ function mockData(users = [linkedInactiveAccount]) {
 	});
 }
 
+// Flush the page's initial loading gate before querying account controls.
+// Keep later queries and interactions on real timers.
+async function renderUserMasterPage() {
+	vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+	try {
+		const rendered = render(<UserMasterPage />);
+		await act(async () => {
+			await vi.runOnlyPendingTimersAsync();
+		});
+		return rendered;
+	} finally {
+		vi.useRealTimers();
+	}
+}
+
 beforeEach(() => {
 	vi.clearAllMocks();
 	accountParam.value = null;
@@ -71,7 +88,7 @@ beforeEach(() => {
 
 describe('user account management', () => {
 	it('shows canonical linked Employee name/code when Employee list has no row and offers restore', async () => {
-		render(<UserMasterPage />);
+		await renderUserMasterPage();
 		expect(
 			await screen.findByText('Canonical Employee Name')
 		).toBeInTheDocument();
@@ -85,7 +102,7 @@ describe('user account management', () => {
 	});
 
 	it('restores access through the existing account row without changing ownership', async () => {
-		render(<UserMasterPage />);
+		await renderUserMasterPage();
 		fireEvent.click(
 			await screen.findByRole('button', { name: 'Restore Access' })
 		);
@@ -109,7 +126,7 @@ describe('user account management', () => {
 			is_active: 1,
 		};
 		mockData([activeAccount]);
-		render(<UserMasterPage />);
+		await renderUserMasterPage();
 		fireEvent.click(
 			await screen.findByRole('button', { name: 'Disable Access' })
 		);
@@ -125,7 +142,7 @@ describe('user account management', () => {
 
 	it('reveals the account requested by Employee navigation without opening an editor or mutating', async () => {
 		accountParam.value = '71';
-		render(<UserMasterPage />);
+		await renderUserMasterPage();
 		const account = await screen.findByText('Canonical Employee Name');
 		expect(account.closest('tr')).toHaveAttribute('data-account-id', '71');
 		expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
@@ -135,7 +152,7 @@ describe('user account management', () => {
 
 	it('offers an inactive-account repair only to a super admin and submits the stated reason', async () => {
 		rbacState.superAdmin = true;
-		render(<UserMasterPage />);
+		await renderUserMasterPage();
 		fireEvent.click(
 			await screen.findByRole('button', { name: 'Repair Employee Link' })
 		);
@@ -161,7 +178,7 @@ describe('user account management', () => {
 		apiPost.mockRejectedValueOnce(
 			new Error('Historical activity prevents reassignment.')
 		);
-		render(<UserMasterPage />);
+		await renderUserMasterPage();
 		fireEvent.click(
 			await screen.findByRole('button', { name: 'Repair Employee Link' })
 		);
@@ -190,7 +207,7 @@ describe('user account management', () => {
 	});
 	it('cancels the repair dialog with Escape and restores focus to its trigger', async () => {
 		rbacState.superAdmin = true;
-		render(<UserMasterPage />);
+		await renderUserMasterPage();
 		const trigger = await screen.findByRole('button', {
 			name: 'Repair Employee Link',
 		});
@@ -213,7 +230,7 @@ describe('user account management', () => {
 			return { data: [] };
 		});
 
-		render(<UserMasterPage />);
+		await renderUserMasterPage();
 
 		expect(
 			await screen.findByText('Canonical Employee Name')
@@ -233,7 +250,7 @@ describe('user account management', () => {
 			return { data: [] };
 		});
 
-		render(<UserMasterPage />);
+		await renderUserMasterPage();
 
 		expect(await screen.findByRole('alert')).toHaveTextContent(
 			'Account read failed'
@@ -267,7 +284,7 @@ describe('user account management', () => {
 			}
 		);
 
-		render(<UserMasterPage />);
+		await renderUserMasterPage();
 
 		expect(await screen.findByText('Second Page Employee')).toBeInTheDocument();
 		expect(apiGet).toHaveBeenCalledWith('/api/users/list', {
@@ -309,7 +326,7 @@ describe('user account management', () => {
 			}
 		);
 
-		render(<UserMasterPage />);
+		await renderUserMasterPage();
 		fireEvent.click(await screen.findByRole('button', { name: 'Create User' }));
 
 		expect(

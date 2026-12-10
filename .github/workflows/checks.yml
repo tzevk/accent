@@ -67,7 +67,7 @@ jobs:
           node-version-file: .node-version
           cache: npm
       - run: npm ci
-      - name: ESLint
+      - name: Oxlint
         run: npm run lint
 
   unit-tests:

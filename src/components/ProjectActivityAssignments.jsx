@@ -1,14 +1,17 @@
 'use client';
 
 import { useState, useEffect, useLayoutEffect, useRef, useId } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+	useInfiniteQuery,
+	useMutation,
+	useQuery,
+	useQueryClient,
+} from '@tanstack/react-query';
 import { toast } from 'react-hot-toast';
 import { apiDelete, apiGet, apiPost, apiPut } from '@/lib/api-client';
 import {
 	istDate,
-	parseIstLocal,
 	shiftIstDate,
-	weekStartFor,
 	WORK_PERIOD_ACTIVITY_STATUSES,
 } from '@/lib/work-periods';
 import { formatDate, formatNumber } from '@/lib/format';
@@ -33,13 +36,10 @@ import {
 	PencilSquareIcon,
 	TrashIcon,
 	ExclamationCircleIcon,
-	ChevronLeftIcon,
-	ChevronRightIcon,
 	LockClosedIcon,
 } from '@heroicons/react/24/outline';
 
 const currentIstDate = () => istDate(Date.now());
-const currentWeekStart = () => weekStartFor(currentIstDate());
 
 const STATUS_BADGE_CLASSES = {
 	Completed: 'bg-green-100 text-green-700 border-green-200',
@@ -422,13 +422,6 @@ const EMPTY_ADD_FORM = {
 };
 
 const DEFAULT_ACTIVITY_SORT = { key: 'added', dir: 'desc' };
-const SORTABLE_WORK_PERIOD_ID =
-	/^[a-f0-9]{8}-[a-f0-9]{4}-7[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
-
-const textCollator = new Intl.Collator(undefined, {
-	numeric: true,
-	sensitivity: 'base',
-});
 
 function numberValue(value) {
 	const number = Number(value);
@@ -450,23 +443,52 @@ function periodClock(endpoint) {
 	return endpoint?.slice(11, 16) ?? '';
 }
 
-function periodRangeManhours(start, end, rangeStartMs, rangeEndMs) {
-	const startMs = parseIstLocal(start);
-	const endMs = parseIstLocal(end);
-	if (
-		startMs === null ||
-		endMs === null ||
-		rangeStartMs === null ||
-		rangeEndMs === null ||
-		endMs <= startMs
-	) {
-		return 0;
-	}
-	const clippedStart = Math.max(startMs, rangeStartMs);
-	const clippedEnd = Math.min(endMs, rangeEndMs);
-	return clippedEnd <= clippedStart
-		? 0
-		: (clippedEnd - clippedStart) / (60 * 60 * 1000);
+const MONTH_NAMES = [
+	'January',
+	'February',
+	'March',
+	'April',
+	'May',
+	'June',
+	'July',
+	'August',
+	'September',
+	'October',
+	'November',
+	'December',
+];
+
+function monthLabel(month) {
+	const range = monthDateRange(month);
+	if (!range) return '';
+	return `${MONTH_NAMES[Number(month.slice(5, 7)) - 1]} ${month.slice(0, 4)}`;
+}
+
+function monthDateRange(month) {
+	const match = /^(\d{4})-(\d{2})$/.exec(month || '');
+	if (!match) return null;
+	const year = Number(match[1]);
+	const monthIndex = Number(match[2]) - 1;
+	if (monthIndex < 0 || monthIndex > 11) return null;
+	const leapYear = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+	const daysInMonth = [
+		31,
+		leapYear ? 29 : 28,
+		31,
+		30,
+		31,
+		30,
+		31,
+		31,
+		30,
+		31,
+		30,
+		31,
+	][monthIndex];
+	return {
+		from: `${match[1]}-${match[2]}-01`,
+		to: `${match[1]}-${match[2]}-${String(daysInMonth).padStart(2, '0')}`,
+	};
 }
 
 function selfServiceEndpoints(fields) {
@@ -505,67 +527,8 @@ function PeriodTime({ endpoint, dateCompleted, showDate = true }) {
 	);
 }
 
-function formatDateRange(from, to) {
-	if (from === to) return formatDateLabel(from);
-	const start = formatDate(`${from}T00:00:00+05:30`, {
-		timeZone: 'Asia/Kolkata',
-	}).split(' ');
-	const end = formatDate(`${to}T00:00:00+05:30`, {
-		timeZone: 'Asia/Kolkata',
-	}).split(' ');
-	const startDay = start[0].replace(/^0/, '');
-	const endDay = end[0].replace(/^0/, '');
-	if (start[2] === end[2]) {
-		return `${startDay} ${start[1]} – ${endDay} ${end[1]} ${end[2]}`;
-	}
-	return `${startDay} ${start[1]} ${start[2]} – ${endDay} ${end[1]} ${end[2]}`;
-}
-
-function rawLegacyEntries(assignment) {
-	if (
-		Object.prototype.hasOwnProperty.call(assignment, 'legacy_daily_entries')
-	) {
-		return Array.isArray(assignment.legacy_daily_entries)
-			? assignment.legacy_daily_entries
-			: [];
-	}
-	return Array.isArray(assignment.daily_entries)
-		? assignment.daily_entries
-		: [];
-}
-
 function errorMessage(error, fallback) {
 	return error?.message || fallback;
-}
-
-function periodSearchText(period) {
-	return [
-		period.projectCode,
-		period.projectName,
-		period.discipline,
-		period.activityName,
-		period.subActivityName,
-		period.employeeName,
-		period.remarks,
-	]
-		.filter(Boolean)
-		.join(' ')
-		.toLowerCase();
-}
-
-function legacySearchText(row) {
-	return [
-		row.projectCode,
-		row.projectName,
-		row.discipline,
-		row.activityName,
-		row.subActivityName,
-		row.remarks,
-		row.status,
-	]
-		.filter(Boolean)
-		.join(' ')
-		.toLowerCase();
 }
 
 // The dashboard's own failed legacy fetch stays silent; its error line owns
@@ -587,40 +550,57 @@ function ProjectActivityAssignmentsForUser({
 }) {
 	const queryClient = useQueryClient();
 	const errorRef = useRef(null);
+	const loadMoreRef = useRef(null);
 	const formId = useId();
 	const descriptionId = `${formId}-description`;
 	const actionErrorId = `${formId}-error`;
 	const periodsCaptionId = `${formId}-periods-caption`;
 	const rangeErrorId = `${formId}-range-error`;
-	const [week, setWeek] = useState(currentWeekStart);
-	const [fromDate, setFromDate] = useState(currentWeekStart);
-	const [toDate, setToDate] = useState(() =>
-		shiftIstDate(currentWeekStart(), 6)
-	);
+	const monthErrorId = `${formId}-month-error`;
+	const [month, setMonth] = useState('');
+	const [monthText, setMonthText] = useState('');
+	const [monthInvalid, setMonthInvalid] = useState(false);
+	const [fromDate, setFromDate] = useState('');
+	const [toDate, setToDate] = useState('');
 	const [search, setSearch] = useState('');
+	const [debouncedSearch, setDebouncedSearch] = useState('');
 	const [statusFilter, setStatusFilter] = useState('all');
 	const [sort, setSort] = useState(DEFAULT_ACTIVITY_SORT);
 	const [isAdding, setIsAdding] = useState(false);
 	const [addForm, setAddForm] = useState({ ...EMPTY_ADD_FORM });
 	const [editing, setEditing] = useState(null);
 	const [actionError, setActionError] = useState('');
-	const [legacyReloaded, setLegacyReloaded] = useState(false);
-	const [deletedLegacyEntries, setDeletedLegacyEntries] = useState(
-		() => new Set()
-	);
+	// A successful legacy delete invalidates the revision that authorised it.
+	// Row tombstones retire the exact deleted row (UI key + revision); revision
+	// tombstones keep every cached row still carrying that revision from
+	// authorising another delete, even if a refetch fails or returns elsewhere.
+	const [legacyDeletes, setLegacyDeletes] = useState(() => ({
+		rows: new Set(),
+		revisions: new Set(),
+	}));
+	const legacyRowTombstone = (key, revision) =>
+		`${String(key)}\u0000${String(revision)}`;
+	const legacyRevisionTombstone = (assignmentId, revision) =>
+		`${String(assignmentId)}\u0000${String(revision)}`;
+	const isDeletedLegacyRow = (row) =>
+		row.kind === 'legacy' &&
+		legacyDeletes.rows.has(legacyRowTombstone(row.key, row.revision));
+	const isStaleLegacyRevision = (row) =>
+		row.kind === 'legacy' &&
+		legacyDeletes.revisions.has(
+			legacyRevisionTombstone(row.assignmentId, row.revision)
+		);
 	const descriptionRequiredError = 'Enter an Activity Description.';
 	const descriptionInvalid = actionError === descriptionRequiredError;
 	const editorOpen = isAdding || Boolean(editing);
-	const weekEnd = shiftIstDate(week, 6);
-	const rangeStartMs = parseIstLocal(`${fromDate}T00:00`);
-	const rangeEndDayMs = parseIstLocal(`${toDate}T00:00`);
 	const rangeError =
-		rangeStartMs === null || rangeEndDayMs === null
-			? 'Choose both dates.'
-			: fromDate > toDate
-				? 'From must be on or before To.'
-				: '';
-	const isFullWeekRange = fromDate === week && toDate === weekEnd;
+		!fromDate && !toDate
+			? ''
+			: !fromDate || !toDate
+				? 'Choose both dates.'
+				: fromDate > toDate
+					? 'From must be on or before To.'
+					: '';
 
 	useEffect(() => {
 		if (descriptionInvalid) {
@@ -629,6 +609,53 @@ function ProjectActivityAssignmentsForUser({
 			errorRef.current?.focus();
 		}
 	}, [actionError, descriptionId, descriptionInvalid]);
+
+	useEffect(() => {
+		const timeout = setTimeout(() => setDebouncedSearch(search.trim()), 250);
+		return () => clearTimeout(timeout);
+	}, [search]);
+
+	const applyMonthRange = (value) => {
+		setMonthText(value);
+		if (!value) {
+			setMonth('');
+			setMonthInvalid(false);
+			setFromDate('');
+			setToDate('');
+			return;
+		}
+		const range = monthDateRange(value);
+		if (!range) {
+			setMonthInvalid(true);
+			return;
+		}
+		setMonth(value);
+		setMonthInvalid(false);
+		setFromDate(range.from);
+		setToDate(range.to);
+	};
+	const handleDateChange = (which, value) => {
+		setMonth('');
+		setMonthText('');
+		setMonthInvalid(false);
+		if (which === 'from') setFromDate(value);
+		else setToDate(value);
+	};
+
+	const clearDates = () => {
+		setMonth('');
+		setMonthText('');
+		setMonthInvalid(false);
+		setFromDate('');
+		setToDate('');
+	};
+
+	const clearFilters = () => {
+		clearDates();
+		setSearch('');
+		setStatusFilter('all');
+		setSort(DEFAULT_ACTIVITY_SORT);
+	};
 
 	const legacyQuery = useQuery({
 		queryKey: ['activity-assignments', userId],
@@ -643,29 +670,85 @@ function ProjectActivityAssignmentsForUser({
 			}
 			return response.data;
 		},
-		enabled: Boolean(
-			userId && !fetchFailed && (!preloadedData || legacyReloaded)
-		),
+		enabled: Boolean(userId && !fetchFailed && !preloadedData),
 	});
 
-	const periodsQuery = useQuery({
-		queryKey: isFullWeekRange
-			? ['work-periods', userId, week]
-			: ['work-periods', userId, fromDate, toDate],
-		queryFn: async () => {
-			const response = await apiGet(
-				'/api/work-periods',
-				isFullWeekRange
-					? { week, userId }
-					: { from: fromDate, to: toDate, userId }
-			);
+	const historyQuery = useInfiniteQuery({
+		queryKey: [
+			'work-periods',
+			userId,
+			'history',
+			month,
+			fromDate,
+			toDate,
+			debouncedSearch,
+			statusFilter,
+			sort.key,
+			sort.dir,
+		],
+		queryFn: async ({ pageParam }) => {
+			// apiGet drops the literal string 'all' (its sentinel for "no
+			// filter"). The database search is case-insensitive, so send 'ALL'
+			// to keep a search for the word "all" meaningful.
+			const searchParam =
+				debouncedSearch.toLowerCase() === 'all' ? 'ALL' : debouncedSearch;
+			const response = await apiGet('/api/work-periods', {
+				history: '1',
+				userId,
+				offset: pageParam,
+				limit: 50,
+				sort: sort.key,
+				direction: sort.dir,
+				...(fromDate && toDate ? { from: fromDate, to: toDate } : {}),
+				...(searchParam ? { search: searchParam } : {}),
+				...(statusFilter !== 'all' ? { status: statusFilter } : {}),
+			});
 			if (!response?.success) {
 				throw new Error(response?.error || 'Work Periods could not load.');
 			}
 			return response.data;
 		},
-		enabled: Boolean(userId && !fetchFailed && !rangeError),
+		initialPageParam: 0,
+		getNextPageParam: (last) => last?.nextOffset ?? undefined,
+		enabled: Boolean(userId && !fetchFailed && !rangeError && !monthInvalid),
 	});
+	const { fetchNextPage } = historyQuery;
+
+	const canLoadMore = Boolean(
+		historyQuery.hasNextPage && !historyQuery.isFetchNextPageError
+	);
+
+	useEffect(() => {
+		const node = loadMoreRef.current;
+		if (
+			!node ||
+			!canLoadMore ||
+			!historyQuery.isSuccess ||
+			historyQuery.isFetching ||
+			typeof IntersectionObserver === 'undefined'
+		) {
+			return undefined;
+		}
+		let triggered = false;
+		const observer = new IntersectionObserver(
+			(entries) => {
+				if (!triggered && entries.some((entry) => entry.isIntersecting)) {
+					triggered = true;
+					observer.disconnect();
+					fetchNextPage({ cancelRefetch: false });
+				}
+			},
+			{ rootMargin: '200px 0px' }
+		);
+		observer.observe(node);
+		return () => observer.disconnect();
+	}, [
+		canLoadMore,
+		historyQuery.isSuccess,
+		historyQuery.isFetching,
+		fetchNextPage,
+		historyQuery.data?.pages.length,
+	]);
 
 	const optionsQuery = useQuery({
 		queryKey: ['activity-master', 'options'],
@@ -678,8 +761,6 @@ function ProjectActivityAssignmentsForUser({
 		},
 		enabled: Boolean(userId && isAdding && !fetchFailed),
 	});
-
-	const periodData = rangeError ? undefined : periodsQuery.data;
 
 	const emitActivityLogSaved = (response) => {
 		if (typeof window === 'undefined') return;
@@ -716,19 +797,24 @@ function ProjectActivityAssignmentsForUser({
 			if (variables.method !== 'DELETE') emitActivityLogSaved(response);
 			if (variables.method === 'POST') setIsAdding(false);
 			if (variables.method === 'PUT') setEditing(null);
-			if (variables.legacyEntry) {
-				setDeletedLegacyEntries((previous) => {
-					const next = new Set(previous);
-					next.add(variables.legacyEntry);
-					return next;
-				});
-				setLegacyReloaded(true);
+			if (variables.legacyKey) {
+				const assignmentId = variables.body?.assignmentId;
+				const revision = variables.body?.revision;
+				if (assignmentId !== undefined && revision) {
+					setLegacyDeletes((previous) => {
+						const rows = new Set(previous.rows);
+						rows.add(legacyRowTombstone(variables.legacyKey, revision));
+						const revisions = new Set(previous.revisions);
+						revisions.add(legacyRevisionTombstone(assignmentId, revision));
+						return { rows, revisions };
+					});
+				}
 			}
 			setActionError('');
 			await queryClient.invalidateQueries({
 				queryKey: ['work-periods', userId],
 			});
-			if (variables.legacyEntry) {
+			if (variables.legacyKey) {
 				await queryClient.invalidateQueries({
 					queryKey: ['activity-assignments', userId],
 				});
@@ -754,14 +840,7 @@ function ProjectActivityAssignmentsForUser({
 
 	if (fetchFailed || legacyAccessDenied) return null;
 
-	const legacyData =
-		(!preloadedData || legacyReloaded) && legacyQuery.data
-			? legacyQuery.data
-			: preloadedData || legacyQuery.data || EMPTY_LEGACY_DATA;
-	// The preloaded snapshot still owns the original entry indices. Once a
-	// legacy delete has run, only freshly fetched rows may drive another one.
-	const legacyRowsAuthoritative =
-		!legacyReloaded || (Boolean(legacyQuery.data) && !legacyQuery.isFetching);
+	const legacyData = legacyQuery.data || preloadedData || EMPTY_LEGACY_DATA;
 	const assignments = Array.isArray(legacyData.assignments)
 		? legacyData.assignments
 		: [];
@@ -772,12 +851,6 @@ function ProjectActivityAssignmentsForUser({
 		? legacyData.accessibleProjects
 		: [];
 	const documentCounts = legacyData.documentCounts || {};
-	const periods = Array.isArray(periodData?.periods) ? periodData.periods : [];
-	const canLog = periodData?.canLog === true;
-	const readOnly = periodData?.readOnly === true;
-	const currentWeek = periodData?.today
-		? weekStartFor(periodData.today)
-		: currentWeekStart();
 	const disciplineOptions = optionsQuery.data || [];
 	const selectedDiscipline = disciplineOptions.find(
 		(discipline) => String(discipline.id) === String(addForm.disciplineId)
@@ -806,173 +879,71 @@ function ProjectActivityAssignmentsForUser({
 	assignments.forEach(pushProject);
 	emptyProjects.forEach(pushProject);
 	accessibleProjects.forEach(pushProject);
-	periods.forEach(pushProject);
 
 	const assignmentsById = new Map(assignments.map((row) => [row.id, row]));
-	// IST has a fixed offset, so the day after To starts exactly 24 hours later.
-	const rangeEndMs = rangeEndDayMs === null ? null : rangeEndDayMs + 86_400_000;
-	const legacyRows = [];
-	if (!rangeError) {
-		for (const assignment of assignments) {
-			rawLegacyEntries(assignment).forEach((entry, index) => {
-				if (deletedLegacyEntries.has(entry)) return;
-				const dateCompleted = String(entry?.date || '').slice(0, 10);
-				if (dateCompleted < fromDate || dateCompleted > toDate) return;
-				const hours = numberValue(entry?.hours);
-				const quantity = numberValue(entry?.qty_done);
-				const revision =
-					typeof assignment.legacy_delete_revision === 'string'
-						? assignment.legacy_delete_revision
-						: '';
-				legacyRows.push({
-					kind: 'legacy',
-					key: `legacy-${assignment.id}-${dateCompleted}-${index}`,
-					period: null,
-					assignmentId: assignment.id,
-					entryIndex: index,
-					revision,
-					deletable: Boolean(revision),
-					entry,
-					projectId: assignment.project_id,
-					projectCode: assignment.project_code || '',
-					projectName: assignment.project_name || '',
-					discipline: assignment.discipline || '',
-					activityName: assignment.activity_name || 'Unnamed Activity',
-					subActivityName: assignment.sub_activity_name || '',
-					defaultManhours: numberValue(assignment.default_manhours),
-					start: '',
-					end: '',
-					manhours: hours,
-					rangeManhours: hours,
-					quantity,
-					rangeQuantity: quantity,
-					dateCompleted,
-					addedOrder: `0${dateCompleted}`,
-					remarks: entry?.remarks || '',
-					status: assignment.status || 'Not Started',
-				});
-			});
+	const historyPages = historyQuery.data?.pages || [];
+	// Every page is already globally filtered and ordered by the server. Append
+	// the pages exactly as returned; the client never re-sorts a partial set.
+	const historyData = historyPages[historyPages.length - 1];
+	const rows = [];
+	const seenHistoryKeys = new Set();
+	for (const page of historyPages) {
+		if (!Array.isArray(page?.rows)) continue;
+		for (const row of page.rows) {
+			// Skip the exact deleted snapshot before deduping, so a refreshed
+			// row that reuses its UI key but carries a new revision survives.
+			if (!row || isDeletedLegacyRow(row)) continue;
+			if (row.key) {
+				if (seenHistoryKeys.has(row.key)) continue;
+				seenHistoryKeys.add(row.key);
+			}
+			rows.push(row);
 		}
 	}
+	rows.forEach(pushProject);
+	const canLog = historyData?.canLog === true;
+	const readOnly = historyData?.readOnly === true;
+	const totalCount = numberValue(historyData?.totalCount);
+	const totalManhours = numberValue(historyData?.totalManhours);
+	const totalQuantity = numberValue(historyData?.totalQuantity);
+	const statusOptions = Array.isArray(historyData?.statusOptions)
+		? historyData.statusOptions
+		: [];
+	const rangeActive = Boolean(fromDate && toDate);
+	const rangeLabel = 'Selected';
+	const totalsFiltered = Boolean(search.trim()) || statusFilter !== 'all';
+	const firstPageError = historyQuery.isError && !historyData;
+	const historyRefetchError = historyQuery.isRefetchError;
+	const historyReadError = firstPageError || historyRefetchError;
+	const nextPageError =
+		historyQuery.isFetchNextPageError && Boolean(historyData);
+	const loadingFirstPage = historyQuery.isPending && !historyData;
+	const displayedCount = historyData ? totalCount : rows.length;
 
-	const workRows = periods.map((period) => {
-		const assignment = assignmentsById.get(period.assignmentId);
-		return {
-			kind: 'period',
-			key: `period-${period.id}`,
-			period,
-			projectId: period.projectId,
-			projectCode: period.projectCode || assignment?.project_code || '',
-			projectName: period.projectName || assignment?.project_name || '',
-			discipline: period.discipline || assignment?.discipline || '',
-			activityName:
-				period.activityName || assignment?.activity_name || 'Unnamed Activity',
-			subActivityName:
-				period.subActivityName ?? assignment?.sub_activity_name ?? '',
-			defaultManhours: numberValue(
-				period.defaultManhours ?? assignment?.default_manhours
-			),
-			start: period.start || '',
-			end: period.end || '',
-			manhours: numberValue(period.durationSeconds) / 3600,
-			rangeManhours: isFullWeekRange
-				? numberValue(period.weekSeconds) / 3600
-				: periodRangeManhours(
-						period.start,
-						period.end,
-						rangeStartMs,
-						rangeEndMs
-					),
-			quantity: numberValue(period.quantity),
-			rangeQuantity: isFullWeekRange
-				? numberValue(period.weekQuantity)
-				: period.dateCompleted >= fromDate && period.dateCompleted <= toDate
-					? numberValue(period.quantity)
-					: 0,
-			dateCompleted: period.dateCompleted || '',
-			// UUIDv7 sorts by save time. Older IDs only have a recorded work time.
-			addedOrder: SORTABLE_WORK_PERIOD_ID.test(period.id)
-				? `1${period.id}`
-				: `0${period.dateCompleted || ''}${period.start || ''}`,
-			status: period.status || assignment?.status || 'Not Started',
-			remarks: period.remarks || '',
-		};
-	});
-
-	const baseRows = [...workRows, ...legacyRows];
-	const statusOptions = Array.from(
-		new Set(baseRows.map((row) => row.status).filter(Boolean))
-	).sort(textCollator.compare);
-
-	const normalizedSearch = search.trim().toLowerCase();
-	let flatRows = baseRows.filter((row) => {
-		const matchesSearch =
-			!normalizedSearch ||
-			(row.kind === 'period'
-				? periodSearchText(row.period)
-				: legacySearchText(row)
-			).includes(normalizedSearch);
-		const matchesStatus = statusFilter === 'all' || row.status === statusFilter;
-		const matchesDate =
-			row.kind === 'legacy' || row.rangeManhours > 0 || row.rangeQuantity > 0;
-		return matchesSearch && matchesStatus && matchesDate;
-	});
-
-	if (sort.key) {
-		const direction = sort.dir === 'asc' ? 1 : -1;
-		const valueFor = (row) => {
-			switch (sort.key) {
-				case 'project_code':
-					return `${row.projectCode || ''} ${row.projectName || ''}`.toLowerCase();
-				case 'discipline':
-					return (row.discipline || '').toLowerCase();
-				case 'activity_name':
-					return (row.activityName || '').toLowerCase();
-				case 'sub_activity_name':
-					return (row.subActivityName || '').toLowerCase();
-				case 'default_manhours':
-					return numberValue(row.defaultManhours);
-				case 'planned_hours':
-					return numberValue(row.manhours);
-				case 'added':
-					return row.addedOrder;
-				case 'qty_completed':
-					return numberValue(row.quantity);
-				case 'due_date':
-					return row.dateCompleted || '';
-				case 'status':
-					return (row.status || 'Not Started').toLowerCase();
-				default:
-					return '';
-			}
-		};
-		flatRows = [...flatRows].sort((left, right) => {
-			const leftValue = valueFor(left);
-			const rightValue = valueFor(right);
-			if (typeof leftValue === 'number' && typeof rightValue === 'number') {
-				return (leftValue - rightValue) * direction;
-			}
-			if (leftValue < rightValue) return -1 * direction;
-			if (leftValue > rightValue) return 1 * direction;
-			return 0;
-		});
-	}
-
-	const totalManhours = flatRows.reduce(
-		(total, row) => total + numberValue(row.rangeManhours),
-		0
+	const rangeLabelText = month
+		? monthLabel(month)
+		: rangeActive
+			? 'Selected range'
+			: 'All time';
+	const dateRangeActive = Boolean(monthText || fromDate || toDate);
+	const filtersChanged = Boolean(
+		month ||
+		monthInvalid ||
+		fromDate ||
+		toDate ||
+		search ||
+		statusFilter !== 'all' ||
+		sort.key !== DEFAULT_ACTIVITY_SORT.key ||
+		sort.dir !== DEFAULT_ACTIVITY_SORT.dir
 	);
-	const totalQuantity = flatRows.reduce(
-		(total, row) => total + numberValue(row.rangeQuantity),
-		0
-	);
-	const rangeLabel = isFullWeekRange ? 'Week' : 'Selected';
 	const assignableProjects = projects.map((project) => ({
 		project_id: project.projectId,
 		project_code: project.projectCode,
 		project_name: project.projectName,
 	}));
 	const hasAnyData = projects.length > 0;
+	const dashboardReady =
+		hasAnyData || Boolean(historyData) || loadingFirstPage || firstPageError;
 	const COLS = 13;
 
 	const toggleSort = (key) => {
@@ -981,30 +952,6 @@ function ProjectActivityAssignmentsForUser({
 			if (previous.dir === 'asc') return { key, dir: 'desc' };
 			return DEFAULT_ACTIVITY_SORT;
 		});
-	};
-
-	const clearFilters = () => {
-		setSearch('');
-		setStatusFilter('all');
-		setFromDate(week);
-		setToDate(weekEnd);
-		setSort(DEFAULT_ACTIVITY_SORT);
-	};
-
-	const changeWeek = (offset) => {
-		const nextWeek = shiftIstDate(
-			rangeError ? week : weekStartFor(fromDate),
-			offset
-		);
-		setWeek(nextWeek);
-		setFromDate(nextWeek);
-		setToDate(shiftIstDate(nextWeek, 6));
-	};
-
-	const showCurrentWeek = () => {
-		setWeek(currentWeek);
-		setFromDate(currentWeek);
-		setToDate(shiftIstDate(currentWeek, 6));
 	};
 
 	const openAddRow = () => {
@@ -1176,7 +1123,7 @@ function ProjectActivityAssignmentsForUser({
 		if (
 			!row.revision ||
 			!canLog ||
-			!legacyRowsAuthoritative ||
+			isStaleLegacyRevision(row) ||
 			mutation.isPending
 		) {
 			return;
@@ -1198,7 +1145,7 @@ function ProjectActivityAssignmentsForUser({
 				entryIndex: row.entryIndex,
 				revision: row.revision,
 			},
-			legacyEntry: row.entry,
+			legacyKey: row.key,
 		});
 	};
 
@@ -1550,7 +1497,7 @@ function ProjectActivityAssignmentsForUser({
 				)}
 			</div>
 
-			{periodData && !canLog && !readOnly && (
+			{historyData && !canLog && !readOnly && (
 				<div className="mx-3 mt-2 flex items-start gap-1.5 rounded border border-amber-200 bg-amber-50 px-2 py-1 text-xs leading-snug text-amber-900">
 					<LockClosedIcon
 						className="mt-0.5 h-3.5 w-3.5 shrink-0"
@@ -1563,18 +1510,18 @@ function ProjectActivityAssignmentsForUser({
 				</div>
 			)}
 
-			{!rangeError && periodsQuery.isError && (
+			{!rangeError && !monthInvalid && historyReadError && (
 				<div
 					role="alert"
 					className="mx-3 mt-2 flex flex-wrap items-center gap-2 rounded border border-red-200 bg-red-50 px-2 py-1 text-xs text-red-800"
 				>
 					<p>
 						Work Periods could not load:{' '}
-						{errorMessage(periodsQuery.error, 'Try again.')}
+						{errorMessage(historyQuery.error, 'Try again.')}
 					</p>
 					<button
 						type="button"
-						onClick={() => periodsQuery.refetch()}
+						onClick={() => historyQuery.refetch()}
 						className="font-semibold underline"
 					>
 						Try again
@@ -1601,7 +1548,7 @@ function ProjectActivityAssignmentsForUser({
 				</div>
 			)}
 
-			{!hasAnyData ? (
+			{!dashboardReady ? (
 				<div className="text-center py-10 text-[#4A1254]">
 					<ClipboardDocumentListIcon
 						className="w-14 h-14 mx-auto mb-3 opacity-50"
@@ -1620,41 +1567,41 @@ function ProjectActivityAssignmentsForUser({
 						className="px-3 py-2 border-b border-purple-100 bg-white/60 flex flex-wrap items-end gap-2"
 					>
 						<div className="flex h-8 items-center gap-1">
-							<button
-								type="button"
-								onClick={() => changeWeek(-7)}
-								aria-label="Previous week"
-								title="Previous week"
-								className="p-1 rounded text-[#64126D] hover:bg-purple-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-purple-500"
-							>
-								<ChevronLeftIcon className="w-3.5 h-3.5" aria-hidden="true" />
-							</button>
 							<span
 								role="status"
 								className="px-1 text-xs font-semibold text-[#4A1254] whitespace-nowrap"
 							>
-								{rangeError
-									? 'Custom range'
-									: formatDateRange(fromDate, toDate)}
+								{rangeError ? 'Custom range' : rangeLabelText}
 							</span>
-							<button
-								type="button"
-								onClick={() => changeWeek(7)}
-								aria-label="Next week"
-								title="Next week"
-								className="p-1 rounded text-[#64126D] hover:bg-purple-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-purple-500"
-							>
-								<ChevronRightIcon className="w-3.5 h-3.5" aria-hidden="true" />
-							</button>
-							{(week !== currentWeek || !isFullWeekRange) && (
+							{dateRangeActive && (
 								<button
 									type="button"
-									onClick={showCurrentWeek}
+									onClick={clearDates}
 									className="px-1 text-xs font-semibold text-[#64126D] hover:bg-purple-50 rounded"
 								>
-									This week
+									All time
 								</button>
 							)}
+						</div>
+						<div>
+							<label
+								htmlFor={`${formId}-month`}
+								className="block text-xs font-semibold uppercase tracking-wide text-gray-500 mb-1"
+							>
+								Month
+							</label>
+							<input
+								id={`${formId}-month`}
+								type="month"
+								placeholder="YYYY-MM"
+								pattern="[0-9]{4}-(0[1-9]|1[0-2])"
+								maxLength={7}
+								value={monthText}
+								onChange={(event) => applyMonthRange(event.target.value)}
+								aria-invalid={monthInvalid ? true : undefined}
+								aria-describedby={monthInvalid ? monthErrorId : undefined}
+								className="block h-8 px-2 text-xs border border-gray-300 rounded focus:border-purple-500 focus:ring-1 focus:ring-purple-200 focus:outline-none"
+							/>
 						</div>
 						<div>
 							<label
@@ -1667,7 +1614,9 @@ function ProjectActivityAssignmentsForUser({
 								id={`${formId}-from`}
 								type="date"
 								value={fromDate}
-								onChange={(event) => setFromDate(event.target.value)}
+								onChange={(event) =>
+									handleDateChange('from', event.target.value)
+								}
 								aria-invalid={rangeError ? true : undefined}
 								aria-describedby={rangeError ? rangeErrorId : undefined}
 								className="block h-8 px-2 text-xs border border-gray-300 rounded focus:border-purple-500 focus:ring-1 focus:ring-purple-200 focus:outline-none"
@@ -1684,7 +1633,7 @@ function ProjectActivityAssignmentsForUser({
 								id={`${formId}-to`}
 								type="date"
 								value={toDate}
-								onChange={(event) => setToDate(event.target.value)}
+								onChange={(event) => handleDateChange('to', event.target.value)}
 								aria-invalid={rangeError ? true : undefined}
 								aria-describedby={rangeError ? rangeErrorId : undefined}
 								className="block h-8 px-2 text-xs border border-gray-300 rounded focus:border-purple-500 focus:ring-1 focus:ring-purple-200 focus:outline-none"
@@ -1701,6 +1650,7 @@ function ProjectActivityAssignmentsForUser({
 								onChange={(event) => setSearch(event.target.value)}
 								placeholder="Search code, project, activity…"
 								aria-label="Search activities"
+								maxLength={200}
 								className="block h-8 w-full pl-7 pr-2 text-xs border border-gray-300 rounded focus:border-purple-500 focus:ring-1 focus:ring-purple-200 focus:outline-none"
 							/>
 						</div>
@@ -1718,10 +1668,7 @@ function ProjectActivityAssignmentsForUser({
 								</option>
 							))}
 						</select>
-						{(search ||
-							statusFilter !== 'all' ||
-							sort.key !== DEFAULT_ACTIVITY_SORT.key ||
-							!isFullWeekRange) && (
+						{filtersChanged && (
 							<button
 								type="button"
 								onClick={clearFilters}
@@ -1731,11 +1678,8 @@ function ProjectActivityAssignmentsForUser({
 							</button>
 						)}
 						<span className="ml-auto inline-flex h-8 items-center whitespace-pre text-xs text-gray-500">
-							{flatRows.length}
-							{flatRows.length !== baseRows.length
-								? ` of ${baseRows.length}`
-								: ''}{' '}
-							{flatRows.length === 1 ? 'activity' : 'activities'}
+							{displayedCount}{' '}
+							{displayedCount === 1 ? 'activity' : 'activities'}
 						</span>
 						{rangeError && (
 							<p
@@ -1744,6 +1688,15 @@ function ProjectActivityAssignmentsForUser({
 								className="basis-full text-xs text-red-800"
 							>
 								{rangeError}
+							</p>
+						)}
+						{monthInvalid && (
+							<p
+								id={monthErrorId}
+								role="alert"
+								className="basis-full text-xs text-red-800"
+							>
+								Enter a month as YYYY-MM.
 							</p>
 						)}
 					</div>
@@ -1778,7 +1731,7 @@ function ProjectActivityAssignmentsForUser({
 							role="region"
 							aria-labelledby={periodsCaptionId}
 							tabIndex={0}
-							aria-busy={periodsQuery.isFetching}
+							aria-busy={historyQuery.isFetching}
 						>
 							<table className="w-full min-w-[1100px] table-fixed border-collapse text-sm">
 								<caption id={periodsCaptionId} className="sr-only">
@@ -1814,10 +1767,10 @@ function ProjectActivityAssignmentsForUser({
 								<tbody className="divide-y divide-gray-300">
 									{isAdding && renderAddForm()}
 									{!rangeError &&
-										periodsQuery.isPending &&
-										!periodData &&
+										!monthInvalid &&
+										loadingFirstPage &&
 										!isAdding &&
-										flatRows.length === 0 && (
+										rows.length === 0 && (
 											<tr>
 												<td
 													colSpan={COLS}
@@ -1828,8 +1781,8 @@ function ProjectActivityAssignmentsForUser({
 											</tr>
 										)}
 									{!rangeError &&
-										periodsQuery.isError &&
-										!periodData &&
+										!monthInvalid &&
+										firstPageError &&
 										!isAdding && (
 											<tr>
 												<td
@@ -1840,100 +1793,48 @@ function ProjectActivityAssignmentsForUser({
 												</td>
 											</tr>
 										)}
-									{flatRows.length === 0 &&
+									{rows.length === 0 &&
 										!rangeError &&
+										!monthInvalid &&
 										!isAdding &&
-										(periodsQuery.isSuccess ||
-											(periodsQuery.isError &&
-												baseRows.length === 0 &&
-												assignableProjects.length > 0)) && (
+										!loadingFirstPage &&
+										!firstPageError &&
+										historyQuery.isSuccess && (
 											<tr>
 												<td
 													colSpan={COLS}
 													className="py-6 px-4 text-center text-sm text-[#4A1254]"
 												>
-													{baseRows.length === 0 ? (
-														<>
-															{periodsQuery.isSuccess && (
-																<p>
-																	{isFullWeekRange
-																		? 'No work recorded this week.'
-																		: 'No work recorded in this date range.'}
-																</p>
-															)}
-															{assignableProjects.length > 0 && (
-																<div className="mt-4 space-y-2 text-left max-w-md mx-auto">
-																	<p className="text-xs font-semibold text-gray-700">
-																		Assigned projects
-																	</p>
-																	<ul className="space-y-2">
-																		{assignableProjects.map((project) => {
-																			const documentsName =
-																				projectDocumentsName(project);
-																			const documentCount =
-																				projectDocumentCount(
-																					documentCounts,
-																					project.project_id
-																				);
-																			return (
-																				<li
-																					key={project.project_id}
-																					className="flex items-center justify-between gap-3 rounded-lg border border-purple-100 bg-white px-3 py-2"
-																				>
-																					<span className="text-xs text-gray-700 break-words">
-																						{project.project_code
-																							? `${project.project_code} – ${project.project_name || ''}`
-																							: project.project_name ||
-																								project.project_id}
-																					</span>
-																					<Link
-																						href={projectDocumentsHref(
-																							project.project_id
-																						)}
-																						aria-label={documentsName}
-																						title={documentsName}
-																						className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-purple-700 underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-purple-500"
-																					>
-																						Open documents
-																						<DocumentCountMarker
-																							count={documentCount}
-																						/>
-																					</Link>
-																				</li>
-																			);
-																		})}
-																	</ul>
-																</div>
-															)}
-														</>
-													) : (
-														<>No recorded work matches the current filters.</>
-													)}
+													{totalsFiltered
+														? 'No recorded work matches the current filters.'
+														: rangeActive
+															? 'No work recorded in this date range.'
+															: 'No work recorded.'}
 												</td>
 											</tr>
 										)}
-									{flatRows.map((row) => {
+									{rows.map((row) => {
 										if (editing && editing.row.id === row.period?.id)
 											return renderEditForm();
 										const activityName = row.activityName || 'Unnamed Activity';
 										const documentsName = projectDocumentsName(row);
 										const canEdit = Boolean(
 											row.kind === 'period' &&
-											row.period.editable &&
+											row.period?.editable &&
 											row.period.assignmentId &&
 											canLog
 										);
 										const canDelete = Boolean(
 											canLog &&
 											(row.kind === 'period'
-												? row.period.deletable && row.period.assignmentId
-												: row.deletable && legacyRowsAuthoritative)
+												? row.period?.deletable && row.period.assignmentId
+												: row.deletable && !isStaleLegacyRevision(row))
 										);
 										const showHistoricalEdit = Boolean(
 											!canEdit &&
 											(row.kind === 'legacy'
 												? row.revision && canLog
-												: row.period.assignmentId && canLog)
+												: row.period?.assignmentId && canLog)
 										);
 										const historicalEditLabel =
 											row.kind === 'legacy'
@@ -1946,7 +1847,7 @@ function ProjectActivityAssignmentsForUser({
 										const lockLabel =
 											row.kind === 'legacy'
 												? 'Historical duration-only log'
-												: !row.period.assignmentId
+												: !row.period?.assignmentId
 													? 'Assignment link missing'
 													: readOnly
 														? 'Read only'
@@ -2007,8 +1908,9 @@ function ProjectActivityAssignmentsForUser({
 												</td>
 												<td className="py-1 px-2 text-center align-middle text-[#4A1254] tabular-nums">
 													{formatQuantity(row.manhours)}
-													{row.kind === 'period' &&
-														row.rangeManhours !== row.manhours && (
+													{rangeActive &&
+														numberValue(row.rangeManhours) !==
+															numberValue(row.manhours) && (
 															<span className="block text-[10px] font-normal text-gray-500">
 																{rangeLabel}:{' '}
 																{formatQuantity(row.rangeManhours)}
@@ -2017,8 +1919,9 @@ function ProjectActivityAssignmentsForUser({
 												</td>
 												<td className="py-1 px-2 text-center align-middle tabular-nums">
 													{formatQuantity(row.quantity)}
-													{row.kind === 'period' &&
-														row.rangeQuantity !== row.quantity && (
+													{rangeActive &&
+														numberValue(row.rangeQuantity) !==
+															numberValue(row.quantity) && (
 															<span className="block text-[10px] text-gray-500">
 																{rangeLabel}:{' '}
 																{formatQuantity(row.rangeQuantity)}
@@ -2132,15 +2035,13 @@ function ProjectActivityAssignmentsForUser({
 											</tr>
 										);
 									})}
-									{flatRows.length > 0 && (
+									{rows.length > 0 && (
 										<tr className="bg-[#64126D]/10 divide-x divide-gray-300 font-bold">
 											<td
 												colSpan={6}
 												className="py-1 px-2 text-right text-[#4A1254] uppercase text-xs tracking-wide"
 											>
-												{flatRows.length !== baseRows.length
-													? 'Total (filtered)'
-													: 'Total Manhours'}
+												{totalsFiltered ? 'Total (filtered)' : 'Total Manhours'}
 											</td>
 											<td className="py-1 px-2 text-center text-[#4A1254] tabular-nums">
 												{formatQuantity(totalManhours)}
@@ -2155,6 +2056,42 @@ function ProjectActivityAssignmentsForUser({
 							</table>
 						</div>
 					</form>
+					{nextPageError && (
+						<div
+							role="alert"
+							className="mx-3 mt-2 flex flex-wrap items-center gap-2 rounded border border-red-200 bg-red-50 px-2 py-1 text-xs text-red-800"
+						>
+							<p>
+								Next page of Work Periods could not load:{' '}
+								{errorMessage(historyQuery.error, 'Try again.')}
+							</p>
+							<button
+								type="button"
+								onClick={() =>
+									historyQuery.fetchNextPage({ cancelRefetch: false })
+								}
+								className="font-semibold underline"
+							>
+								Try again
+							</button>
+						</div>
+					)}
+					{historyQuery.hasNextPage && (
+						<div ref={loadMoreRef} className="flex justify-center px-3 pb-2">
+							{!nextPageError && (
+								<button
+									type="button"
+									onClick={() =>
+										historyQuery.fetchNextPage({ cancelRefetch: false })
+									}
+									disabled={historyQuery.isFetching}
+									className="inline-flex h-8 items-center rounded border border-purple-200 bg-white px-3 text-xs font-semibold text-[#64126D] hover:bg-purple-50 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-purple-500"
+								>
+									Load more
+								</button>
+							)}
+						</div>
+					)}
 					<p className="px-3 py-2 text-[11px] leading-snug text-gray-500">
 						Log work for today only, in IST. Older entries may have no recorded
 						times.

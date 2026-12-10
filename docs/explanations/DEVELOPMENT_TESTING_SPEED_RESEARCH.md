@@ -4,6 +4,8 @@ Research date: 2026-11-16. Measurements describe the retrospective, not a new be
 
 Operational update: routine E2E now belongs in GitHub Actions. Local browser debugging requires explicit user authorization and `--local-run-reason`. The one-shot Vitest command is `npm run test:unit` and the real-database command is `npm run test:integration`. Current requirements live in [testing and verification](../../CODING_STANDARDS.md#testing-and-verification). Historical observations and the configuration table below describe the inspected pre-guard, pre-migration configuration; their older command names are recorded as evidence, not current instructions.
 
+The local pre-push gate is now `npm run verify`: lint, `vitest run --since-last-run`, then the production build. CI keeps complete coverage. `npm run verify:full` uses full lint and full unit coverage locally. See the [local push gate](../../CODING_STANDARDS.md#local-push-gate).
+
 ## Recommendation
 
 **Keep the tools and financial coverage. Change the iteration loop before adding infrastructure.**
@@ -16,8 +18,9 @@ Use focused Vitest checks while editing.
 Run routine browser verification in GitHub Actions; reserve owned Playwright UI sessions for authorized local debugging.
 Keep complete verification at the integration boundary and in CI.
 
-The existing policy still requires `npm run verify` before pushing.
-Changing that policy requires an explicit update, not silently skipping the gate.
+The pre-push policy now uses a faster local selection instead of removing the gate.
+`npm run verify` runs lint, tests affected since their last run, then the production build.
+`npm run verify:full` is optional, and full CI remains the final coverage.
 
 ## 1. What happened in the last session
 
@@ -71,14 +74,14 @@ P1 means first adoption priority, not an unresolved production incident.
 
 | Priority | Environment improvement                                                                       | Why it matters                                                                                               |
 | -------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| P1       | Give one integration owner the complete gate; use focused checks during implementation.       | Four late verifications repeated expensive builds. Keep the final gate and configured CI coverage.           |
+| P1       | Give one integration owner the shared local gate; use focused checks during implementation.   | Four late verifications repeated expensive builds. Keep one shared gate and complete CI coverage.            |
 | P1       | Move routine browser verification to CI; use owned UI sessions only for authorized debugging. | Separate local harness invocations recreate the database and server. No lifecycle refactor is needed.        |
 | P1       | Correct cache-sensitive waits and bound failure time.                                         | Two five-minute waits exhausted the worst invocation. More retries cannot fix an impossible wait.            |
 | P2       | Report phase timings and the first actionable error.                                          | Migration, startup, compilation, browser work, and cleanup currently contribute to enclosing command totals. |
 | P2       | Bound agent investigations and avoid independent broad verification by every worker.          | Several narrow investigations consumed tens of minutes. Return a cause and smallest next check first.        |
 | P2       | Preserve fast, real-database integration coverage outside the browser.                        | Contention testing caught a real deadlock. Mocked HTTP would not prove transaction behavior.                 |
 | P2       | Reconcile testing guidance and stale navigation.                                              | Existing rules already favor lower layers, but subagent gate wording encourages broad checks.                |
-| P3       | Benchmark test environments and remove redundant CI work.                                     | Global jsdom and overlapping push/PR triggers are candidates. Savings remain unmeasured.                     |
+| P3       | Benchmark test environments and remove redundant CI work.                                     | Node/jsdom split and overlapping push/PR triggers are candidates. Savings remain unmeasured.                 |
 
 ### Correct waits rather than extending them
 
@@ -93,7 +96,7 @@ Keep independent database assertions where persistence or financial integrity ma
 Separate startup budgets from interaction budgets.
 A browser timeout should not conceal a known missing event for five minutes.
 Reviewers should assess whether each wait matches product behavior.
-A chosen literal timeout ceiling can receive a deterministic ESLint check instead of another prose-only prohibition.
+A chosen literal timeout ceiling can receive a deterministic Oxlint check instead of another prose-only prohibition.
 
 Do not disable authentication or rate limits to make a journey pass.
 Fix fixture assumptions, test behavior, or application defects according to the evidence.
@@ -118,6 +121,8 @@ Reduce redundant browser work, not financial invariants.
 | [`payroll-review.ts`](../../e2e/fixtures/payroll-review.ts)                     | Direct database fixtures already avoid UI-driven data creation. Cleanup tracks owned records.                                                                   |
 | [`vitest.config.ts`](../../vitest.config.ts), lines 8–14                        | All included suites use jsdom, including pure logic and harness tests. Environment overhead was not benchmarked.                                                |
 | [`.husky/pre-commit`](../../.husky/pre-commit) and `package.json`, lines 40–44  | Pre-commit runs Prettier through lint-staged. It does not run ESLint or tests. CI supplies broader guardrails.                                                  |
+
+Current test environment: Node is the default. DOM-dependent suites opt into jsdom explicitly. The table above records the old jsdom-everywhere configuration.
 
 This is not an unguarded repository.
 Do not add another full-suite pre-commit gate.
@@ -160,8 +165,8 @@ npm run test:unit -- src/app/api/payroll/slips/route.test.ts
 # Select tests importing the changed source module.
 npm test -- related src/lib/money.ts --run
 
-# Select affected unit tests against an available local Git reference.
-npm test -- --changed origin/main --run
+# Run tests affected since their last run; the first run is the full Vitest suite.
+npm run test:affected
 
 # Only for explicit user-authorized local browser debugging.
 npm run test:e2e -- --local-run-reason "browser-only failure investigation" --ui
@@ -169,14 +174,20 @@ npm run test:e2e -- --local-run-reason "browser-only failure investigation" --ui
 # Inspect saved failure evidence instead of immediately rerunning.
 npm run test:e2e:report
 
-# Keep the existing complete local push gate.
+# Pre-push: lint, affected tests, then the production build.
 npm run verify
+
+# Optional full local diagnostic: full lint, all unit tests, production build.
+npm run verify:full
+
+# Full unit suite when dependency, config, or environment inputs changed.
+npm run test:unit
 ```
 
 Commands match repository scripts, existing test paths, and installed CLI help.
 They were not executed as tests during this research.
 Explicit watch avoids relying on interactive-terminal detection. [P7]
-Refresh the Git baseline deliberately; changed-test selection is not complete system coverage.
+`--since-last-run` tracks loaded files, but test selection is not complete system coverage.
 
 ## 5. Corrections to the pasted strategy
 
@@ -187,8 +198,8 @@ The pasted timings are goals, not measured Accent performance or universal indus
 | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Playwright UI reruns on save.                                 | It supports per-test watch. Setup projects do not run by default. General app-source invalidation is not guaranteed. [P2]                                                                                                |
 | `--only-changed` selects tests affected by app changes.       | Partly correct. Installed 1.65.0 follows collected test dependencies, including imported helpers. It does not infer app dependencies reached only through HTTP. Do not use it alone to approve application changes. [P1] |
-| `--last-failed` avoids another full run.                      | It selects failures from a prior-run record. Useful for larger local suites, not this one-test suite or a fresh CI checkout. [P1]                                                                                        |
-| Vitest selection catches every affected test.                 | `related` follows static imports, not computed dynamic imports. Git selection cannot establish effects through HTTP, migrations, or runtime configuration. [P7]                                                          |
+| `--last-failed` avoids another full run.                      | Vitest 5.1 supports it. It selects only prior failures, not tests affected by an edit. `--since-last-run` already reruns failed tests. [P17]                                                                             |
+| Vitest selection catches every affected test.                 | `--since-last-run` records loaded dynamic imports, mocks, setup, and snapshots. It cannot see new unrecorded inputs or effects through HTTP, migrations, or runtime configuration. [P17]                                 |
 | Typecheck staged files.                                       | Passing filenames to `tsc` ignores `tsconfig.json`. Use project-wide incremental checking; keep the production bundling gate. [P11]                                                                                      |
 | Turn off local fail-fast; enable it in CI.                    | Neither runner currently fails fast by default. Playwright `--debug` deliberately forces one worker and one failure. CI fail-fast is a tradeoff, not a universal rule. [P1][P7]                                          |
 | Add shared authentication and API seeding immediately.        | Reused authentication helps multiple journeys; mutations need isolated accounts. This journey deliberately tests sign-in and already seeds directly through SQL. [P4]                                                    |
@@ -201,9 +212,9 @@ The pasted timings are goals, not measured Accent performance or universal indus
 | Quarantine anything passing on retry.                         | A retry can expose product races, not just flaky tests. Require an owner, deadline, tracked cause, and retained critical coverage.                                                                                       |
 | Merge queues and remote caching are the next step.            | Neither addresses the observed bad waits. Queues have eligibility and trigger requirements; cached results need complete input keys. [P12]                                                                               |
 
-Vitest's live documentation now includes features absent from installed 4.1.7.
-Installed help does not list `doctor`, `--last-failed`, or `--since-last-run`.
-Do not build the workflow around unavailable commands.
+The installed Vitest 5.1 supports `--since-last-run` and `--last-failed`.
+The local gate uses `--since-last-run`; a cold run executes the full Vitest suite, and later runs are affected-only.
+Do not treat a warm selection as complete coverage. [P17]
 
 The installed Playwright source is more precise than its CLI help.
 `node_modules/playwright/lib/runner/index.js:6501-6532` maps Git changes through `affectedTestFiles`.
@@ -267,18 +278,18 @@ Both now exist. Preserve the dated history while correcting navigation.
 
 ### Assign responsibilities clearly
 
-`CODING_STANDARDS.md:74-79` already prefers lower-layer assertions and a thin browser suite.
-Line 91 assigns the broad verification gate to subagents.
-Line 94 reserves runtime ownership and final browser verification for the orchestrator.
+`CODING_STANDARDS.md` already prefers lower-layer assertions, a thin browser suite, and focused worker checks.
+The [local push gate](../../CODING_STANDARDS.md#local-push-gate) now uses lint, `--since-last-run`, and the production build. `npm run verify:full` uses full lint and full unit coverage.
+CI keeps the complete gate.
 
 Clarify the intended boundary:
 
 - **Implementation:** focused tests, changed-file lint, and the smallest reproducing scenario.
 - **Review:** coverage placement, meaningful assertions, fixture isolation, and cross-file consistency.
-- **Integration owner:** complete local push gate against the assembled candidate and final browser proof when relevant.
+- **Integration owner:** shared `npm run verify` gate against the assembled candidate, then full CI evidence.
 - **CI:** retain all configured repository, integration, and smoke checks.
 
-This is a proposed guidance change, not a change made by the report.
+These boundaries live in the standards; this report records their rationale.
 Mechanical violations should receive deterministic checks in existing tooling.
 Judgment about coverage placement belongs in review guidance.
 
@@ -298,21 +309,21 @@ Separate product defects, fixture defects, and environment failures before decid
 
 ### Today
 
-1. Use Node 24, matching repository engines and CI.
+1. Use Node 26, matching repository engines and CI.
 2. Use the focused commands above instead of complete verification after each edit.
 3. Let GitHub Actions run browser verification; investigate its artifacts before requesting a local debugging exception.
 4. Inspect failure evidence before repeating a command.
-5. Keep the existing final push gate and CI jobs.
+5. Run `npm run verify` before pushing; keep all CI jobs.
 
 The research shell reported Node 26.2.0.
-That mismatch is not established as a cause of the historical failures.
+That version is not established as a cause of the historical failures.
 
 ### This week
 
 | Change                              | Completion criterion                                                                                                                  |
 | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | Validate the existing UI path.      | Two consecutive reruns use the same owned runtime; closing UI cleans up the database and server. Repeat only after lifecycle changes. |
-| Clarify gate ownership.             | Workers report focused evidence; one integration owner runs the complete gate after assembly.                                         |
+| Clarify gate ownership.             | Workers report focused evidence; one integration owner runs the shared local gate after assembly; CI keeps complete coverage.         |
 | Add phase measurements.             | Logs separate validation, migration/seed, readiness/probe, browser execution, and cleanup.                                            |
 | Improve timeout and failure policy. | Interaction failures do not silently consume repeated five-minute waits; first actionable errors remain visible.                      |
 | Correct documentation status.       | Guides describe the existing journey and owned UI command without changing historical records.                                        |
@@ -320,7 +331,7 @@ That mismatch is not established as a cause of the historical failures.
 
 ### Only after measuring
 
-Benchmark Node environments for pure, server, and harness suites.
+Benchmark Node and jsdom environments for pure, component, server, and harness suites.
 Keep jsdom for component tests that require browser APIs.
 Check setup-file and import dependencies before switching any suite. [P8]
 Do not remove test isolation merely to improve a timing number.
@@ -328,7 +339,7 @@ Do not remove test isolation merely to improve a timing number.
 Record the next normal cold browser run and five normal warm reruns.
 Do not run extra complete suites just to populate a dashboard.
 Compare the same test, machine, Node version, and fixture conditions.
-Track time to the first actionable failure, unnecessary restarts, and complete gate invocations per change.
+Track time to the first actionable failure, unnecessary restarts, and shared gate invocations per change.
 Separate test duration from command wall time.
 
 No speedup percentage is established by this report.
@@ -339,9 +350,10 @@ Defer sharding, remote execution, predictive selection, and new frameworks until
 
 - Consulted the specified session and nested primary records.
 - Inspected repository scripts, configs, fixtures, CI, hooks, and testing guidance.
-- Checked installed CLI help: Vitest 4.1.7 and Playwright 1.65.0.
+- Checked installed CLI help at research time: Vitest 4.1.7 and Playwright 1.65.0.
 - Read the installed Next.js testing guides and official external sources below.
 - Did not rerun E2E, migrations, servers, production builds, or application tests.
+- The local repository now uses Vitest 5.1; this report did not measure its affected-test cache.
 - Did not verify branch protection, current historical PR status, billing enforcement, or actual UI-session behavior.
 - Deliverables are this report and its documentation-index link.
 
@@ -363,10 +375,12 @@ Defer sharding, remote execution, predictive selection, and new frameworks until
 [P14]: https://engineering.fb.com/2018/11/21/developer-tools/predictive-test-selection/
 [P15]: https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue
 [P16]: https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching
+[P17]: https://vitest.dev/blog/vitest-5-1#run-only-affected-tests-with-since-last-run
 
 - [Playwright CLI][P1], [UI Mode][P2], [parallelism][P3], and [sharding](https://playwright.dev/docs/test-sharding).
 - [Authentication][P4], [best practices][P5], [recording options](https://playwright.dev/docs/test-use-options), and [web server reuse][P6].
 - [Vitest CLI][P7], [affected tests](https://vitest.dev/guide/recipes/affected-tests), [environments][P8], and [performance](https://vitest.dev/guide/improving-performance).
+- [Vitest 5.1 affected-test selection][P17].
 - [Next.js Vitest limitations][P9] and [TypeScript compiler options][P11].
 - [Google E2E guidance][P10] and [test-size definitions](https://testing.googleblog.com/2010/12/test-sizes.html).
 - [GitHub Actions billing][P12], [merge queues](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue), [concurrency](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency), and [caching](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching).

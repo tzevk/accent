@@ -7,7 +7,7 @@
 		"dev": "next dev",
 		"build": "next build",
 		"start": "next start",
-		"lint": "eslint src scripts e2e playwright.config.ts",
+		"lint": "oxlint src scripts e2e playwright.config.ts && node --experimental-strip-types scripts/testing/check-route-suppressions.ts",
 		"security:poc-reruns": "node scripts/security-poc-reruns.mjs",
 		"security:scrub": "node scripts/scrub-stored-html.mjs",
 		"security:preflight": "node scripts/predeploy-check.mjs",
@@ -17,11 +17,13 @@
 		"test": "vitest",
 		"test:ui": "vitest --ui",
 		"test:unit": "vitest run",
+		"test:affected": "vitest run --since-last-run",
 		"test:coverage": "vitest run --coverage",
-		"verify": "npm run lint && npm run test:unit && npm run build:prod",
+		"verify": "npm run lint && npm run test:affected && npm run build:prod",
+		"verify:full": "npm run lint && npm run test:unit && npm run build:prod",
 		"build:prod": "cross-env NODE_ENV=production next build",
 		"prepare": "husky",
-		"format": "prettier --write .",
+		"format": "oxfmt --write .",
 		"migrate": "node --experimental-strip-types scripts/migrate.ts apply",
 		"migrate:status": "node --experimental-strip-types scripts/migrate.ts status",
 		"migrate:make": "drizzle-kit generate --custom",
@@ -34,8 +36,13 @@
 		"test:e2e:report": "playwright show-report e2e/artifacts/html-report"
 	},
 	"lint-staged": {
-		"**/*.{js,jsx,ts,tsx,json,css,md}": [
-			"prettier --write"
+		"**/*.{js,jsx,mjs,cjs,ts,tsx}": [
+			"oxlint --fix",
+			"node --experimental-strip-types scripts/testing/check-route-suppressions.ts",
+			"oxfmt --write"
+		],
+		"**/*.{json,css,md}": [
+			"oxfmt --write"
 		]
 	},
 	"dependencies": {
@@ -91,6 +98,8 @@
 		"zod": "^4.6.7"
 	},
 	"devDependencies": {
+		"@next/eslint-plugin-next": "^16.3.8",
+		"@oxlint/plugins": "^1.96.0",
 		"@playwright/test": "^1.65.0",
 		"@tailwindcss/postcss": "^4",
 		"@testing-library/jest-dom": "^6.9.1",
@@ -103,16 +112,17 @@
 		"@vitejs/plugin-react": "^6.0.2",
 		"cross-env": "^10.1.0",
 		"drizzle-kit": "1.0.0-rc.6",
-		"eslint": "^9",
-		"eslint-config-next": "^16.3.8",
+		"eslint-plugin-react": "^7.37.5",
+		"eslint-plugin-react-hooks": "^7.1.1",
 		"fast-check": "^4.10.3",
 		"husky": "^9.1.7",
 		"jsdom": "^29.1.1",
 		"lint-staged": "^17.0.5",
-		"prettier": "^3.8.3",
+		"oxfmt": "^0.81.0",
+		"oxlint": "^1.96.0",
 		"tailwindcss": "^4",
 		"typescript": "^5",
-		"vitest": "^4.1.7"
+		"vitest": "^5.1.2"
 	},
 	"allowScripts": {
 		"@tailwindcss/oxide@4.1.13": true,

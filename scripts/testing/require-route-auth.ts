@@ -1,4 +1,4 @@
-import type { Rule, SourceCode } from 'eslint';
+import type { Rule, SourceCode } from '@oxlint/plugins';
 
 /**
  * Route authorization guard (ADR-0011, remediation workstream A6).
@@ -54,7 +54,7 @@ interface GuardEnvironment {
 	sourceCode: SourceCode;
 }
 
-const RULE_ID = 'accent/require-route-auth';
+export const ROUTE_AUTH_RULE_ID = 'accent/require-route-auth';
 
 /** Handlers Next.js routes by HTTP method. Next ignores other named exports. */
 const HTTP_METHODS: Record<string, true> = {
@@ -81,7 +81,7 @@ const AUTH_GUARDS: Record<string, true> = {
 };
 
 const DIRECTIVE_PATTERN =
-	/^\s*eslint-(disable(?:-next-line|-line)?)\b([\s\S]*)$/;
+	/^\s*(?:eslint|oxlint)-(disable(?:-next-line|-line)?)\b([\s\S]*)$/;
 const CHILD_OMIT_KEYS: Record<string, true> = {
 	type: true,
 	loc: true,
@@ -452,7 +452,10 @@ function allowlistMatches(
 }
 
 /** A comment that could hide this rule's diagnostics if it applied. */
-function directiveTargetsRule(commentValue: string, ruleId: string): boolean {
+export function directiveTargetsRule(
+	commentValue: string,
+	ruleId: string = ROUTE_AUTH_RULE_ID
+): boolean {
 	const match = DIRECTIVE_PATTERN.exec(commentValue);
 	if (!match) return false;
 
@@ -465,7 +468,25 @@ function directiveTargetsRule(commentValue: string, ruleId: string): boolean {
 		.includes(ruleId);
 }
 
-const rule: Rule.RuleModule = {
+/**
+ * A file-wide or same-line disable survives the linter's report filter, so it
+ * must abort the rule instead of relying on a diagnostic. Oxlint runs the JS
+ * rule even when a whole-file directive suppresses its diagnostics; throwing
+ * here is the only fail-closed path available in the alpha plugin API.
+ */
+export function isFailClosedDirective(
+	commentValue: string,
+	ruleId: string = ROUTE_AUTH_RULE_ID
+): boolean {
+	const match = DIRECTIVE_PATTERN.exec(commentValue);
+	if (!match) return false;
+	return (
+		match[1] !== 'disable-next-line' &&
+		directiveTargetsRule(commentValue, ruleId)
+	);
+}
+
+const rule: Rule = {
 	meta: {
 		type: 'problem',
 		docs: {
@@ -519,13 +540,26 @@ const rule: Rule.RuleModule = {
 
 				const ast = program as unknown as AstNode;
 				const sourceCode = context.sourceCode;
-				const ruleId = context.id || RULE_ID;
+				// RuleTester prefixes context.id with its internal plugin name, so
+				// matching directives against context.id would miss production
+				// comments. The canonical id is stable in Oxlint and tests.
+				const ruleId = ROUTE_AUTH_RULE_ID;
 
 				for (const comment of sourceCode.getAllComments()) {
 					if (!directiveTargetsRule(comment.value, ruleId)) continue;
-					if (!comment.loc) continue;
+
+					if (isFailClosedDirective(comment.value, ruleId)) {
+						const line = comment.loc?.start.line ?? 'unknown';
+						throw new Error(
+							`${ruleId}: inline suppression comments are not allowed in API route modules (line ${line}: ${comment.value.trim()}). ` +
+								'Add a per-method exception to scripts/route-auth-allowlist.json with a reason instead.'
+						);
+					}
+
+					// A next-line directive cannot suppress a diagnostic anchored to
+					// Program, so report it instead of aborting the linter.
 					context.report({
-						loc: comment.loc,
+						node: program,
 						messageId: 'inlineDisable',
 					});
 				}

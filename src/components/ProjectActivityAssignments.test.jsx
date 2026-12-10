@@ -1,5 +1,7 @@
+// @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
+	act,
 	fireEvent,
 	render,
 	screen,
@@ -33,9 +35,7 @@ import { WorkPeriodFields } from '@/components/WorkPeriodFields';
 const FIXED_NOW = new Date('2026-12-02T12:00:00Z');
 const YESTERDAY = '2026-12-01';
 const TODAY = '2026-12-02';
-const PREVIOUS_WEEK = '2026-11-23';
-const CURRENT_WEEK = '2026-11-30';
-const WEEK_END = '2026-12-06';
+const LEGACY_REVISION = 'a'.repeat(64);
 
 const DISCIPLINE_OPTIONS = [
 	{
@@ -69,7 +69,7 @@ const PRELOADED_DATA = {
 			remarks: 'Assignment remark',
 			daily_entries: [
 				{
-					date: '2026-12-01',
+					date: YESTERDAY,
 					hours: 2.5,
 					qty_done: 4,
 					remarks: 'Recorded duration',
@@ -100,11 +100,10 @@ const OVERNIGHT_PERIOD = {
 	start: '2026-11-30T22:00',
 	end: '2026-12-01T02:00',
 	quantity: 3,
-	dateCompleted: '2026-12-01',
+	dateCompleted: YESTERDAY,
 	remarks: 'Overnight work',
 	durationSeconds: 14400,
-	weekSeconds: 14400,
-	weekQuantity: 3,
+	defaultManhours: 12,
 	editable: false,
 	deletable: false,
 };
@@ -125,8 +124,6 @@ const BOUNDARY_PERIOD = {
 	dateCompleted: '2026-11-30',
 	remarks: 'Sunday to Monday',
 	durationSeconds: 14400,
-	weekSeconds: 7200,
-	weekQuantity: 8,
 	editable: false,
 };
 
@@ -139,25 +136,166 @@ const EDITABLE_PERIOD = {
 	dateCompleted: TODAY,
 	remarks: 'Today’s work',
 	durationSeconds: 7200,
-	weekSeconds: 7200,
-	weekQuantity: 1.5,
 	editable: true,
 	deletable: true,
 };
 
-function periodPayload(
-	week = CURRENT_WEEK,
-	periods = [OVERNIGHT_PERIOD, BOUNDARY_PERIOD]
-) {
+function numberValue(value) {
+	const number = Number(value);
+	return Number.isFinite(number) ? number : 0;
+}
+
+function periodHistoryRow(period, overrides = {}) {
+	const manhours = numberValue(period.durationSeconds) / 3600;
+	const quantity = numberValue(period.quantity);
+	return {
+		kind: 'period',
+		key: `period-${period.id}`,
+		period,
+		assignmentId: null,
+		entryIndex: null,
+		revision: null,
+		deletable: Boolean(period.deletable),
+		entry: null,
+		projectId: period.projectId,
+		projectCode: period.projectCode || '',
+		projectName: period.projectName || '',
+		discipline: period.discipline || '',
+		activityName: period.activityName || 'Unnamed Activity',
+		subActivityName: period.subActivityName ?? '',
+		defaultManhours: numberValue(period.defaultManhours),
+		start: period.start || '',
+		end: period.end || '',
+		manhours,
+		rangeManhours: manhours,
+		quantity,
+		rangeQuantity: quantity,
+		dateCompleted: period.dateCompleted || '',
+		addedOrder: `1${period.id}`,
+		remarks: period.remarks || '',
+		status: period.status || 'In Progress',
+		...overrides,
+	};
+}
+
+function legacyHistoryRow({
+	assignmentId = 'assignment-1',
+	entryIndex = 0,
+	revision = LEGACY_REVISION,
+	entry = {
+		date: YESTERDAY,
+		hours: 2.5,
+		qty_done: 4,
+		remarks: 'Recorded duration',
+	},
+	projectId = 1,
+	projectCode = 'P-001',
+	projectName = 'Alpha Plant',
+	discipline = 'Civil',
+	activityName = 'Foundation Work',
+	subActivityName = '',
+	defaultManhours = 12,
+	status = 'In Progress',
+	...overrides
+} = {}) {
+	const manhours = numberValue(entry.hours);
+	const quantity = numberValue(entry.qty_done);
+	return {
+		kind: 'legacy',
+		key: `legacy-${assignmentId}-${entryIndex}`,
+		period: null,
+		assignmentId,
+		entryIndex,
+		revision,
+		deletable: Boolean(revision),
+		entry,
+		projectId,
+		projectCode,
+		projectName,
+		discipline,
+		activityName,
+		subActivityName,
+		defaultManhours,
+		start: '',
+		end: '',
+		manhours,
+		rangeManhours: manhours,
+		quantity,
+		rangeQuantity: quantity,
+		dateCompleted: entry.date || '',
+		addedOrder: `0${entry.date || ''}`,
+		remarks: entry.remarks || '',
+		status,
+		...overrides,
+	};
+}
+
+function historyPayload(rows, overrides = {}) {
 	return {
 		success: true,
 		data: {
 			canLog: true,
+			readOnly: false,
 			today: TODAY,
-			weekStart: week,
-			periods,
+			rows,
+			totalCount: rows.length,
+			totalManhours: rows.reduce(
+				(total, row) => total + numberValue(row.rangeManhours),
+				0
+			),
+			totalQuantity: rows.reduce(
+				(total, row) => total + numberValue(row.rangeQuantity),
+				0
+			),
+			statusOptions: Array.from(
+				new Set(rows.map((row) => row.status).filter(Boolean))
+			).sort(),
+			nextOffset: null,
+			...overrides,
 		},
 	};
+}
+
+const DEFAULT_LEGACY_ROW = legacyHistoryRow({
+	entry: PRELOADED_DATA.assignments[0].daily_entries[0],
+	entryIndex: 0,
+});
+
+const DEFAULT_HISTORY_ROWS = [
+	periodHistoryRow(OVERNIGHT_PERIOD),
+	periodHistoryRow(BOUNDARY_PERIOD),
+	DEFAULT_LEGACY_ROW,
+];
+
+const DEFAULT_HISTORY = historyPayload(DEFAULT_HISTORY_ROWS, {
+	statusOptions: ['Completed', 'In Progress'],
+});
+
+function historyRequests() {
+	return apiGet.mock.calls
+		.filter(([url]) => url === '/api/work-periods')
+		.map(([, params]) => params || {});
+}
+
+async function expectHistoryRequest(expected) {
+	await waitFor(() => {
+		const requests = historyRequests();
+		expect(requests.length).toBeGreaterThan(0);
+		expect(requests[requests.length - 1]).toMatchObject(expected);
+	});
+}
+
+function mockHistory(handler = () => DEFAULT_HISTORY) {
+	apiGet.mockImplementation(async (url, params) => {
+		if (url === '/api/work-periods') return handler(params);
+		if (url === '/api/activity-master/options') {
+			return { success: true, data: DISCIPLINE_OPTIONS };
+		}
+		if (url === '/api/users/42/activity-assignments') {
+			return { success: true, data: PRELOADED_DATA };
+		}
+		throw new Error(`Unexpected request: ${url}`);
+	});
 }
 
 function renderAssignments({ preloadedData = PRELOADED_DATA, ...props } = {}) {
@@ -183,10 +321,12 @@ function renderAssignments({ preloadedData = PRELOADED_DATA, ...props } = {}) {
 async function openAddForm() {
 	const user = userEvent.setup();
 	await user.click(await screen.findByRole('button', { name: 'Add' }));
-	const table = await screen.findByRole('table', {
+	const editor = await screen.findByRole('form', {
+		name: 'Work Period editor',
+	});
+	const table = await within(editor).findByRole('table', {
 		name: 'Project activity table',
 	});
-	const editor = screen.getByRole('form', { name: 'Work Period editor' });
 	expect(editor).toContainElement(table);
 	const addRow = within(table).getByLabelText('Project').closest('tr');
 	expect(addRow).not.toBeNull();
@@ -214,7 +354,7 @@ async function openAddForm() {
 	expect(within(addRow).queryByLabelText('Start Period Date')).toBeNull();
 	expect(within(addRow).queryByLabelText('End Period Date')).toBeNull();
 	await waitFor(() =>
-		expect(screen.getByLabelText('Discipline')).not.toBeDisabled()
+		expect(within(table).getByLabelText('Discipline')).not.toBeDisabled()
 	);
 	return user;
 }
@@ -274,31 +414,12 @@ describe('ProjectActivityAssignments Work Periods', () => {
 	beforeEach(() => {
 		vi.useFakeTimers({ toFake: ['Date'] });
 		vi.setSystemTime(FIXED_NOW);
+		vi.stubGlobal('IntersectionObserver', undefined);
 		apiGet.mockReset();
 		apiPost.mockReset();
 		apiPut.mockReset();
 		apiDelete.mockReset();
-		apiGet.mockImplementation(async (url, params) => {
-			if (url === '/api/work-periods') {
-				if (params?.week === PREVIOUS_WEEK) {
-					return periodPayload(PREVIOUS_WEEK, [
-						{
-							...BOUNDARY_PERIOD,
-							weekSeconds: 7200,
-							weekQuantity: 0,
-						},
-					]);
-				}
-				return periodPayload(params?.week || CURRENT_WEEK);
-			}
-			if (url === '/api/activity-master/options') {
-				return { success: true, data: DISCIPLINE_OPTIONS };
-			}
-			if (url === '/api/users/42/activity-assignments') {
-				return { success: true, data: PRELOADED_DATA };
-			}
-			throw new Error(`Unexpected request: ${url}`);
-		});
+		mockHistory();
 		apiPost.mockResolvedValue({
 			success: true,
 			data: { id: 'wp-new' },
@@ -336,15 +457,40 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		}
 	);
 
-	it('opens on the IST Monday in one dense table with derived Manhours', async () => {
+	it('opens on all recorded history with server totals, options, and legacy rows', async () => {
 		renderAssignments();
 
-		expect(await screen.findByText('30 Nov – 6 Dec 2026')).toBeInTheDocument();
-		expect(apiGet).toHaveBeenCalledWith('/api/work-periods', {
-			week: CURRENT_WEEK,
+		expect(await screen.findByText('Overnight work')).toBeInTheDocument();
+		await expectHistoryRequest({
+			history: '1',
 			userId: 42,
+			offset: 0,
+			limit: 50,
+			sort: 'added',
+			direction: 'desc',
 		});
-		await expectTotals('8.5', '15');
+		const initialRequest = historyRequests()[0];
+		expect(initialRequest).not.toHaveProperty('week');
+		expect(initialRequest).not.toHaveProperty('projectId');
+		expect(initialRequest).not.toHaveProperty('from');
+		expect(initialRequest).not.toHaveProperty('to');
+		expect(initialRequest).not.toHaveProperty('search');
+		expect(initialRequest).not.toHaveProperty('status');
+
+		expect(screen.getByLabelText('From')).toHaveValue('');
+		expect(screen.getByLabelText('To')).toHaveValue('');
+		expect(screen.getByLabelText('Month')).toHaveValue('');
+		expect(
+			screen.queryByRole('button', { name: 'Previous week' })
+		).not.toBeInTheDocument();
+		expect(
+			screen.queryByRole('button', { name: 'Next week' })
+		).not.toBeInTheDocument();
+		expect(screen.queryByText('Assigned projects')).not.toBeInTheDocument();
+		expect(screen.getByRole('button', { name: 'Add' })).toBeVisible();
+
+		await expectTotals('10.5', '15');
+		expect(screen.getByText(/3 activities/)).toBeVisible();
 
 		const table = activityTable();
 		expect(
@@ -366,12 +512,14 @@ describe('ProjectActivityAssignments Work Periods', () => {
 			'Status',
 			'Actions',
 		]);
-		expect(screen.getByLabelText('From')).toHaveValue(CURRENT_WEEK);
-		expect(screen.getByLabelText('To')).toHaveValue(WEEK_END);
 		expect(
 			screen.getByRole('textbox', { name: 'Search activities' })
 		).toBeInTheDocument();
-		expect(screen.getByLabelText('Filter by status')).toBeInTheDocument();
+		const status = screen.getByLabelText('Filter by status');
+		expect(status).toBeInTheDocument();
+		expect(
+			within(status).getByRole('option', { name: 'Completed' })
+		).toBeInTheDocument();
 
 		const overnightRow = await rowContaining('Overnight work');
 		const overnightCells = within(overnightRow).getAllByRole('cell');
@@ -383,11 +531,14 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		expect(overnightCells[8]).toHaveTextContent('10:00 PM');
 		expect(overnightCells[9]).toHaveTextContent('02:00 AM');
 		expect(overnightCells[10]).toHaveTextContent('01 Dec 2026');
+		expect(within(overnightRow).queryByText(/Week:/)).not.toBeInTheDocument();
+		expect(
+			within(overnightRow).queryByText(/Selected:/)
+		).not.toBeInTheDocument();
 
 		const boundaryRow = await rowContaining('Sunday to Monday');
 		const boundaryCells = within(boundaryRow).getAllByRole('cell');
-		expect(boundaryCells[6].textContent).toContain('4');
-		expect(boundaryCells[6]).toHaveTextContent('Week: 2');
+		expect(boundaryCells[6].textContent.trim()).toBe('4');
 		expect(boundaryCells[7].textContent.trim()).toBe('8');
 
 		const legacyRow = await rowContaining('Recorded duration');
@@ -395,87 +546,53 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		expect(legacyCells[5]).toHaveTextContent('12');
 		expect(legacyCells[6].textContent.trim()).toBe('2.5');
 		expect(legacyCells[7]).toHaveTextContent('4');
+		expect(legacyCells[8].textContent).toBe('');
+		expect(legacyCells[9].textContent).toBe('');
 		expect(screen.queryByPlaceholderText('Hrs')).not.toBeInTheDocument();
 		expect(screen.queryByLabelText('Manhours')).not.toBeInTheDocument();
 	});
 
-	it('shows the last-added Work Period first regardless of its work time', async () => {
-		apiGet.mockImplementation(async () =>
-			periodPayload(CURRENT_WEEK, [
-				{
-					...EDITABLE_PERIOD,
-					id: '019aa000-0000-7000-8000-000000000001',
-					start: `${TODAY}T08:00`,
-					end: `${TODAY}T09:00`,
-					remarks: 'Added earlier',
-				},
-				{
-					...EDITABLE_PERIOD,
-					id: '019aa000-0001-7000-8000-000000000001',
-					start: `${TODAY}T07:00`,
-					end: `${TODAY}T08:00`,
-					remarks: 'Added later',
-				},
-				{
-					...EDITABLE_PERIOD,
-					id: '019aa000-0002-4000-8000-000000000001',
-					remarks: 'Later work without a creation time',
-				},
-				{
-					...EDITABLE_PERIOD,
-					id: '019aa000-0003-4000-8000-000000000001',
-					start: `${TODAY}T06:00`,
-					end: `${TODAY}T07:00`,
-					remarks: 'Earlier work without a creation time',
-				},
-			])
-		);
+	it('renders history rows in the server’s added order without re-sorting loaded pages', async () => {
+		const rows = [
+			periodHistoryRow({
+				...EDITABLE_PERIOD,
+				id: '019aa000-0001-7000-8000-000000000001',
+				start: `${TODAY}T07:00`,
+				end: `${TODAY}T08:00`,
+				remarks: 'Added later',
+			}),
+			periodHistoryRow({
+				...EDITABLE_PERIOD,
+				id: '019aa000-0000-7000-8000-000000000001',
+				start: `${TODAY}T08:00`,
+				end: `${TODAY}T09:00`,
+				remarks: 'Added earlier',
+			}),
+			periodHistoryRow({
+				...EDITABLE_PERIOD,
+				id: '019aa000-0002-4000-8000-000000000001',
+				remarks: 'Later work without a creation time',
+			}),
+			periodHistoryRow({
+				...EDITABLE_PERIOD,
+				id: '019aa000-0003-4000-8000-000000000001',
+				start: `${TODAY}T06:00`,
+				end: `${TODAY}T07:00`,
+				remarks: 'Earlier work without a creation time',
+			}),
+		];
+		mockHistory(() => historyPayload(rows));
 		renderAssignments();
 
-		const latest = await rowContaining('Added later');
-		const earlier = await rowContaining('Added earlier');
-		const rows = within(activityTable()).getAllByRole('row');
-		expect(rows.slice(1, 5)).toEqual([
-			latest,
-			earlier,
-			await rowContaining('Later work without a creation time'),
-			await rowContaining('Earlier work without a creation time'),
-		]);
-
-		const user = userEvent.setup();
-		await user.click(screen.getByRole('button', { name: 'Manhours' }));
-		await user.click(screen.getByRole('button', { name: 'Clear' }));
-		expect(within(activityTable()).getAllByRole('row')[1]).toBe(latest);
-	});
-
-	it('keeps same-day endpoints time-only when Date Completed is different', async () => {
-		apiGet.mockImplementation(async (url) => {
-			if (url === '/api/work-periods') {
-				return periodPayload(CURRENT_WEEK, [
-					{
-						...OVERNIGHT_PERIOD,
-						start: `${TODAY}T09:00`,
-						end: `${TODAY}T11:00`,
-						durationSeconds: 7200,
-						weekSeconds: 7200,
-						dateCompleted: YESTERDAY,
-						remarks: 'Same-day custom completion',
-					},
-				]);
-			}
-			throw new Error(`Unexpected request: ${url}`);
-		});
-		renderAssignments({
-			preloadedData: { ...PRELOADED_DATA, assignments: [] },
-		});
-
-		const row = await rowContaining('Same-day custom completion');
-		const cells = within(row).getAllByRole('cell');
-		expect(cells[8]).toHaveTextContent('09:00 AM');
-		expect(cells[8]).not.toHaveTextContent('Previous day');
-		expect(cells[9]).toHaveTextContent('11:00 AM');
-		expect(cells[9]).not.toHaveTextContent('Previous day');
-		expect(cells[10]).toHaveTextContent('01 Dec 2026');
+		await screen.findByText('Added later');
+		const rowsInOrder = within(activityTable())
+			.getAllByRole('row')
+			.slice(1, 5)
+			.map((row) => row.textContent);
+		expect(rowsInOrder[0]).toContain('Added later');
+		expect(rowsInOrder[1]).toContain('Added earlier');
+		expect(rowsInOrder[2]).toContain('Later work without a creation time');
+		expect(rowsInOrder[3]).toContain('Earlier work without a creation time');
 	});
 
 	it('explains sortable and plain columns without changing how sorting works', async () => {
@@ -512,61 +629,731 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		);
 		await user.keyboard('{Enter}');
 		expect(header).toHaveAttribute('aria-sort', 'ascending');
+		await expectHistoryRequest({
+			sort: 'planned_hours',
+			direction: 'asc',
+		});
 	});
 
-	it('shows a boundary period in both weeks with only each clipped share', async () => {
+	it('searches all history through the server and keeps global totals', async () => {
+		mockHistory((params) => {
+			if (params.search === 'Beta') {
+				return historyPayload([periodHistoryRow(BOUNDARY_PERIOD)], {
+					totalCount: 7,
+					totalManhours: 5,
+					totalQuantity: 10,
+					statusOptions: ['In Progress'],
+				});
+			}
+			if (params.status === 'Completed') {
+				return historyPayload(
+					[
+						periodHistoryRow({
+							...OVERNIGHT_PERIOD,
+							remarks: 'Completed work',
+							status: 'Completed',
+						}),
+					],
+					{
+						totalCount: 1,
+						totalManhours: 1.5,
+						totalQuantity: 2,
+						statusOptions: ['Completed'],
+					}
+				);
+			}
+			return DEFAULT_HISTORY;
+		});
+		const user = userEvent.setup();
+		renderAssignments();
+		await rowContaining('Overnight work');
+
+		const search = screen.getByRole('textbox', { name: 'Search activities' });
+		await user.type(search, 'Beta');
+		await expectHistoryRequest({ search: 'Beta', offset: 0 });
+		expect(await screen.findByText('Steel Erection')).toBeVisible();
+		expect(screen.queryByText('Foundation Work')).not.toBeInTheDocument();
+		expect(screen.queryByText('Recorded duration')).not.toBeInTheDocument();
+		await expectTotals('5', '10');
+		expect(screen.getByText(/7 activities/)).toBeVisible();
+
+		await user.clear(search);
+		expect(await screen.findByText('Overnight work')).toBeVisible();
+		await user.selectOptions(
+			screen.getByLabelText('Filter by status'),
+			'Completed'
+		);
+		await expectHistoryRequest({ status: 'Completed', offset: 0 });
+		expect(await screen.findByText('Completed work')).toBeVisible();
+		expect(screen.queryByText('Overnight work')).not.toBeInTheDocument();
+		expect(screen.queryByText('Steel Erection')).not.toBeInTheDocument();
+		await expectTotals('1.5', '2');
+	});
+
+	it('sends column sorting to history and resets to latest-added sorting on Clear', async () => {
+		const lowHours = periodHistoryRow({
+			...OVERNIGHT_PERIOD,
+			id: 'wp-low-hours',
+			remarks: 'Low hours work',
+			durationSeconds: 3600,
+		});
+		const highHours = periodHistoryRow({
+			...OVERNIGHT_PERIOD,
+			id: 'wp-high-hours',
+			remarks: 'High hours work',
+			durationSeconds: 14400,
+		});
+		mockHistory((params) => {
+			if (params.sort === 'planned_hours' && params.direction === 'asc') {
+				return historyPayload([lowHours, highHours]);
+			}
+			if (params.sort === 'planned_hours' && params.direction === 'desc') {
+				return historyPayload([highHours, lowHours]);
+			}
+			return DEFAULT_HISTORY;
+		});
+		const user = userEvent.setup();
+		renderAssignments();
+		await rowContaining('Overnight work');
+
+		await user.click(screen.getByRole('button', { name: 'Manhours' }));
+		await expectHistoryRequest({
+			sort: 'planned_hours',
+			direction: 'asc',
+			offset: 0,
+		});
+		expect(await screen.findByText('Low hours work')).toBeVisible();
+		expect(within(activityTable()).getAllByRole('row')[1]).toHaveTextContent(
+			'Low hours work'
+		);
+		expect(
+			screen.getByRole('columnheader', { name: 'Manhours' })
+		).toHaveAttribute('aria-sort', 'ascending');
+
+		await user.click(screen.getByRole('button', { name: 'Manhours' }));
+		await expectHistoryRequest({
+			sort: 'planned_hours',
+			direction: 'desc',
+			offset: 0,
+		});
+		await waitFor(() =>
+			expect(within(activityTable()).getAllByRole('row')[1]).toHaveTextContent(
+				'High hours work'
+			)
+		);
+		expect(
+			screen.getByRole('columnheader', { name: 'Manhours' })
+		).toHaveAttribute('aria-sort', 'descending');
+
+		await user.click(screen.getByRole('button', { name: 'Clear' }));
+		await rowContaining('Overnight work');
+		await waitFor(() => {
+			const lastRequest = historyRequests()[historyRequests().length - 1];
+			expect(lastRequest).toMatchObject({
+				sort: 'added',
+				direction: 'desc',
+				offset: 0,
+			});
+			expect(lastRequest).not.toHaveProperty('from');
+			expect(lastRequest).not.toHaveProperty('to');
+			expect(lastRequest).not.toHaveProperty('search');
+			expect(lastRequest).not.toHaveProperty('status');
+		});
+		expect(
+			screen.getByRole('textbox', { name: 'Search activities' })
+		).toHaveValue('');
+		expect(screen.getByLabelText('Filter by status')).toHaveValue('all');
+	});
+
+	it('loads older pages through Load more and keeps whole-selection totals', async () => {
+		const firstRow = periodHistoryRow({
+			...OVERNIGHT_PERIOD,
+			id: '019aa100-0000-7000-8000-000000000001',
+			remarks: 'All-time first page work',
+			start: '2026-10-01T09:00',
+			end: '2026-10-01T11:00',
+			dateCompleted: '2026-10-01',
+			durationSeconds: 7200,
+			quantity: 5,
+		});
+		const secondRow = periodHistoryRow({
+			...BOUNDARY_PERIOD,
+			id: '019aa100-0001-7000-8000-000000000001',
+			remarks: 'All-time second page work',
+			start: '2026-09-15T09:00',
+			end: '2026-09-15T14:00',
+			dateCompleted: '2026-09-15',
+			durationSeconds: 18000,
+			quantity: 10,
+		});
+		const page = (rows, nextOffset) =>
+			historyPayload(rows, {
+				totalCount: 51,
+				totalManhours: 41.5,
+				totalQuantity: 123,
+				statusOptions: ['Completed', 'In Progress'],
+				nextOffset,
+			});
+		mockHistory((params) => {
+			if (params.offset === 0) return page([firstRow], 50);
+			if (params.offset === 50) return page([secondRow], null);
+			throw new Error(`Unexpected history offset: ${JSON.stringify(params)}`);
+		});
 		const user = userEvent.setup();
 		renderAssignments();
 
-		await screen.findByText('Steel Erection');
-		await user.click(screen.getByRole('button', { name: 'Previous week' }));
+		expect(await screen.findByText('All-time first page work')).toBeVisible();
+		await expectTotals('41.5', '123');
+		expect(screen.getByText(/51 activities/)).toBeVisible();
+		expect(
+			within(screen.getByLabelText('Filter by status')).getByRole('option', {
+				name: 'Completed',
+			})
+		).toBeInTheDocument();
+		const loadMore = screen.getByRole('button', { name: 'Load more' });
+		expect(loadMore).toBeVisible();
+		expect(historyRequests().map((request) => request.offset)).toEqual([0]);
 
-		expect(await screen.findByText('23 Nov – 29 Nov 2026')).toBeInTheDocument();
-		expect(apiGet).toHaveBeenCalledWith('/api/work-periods', {
-			week: PREVIOUS_WEEK,
-			userId: 42,
-		});
-		expect(screen.getByLabelText('From')).toHaveValue(PREVIOUS_WEEK);
-		await expectTotals('2', '0');
-		const boundary = await rowContaining('Sunday to Monday');
-		expect(within(boundary).getByText('Week: 0')).toBeInTheDocument();
-		expect(activityTable()).not.toHaveTextContent('Foundation Work');
+		await user.click(loadMore);
 
-		await user.click(screen.getByRole('button', { name: 'Next week' }));
-		expect(await screen.findByText('30 Nov – 6 Dec 2026')).toBeInTheDocument();
-		await expectTotals('8.5', '15');
+		expect(await screen.findByText('All-time second page work')).toBeVisible();
+		expect(screen.getByText('All-time first page work')).toBeVisible();
+		await expectTotals('41.5', '123');
+		await waitFor(() =>
+			expect(historyRequests().map((request) => request.offset)).toEqual([
+				0, 50,
+			])
+		);
+		expect(
+			screen.queryByRole('button', { name: 'Load more' })
+		).not.toBeInTheDocument();
 	});
 
-	it('keeps a quantity-only fetched-week row at Monday boundary without hours', async () => {
-		apiGet.mockImplementation(async (url) => {
-			if (url === '/api/work-periods') {
-				return periodPayload(CURRENT_WEEK, [
-					{
-						...OVERNIGHT_PERIOD,
-						remarks: 'Monday quantity-only work',
-						start: '2026-11-29T09:00',
-						end: '2026-11-29T10:00',
-						quantity: 4,
-						dateCompleted: CURRENT_WEEK,
-						durationSeconds: 3600,
-						weekSeconds: 0,
-						weekQuantity: 4,
-					},
-				]);
-			}
-			throw new Error(`Unexpected request: ${url}`);
+	it('automatically loads the next page when the sentinel enters the viewport and keeps Load more as a fallback', async () => {
+		const firstRow = periodHistoryRow({
+			...OVERNIGHT_PERIOD,
+			id: 'wp-auto-1',
+			remarks: 'Auto first page work',
 		});
+		const secondRow = periodHistoryRow({
+			...BOUNDARY_PERIOD,
+			id: 'wp-auto-2',
+			remarks: 'Auto second page work',
+		});
+		const thirdRow = periodHistoryRow({
+			...BOUNDARY_PERIOD,
+			id: 'wp-auto-3',
+			remarks: 'Auto third page work',
+		});
+		const page = (rows, nextOffset) =>
+			historyPayload(rows, {
+				totalCount: 3,
+				totalManhours: 12,
+				totalQuantity: 14,
+				nextOffset,
+			});
+		mockHistory((params) => {
+			if (params.offset === 0) return page([firstRow], 50);
+			if (params.offset === 50) return page([secondRow], 100);
+			if (params.offset === 100) return page([thirdRow], null);
+			throw new Error(`Unexpected history offset: ${JSON.stringify(params)}`);
+		});
+		let observerCallback;
+		class MockIntersectionObserver {
+			constructor(callback) {
+				observerCallback = callback;
+			}
+			observe() {}
+			unobserve() {}
+			disconnect() {}
+		}
+		vi.stubGlobal('IntersectionObserver', MockIntersectionObserver);
+		const user = userEvent.setup();
+		renderAssignments();
+
+		expect(await screen.findByText('Auto first page work')).toBeVisible();
+		expect(screen.getByRole('button', { name: 'Load more' })).toBeVisible();
+		await waitFor(() => expect(typeof observerCallback).toBe('function'));
+
+		await act(async () => {
+			observerCallback([{ isIntersecting: true }]);
+		});
+
+		expect(await screen.findByText('Auto second page work')).toBeVisible();
+		await waitFor(() =>
+			expect(historyRequests().map((request) => request.offset)).toEqual([
+				0, 50,
+			])
+		);
+
+		await user.click(screen.getByRole('button', { name: 'Load more' }));
+		expect(await screen.findByText('Auto third page work')).toBeVisible();
+		await waitFor(() =>
+			expect(historyRequests().map((request) => request.offset)).toEqual([
+				0, 50, 100,
+			])
+		);
+	});
+
+	it('keeps loaded rows and totals when the next page fails, then retries without dropping them', async () => {
+		const firstRow = periodHistoryRow({
+			...OVERNIGHT_PERIOD,
+			id: 'wp-first-page',
+			remarks: 'First page work',
+		});
+		const secondRow = periodHistoryRow({
+			...BOUNDARY_PERIOD,
+			id: 'wp-second-page',
+			remarks: 'Second page work',
+		});
+		let nextPageAttempts = 0;
+		mockHistory((params) => {
+			if (params.offset === 0) {
+				return historyPayload([firstRow], {
+					totalCount: 2,
+					totalManhours: 10,
+					totalQuantity: 2,
+					nextOffset: 50,
+				});
+			}
+			if (params.offset === 50) {
+				nextPageAttempts += 1;
+				if (nextPageAttempts === 1) {
+					throw new Error('Older records unavailable.');
+				}
+				return historyPayload([secondRow], {
+					totalCount: 2,
+					totalManhours: 12,
+					totalQuantity: 3,
+					nextOffset: null,
+				});
+			}
+			throw new Error(`Unexpected history offset: ${JSON.stringify(params)}`);
+		});
+		const user = userEvent.setup();
+		renderAssignments();
+
+		await screen.findByText('First page work');
+		await expectTotals('10', '2');
+		await user.click(screen.getByRole('button', { name: 'Load more' }));
+		await waitFor(() => expect(nextPageAttempts).toBe(1));
+
+		const alert = await screen.findByRole('alert');
+		expect(alert).toHaveTextContent('Next page of Work Periods could not load');
+		expect(alert).toHaveTextContent('Older records unavailable.');
+		expect(screen.getByText('First page work')).toBeVisible();
+		expect(screen.getAllByText('First page work')).toHaveLength(1);
+		expect(screen.queryByText('Second page work')).not.toBeInTheDocument();
+		await expectTotals('10', '2');
+
+		await user.click(within(alert).getByRole('button', { name: 'Try again' }));
+
+		expect(await screen.findByText('Second page work')).toBeVisible();
+		expect(screen.getByText('First page work')).toBeVisible();
+		await waitFor(() =>
+			expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+		);
+		await expectTotals('12', '3');
+		await waitFor(() =>
+			expect(historyRequests().map((request) => request.offset)).toEqual([
+				0, 50, 50,
+			])
+		);
+	});
+
+	it('preserves both dates and renders every history row in the selected range', async () => {
+		const olderDate = '2026-11-26';
+		const olderPeriod = periodHistoryRow({
+			...OVERNIGHT_PERIOD,
+			id: 'wp-older-range',
+			start: `${olderDate}T09:00`,
+			end: `${olderDate}T11:00`,
+			durationSeconds: 7200,
+			dateCompleted: olderDate,
+			remarks: 'Older Work Period',
+		});
+		const olderLegacy = legacyHistoryRow({
+			entryIndex: 1,
+			entry: { date: olderDate, hours: 8, remarks: 'Older daily entry' },
+		});
+		const lastDayLegacy = legacyHistoryRow({
+			entryIndex: 2,
+			entry: {
+				date: TODAY,
+				hours: 1,
+				qty_done: 1,
+				remarks: 'Last day entry',
+			},
+		});
+		const selectedRows = [
+			olderPeriod,
+			olderLegacy,
+			periodHistoryRow(BOUNDARY_PERIOD),
+			periodHistoryRow(EDITABLE_PERIOD),
+			lastDayLegacy,
+		];
+		mockHistory((params) =>
+			params.from === olderDate && params.to === TODAY
+				? historyPayload(selectedRows, {
+						totalCount: 5,
+						totalManhours: 19.5,
+						totalQuantity: 17.5,
+						statusOptions: ['In Progress'],
+					})
+				: DEFAULT_HISTORY
+		);
+		renderAssignments();
+		await rowContaining('Overnight work');
+
+		const from = screen.getByLabelText('From');
+		const to = screen.getByLabelText('To');
+		fireEvent.change(from, { target: { value: olderDate } });
+		expect(to).toHaveValue('');
+		fireEvent.change(to, { target: { value: TODAY } });
+		expect(from).toHaveValue(olderDate);
+		expect(to).toHaveValue(TODAY);
+		await expectHistoryRequest({ from: olderDate, to: TODAY });
+		const rangeRequest = historyRequests()[historyRequests().length - 1];
+		expect(rangeRequest).not.toHaveProperty('week');
+
+		expect(await screen.findByText('Older Work Period')).toBeVisible();
+		expect(screen.getByText('Older daily entry')).toBeVisible();
+		expect(screen.getAllByText('Sunday to Monday')).toHaveLength(1);
+		expect(screen.getByText('Today’s work')).toBeVisible();
+		expect(screen.getByText('Last day entry')).toBeVisible();
+		expect(screen.queryByText('Before range')).not.toBeInTheDocument();
+		expect(screen.queryByText('After range')).not.toBeInTheDocument();
+		await expectTotals('19.5', '17.5');
+	});
+
+	it('renders server-clipped selected values and whole-selection totals for a custom range', async () => {
+		const clippedOvernight = periodHistoryRow(OVERNIGHT_PERIOD, {
+			rangeManhours: 2,
+			rangeQuantity: 3,
+		});
+		const sameDay = periodHistoryRow(
+			{
+				...OVERNIGHT_PERIOD,
+				id: 'wp-same-day',
+				remarks: 'Same-day selected work',
+				start: `${YESTERDAY}T09:00`,
+				end: `${YESTERDAY}T11:00`,
+				dateCompleted: YESTERDAY,
+				durationSeconds: 7200,
+				quantity: 2,
+			},
+			{ rangeManhours: 2, rangeQuantity: 2 }
+		);
+		const quantityOnly = periodHistoryRow(
+			{
+				...OVERNIGHT_PERIOD,
+				id: 'wp-quantity-only',
+				remarks: 'Quantity-only selected work',
+				start: `${YESTERDAY}T09:00`,
+				end: `${YESTERDAY}T10:00`,
+				dateCompleted: YESTERDAY,
+				durationSeconds: 3600,
+				quantity: 3,
+			},
+			{ rangeManhours: 0, rangeQuantity: 3 }
+		);
+		const nextCompletion = periodHistoryRow(
+			{
+				...OVERNIGHT_PERIOD,
+				id: 'wp-next-completion',
+				remarks: 'Next-day completion',
+				start: `${YESTERDAY}T23:00`,
+				end: `${TODAY}T01:00`,
+				dateCompleted: TODAY,
+				durationSeconds: 7200,
+				quantity: 1,
+			},
+			{ rangeManhours: 1, rangeQuantity: 0 }
+		);
+		mockHistory((params) => {
+			if (params.from === YESTERDAY && params.to === YESTERDAY) {
+				return historyPayload(
+					[clippedOvernight, sameDay, quantityOnly, nextCompletion],
+					{
+						totalCount: 6,
+						totalManhours: 5,
+						totalQuantity: 9,
+						statusOptions: ['In Progress'],
+					}
+				);
+			}
+			return DEFAULT_HISTORY;
+		});
+		renderAssignments();
+		await rowContaining('Overnight work');
+
+		const from = screen.getByLabelText('From');
+		const to = screen.getByLabelText('To');
+		fireEvent.change(from, { target: { value: YESTERDAY } });
+		fireEvent.change(to, { target: { value: YESTERDAY } });
+		await expectHistoryRequest({ from: YESTERDAY, to: YESTERDAY });
+		expect(historyRequests()[historyRequests().length - 1]).not.toHaveProperty(
+			'week'
+		);
+		expect(
+			await screen.findByText('Quantity-only selected work')
+		).toBeVisible();
+
+		const overnight = await rowContaining('Overnight work');
+		expect(within(overnight).getByText('Selected: 2')).toBeInTheDocument();
+		expect(
+			within(overnight).queryByText('Selected: 3')
+		).not.toBeInTheDocument();
+
+		const sameDayRow = await rowContaining('Same-day selected work');
+		expect(within(sameDayRow).queryByText(/Selected:/)).not.toBeInTheDocument();
+
+		const quantityOnlyRow = await rowContaining('Quantity-only selected work');
+		const quantityCells = within(quantityOnlyRow).getAllByRole('cell');
+		expect(quantityCells[6]).toHaveTextContent('Selected: 0');
+		expect(quantityCells[7].textContent.trim()).toBe('3');
+
+		const nextCompletionRow = await rowContaining('Next-day completion');
+		expect(
+			within(nextCompletionRow).getByText('Selected: 1')
+		).toBeInTheDocument();
+		expect(
+			within(nextCompletionRow).getByText('Selected: 0')
+		).toBeInTheDocument();
+		expect(
+			screen.queryByText('Ended at selected boundary')
+		).not.toBeInTheDocument();
+		await expectTotals('5', '9');
+		expect(screen.getByText(/6 activities/)).toBeVisible();
+	});
+
+	it('keeps a reversed or partial selection editable without requesting history', async () => {
+		renderAssignments();
+		await screen.findByText('Overnight work');
+		expect(historyRequests()).toHaveLength(1);
+		const from = screen.getByLabelText('From');
+		const to = screen.getByLabelText('To');
+		fireEvent.change(to, { target: { value: YESTERDAY } });
+		fireEvent.change(from, { target: { value: TODAY } });
+
+		expect(to).toHaveValue(YESTERDAY);
+		expect(from).toHaveAccessibleDescription('From must be on or before To.');
+		expect(screen.queryByText('Overnight work')).not.toBeInTheDocument();
+		expect(
+			screen.queryByText('No work recorded in this date range.')
+		).not.toBeInTheDocument();
+		expect(historyRequests()).toHaveLength(1);
+
+		fireEvent.change(from, { target: { value: '' } });
+		expect(from).toHaveAccessibleDescription('Choose both dates.');
+		expect(historyRequests()).toHaveLength(1);
+
+		fireEvent.change(from, { target: { value: YESTERDAY } });
+		await expectHistoryRequest({ from: YESTERDAY, to: YESTERDAY });
+		expect(await screen.findByText('Overnight work')).toBeVisible();
+		expect(from).not.toHaveAttribute('aria-invalid');
+	});
+
+	it('fills inclusive month bounds for leap February and December and switches to custom dates', async () => {
+		const leapRow = periodHistoryRow({
+			...EDITABLE_PERIOD,
+			id: 'wp-leap',
+			start: '2028-02-29T09:00',
+			end: '2028-02-29T10:00',
+			dateCompleted: '2028-02-29',
+			remarks: 'Leap February work',
+		});
+		const decemberRow = periodHistoryRow({
+			...EDITABLE_PERIOD,
+			id: 'wp-december',
+			start: '2026-12-31T09:00',
+			end: '2026-12-31T10:00',
+			dateCompleted: '2026-12-31',
+			remarks: 'December work',
+		});
+		const customRow = periodHistoryRow({
+			...EDITABLE_PERIOD,
+			id: 'wp-custom-december',
+			start: '2026-12-10T09:00',
+			end: '2026-12-10T10:00',
+			dateCompleted: '2026-12-10',
+			remarks: 'Custom December work',
+		});
+		mockHistory((params) => {
+			if (params.from === '2028-02-01' && params.to === '2028-02-29') {
+				return historyPayload([leapRow]);
+			}
+			if (params.from === '2026-12-01' && params.to === '2026-12-31') {
+				return historyPayload([decemberRow]);
+			}
+			if (params.from === '2026-12-05' && params.to === '2026-12-20') {
+				return historyPayload([customRow]);
+			}
+			if (params.from === '2026-12-05' && params.to === '2026-12-31') {
+				return historyPayload([decemberRow]);
+			}
+			return DEFAULT_HISTORY;
+		});
+		renderAssignments();
+		await screen.findByText('Overnight work');
+		const month = screen.getByLabelText('Month');
+		const from = screen.getByLabelText('From');
+		const to = screen.getByLabelText('To');
+
+		fireEvent.change(month, { target: { value: '2028-02' } });
+		expect(from).toHaveValue('2028-02-01');
+		expect(to).toHaveValue('2028-02-29');
+		await expectHistoryRequest({
+			from: '2028-02-01',
+			to: '2028-02-29',
+		});
+		expect(historyRequests()[historyRequests().length - 1]).not.toHaveProperty(
+			'month'
+		);
+		expect(await screen.findByText('Leap February work')).toBeVisible();
+
+		fireEvent.change(month, { target: { value: '2026-12' } });
+		expect(from).toHaveValue('2026-12-01');
+		expect(to).toHaveValue('2026-12-31');
+		await expectHistoryRequest({
+			from: '2026-12-01',
+			to: '2026-12-31',
+		});
+		expect(await screen.findByText('December work')).toBeVisible();
+
+		fireEvent.change(from, { target: { value: '2026-12-05' } });
+		expect(month).toHaveValue('');
+		expect(to).toHaveValue('2026-12-31');
+		await expectHistoryRequest({
+			from: '2026-12-05',
+			to: '2026-12-31',
+		});
+
+		fireEvent.change(to, { target: { value: '2026-12-20' } });
+		await expectHistoryRequest({
+			from: '2026-12-05',
+			to: '2026-12-20',
+		});
+		expect(await screen.findByText('Custom December work')).toBeVisible();
+	});
+
+	it('clears dates to all time with All time and resets every filter with Clear', async () => {
+		const leapRow = periodHistoryRow({
+			...EDITABLE_PERIOD,
+			id: 'wp-clear',
+			start: '2028-02-29T09:00',
+			end: '2028-02-29T10:00',
+			dateCompleted: '2028-02-29',
+			remarks: 'Clearable work',
+		});
+		mockHistory((params) => {
+			if (params.from === '2028-02-01' && params.to === '2028-02-29') {
+				return historyPayload([leapRow], {
+					statusOptions: ['Completed', 'In Progress'],
+				});
+			}
+			return DEFAULT_HISTORY;
+		});
+		const user = userEvent.setup();
+		renderAssignments();
+		await screen.findByText('Overnight work');
+
+		fireEvent.change(screen.getByLabelText('Month'), {
+			target: { value: '2028-02' },
+		});
+		await expectHistoryRequest({
+			from: '2028-02-01',
+			to: '2028-02-29',
+		});
+		await screen.findByText('Clearable work');
+
+		await user.click(screen.getByRole('button', { name: 'All time' }));
+		expect(screen.getByLabelText('Month')).toHaveValue('');
+		expect(screen.getByLabelText('From')).toHaveValue('');
+		expect(screen.getByLabelText('To')).toHaveValue('');
+		await waitFor(() => {
+			const lastRequest = historyRequests()[historyRequests().length - 1];
+			expect(lastRequest).not.toHaveProperty('from');
+			expect(lastRequest).not.toHaveProperty('to');
+		});
+		expect(
+			screen.queryByRole('button', { name: 'All time' })
+		).not.toBeInTheDocument();
+		await rowContaining('Overnight work');
+
+		await user.selectOptions(
+			screen.getByLabelText('Filter by status'),
+			'Completed'
+		);
+		await user.type(
+			screen.getByRole('textbox', { name: 'Search activities' }),
+			'Beta'
+		);
+		await user.click(screen.getByRole('button', { name: 'Manhours' }));
+		await expectHistoryRequest({
+			sort: 'planned_hours',
+			direction: 'asc',
+		});
+
+		await user.click(screen.getByRole('button', { name: 'Clear' }));
+		expect(screen.getByLabelText('Month')).toHaveValue('');
+		expect(screen.getByLabelText('From')).toHaveValue('');
+		expect(screen.getByLabelText('To')).toHaveValue('');
+		expect(
+			screen.getByRole('textbox', { name: 'Search activities' })
+		).toHaveValue('');
+		expect(screen.getByLabelText('Filter by status')).toHaveValue('all');
+		await waitFor(() => {
+			const lastRequest = historyRequests()[historyRequests().length - 1];
+			expect(lastRequest).toMatchObject({
+				sort: 'added',
+				direction: 'desc',
+				offset: 0,
+			});
+			expect(lastRequest).not.toHaveProperty('from');
+			expect(lastRequest).not.toHaveProperty('to');
+			expect(lastRequest).not.toHaveProperty('search');
+			expect(lastRequest).not.toHaveProperty('status');
+		});
+		expect(await screen.findByText('Overnight work')).toBeVisible();
+	});
+
+	it('keeps same-day endpoints time-only when Date Completed is different', async () => {
+		mockHistory(() =>
+			historyPayload([
+				periodHistoryRow({
+					...OVERNIGHT_PERIOD,
+					start: `${TODAY}T09:00`,
+					end: `${TODAY}T11:00`,
+					durationSeconds: 7200,
+					dateCompleted: YESTERDAY,
+					remarks: 'Same-day custom completion',
+				}),
+			])
+		);
 		renderAssignments({
 			preloadedData: { ...PRELOADED_DATA, assignments: [] },
 		});
 
-		await expectTotals('0', '4');
-		const row = await rowContaining('Monday quantity-only work');
-		expect(within(row).getByText('Week: 0')).toBeInTheDocument();
-		expect(within(row).getByText('4')).toBeInTheDocument();
+		const row = await rowContaining('Same-day custom completion');
+		const cells = within(row).getAllByRole('cell');
+		expect(cells[8]).toHaveTextContent('09:00 AM');
+		expect(cells[8]).not.toHaveTextContent('Previous day');
+		expect(cells[9]).toHaveTextContent('11:00 AM');
+		expect(cells[9]).not.toHaveTextContent('Previous day');
+		expect(cells[10]).toHaveTextContent('01 Dec 2026');
 	});
 
-	it('preserves Project document links and searches Work Periods and history', async () => {
+	it('preserves Project document links and sends searches to history', async () => {
+		mockHistory((params) =>
+			params.search === 'Beta'
+				? historyPayload([periodHistoryRow(BOUNDARY_PERIOD)], {
+						totalCount: 1,
+						totalManhours: 4,
+						totalQuantity: 8,
+					})
+				: DEFAULT_HISTORY
+		);
 		const user = userEvent.setup();
 		renderAssignments();
 
@@ -585,29 +1372,74 @@ describe('ProjectActivityAssignments Work Periods', () => {
 			screen.getByRole('textbox', { name: 'Search activities' }),
 			'Beta'
 		);
-		expect(screen.getByText('Steel Erection')).toBeInTheDocument();
+		await expectHistoryRequest({ search: 'Beta', offset: 0 });
+		expect(await screen.findByText('Steel Erection')).toBeInTheDocument();
 		expect(screen.queryByText('Foundation Work')).not.toBeInTheDocument();
 		expect(screen.queryByText('Recorded duration')).not.toBeInTheDocument();
+		expect(
+			screen.getByRole('link', { name: 'Open documents for Beta Tower' })
+		).toBeInTheDocument();
 	});
 
-	it('keeps project discovery and explains a missing Employee link when no period exists', async () => {
-		apiGet.mockImplementation(async (url) => {
-			if (url === '/api/work-periods') {
-				return {
-					success: true,
-					data: {
-						canLog: false,
-						today: TODAY,
-						weekStart: CURRENT_WEEK,
-						periods: [],
+	it('removes the empty projects list while keeping project discovery and Add available', async () => {
+		mockHistory(() =>
+			historyPayload([], {
+				totalCount: 0,
+				totalManhours: 0,
+				totalQuantity: 0,
+				statusOptions: [],
+			})
+		);
+		renderAssignments({
+			preloadedData: {
+				...PRELOADED_DATA,
+				assignments: [
+					{
+						...PRELOADED_DATA.assignments[0],
+						daily_entries: [],
+						legacy_daily_entries: [],
+						qty_completed: 0,
 					},
-				};
-			}
-			if (url === '/api/activity-master/options') {
-				return { success: true, data: DISCIPLINE_OPTIONS };
-			}
-			throw new Error(`Unexpected request: ${url}`);
+				],
+			},
 		});
+
+		expect(
+			await screen.findByText(/^No work recorded(?: yet)?\.?$/)
+		).toBeVisible();
+		expect(screen.queryByText('Assigned projects')).not.toBeInTheDocument();
+		expect(
+			screen.queryByRole('link', { name: /Open documents for/ })
+		).not.toBeInTheDocument();
+		expect(screen.getByRole('button', { name: 'Add' })).toBeVisible();
+		expect(screen.getByText('0 activities')).toBeVisible();
+
+		await openAddForm();
+		expect(
+			within(screen.getByLabelText('Project')).getByRole('option', {
+				name: 'P-001 – Alpha Plant',
+			})
+		).toBeVisible();
+	});
+
+	it('shows legacy history read-only when the User has no Employee link', async () => {
+		mockHistory(() =>
+			historyPayload(
+				[
+					legacyHistoryRow({
+						entry: {
+							date: YESTERDAY,
+							hours: 2.5,
+							qty_done: 4,
+							remarks: 'Legacy without an Employee',
+						},
+						entryIndex: 0,
+						revision: '',
+					}),
+				],
+				{ canLog: false }
+			)
+		);
 		renderAssignments({
 			preloadedData: {
 				assignments: [],
@@ -616,31 +1448,59 @@ describe('ProjectActivityAssignments Work Periods', () => {
 				documentCounts: {},
 			},
 		});
-		expect(
-			await screen.findByText('No work recorded this week.')
-		).toBeInTheDocument();
+
+		const row = await rowContaining('Legacy without an Employee');
 		expect(
 			screen.getByText(
 				/Ask your manager or support to link your User Account to an Employee/
 			)
 		).toBeInTheDocument();
-		expect(screen.getByText('Assigned projects')).toBeInTheDocument();
 		expect(
-			screen.getByRole('link', { name: 'Open documents for Gamma Bridge' })
-		).toHaveAttribute('href', '/projects/3?tab=upload_documents');
+			within(row).getByRole('link', {
+				name: 'Open documents for Alpha Plant',
+			})
+		).toHaveAttribute('href', '/projects/1?tab=upload_documents');
+		expect(
+			within(row).getByRole('button', {
+				name: 'Historical duration-only log for Foundation Work',
+			})
+		).toBeDisabled();
+		expect(screen.queryByText('Assigned projects')).not.toBeInTheDocument();
 		expect(
 			screen.queryByRole('button', { name: 'Add' })
 		).not.toBeInTheDocument();
 	});
 
+	it('does not render legacy rows from the preloaded assignment snapshot', async () => {
+		mockHistory(() =>
+			historyPayload([], {
+				totalCount: 0,
+				totalManhours: 0,
+				totalQuantity: 0,
+				statusOptions: [],
+			})
+		);
+		renderAssignments();
+
+		expect(
+			await screen.findByText(/^No work recorded(?: yet)?\.?$/)
+		).toBeVisible();
+		expect(screen.queryByText('Recorded duration')).not.toBeInTheDocument();
+	});
+
 	it('shows monitored Work Periods without logging controls or a link warning', async () => {
-		const payload = periodPayload(CURRENT_WEEK, [
-			{ ...OVERNIGHT_PERIOD, editable: false, deletable: true },
-		]);
-		apiGet.mockResolvedValue({
-			...payload,
-			data: { ...payload.data, canLog: false, readOnly: true },
-		});
+		mockHistory(() =>
+			historyPayload(
+				[
+					periodHistoryRow({
+						...OVERNIGHT_PERIOD,
+						editable: false,
+						deletable: true,
+					}),
+				],
+				{ canLog: false, readOnly: true }
+			)
+		);
 		renderAssignments();
 
 		const row = await rowContaining('Overnight work');
@@ -661,46 +1521,38 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		).not.toBeInTheDocument();
 	});
 
-	it('renders raw legacy daily entries read-only in the same activity table', async () => {
-		apiGet.mockImplementation(async (url) => {
-			if (url === '/api/work-periods') return periodPayload(CURRENT_WEEK, []);
-			if (url === '/api/activity-master/options') {
-				return { success: true, data: DISCIPLINE_OPTIONS };
-			}
-			throw new Error(`Unexpected request: ${url}`);
-		});
-		renderAssignments({
-			preloadedData: {
-				...PRELOADED_DATA,
-				assignments: [
-					{
-						...PRELOADED_DATA.assignments[0],
-						daily_entries: [{ date: '2026-12-01', hours: 99, qty_done: 99 }],
-						legacy_daily_entries: PRELOADED_DATA.assignments[0].daily_entries,
-					},
-				],
+	it('renders legacy history rows read-only in the same activity table', async () => {
+		const legacyRow = legacyHistoryRow({
+			entry: {
+				date: YESTERDAY,
+				hours: 2.5,
+				qty_done: 4,
+				remarks: 'Recorded duration',
 			},
+			entryIndex: 0,
+			revision: '',
+		});
+		mockHistory(() => historyPayload([legacyRow]));
+		renderAssignments({
+			preloadedData: { ...PRELOADED_DATA, assignments: [] },
 		});
 
 		const table = await screen.findByRole('table', {
 			name: 'Project activity table',
 		});
-		const legacyRow = within(table)
-			.getByText('Recorded duration')
-			.closest('tr');
-		const cells = within(legacyRow).getAllByRole('cell');
+		const row = (await within(table).findByText('Recorded duration')).closest(
+			'tr'
+		);
+		const cells = within(row).getAllByRole('cell');
 		expect(cells[6].textContent.trim()).toBe('2.5');
 		expect(cells[7]).toHaveTextContent('4');
 		expect(cells[8].textContent).toBe('');
 		expect(cells[9].textContent).toBe('');
-		expect(within(legacyRow).queryByText('99')).not.toBeInTheDocument();
 		expect(
 			screen.getByText(/Older entries may have no recorded times/)
 		).toBeInTheDocument();
-		expect(screen.getByLabelText('From')).toHaveValue(CURRENT_WEEK);
-		expect(screen.getByLabelText('To')).toHaveValue(WEEK_END);
 		expect(
-			within(legacyRow).getByRole('button', {
+			within(row).getByRole('button', {
 				name: 'Historical duration-only log for Foundation Work',
 			})
 		).toBeDisabled();
@@ -713,73 +1565,48 @@ describe('ProjectActivityAssignments Work Periods', () => {
 			screen.getByLabelText('Filter by status'),
 			'In Progress'
 		);
-		expect(within(table).getByText('Foundation Work')).toBeInTheDocument();
+		await expectHistoryRequest({ status: 'In Progress', offset: 0 });
+		await waitFor(() =>
+			expect(within(table).getByText('Foundation Work')).toBeInTheDocument()
+		);
 	});
 
-	it('deletes a raw Daily Activity Entry with its original index and revision', async () => {
-		const revision = 'a'.repeat(64);
-		const legacyEntries = [
-			{ date: '2026-11-20', hours: 3, remarks: 'Out of range duration' },
-			{
-				date: TODAY,
-				hours: 2.5,
-				qty_done: 4,
-				remarks: 'Deletable duration',
-			},
-			{ date: '2026-11-21', hours: 2, remarks: 'Also out of range' },
-			{ date: TODAY, hours: 1.5, remarks: 'Remaining duration' },
-		];
-		const legacyPayload = {
-			...PRELOADED_DATA,
-			assignments: [
-				{
-					...PRELOADED_DATA.assignments[0],
-					daily_entries: legacyEntries,
-					legacy_daily_entries: legacyEntries,
-					legacy_delete_revision: revision,
-				},
-			],
+	it('deletes a legacy entry with its original index and revision, then refreshes history', async () => {
+		const deletedEntry = {
+			date: TODAY,
+			hours: 2.5,
+			qty_done: 4,
+			remarks: 'Deletable duration',
 		};
-		const freshEntries = [
-			legacyEntries[0],
-			legacyEntries[2],
-			{ ...legacyEntries[3], remarks: 'Remaining duration refreshed' },
-		];
-		const freshPayload = {
-			...legacyPayload,
-			assignments: [
-				{
-					...legacyPayload.assignments[0],
-					daily_entries: freshEntries,
-					legacy_daily_entries: freshEntries,
-					legacy_delete_revision: 'b'.repeat(64),
-				},
-			],
+		const survivorEntry = {
+			date: TODAY,
+			hours: 1.5,
+			remarks: 'Remaining duration',
 		};
-		let legacyFetchCount = 0;
-		let resolveLegacy;
-		apiGet.mockImplementation(async (url) => {
-			if (url === '/api/work-periods') return periodPayload(CURRENT_WEEK, []);
-			if (url === '/api/users/42/activity-assignments') {
-				legacyFetchCount += 1;
-				if (legacyFetchCount === 1) {
-					return new Promise((resolve) => {
-						resolveLegacy = () =>
-							resolve({ success: true, data: freshPayload });
-					});
-				}
-				return { success: true, data: freshPayload };
-			}
-			if (url === '/api/activity-master/options') {
-				return { success: true, data: DISCIPLINE_OPTIONS };
-			}
-			throw new Error(`Unexpected request: ${url}`);
+		// History keys use assignment plus original entry index only, so
+		// splicing the array moves the survivor onto the deleted entry's
+		// original index and therefore its key.
+		const initialRows = [
+			legacyHistoryRow({ entryIndex: 1, entry: deletedEntry }),
+			legacyHistoryRow({ entryIndex: 2, entry: survivorEntry }),
+		];
+		const refreshedRows = [
+			legacyHistoryRow({
+				entryIndex: 1,
+				revision: 'b'.repeat(64),
+				entry: { ...survivorEntry, remarks: 'Remaining duration refreshed' },
+			}),
+		];
+		let historyCalls = 0;
+		mockHistory(() => {
+			historyCalls += 1;
+			return historyPayload(historyCalls === 1 ? initialRows : refreshedRows);
 		});
 		const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
 		const onSaved = vi.fn();
 		window.addEventListener('activity-log-saved', onSaved);
 		const user = userEvent.setup();
-		renderAssignments({ preloadedData: legacyPayload });
+		renderAssignments();
 
 		const row = await rowContaining('Deletable duration');
 		const edit = within(row).getByRole('button', {
@@ -787,10 +1614,6 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		});
 		expect(edit).toHaveAttribute('aria-disabled', 'true');
 		expect(edit).not.toBeDisabled();
-		await user.hover(edit);
-		expect(await screen.findByRole('tooltip')).toHaveTextContent(
-			'Duration-only Daily Activity Entries cannot be edited.'
-		);
 		const remove = within(row).getByRole('button', {
 			name: 'Delete Daily Activity Entry for Foundation Work',
 		});
@@ -803,27 +1626,130 @@ describe('ProjectActivityAssignments Work Periods', () => {
 				projectId: 1,
 				assignmentId: 'assignment-1',
 				entryIndex: 1,
-				revision,
+				revision: LEGACY_REVISION,
 			});
 		});
 		expect(confirm).toHaveBeenCalledWith(
 			'Delete this Daily Activity Entry? It will be removed from Logged Hours; only a database copy is retained for administrators. The Project Activity and its other entries will not be deleted.'
 		);
-		await waitFor(() => {
+		await waitFor(() =>
 			expect(
 				within(activityTable()).queryByText('Deletable duration')
-			).not.toBeInTheDocument();
-		});
-		await waitFor(() => expect(typeof resolveLegacy).toBe('function'));
-		resolveLegacy();
+			).not.toBeInTheDocument()
+		);
+
 		const refreshedRow = await rowContaining('Remaining duration refreshed');
 		expect(refreshedRow).toHaveTextContent('Remaining duration refreshed');
 		expect(
 			within(activityTable()).queryByText('Deletable duration')
 		).not.toBeInTheDocument();
+		const refreshedDelete = await within(refreshedRow).findByRole('button', {
+			name: 'Delete Daily Activity Entry for Foundation Work',
+		});
+		await waitFor(() => expect(refreshedDelete).toBeEnabled());
 
+		await user.click(refreshedDelete);
+		await waitFor(() => {
+			expect(apiDelete).toHaveBeenNthCalledWith(2, '/api/work-periods', {
+				kind: 'legacy',
+				projectId: 1,
+				assignmentId: 'assignment-1',
+				entryIndex: 1,
+				revision: 'b'.repeat(64),
+			});
+		});
+		expect(onSaved).not.toHaveBeenCalled();
+		window.removeEventListener('activity-log-saved', onSaved);
+	});
+
+	it('cannot delete a stale legacy entry when the post-delete history refresh fails', async () => {
+		const remainingEntry = {
+			date: TODAY,
+			hours: 1.5,
+			remarks: 'Remaining duration',
+		};
+		const firstRow = legacyHistoryRow({
+			entryIndex: 1,
+			entry: {
+				date: TODAY,
+				hours: 2.5,
+				qty_done: 4,
+				remarks: 'Deletable duration',
+			},
+		});
+		// Legacy rows for one assignment share the revision of its entries
+		// array, so the survivor keeps the deleted row's revision until a
+		// successful refresh reports the post-delete revision.
+		const remainingRow = legacyHistoryRow({
+			entryIndex: 3,
+			entry: remainingEntry,
+		});
+		let historyCalls = 0;
+		mockHistory(() => {
+			historyCalls += 1;
+			if (historyCalls === 1) {
+				return historyPayload([firstRow, remainingRow]);
+			}
+			if (historyCalls === 2) {
+				throw new Error('History refresh failed.');
+			}
+			return historyPayload([
+				legacyHistoryRow({
+					entryIndex: 3,
+					revision: 'c'.repeat(64),
+					entry: { ...remainingEntry, remarks: 'Remaining duration refreshed' },
+				}),
+			]);
+		});
+		vi.spyOn(window, 'confirm').mockReturnValue(true);
+		const user = userEvent.setup();
+		renderAssignments();
+
+		const firstDelete = await rowContaining('Deletable duration');
 		await user.click(
-			await within(refreshedRow).findByRole('button', {
+			within(firstDelete).getByRole('button', {
+				name: 'Delete Daily Activity Entry for Foundation Work',
+			})
+		);
+		await waitFor(() => expect(historyCalls).toBe(2));
+		expect(apiDelete).toHaveBeenCalledTimes(1);
+		await waitFor(() =>
+			expect(
+				within(activityTable()).queryByText('Deletable duration')
+			).not.toBeInTheDocument()
+		);
+
+		const failure = await screen.findByText(/History refresh failed\./);
+		const alert = failure.closest('[role="alert"]');
+		expect(alert).not.toBeNull();
+		expect(alert).toHaveTextContent(/could not load/i);
+		const staleRow = await rowContaining('Remaining duration');
+		const staleDelete = within(staleRow).queryByRole('button', {
+			name: 'Delete Daily Activity Entry for Foundation Work',
+		});
+		if (staleDelete) {
+			expect(staleDelete).toBeDisabled();
+			await user.click(staleDelete);
+		}
+		expect(apiDelete).toHaveBeenCalledTimes(1);
+
+		vi.setSystemTime(new Date(FIXED_NOW.getTime() + 1000));
+		await user.click(within(alert).getByRole('button', { name: 'Try again' }));
+		await waitFor(() =>
+			expect(
+				screen.queryByText(/History refresh failed\./)
+			).not.toBeInTheDocument()
+		);
+		const refreshedRow = await rowContaining('Remaining duration refreshed');
+		await waitFor(() =>
+			expect(
+				within(refreshedRow).getByRole('button', {
+					name: 'Delete Daily Activity Entry for Foundation Work',
+				})
+			).toBeEnabled()
+		);
+		await user.click(
+			within(refreshedRow).getByRole('button', {
 				name: 'Delete Daily Activity Entry for Foundation Work',
 			})
 		);
@@ -832,31 +1758,20 @@ describe('ProjectActivityAssignments Work Periods', () => {
 				kind: 'legacy',
 				projectId: 1,
 				assignmentId: 'assignment-1',
-				entryIndex: 2,
-				revision: 'b'.repeat(64),
+				entryIndex: 3,
+				revision: 'c'.repeat(64),
 			});
 		});
-		expect(onSaved).not.toHaveBeenCalled();
-		window.removeEventListener('activity-log-saved', onSaved);
 	});
 
-	it('never offers Delete on a read-only Daily Activity Entry', async () => {
-		const payload = periodPayload(CURRENT_WEEK, []);
-		apiGet.mockResolvedValue({
-			...payload,
-			data: { ...payload.data, canLog: false, readOnly: true },
-		});
-		renderAssignments({
-			preloadedData: {
-				...PRELOADED_DATA,
-				assignments: [
-					{
-						...PRELOADED_DATA.assignments[0],
-						legacy_delete_revision: 'a'.repeat(64),
-					},
-				],
-			},
-		});
+	it('never offers Delete on a read-only legacy entry', async () => {
+		mockHistory(() =>
+			historyPayload([legacyHistoryRow({ entryIndex: 1 })], {
+				canLog: false,
+				readOnly: true,
+			})
+		);
+		renderAssignments();
 
 		const row = await rowContaining('Recorded duration');
 		expect(
@@ -876,302 +1791,197 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		).toBeDisabled();
 	});
 
-	it('falls back to daily_entries only when the legacy projection is absent', async () => {
-		apiGet.mockImplementation(async (url) => {
-			if (url === '/api/work-periods') return periodPayload(CURRENT_WEEK, []);
-			if (url === '/api/activity-master/options') {
-				return { success: true, data: DISCIPLINE_OPTIONS };
-			}
-			throw new Error(`Unexpected request: ${url}`);
-		});
-		renderAssignments();
-
-		const row = await rowContaining('Recorded duration');
-		expect(within(row).getByText('2.5')).toBeInTheDocument();
-	});
-
-	it('keeps a Project available in Add when its assignment has no recorded work', async () => {
-		apiGet.mockImplementation(async (url) => {
-			if (url === '/api/work-periods') return periodPayload(CURRENT_WEEK, []);
-			if (url === '/api/activity-master/options') {
-				return { success: true, data: DISCIPLINE_OPTIONS };
-			}
-			throw new Error(`Unexpected request: ${url}`);
-		});
-		renderAssignments({
-			preloadedData: {
-				...PRELOADED_DATA,
-				assignments: [
-					{
-						...PRELOADED_DATA.assignments[0],
-						daily_entries: [],
-						legacy_daily_entries: [],
-						qty_completed: 0,
-					},
-				],
-			},
-		});
-
-		expect(
-			await screen.findByText('No work recorded this week.')
-		).toBeVisible();
-		expect(activityTable()).not.toHaveTextContent('Foundation Work');
-		expect(
-			screen.getByRole('link', { name: 'Open documents for Alpha Plant' })
-		).toHaveAttribute('href', '/projects/1?tab=upload_documents');
-		expect(screen.getByText('0 activities')).toBeVisible();
-
-		await openAddForm();
-		expect(
-			within(screen.getByLabelText('Project')).getByRole('option', {
-				name: 'P-001 – Alpha Plant',
-			})
-		).toBeVisible();
-	});
-
-	it('shows an older Daily Activity Entry only in its recorded week', async () => {
-		const user = userEvent.setup();
-		apiGet.mockImplementation(async (url, params) => {
-			if (url === '/api/work-periods') return periodPayload(params.week, []);
-			throw new Error(`Unexpected request: ${url}`);
-		});
-		const assignment = PRELOADED_DATA.assignments[0];
-		renderAssignments({
-			preloadedData: {
-				...PRELOADED_DATA,
-				assignments: [
-					assignment,
-					{
-						...assignment,
-						id: 'older-assignment',
-						due_date: TODAY,
-						daily_entries: [
-							{ date: '2026-11-26', hours: 8, remarks: 'Older drawing' },
-						],
-					},
-				],
-			},
-		});
-
-		const table = activityTable();
-		expect(await within(table).findByText('Recorded duration')).toBeVisible();
-		expect(within(table).queryByText('Older drawing')).not.toBeInTheDocument();
-		expect(screen.getByText('1 activity')).toBeVisible();
-		await expectTotals('2.5', '4');
-
-		await user.click(screen.getByRole('button', { name: 'Previous week' }));
-		const older = await rowContaining('Older drawing');
-		expect(older).toHaveTextContent('26 Nov 2026');
-		expect(
-			within(table).queryByText('Recorded duration')
-		).not.toBeInTheDocument();
-		await expectTotals('8', '0');
-	});
-
-	it('preserves both dates and shows work from every week in the selected range', async () => {
-		const olderDate = '2026-11-26';
-		const olderPeriod = {
-			...OVERNIGHT_PERIOD,
-			id: 'wp-older',
-			start: `${olderDate}T09:00`,
-			end: `${olderDate}T11:00`,
-			dateCompleted: olderDate,
-			remarks: 'Older Work Period',
-			durationSeconds: 7200,
-		};
-		apiGet.mockImplementation(async (url, params) => {
-			if (url !== '/api/work-periods') {
-				throw new Error(`Unexpected request: ${url}`);
-			}
-			if (params.from === olderDate && [TODAY, WEEK_END].includes(params.to)) {
-				return periodPayload(undefined, [
-					olderPeriod,
-					BOUNDARY_PERIOD,
-					EDITABLE_PERIOD,
-				]);
-			}
-			return periodPayload(params.week, [BOUNDARY_PERIOD, EDITABLE_PERIOD]);
-		});
-		const assignment = PRELOADED_DATA.assignments[0];
-		renderAssignments({
-			preloadedData: {
-				...PRELOADED_DATA,
-				assignments: [
-					{
-						...assignment,
-						daily_entries: [
-							{ date: '2026-11-25', hours: 9, remarks: 'Before range' },
-							{ date: olderDate, hours: 8, remarks: 'Older daily entry' },
-							...assignment.daily_entries,
-							{ date: TODAY, hours: 1, qty_done: 1, remarks: 'Last day entry' },
-							{ date: '2026-12-03', hours: 9, remarks: 'After range' },
-						],
-					},
-				],
-			},
-		});
-
-		const from = screen.getByLabelText('From');
-		const to = screen.getByLabelText('To');
-		fireEvent.change(from, { target: { value: olderDate } });
-		expect(to).toHaveValue(WEEK_END);
-		fireEvent.change(to, { target: { value: TODAY } });
-		expect(from).toHaveValue(olderDate);
-		expect(to).toHaveValue(TODAY);
-		expect(await screen.findByText('Older Work Period')).toBeVisible();
-		expect(screen.getByText('Older daily entry')).toBeVisible();
-		expect(screen.getAllByText('Sunday to Monday')).toHaveLength(1);
-		expect(screen.getByText('Today’s work')).toBeVisible();
-		expect(screen.getByText('Last day entry')).toBeVisible();
-		expect(screen.queryByText('Before range')).not.toBeInTheDocument();
-		expect(screen.queryByText('After range')).not.toBeInTheDocument();
-		await expectTotals('19.5', '17.5');
-	});
-
-	it('keeps a reversed selection editable without treating it as an empty result', async () => {
-		renderAssignments();
-		await screen.findByText('Overnight work');
-		const from = screen.getByLabelText('From');
-		const to = screen.getByLabelText('To');
-		fireEvent.change(to, { target: { value: YESTERDAY } });
-		fireEvent.change(from, { target: { value: TODAY } });
-
-		expect(to).toHaveValue(YESTERDAY);
-		expect(from).toHaveAccessibleDescription('From must be on or before To.');
-		expect(screen.queryByText('Overnight work')).not.toBeInTheDocument();
-		expect(
-			screen.queryByText('No work recorded in this date range.')
-		).not.toBeInTheDocument();
-
-		fireEvent.change(from, { target: { value: '' } });
-		expect(from).toHaveAccessibleDescription('Choose both dates.');
-		fireEvent.change(from, { target: { value: YESTERDAY } });
-		expect(await screen.findByText('Overnight work')).toBeVisible();
-		expect(from).not.toHaveAttribute('aria-invalid');
-	});
-
-	it('defaults From and To to the selected IST week and filters adjacent dates', async () => {
-		apiGet.mockImplementation(async (url) => {
-			if (url === '/api/work-periods') return periodPayload(CURRENT_WEEK, []);
-			if (url === '/api/activity-master/options') {
-				return { success: true, data: DISCIPLINE_OPTIONS };
-			}
-			throw new Error(`Unexpected request: ${url}`);
-		});
-		renderAssignments({
-			preloadedData: {
-				...PRELOADED_DATA,
-				assignments: [
-					PRELOADED_DATA.assignments[0],
-					{
-						...PRELOADED_DATA.assignments[0],
-						id: 'assignment-adjacent',
-						activity_id: 'act-adjacent',
-						activity_name: 'Adjacent Activity',
-						daily_entries: [
-							{ date: TODAY, hours: 1, qty_done: 1, remarks: 'Adjacent date' },
-						],
-					},
-				],
-			},
-		});
-
-		expect(screen.getByLabelText('From')).toHaveValue(CURRENT_WEEK);
-		expect(screen.getByLabelText('To')).toHaveValue(WEEK_END);
-		expect(await screen.findByText('Foundation Work')).toBeInTheDocument();
-		expect(screen.getByText('Adjacent Activity')).toBeInTheDocument();
-
-		fireEvent.change(screen.getByLabelText('From'), {
-			target: { value: TODAY },
-		});
-		fireEvent.change(screen.getByLabelText('To'), {
-			target: { value: TODAY },
-		});
-		expect(await screen.findByText('Adjacent Activity')).toBeInTheDocument();
-		expect(screen.queryByText('Foundation Work')).not.toBeInTheDocument();
-	});
-
-	it('clips Date filter hours and includes quantity-only rows at the range boundary', async () => {
+	it('keeps the Project shell usable when the Work Period read fails', async () => {
 		apiGet.mockImplementation(async (url) => {
 			if (url === '/api/work-periods') {
-				return periodPayload(CURRENT_WEEK, [
-					{
-						...OVERNIGHT_PERIOD,
-						start: '2026-11-30T22:00',
-						end: `${YESTERDAY}T02:00`,
-						dateCompleted: YESTERDAY,
-						durationSeconds: 14400,
-						weekSeconds: 7200,
-					},
-					{
-						...OVERNIGHT_PERIOD,
-						id: 'wp-same-day',
-						remarks: 'Same-day selected work',
-						start: `${YESTERDAY}T09:00`,
-						end: `${YESTERDAY}T11:00`,
-						dateCompleted: YESTERDAY,
-						durationSeconds: 7200,
-						weekSeconds: 7200,
-					},
-					{
-						...OVERNIGHT_PERIOD,
-						id: 'wp-quantity-only',
-						remarks: 'Quantity-only selected work',
-						start: '2026-11-25T09:00',
-						end: '2026-11-25T10:00',
-						dateCompleted: YESTERDAY,
-						durationSeconds: 3600,
-						weekSeconds: 0,
-					},
-					{
-						...OVERNIGHT_PERIOD,
-						id: 'wp-next-completion',
-						remarks: 'Next-day completion',
-						start: `${YESTERDAY}T23:00`,
-						end: `${TODAY}T01:00`,
-						dateCompleted: TODAY,
-						durationSeconds: 7200,
-						weekSeconds: 7200,
-					},
-					{
-						...OVERNIGHT_PERIOD,
-						id: 'wp-ended-boundary',
-						remarks: 'Ended at selected boundary',
-						start: '2026-11-30T23:00',
-						end: `${YESTERDAY}T00:00`,
-						dateCompleted: '2026-11-30',
-						durationSeconds: 3600,
-						weekSeconds: 3600,
-					},
-				]);
+				throw new Error('Work Periods could not load.');
+			}
+			if (url === '/api/activity-master/options') {
+				return { success: true, data: DISCIPLINE_OPTIONS };
 			}
 			throw new Error(`Unexpected request: ${url}`);
 		});
 		renderAssignments({
-			preloadedData: { ...PRELOADED_DATA, assignments: [] },
+			preloadedData: {
+				assignments: [],
+				emptyProjects: PRELOADED_DATA.emptyProjects,
+				accessibleProjects: [],
+				documentCounts: {},
+			},
 		});
 
-		fireEvent.change(screen.getByLabelText('From'), {
-			target: { value: YESTERDAY },
-		});
-		fireEvent.change(screen.getByLabelText('To'), {
-			target: { value: YESTERDAY },
-		});
-
-		await expectTotals('5', '9');
-		const overnight = await rowContaining('Overnight work');
-		expect(within(overnight).getByText('Selected: 2')).toBeInTheDocument();
-		const quantityOnly = await rowContaining('Quantity-only selected work');
-		const quantityCells = within(quantityOnly).getAllByRole('cell');
-		expect(quantityCells[6]).toHaveTextContent('Selected: 0');
-		expect(quantityCells[7].textContent.trim()).toBe('3');
-		const nextCompletion = await rowContaining('Next-day completion');
-		expect(within(nextCompletion).getByText('Selected: 1')).toBeInTheDocument();
-		expect(within(nextCompletion).getByText('Selected: 0')).toBeInTheDocument();
+		const alert = await screen.findByRole('alert');
+		expect(alert).toHaveTextContent(/Work Periods could not load/);
 		expect(
-			screen.queryByText('Ended at selected boundary')
+			within(alert).getByRole('button', { name: 'Try again' })
+		).toBeInTheDocument();
+		expect(screen.getByLabelText('From')).toBeVisible();
+		expect(screen.getByLabelText('To')).toBeVisible();
+		expect(screen.getByLabelText('Month')).toBeVisible();
+		expect(
+			screen.getByRole('textbox', { name: 'Search activities' })
+		).toBeVisible();
+		expect(
+			screen.queryByRole('link', { name: /Open documents for/ })
 		).not.toBeInTheDocument();
 	});
+
+	it('deletes an older Work Period when it is deletable, after confirmation', async () => {
+		const olderPeriod = {
+			...OVERNIGHT_PERIOD,
+			id: 'wp-older-deletable',
+			remarks: 'Older deletable work',
+			deletable: true,
+		};
+		let historyCalls = 0;
+		mockHistory(() => {
+			historyCalls += 1;
+			return historyPayload(
+				historyCalls === 1 ? [periodHistoryRow(olderPeriod)] : []
+			);
+		});
+		const confirm = vi
+			.spyOn(window, 'confirm')
+			.mockReturnValueOnce(false)
+			.mockReturnValueOnce(true);
+		const onSaved = vi.fn();
+		window.addEventListener('activity-log-saved', onSaved);
+		const user = userEvent.setup();
+		renderAssignments();
+
+		const row = await rowContaining('Older deletable work');
+		const edit = within(row).getByRole('button', {
+			name: 'Edit Work Period for Foundation Work',
+		});
+		expect(edit).toHaveAttribute('aria-disabled', 'true');
+		expect(edit).not.toBeDisabled();
+		const remove = within(row).getByRole('button', {
+			name: 'Delete Work Period for Foundation Work',
+		});
+		expect(remove).toBeEnabled();
+
+		await user.click(remove);
+		expect(apiDelete).not.toHaveBeenCalled();
+		expect(within(row).getByText('Older deletable work')).toBeInTheDocument();
+
+		await user.click(remove);
+		await waitFor(() => {
+			expect(apiDelete).toHaveBeenCalledWith('/api/work-periods', {
+				id: olderPeriod.id,
+				projectId: 1,
+			});
+		});
+		expect(confirm).toHaveBeenNthCalledWith(
+			1,
+			'Delete this Work Period? It will be removed from Logged Hours; only a database copy is retained for administrators. The Project Activity and its other Work Periods will not be deleted.'
+		);
+		await waitFor(() => expect(historyCalls).toBe(2));
+		await waitFor(() =>
+			expect(screen.queryByText('Older deletable work')).not.toBeInTheDocument()
+		);
+		expect(onSaved).not.toHaveBeenCalled();
+		window.removeEventListener('activity-log-saved', onSaved);
+	});
+
+	it('deletes only the selected Work Period after confirmation', async () => {
+		mockHistory(() => historyPayload([periodHistoryRow(EDITABLE_PERIOD)]));
+		vi.spyOn(window, 'confirm').mockReturnValue(true);
+		const user = userEvent.setup();
+		renderAssignments();
+
+		await user.click(
+			await screen.findByRole('button', {
+				name: 'Delete Work Period for Foundation Work',
+			})
+		);
+
+		await waitFor(() => {
+			expect(apiDelete).toHaveBeenCalledWith('/api/work-periods', {
+				id: EDITABLE_PERIOD.id,
+				projectId: 1,
+			});
+		});
+	});
+
+	it('edits today’s Work Period and status without changing its date', async () => {
+		mockHistory(() => historyPayload([periodHistoryRow(EDITABLE_PERIOD)]));
+		const onSaved = vi.fn();
+		window.addEventListener('activity-log-saved', onSaved);
+		const user = userEvent.setup();
+		renderAssignments();
+
+		await user.click(
+			await screen.findByRole('button', {
+				name: 'Edit Work Period for Foundation Work',
+			})
+		);
+		const table = activityTable();
+		const editor = screen.getByRole('form', { name: 'Work Period editor' });
+		expect(editor).toContainElement(table);
+		const editRow = periodButton('Start Period', within(table)).closest('tr');
+		expect(periodButton('Start Period', within(editRow))).toHaveTextContent(
+			'09:00 AM'
+		);
+		expect(periodButton('End Period', within(editRow))).toHaveTextContent(
+			'11:00 AM'
+		);
+		expect(
+			within(editRow).queryByLabelText('Work timing')
+		).not.toBeInTheDocument();
+		expect(
+			within(editRow).queryByLabelText('Date Completed')
+		).not.toBeInTheDocument();
+		expect(within(editRow).getByLabelText('Status')).toHaveValue('In Progress');
+		await user.selectOptions(
+			within(editRow).getByLabelText('Status'),
+			'Completed'
+		);
+		await setEndpoint(user, 'End Period', '12', '00', 'PM');
+		fireEvent.change(screen.getByLabelText('Quantity'), {
+			target: { value: '2' },
+		});
+		await user.click(screen.getByRole('button', { name: 'Save Work Period' }));
+
+		await waitFor(() => {
+			expect(apiPut).toHaveBeenCalledWith('/api/work-periods', {
+				id: EDITABLE_PERIOD.id,
+				projectId: 1,
+				start: `${TODAY}T09:00`,
+				end: `${TODAY}T12:00`,
+				quantity: 2,
+				dateCompleted: TODAY,
+				remarks: 'Today’s work',
+				status: 'Completed',
+			});
+		});
+		await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+		window.removeEventListener('activity-log-saved', onSaved);
+	});
+
+	it('explains grey Edit for older Work Periods without delete access', async () => {
+		renderAssignments();
+
+		const row = await rowContaining('Overnight work');
+		const edit = within(row).getByRole('button', {
+			name: 'Edit Work Period for Foundation Work',
+		});
+		expect(edit).toHaveAttribute('aria-disabled', 'true');
+		expect(edit).not.toBeDisabled();
+		edit.focus();
+		expect(edit).toHaveFocus();
+		expect(
+			within(row).queryByRole('button', {
+				name: 'Delete Work Period for Foundation Work',
+			})
+		).not.toBeInTheDocument();
+
+		const user = userEvent.setup();
+		await user.hover(edit);
+		expect(await screen.findByRole('tooltip')).toHaveTextContent(
+			'Ask a senior with Project edit access to edit this Work Period.'
+		);
+	});
+
 	it('requires a real sub-activity only when the selected Activity has children', async () => {
 		renderAssignments();
 		const user = await openAddForm();
@@ -1361,208 +2171,6 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		);
 		expect(onSaved).not.toHaveBeenCalled();
 		window.removeEventListener('activity-log-saved', onSaved);
-	});
-
-	it('edits today’s Work Period and status without changing its date', async () => {
-		apiGet.mockImplementation(async (url) => {
-			if (url === '/api/work-periods')
-				return periodPayload(CURRENT_WEEK, [EDITABLE_PERIOD]);
-			if (url === '/api/activity-master/options') {
-				return { success: true, data: DISCIPLINE_OPTIONS };
-			}
-			throw new Error(`Unexpected request: ${url}`);
-		});
-		const onSaved = vi.fn();
-		window.addEventListener('activity-log-saved', onSaved);
-		const user = userEvent.setup();
-		renderAssignments();
-
-		await user.click(
-			await screen.findByRole('button', {
-				name: 'Edit Work Period for Foundation Work',
-			})
-		);
-		const table = activityTable();
-		const editor = screen.getByRole('form', { name: 'Work Period editor' });
-		expect(editor).toContainElement(table);
-		const editRow = periodButton('Start Period', within(table)).closest('tr');
-		expect(periodButton('Start Period', within(editRow))).toHaveTextContent(
-			'09:00 AM'
-		);
-		expect(periodButton('End Period', within(editRow))).toHaveTextContent(
-			'11:00 AM'
-		);
-		expect(
-			within(editRow).queryByLabelText('Work timing')
-		).not.toBeInTheDocument();
-		expect(
-			within(editRow).queryByLabelText('Date Completed')
-		).not.toBeInTheDocument();
-		expect(within(editRow).getByLabelText('Status')).toHaveValue('In Progress');
-		await user.selectOptions(
-			within(editRow).getByLabelText('Status'),
-			'Completed'
-		);
-		await setEndpoint(user, 'End Period', '12', '00', 'PM');
-		fireEvent.change(screen.getByLabelText('Quantity'), {
-			target: { value: '2' },
-		});
-		await user.click(screen.getByRole('button', { name: 'Save Work Period' }));
-
-		await waitFor(() => {
-			expect(apiPut).toHaveBeenCalledWith('/api/work-periods', {
-				id: EDITABLE_PERIOD.id,
-				projectId: 1,
-				start: `${TODAY}T09:00`,
-				end: `${TODAY}T12:00`,
-				quantity: 2,
-				dateCompleted: TODAY,
-				remarks: 'Today’s work',
-				status: 'Completed',
-			});
-		});
-		await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
-		window.removeEventListener('activity-log-saved', onSaved);
-	});
-
-	it('explains grey Edit for older Work Periods without delete access', async () => {
-		renderAssignments();
-
-		const row = await rowContaining('Overnight work');
-		const edit = within(row).getByRole('button', {
-			name: 'Edit Work Period for Foundation Work',
-		});
-		expect(edit).toHaveAttribute('aria-disabled', 'true');
-		expect(edit).not.toBeDisabled();
-		edit.focus();
-		expect(edit).toHaveFocus();
-		expect(
-			within(row).queryByRole('button', {
-				name: 'Delete Work Period for Foundation Work',
-			})
-		).not.toBeInTheDocument();
-
-		const user = userEvent.setup();
-		await user.hover(edit);
-		expect(await screen.findByRole('tooltip')).toHaveTextContent(
-			'Ask a senior with Project edit access to edit this Work Period.'
-		);
-	});
-
-	it('deletes an older Work Period when it is deletable, after confirmation', async () => {
-		const olderPeriod = {
-			...OVERNIGHT_PERIOD,
-			id: 'wp-older-deletable',
-			remarks: 'Older deletable work',
-			deletable: true,
-		};
-		apiGet.mockImplementation(async (url) => {
-			if (url === '/api/work-periods') {
-				return periodPayload(CURRENT_WEEK, [olderPeriod]);
-			}
-			if (url === '/api/activity-master/options') {
-				return { success: true, data: DISCIPLINE_OPTIONS };
-			}
-			throw new Error(`Unexpected request: ${url}`);
-		});
-		const confirm = vi
-			.spyOn(window, 'confirm')
-			.mockReturnValueOnce(false)
-			.mockReturnValueOnce(true);
-		const onSaved = vi.fn();
-		window.addEventListener('activity-log-saved', onSaved);
-		const user = userEvent.setup();
-		renderAssignments();
-
-		const row = await rowContaining('Older deletable work');
-		const edit = within(row).getByRole('button', {
-			name: 'Edit Work Period for Foundation Work',
-		});
-		expect(edit).toHaveAttribute('aria-disabled', 'true');
-		expect(edit).not.toBeDisabled();
-		const remove = within(row).getByRole('button', {
-			name: 'Delete Work Period for Foundation Work',
-		});
-		expect(remove).toBeEnabled();
-
-		await user.click(remove);
-		expect(apiDelete).not.toHaveBeenCalled();
-		expect(within(row).getByText('Older deletable work')).toBeInTheDocument();
-
-		await user.click(remove);
-		await waitFor(() => {
-			expect(apiDelete).toHaveBeenCalledWith('/api/work-periods', {
-				id: olderPeriod.id,
-				projectId: 1,
-			});
-		});
-		expect(confirm).toHaveBeenNthCalledWith(
-			1,
-			'Delete this Work Period? It will be removed from Logged Hours; only a database copy is retained for administrators. The Project Activity and its other Work Periods will not be deleted.'
-		);
-		await waitFor(() => {
-			expect(
-				apiGet.mock.calls.filter(([url]) => url === '/api/work-periods')
-			).toHaveLength(2);
-		});
-		expect(onSaved).not.toHaveBeenCalled();
-		window.removeEventListener('activity-log-saved', onSaved);
-	});
-
-	it('deletes only the selected Work Period after confirmation', async () => {
-		apiGet.mockImplementation(async (url) => {
-			if (url === '/api/work-periods')
-				return periodPayload(CURRENT_WEEK, [EDITABLE_PERIOD]);
-			if (url === '/api/activity-master/options') {
-				return { success: true, data: DISCIPLINE_OPTIONS };
-			}
-			throw new Error(`Unexpected request: ${url}`);
-		});
-		vi.spyOn(window, 'confirm').mockReturnValue(true);
-		const user = userEvent.setup();
-		renderAssignments();
-
-		await user.click(
-			await screen.findByRole('button', {
-				name: 'Delete Work Period for Foundation Work',
-			})
-		);
-
-		await waitFor(() => {
-			expect(apiDelete).toHaveBeenCalledWith('/api/work-periods', {
-				id: EDITABLE_PERIOD.id,
-				projectId: 1,
-			});
-		});
-	});
-
-	it('keeps preloaded Project discovery visible when the Work Period read fails', async () => {
-		apiGet.mockImplementation(async (url) => {
-			if (url === '/api/work-periods')
-				throw new Error('Work Periods could not load.');
-			if (url === '/api/activity-master/options') {
-				return { success: true, data: DISCIPLINE_OPTIONS };
-			}
-			throw new Error(`Unexpected request: ${url}`);
-		});
-		renderAssignments({
-			preloadedData: {
-				assignments: [],
-				emptyProjects: PRELOADED_DATA.emptyProjects,
-				accessibleProjects: [],
-				documentCounts: {},
-			},
-		});
-
-		expect(await screen.findByRole('alert')).toHaveTextContent(
-			'Work Periods could not load.'
-		);
-		expect(
-			screen.getByRole('link', { name: 'Open documents for Gamma Bridge' })
-		).toBeInTheDocument();
-		expect(
-			screen.getByRole('button', { name: 'Try again' })
-		).toBeInTheDocument();
 	});
 });
 

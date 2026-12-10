@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -186,9 +187,7 @@ describe('projects list lifecycle actions', () => {
 				return { success: true, data: [] };
 			}
 			if (options.method === 'PUT') {
-				throw new Error(
-					'You do not have permission to access this project'
-				);
+				throw new Error('You do not have permission to access this project');
 			}
 			return { success: true };
 		});
@@ -222,9 +221,7 @@ describe('projects list workspace entry and edit affordances', () => {
 	});
 
 	it('shows Edit only when the row has an editable section', async () => {
-		setProjects([
-			project({ rights: rights({}, editableDetails) }),
-		]);
+		setProjects([project({ rights: rights({}, editableDetails) })]);
 
 		render(<ProjectsPage />);
 		await screen.findByText('Alpha Project');
@@ -250,9 +247,7 @@ describe('projects list workspace entry and edit affordances', () => {
 		setProjects([project({ rights: rights({}, editableDetails) })]);
 
 		render(<ProjectsPage />);
-		await user.click(
-			await screen.findByTitle('Click to edit project code')
-		);
+		await user.click(await screen.findByTitle('Click to edit project code'));
 
 		expect(screen.getByDisplayValue('CODE-10')).toBeVisible();
 	});
@@ -261,7 +256,9 @@ describe('projects list workspace entry and edit affordances', () => {
 		setProjects([project({ rights: rights() })]);
 		const { container } = render(<ProjectsPage />);
 
-		await userEvent.setup().click(await screen.findByRole('tab', { name: 'Board' }));
+		await userEvent
+			.setup()
+			.click(await screen.findByRole('tab', { name: 'Board' }));
 
 		expect(container.querySelector('[draggable="true"]')).toBeNull();
 	});
@@ -270,7 +267,9 @@ describe('projects list workspace entry and edit affordances', () => {
 		setProjects([project({ rights: rights({}, editableDetails) })]);
 		render(<ProjectsPage />);
 
-		await userEvent.setup().click(await screen.findByRole('tab', { name: 'Board' }));
+		await userEvent
+			.setup()
+			.click(await screen.findByRole('tab', { name: 'Board' }));
 		const completed = (
 			await screen.findByRole('heading', { name: 'Completed' })
 		).closest('.rounded-xl');
@@ -290,7 +289,9 @@ describe('projects list workspace entry and edit affordances', () => {
 		]);
 		render(<ProjectsPage />);
 
-		await userEvent.setup().click(await screen.findByRole('tab', { name: 'Board' }));
+		await userEvent
+			.setup()
+			.click(await screen.findByRole('tab', { name: 'Board' }));
 		const completed = (
 			await screen.findByRole('heading', { name: 'Completed' })
 		).closest('.rounded-xl');

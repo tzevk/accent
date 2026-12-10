@@ -255,24 +255,26 @@ const istDateRangeBoundarySchema = z
 	)
 	.transform((value) => parseIstLocal(`${value}T00:00`)!);
 
+const workPeriodUserIdSchema = z.preprocess(
+	(value) => (value === '' ? undefined : value),
+	z
+		.string({ error: 'userId must be a valid User Account id.' })
+		.trim()
+		.regex(/^\d+$/, { error: 'userId must be a valid User Account id.' })
+		.transform(Number)
+		.pipe(
+			z.int().positive({ error: 'userId must be a valid User Account id.' })
+		)
+		.optional()
+);
+
 export const workPeriodQuerySchema = z
 	.object({
 		projectId: z.preprocess(
 			(value) => (value === '' ? undefined : value),
 			requiredIdentifier('projectId').optional()
 		),
-		userId: z.preprocess(
-			(value) => (value === '' ? undefined : value),
-			z
-				.string({ error: 'userId must be a valid User Account id.' })
-				.trim()
-				.regex(/^\d+$/, { error: 'userId must be a valid User Account id.' })
-				.transform(Number)
-				.pipe(
-					z.int().positive({ error: 'userId must be a valid User Account id.' })
-				)
-				.optional()
-		),
+		userId: workPeriodUserIdSchema,
 		week: z
 			.string({
 				error: 'week must be a valid Monday in YYYY-MM-DD format.',
@@ -314,6 +316,116 @@ export const workPeriodQuerySchema = z
 			context.addIssue({
 				code: 'custom',
 				message: 'from and to are only available for the dashboard.',
+				path: ['projectId'],
+			});
+		}
+	});
+
+export const WORK_PERIOD_HISTORY_SORTS = [
+	'added',
+	'project_code',
+	'discipline',
+	'activity_name',
+	'sub_activity_name',
+	'default_manhours',
+	'planned_hours',
+	'qty_completed',
+	'due_date',
+	'status',
+] as const;
+
+export type WorkPeriodHistorySort = (typeof WORK_PERIOD_HISTORY_SORTS)[number];
+
+export const WORK_PERIOD_HISTORY_DIRECTIONS = ['asc', 'desc'] as const;
+
+export type WorkPeriodHistoryDirection =
+	(typeof WORK_PERIOD_HISTORY_DIRECTIONS)[number];
+
+const historyOffsetError = 'offset must be a non-negative integer.';
+const historyLimitError = 'limit must be an integer from 1 to 100.';
+
+export const workPeriodHistoryQuerySchema = z
+	.object({
+		history: z.literal('1'),
+		userId: workPeriodUserIdSchema,
+		offset: z.preprocess(
+			(value) => (value === undefined || value === '' ? '0' : value),
+			z
+				.string({ error: historyOffsetError })
+				.trim()
+				.regex(/^\d+$/, { error: historyOffsetError })
+				.transform(Number)
+				.pipe(z.int().min(0, { error: historyOffsetError }))
+		),
+		limit: z.preprocess(
+			(value) => (value === undefined || value === '' ? '50' : value),
+			z
+				.string({ error: historyLimitError })
+				.trim()
+				.regex(/^\d+$/, { error: historyLimitError })
+				.transform(Number)
+				.pipe(
+					z
+						.int()
+						.min(1, { error: historyLimitError })
+						.max(100, { error: historyLimitError })
+				)
+		),
+		from: istDateRangeBoundarySchema.optional(),
+		to: istDateRangeBoundarySchema.optional(),
+		search: z.preprocess(
+			(value) => (value === '' ? undefined : value),
+			z
+				.string({ error: 'search must be text.' })
+				.trim()
+				.max(200, { error: 'search must be 200 characters or fewer.' })
+				.optional()
+		),
+		status: z.preprocess(
+			(value) => (value === '' ? undefined : value),
+			z.string({ error: 'status must be text.' }).trim().optional()
+		),
+		sort: z
+			.enum(WORK_PERIOD_HISTORY_SORTS, {
+				error: 'sort must be a supported history sort.',
+			})
+			.default('added'),
+		direction: z
+			.enum(WORK_PERIOD_HISTORY_DIRECTIONS, {
+				error: 'direction must be asc or desc.',
+			})
+			.optional(),
+		week: z.string().optional(),
+		projectId: z.string().optional(),
+	})
+	.superRefine((query, context) => {
+		const { from, to } = query;
+		if ((from === undefined) !== (to === undefined)) {
+			context.addIssue({
+				code: 'custom',
+				message: 'from and to must be provided together.',
+				path: [from === undefined ? 'from' : 'to'],
+			});
+			return;
+		}
+		if (from !== undefined && to !== undefined && from > to) {
+			context.addIssue({
+				code: 'custom',
+				message: 'from must be on or before to.',
+				path: ['from'],
+			});
+		}
+		if (query.week !== undefined) {
+			context.addIssue({
+				code: 'custom',
+				message: 'history cannot be combined with week.',
+				path: ['week'],
+			});
+		}
+		if (query.projectId !== undefined) {
+			context.addIssue({
+				code: 'custom',
+				message: 'history cannot be combined with projectId.',
 				path: ['projectId'],
 			});
 		}
