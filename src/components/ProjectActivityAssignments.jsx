@@ -1953,10 +1953,7 @@ function ProjectActivityAssignmentsForUser({
 					>
 						<div className="flex flex-wrap items-end gap-1">
 							<div className="min-w-0">
-								<label
-									htmlFor={`${formId}-month`}
-									className="mb-1 block text-xs font-semibold uppercase tracking-wide text-gray-500"
-								>
+								<label htmlFor={`${formId}-month`} className="sr-only">
 									Month
 								</label>
 								<input
