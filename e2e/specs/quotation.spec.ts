@@ -470,18 +470,24 @@ test('proposal quotation saves a draft, publishes immutable revisions and serves
 		await expect(selectionToolbar).toBeHidden();
 
 		const authoredScope = `${namespace} authored coordination scope`;
-		const boldAuthoredScope = async () => {
+		const formatAuthoredScope = async () => {
 			await expect(persistentToolbar).toBeVisible();
 			await scopeEditor.press('Control+A');
 			await expect(selectionToolbar).toBeVisible();
-			await selectionToolbar
-				.getByRole('button', { name: 'Bold', exact: true })
-				.click();
-			await expect(scopeEditor.locator('strong')).toContainText(authoredScope);
-			await persistentToolbar
-				.getByRole('button', { name: 'Italic', exact: true })
-				.click();
-			await expect(scopeEditor.locator('em')).toContainText(authoredScope);
+			for (const [toolbar, name, tag] of [
+				[selectionToolbar, 'Bold', 'strong'],
+				[persistentToolbar, 'Italic', 'em'],
+			] as const) {
+				const button = toolbar.getByRole('button', { name, exact: true });
+				const markedText = scopeEditor.locator(tag);
+				// Chromium can preserve marks when contenteditable text is replaced.
+				if (await markedText.count()) {
+					await button.click();
+					await expect(markedText).toHaveCount(0);
+				}
+				await button.click();
+				await expect(markedText).toContainText(authoredScope);
+			}
 			await scopeEditor.press('ArrowRight');
 			await expect(selectionToolbar).toBeHidden();
 			await expect(persistentToolbar).toBeVisible();
@@ -489,7 +495,7 @@ test('proposal quotation saves a draft, publishes immutable revisions and serves
 
 		await scopeEditor.fill(authoredScope);
 		await expect(scopeEditor).toContainText(authoredScope);
-		await boldAuthoredScope();
+		await formatAuthoredScope();
 
 		// Add a row to Section 17, then remove it. The seeded complete row stays,
 		// so the draft remains publishable.
@@ -600,7 +606,7 @@ test('proposal quotation saves a draft, publishes immutable revisions and serves
 		await scopeEditor.fill(authoredScope);
 		await expect(scopeEditor).toContainText(authoredScope);
 		await expect(scopeNavButton).toHaveAccessibleDescription('Ready');
-		await boldAuthoredScope();
+		await formatAuthoredScope();
 
 		const firstRevisionResponse = page.waitForResponse(
 			(response) =>

@@ -79,26 +79,6 @@ export function shiftIstDate(date: string, days: number): string {
 	return shifted;
 }
 
-/** Check that a finished period started and ended on the current IST date. */
-export function isSelfServicePeriod(
-	startMs: number,
-	endMs: number,
-	nowMs: number
-): boolean {
-	if (
-		!Number.isFinite(startMs) ||
-		!Number.isFinite(endMs) ||
-		!Number.isFinite(nowMs) ||
-		startMs >= endMs ||
-		endMs > nowMs
-	) {
-		return false;
-	}
-
-	const today = istDate(nowMs);
-	return istDate(startMs) === today && istDate(endMs) === today;
-}
-
 /** Return elapsed seconds inside the half-open IST week beginning on Monday. */
 export function workPeriodWeekSeconds(
 	startMs: number,

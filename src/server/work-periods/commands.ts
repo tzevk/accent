@@ -13,7 +13,6 @@ import {
 	type WorkPeriodRecord,
 } from '@/server/work-periods/store';
 import {
-	isSelfServicePeriod,
 	istDate,
 	parseIstLocal,
 	type WorkPeriodActivityStatus,
@@ -88,7 +87,6 @@ type CreateOptions = {
 	project: Project;
 	projectId: number;
 	input: WorkPeriodInput;
-	nowMs: number;
 	manager: boolean;
 	employeeId?: number;
 	assignmentId?: string;
@@ -106,7 +104,6 @@ type ExistingMutationOptions = {
 	id: string;
 	manager: boolean;
 	employeeId?: number;
-	nowMs: number;
 	input?: WorkPeriodInput;
 	activityStatus?: WorkPeriodActivityStatus;
 };
@@ -1022,7 +1019,7 @@ function requireIdentifier(value: unknown, label: string): string {
 export async function createWorkPeriod(
 	options: CreateOptions
 ): Promise<{ id: string }> {
-	const { db, actor, project, input, nowMs, manager } = options;
+	const { db, actor, project, input, manager } = options;
 	const projectId = projectIdOf(project);
 	const managerAssignmentId = manager
 		? requireIdentifier(options.assignmentId, 'Assignment')
@@ -1085,7 +1082,6 @@ export async function createWorkPeriod(
 			);
 		} else {
 			requireTeam(lockedProject, actor);
-			requireSelfDay(input, nowMs);
 			const disciplineId = requireIdentifier(
 				options.disciplineId,
 				'Discipline'
@@ -1276,26 +1272,10 @@ function workPeriodNotFound(): WorkPeriodCommandError {
 	return commandError(404, 'WORK_PERIOD_NOT_FOUND', 'Work Period not found');
 }
 
-function requireSelfDay(
-	period: Pick<WorkPeriodInput, 'startMs' | 'endMs' | 'dateCompleted'>,
-	nowMs: number
-): void {
-	if (
-		!isSelfServicePeriod(period.startMs, period.endMs, nowMs) ||
-		period.dateCompleted !== istDate(nowMs)
-	) {
-		throw commandError(
-			403,
-			'OUTSIDE_SELF_SERVICE_WINDOW',
-			'You can only log or change work for today (IST). Contact an authorized manager for older work.'
-		);
-	}
-}
-
 export async function updateWorkPeriodCommand(
 	options: ExistingMutationOptions
 ): Promise<{ id: string }> {
-	const { db, actor, project, input, nowMs, manager } = options;
+	const { db, actor, project, input, manager } = options;
 	const projectId = projectIdOf(project);
 	const prelookupDb = drizzle({ client: db });
 	const located = await locateExistingPeriod(prelookupDb, options);
@@ -1319,8 +1299,6 @@ export async function updateWorkPeriodCommand(
 		const current = await locateExistingPeriod(ddb, options, true);
 		if (!manager) {
 			requireTeam(lockedProject, actor);
-			requireSelfDay(current.period, nowMs);
-			requireSelfDay(input, nowMs);
 		} else {
 			await requireManagerAssignment(
 				ddb,
@@ -1524,5 +1502,115 @@ export async function deleteLegacyDailyEntry({
 			assignmentId
 		);
 		return { id };
+	});
+}
+
+function requireLegacyEntryDate(date: string): void {
+	const dateMs = parseIstLocal(`${date}T00:00`);
+	if (dateMs === null || istDate(dateMs) !== date) {
+		invalid('Date must be a valid IST date in YYYY-MM-DD format.');
+	}
+	if (date > istDate(Date.now())) invalid('Date cannot be in the future.');
+}
+
+function requireLegacyEntryNumber(value: number, label: string): void {
+	if (!Number.isFinite(value) || value < 0) {
+		invalid(`${label} must be a non-negative number.`);
+	}
+}
+
+export async function updateLegacyDailyEntry({
+	db,
+	actor,
+	project,
+	assignmentId,
+	entryIndex,
+	revision,
+	date,
+	hours,
+	qtyDone,
+	remarks,
+}: {
+	db: Db;
+	actor: WorkPeriodActor;
+	project: Project;
+	assignmentId: string;
+	entryIndex: number;
+	revision: string;
+	date: string;
+	hours: number;
+	qtyDone: number;
+	remarks?: string;
+}): Promise<{ id: string }> {
+	const projectId = projectIdOf(project);
+	return transaction(db, async () => {
+		const ddb = drizzle({ client: db });
+		const lockedProject = await lockProject(ddb, projectId);
+		if (!lockedProject)
+			throw commandError(
+				403,
+				'PROJECT_ACCESS_DENIED',
+				'Project access denied.'
+			);
+		requireTeam(lockedProject, actor);
+
+		const result = await ddb.execute(sql`
+			SELECT CASE WHEN JSON_VALID(uaa.daily_entries) THEN uaa.daily_entries END AS daily_entries
+			FROM user_activity_assignments uaa
+			JOIN users u ON u.id = uaa.user_id AND u.isDelete = 0
+			WHERE uaa.id = ${assignmentId}
+			  AND uaa.project_id = ${projectId}
+			  AND uaa.user_id = ${actor.id}
+			FOR UPDATE
+		`);
+		const assignment = rowsOf(result)[0];
+		if (!assignment) throw managerAssignmentUnavailable();
+		const entries: unknown = assignment.daily_entries
+			? JSON.parse(String(assignment.daily_entries))
+			: [];
+		const entry = Array.isArray(entries) ? entries[entryIndex] : undefined;
+		if (
+			!Array.isArray(entries) ||
+			!entry ||
+			typeof entry !== 'object' ||
+			!text(entry.date) ||
+			legacyEntriesRevision(entries) !== revision
+		) {
+			throw commandError(
+				409,
+				'WORK_PERIOD_WRITE_FAILED',
+				'The Daily Activity Entry changed. Refresh the list and try again.'
+			);
+		}
+
+		requireLegacyEntryDate(date);
+		requireLegacyEntryNumber(hours, 'Hours');
+		requireLegacyEntryNumber(qtyDone, 'Quantity');
+
+		const current = entry as Row;
+		const hoursDelta = hours - numberValue(current.hours);
+		const quantityDelta = qtyDone - numberValue(current.qty_done);
+		entries[entryIndex] = {
+			...current,
+			date,
+			hours,
+			qty_done: qtyDone,
+			remarks: remarks ?? '',
+		};
+		await ddb.execute(sql`
+			UPDATE user_activity_assignments
+			SET daily_entries = ${JSON.stringify(entries)},
+			    actual_hours = GREATEST(0, COALESCE(actual_hours, 0) + ${hoursDelta}),
+			    qty_completed = GREATEST(0, COALESCE(qty_completed, 0) + ${quantityDelta})
+			WHERE id = ${assignmentId}
+		`);
+		const projected = await syncAssignmentAfterMutation(
+			ddb,
+			projectId,
+			JSON.stringify(parseJsonArray(lockedProject.project_activities_list)),
+			assignmentId
+		);
+		await insertSelfSaveEvidence(ddb, actor.id, 'update', projectId, projected);
+		return { id: assignmentId };
 	});
 }

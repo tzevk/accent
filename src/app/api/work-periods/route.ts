@@ -7,12 +7,14 @@ import {
 	updateWorkPeriodCommand,
 	deleteWorkPeriodCommand,
 	deleteLegacyDailyEntry,
+	updateLegacyDailyEntry,
 	WorkPeriodCommandError,
 } from '@/server/work-periods/commands';
 import {
 	createManagerWorkPeriodSchema,
 	createSelfWorkPeriodSchema,
 	deleteWorkPeriodSchema,
+	legacyUpdateWorkPeriodSchema,
 	parseWorkPeriodSchema,
 	updateWorkPeriodSchema,
 	workPeriodCreateScopeSchema,
@@ -23,7 +25,6 @@ import {
 } from '@/server/work-periods/validation';
 import {
 	formatIstLocal,
-	isSelfServicePeriod,
 	istDate,
 	parseIstLocal,
 	shiftIstDate,
@@ -216,8 +217,7 @@ export async function GET(request: Request): Promise<Response> {
 				return jsonError(403, 'FORBIDDEN', 'Forbidden');
 			}
 
-			const nowMs = Date.now();
-			const today = istDate(nowMs);
+			const today = istDate(Date.now());
 			const hasRange =
 				historyQuery.from !== undefined && historyQuery.to !== undefined;
 			const sort = historyQuery.sort;
@@ -248,12 +248,10 @@ export async function GET(request: Request): Promise<Response> {
 					: {}),
 				...(search ? { search } : {}),
 				...(status ? { status } : {}),
-				revisionActor: canLog
-					? { id: user.id, email: user.email ?? null }
-					: null,
+				revisionActor: readOnly
+					? null
+					: { id: user.id, email: user.email ?? null },
 				canLog,
-				today,
-				nowMs,
 			});
 			return Response.json({
 				success: true,
@@ -374,9 +372,7 @@ export async function GET(request: Request): Promise<Response> {
 					return periodRow(
 						record,
 						weekColumns,
-						ownCurrentProject &&
-							record.dateCompleted === window.today &&
-							isSelfServicePeriod(record.startMs, record.endMs, nowMs),
+						ownCurrentProject,
 						ownCurrentProject
 					);
 				}),
@@ -428,7 +424,6 @@ export async function POST(request: Request): Promise<Response> {
 				project,
 				projectId,
 				input,
-				nowMs,
 				manager: true,
 				assignmentId: data.assignmentId,
 			});
@@ -451,7 +446,6 @@ export async function POST(request: Request): Promise<Response> {
 			project,
 			projectId,
 			input,
-			nowMs,
 			manager: false,
 			employeeId: employee.employeeId,
 			disciplineId: data.disciplineId,
@@ -477,6 +471,32 @@ export async function PUT(request: Request): Promise<Response> {
 		const user = await getCurrentUser(request);
 		if (!user) return jsonError(401, 'UNAUTHORIZED', 'Unauthorized');
 		const body = await readBody(request);
+		if (body.kind === 'legacy') {
+			const legacy = parseWorkPeriodSchema(legacyUpdateWorkPeriodSchema, body);
+			db = await dbConnect();
+			const access = await requireProjectAccess(request, legacy.projectId, {
+				db,
+				getLeadPolicy: loadLeadPolicy,
+			});
+			if ('response' in access) return access.response;
+			const denied = requireCurrentTeam(access.project, user);
+			if (denied) return denied;
+
+			const saved = await updateLegacyDailyEntry({
+				db,
+				actor: user,
+				project: access.project,
+				assignmentId: legacy.assignmentId,
+				entryIndex: legacy.entryIndex,
+				revision: legacy.revision,
+				date: legacy.date,
+				hours: legacy.hours,
+				qtyDone: legacy.qty_done,
+				remarks: legacy.remarks,
+			});
+			return mutationSuccess(saved.id);
+		}
+
 		const scope = parseWorkPeriodSchema(workPeriodMutationScopeSchema, body);
 		const manager = scope.manager;
 		const id = scope.id;
@@ -519,7 +539,6 @@ export async function PUT(request: Request): Promise<Response> {
 			projectId,
 			id,
 			input,
-			nowMs,
 			manager,
 			employeeId,
 			activityStatus: manager ? undefined : data.status,
@@ -571,7 +590,6 @@ export async function DELETE(request: Request): Promise<Response> {
 			return mutationSuccess(deleted.id);
 		}
 
-		const nowMs = Date.now();
 		const project = access.project;
 		const projectId = resolvedProjectId(project);
 		const id = data.id;
@@ -593,7 +611,6 @@ export async function DELETE(request: Request): Promise<Response> {
 			project,
 			projectId,
 			id,
-			nowMs,
 			manager,
 			employeeId,
 		});
