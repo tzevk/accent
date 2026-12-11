@@ -4,10 +4,12 @@
 
 ## Entry points
 
-| File                                                                                             | Responsibility                                                                                              |
-| ------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
-| [component-calculation.ts](../../../../../src/server/payroll/component-calculation.ts)           | `calculatePayrollComponents`: fixed, formula, and hourly earning amounts with Frappe ordering and proration |
-| [component-calculation.test.ts](../../../../../src/server/payroll/component-calculation.test.ts) | Focused proof for proration, formulas, hourly evidence, rounding modes, the statutory seam, and rejections  |
+| File                                                                                             | Responsibility                                                                                                                                                                                                                          |
+| ------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [component-calculation.ts](../../../../../src/server/payroll/component-calculation.ts)           | `calculatePayrollComponents`: fixed, formula, and hourly earning amounts with Frappe ordering and proration                                                                                                                             |
+| [component-calculation.test.ts](../../../../../src/server/payroll/component-calculation.test.ts) | Focused proof for proration, formulas, hourly evidence, rounding modes, the statutory seam, and rejections                                                                                                                              |
+| [india-income-tax.ts](../../../../../src/server/payroll/india-income-tax.ts)                     | `calculateIndiaIncomeTax` / `calculateIndiaAnnualTax`: dated-slab annual tax (relief, surcharge with marginal relief, cess) projected from reviewed openings and spread over explicit remaining periods; pinned seeded regimes included |
+| [india-income-tax.test.ts](../../../../../src/server/payroll/india-income-tax.test.ts)           | Captured midyear case (tax 200720, paid 62000, 6 periods, TDS 23120), relief/surcharge thresholds, payment-days sharing, and missing-evidence blockers                                                                                  |
 
 ## Boundaries
 
@@ -17,6 +19,7 @@
 - Hourly earnings use the agreed hourly wage times submitted Payable Hours. A missing submission and a failed time read throw distinct errors; an explicit submitted zero is valid.
 - The `statutory` input is the seam for the India Payroll stage: its deductions run after structure deductions and its employer contributions after structure employer contributions. No statutory rule is calculated here, and taxable-salary variable components are rejected until that stage owns them.
 - Money arithmetic uses `src/lib/money.ts`. The caller passes the Frappe rounding system setting explicitly: `bankers-legacy` (Frappe default), `bankers`, or `commercial`.
+- Income tax is pure and unregistered: no PF/ESI/PT/LWF code, filing reports, DB reads, or route wiring. The caller supplies the dated slab, payroll period start, reviewed opening figures (submitted-slip aggregates plus reviewed openings, de-duplicated), current and full-cycle taxable earnings, and remaining sub-periods. Missing or unavailable evidence returns `blocked` blockers instead of defaulting to zero; an explicit zero calculates. Malformed slabs, slab-row conditions (unported), and slabs effective after the period start throw. Results list `INDIA_INCOME_TAX_UNPORTED_RULES` (exemption declarations/proofs, exempted deductions, full-tax and recurring additional earnings, unclaimed benefits, additional-salary and multiple tax components, payroll-period-factor derivation, opening aggregation, and breakup/filing reports).
 
 ## Related context
 
