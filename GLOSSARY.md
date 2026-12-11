@@ -93,7 +93,7 @@ The agreed method for earning pay, such as monthly salary or pay per payable hou
 _Avoid_: Employee Type, Contract (when meaning a pay formula)
 
 **Payable Hours**:
-Hours that earn pay under the person's agreement after the required review. They may differ from Logged Hours and customer-billable hours.
+Hours on a submitted Timesheet that earn pay under the Employee's agreement after the required review. A submitted zero is valid; a missing submission has no Payable Hours to read.
 _Avoid_: Logged Hours (when meaning hours approved for pay), Billable hours
 
 **Employment Term**:
