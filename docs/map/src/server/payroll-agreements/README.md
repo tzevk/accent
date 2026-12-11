@@ -13,7 +13,7 @@
 - `copy` inserts only previous profiles with no existing copy (`legacy_profile_id` is unique), preserves the raw source row in `legacy_snapshot`, and leaves `terms`, `reviewed_by`, and `reviewed_at` null. Re-running it copies nothing new and never overwrites reviewed terms.
 - `review` targets one eligible agreement at its current `version`, or inserts a dated revision with `target: null`. Reviewed dates cannot move; a revision closes an open predecessor the day before it starts. Payroll-use evidence for the new source blocks a conflicting range.
 - Writers lock the Employee row first inside the caller's transaction. The route owns authorization and the READ COMMITTED transaction.
-- `resolvePayrollAgreement` returns the pure resolution from `selectPayrollAgreement`: `reviewed`, `missing`, `unreviewed`, `ambiguous`, or `unavailable`. A failed read is `unavailable`, never a legacy fallback. No calculator consumes it yet.
+- `resolvePayrollAgreement` returns the pure resolution from `selectPayrollAgreement`: `reviewed`, `missing`, `unreviewed`, `ambiguous`, or `unavailable`. A failed read is `unavailable`, never a legacy fallback. The payroll calculation-input adapter (`src/server/payroll/calculation-inputs.ts`) consumes it; no route or Payroll Run wiring exists yet.
 
 ## Boundaries and decisions
 

@@ -6,17 +6,17 @@ The server layer holds domain rules, SQL, and transaction boundaries. Routes aut
 
 ## Entry points and callers
 
-| Folder                                             | Responsibility                                                                                                     | Main callers                                      |
-| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------- |
-| [leads](leads/README.md)                           | Lead CRUD, queues, activity log, lifecycle, corrections, conversion, legacy review                                 | `src/app/api/leads/**`, Lead pages                |
-| [leaves](leaves/README.md)                         | Attendance summary, leave balances, manual Sandwich reconciliation                                                 | `src/app/api/attendance`, `src/app/api/leaves/**` |
-| [payroll](payroll/README.md)                       | Pure Frappe-style component calculation; statutory seam, not yet wired to routes                                   | none yet (focused unit tests only)                |
-| [proposals](proposals/README.md)                   | Proposal Quotation draft and revision persistence                                                                  | `src/app/api/proposals/**`                        |
-| [reports](reports/README.md)                       | Lead Audit report sections, evidence, and workbook                                                                 | `src/app/api/reports/lead-audit/**`, report page  |
-| [timesheets](timesheets/README.md)                 | Recorded Work Period evidence and versioned Timesheet submissions                                                  | `src/app/api/me/timesheet`, Timesheet Report      |
-| [users](users/README.md)                           | Permission-editor write and audit                                                                                  | `src/app/api/users/**`                            |
-| [work-periods](work-periods/README.md)             | Work Period commands, persistence, and delete archive                                                              | `src/app/api/work-periods`                        |
-| [payroll-agreements](payroll-agreements/README.md) | Copy previous Salary Profiles as unreviewed agreements, review terms, and resolve the effective reviewed agreement | `src/app/api/payroll/salary-profile/agreements`   |
+| Folder                                             | Responsibility                                                                                                          | Main callers                                      |
+| -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| [leads](leads/README.md)                           | Lead CRUD, queues, activity log, lifecycle, corrections, conversion, legacy review                                      | `src/app/api/leads/**`, Lead pages                |
+| [leaves](leaves/README.md)                         | Attendance summary, leave balances, manual Sandwich reconciliation                                                      | `src/app/api/attendance`, `src/app/api/leaves/**` |
+| [payroll](payroll/README.md)                       | Pure Frappe-style component calculation plus the Accent evidence input adapter; statutory seam, not yet wired to routes | none yet (focused unit tests only)                |
+| [proposals](proposals/README.md)                   | Proposal Quotation draft and revision persistence                                                                       | `src/app/api/proposals/**`                        |
+| [reports](reports/README.md)                       | Lead Audit report sections, evidence, and workbook                                                                      | `src/app/api/reports/lead-audit/**`, report page  |
+| [timesheets](timesheets/README.md)                 | Recorded Work Period evidence and versioned Timesheet submissions                                                       | `src/app/api/me/timesheet`, Timesheet Report      |
+| [users](users/README.md)                           | Permission-editor write and audit                                                                                       | `src/app/api/users/**`                            |
+| [work-periods](work-periods/README.md)             | Work Period commands, persistence, and delete archive                                                                   | `src/app/api/work-periods`                        |
+| [payroll-agreements](payroll-agreements/README.md) | Copy previous Salary Profiles as unreviewed agreements, review terms, and resolve the effective reviewed agreement      | `src/app/api/payroll/salary-profile/agreements`   |
 
 ## Boundaries and ownership
 
