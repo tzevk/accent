@@ -13,6 +13,8 @@ import SearchableSelect from '@/components/ui/searchable-select';
 import { useSessionRBAC } from '@/utils/client-rbac';
 import { apiGet } from '@/lib/api-client';
 import { hasProjectActivitiesFieldPermission } from '@/utils/report-permissions';
+import type { TimesheetSubmission } from '@/server/timesheets/submissions';
+import { TimesheetSubmissionSummary } from './submission-summary';
 import TimesheetGrid, {
 	monthLabel,
 	type TimesheetGridData,
@@ -38,7 +40,8 @@ interface TimesheetMeta {
 
 interface ApiResponse {
 	success: boolean;
-	data?: TimesheetGridData | null;
+	data?: (TimesheetGridData & { logged_hours: number | null }) | null;
+	submission?: TimesheetSubmission;
 	meta?: TimesheetMeta;
 	error?: string;
 }
@@ -275,14 +278,24 @@ function TimesheetReportPageInner() {
 								Select an employee and month to view their timesheet.
 							</div>
 						) : (
-							<div
-								className="overflow-x-auto print:overflow-visible"
-								role="region"
-								aria-label="Monthly timesheet grid"
-								tabIndex={0}
-							>
-								<TimesheetGrid data={data} employee={selectedEmployee} />
-							</div>
+							<>
+								{data.employee && (
+									<div className="mb-4 rounded-lg border border-border bg-card p-4 print:hidden">
+										<TimesheetSubmissionSummary
+											loggedHours={data.logged_hours}
+											submission={dataQuery.data?.submission}
+										/>
+									</div>
+								)}
+								<div
+									className="overflow-x-auto print:overflow-visible"
+									role="region"
+									aria-label="Monthly timesheet grid"
+									tabIndex={0}
+								>
+									<TimesheetGrid data={data} employee={selectedEmployee} />
+								</div>
+							</>
 						)}
 					</div>
 				</div>

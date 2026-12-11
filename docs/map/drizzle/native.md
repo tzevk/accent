@@ -1,6 +1,6 @@
 # drizzle/<timestamp>_<name>/
 
-**Scope:** the six current forward migrations that use Drizzle v1 Kit v3 folder layout.
+**Scope:** the seven current forward migrations that use Drizzle v1 Kit v3 folder layout.
 
 Each folder is one migration. It contains `migration.sql` and `snapshot.json`. The folder name, including its UTC timestamp, is permanent identity.
 
@@ -14,6 +14,7 @@ Each folder is one migration. It contains `migration.sql` and `snapshot.json`. T
 | [20261202064700_repair_leave_lifecycle](../../../drizzle/20261202064700_repair_leave_lifecycle/migration.sql)                     | Employee ownership and half-day evidence on leave applications and attendance; fractional summary rollups; roleless linked-employee self-service.                    | Backfills only exact evidence: `Leave #<id>` marker, approved non-deleted application, matching employee/date, and audit listing that date. Unverified rows stay NULL.                                                          |
 | [20261203162129_deleted_project_activity_entries](../../../drizzle/20261203162129_deleted_project_activity_entries/migration.sql) | Retention table for deleted work periods and legacy daily entries.                                                                                                   | No foreign keys by design, so deleting an assignment, user, or project cannot erase retained evidence. `payload` must be valid JSON.                                                                                            |
 | [20261204091945_proposal_quotation_history](../../../drizzle/20261204091945_proposal_quotation_history/migration.sql)             | One editable draft per Proposal and append-only numbered revisions.                                                                                                  | Unique draft per Proposal. Unique `(proposal_id, revision_number)`. JSON validity checks. Saved revisions are immutable evidence in the module; the SQL enforces uniqueness, not immutability.                                  |
+| [20261211045936_submitted_timesheet_evidence](../../../drizzle/20261211045936_submitted_timesheet_evidence/migration.sql)         | Versioned recorded Timesheet submissions per Employee and month, with evidence JSON and Payable Hours.                                                               | Unique `(employee_id, month, version)`. Evidence must be valid JSON and hours are `DECIMAL(16,9)`. Employee and submitting-user foreign keys restrict deletion of recorded evidence.                                            |
 
 ## Boundaries and decisions
 
