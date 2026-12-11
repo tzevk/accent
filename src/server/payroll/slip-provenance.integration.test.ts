@@ -187,6 +187,10 @@ describeIntegration('payroll slip provenance — MariaDB', () => {
 			`DELETE FROM payroll_agreements WHERE employee_id = ?`,
 			[employeeId]
 		);
+		await connection.execute(
+			`DELETE FROM employee_salary_timelines WHERE employee_id = ?`,
+			[employeeId]
+		);
 		await connection.execute(`DELETE FROM employees WHERE id = ?`, [
 			employeeId,
 		]);

@@ -4,6 +4,7 @@ import type { PoolConnection } from 'mysql2/promise';
 import { z } from 'zod';
 import { payrollAgreementSource } from '@/lib/payroll-agreement';
 import { add, R, sub } from '@/lib/money';
+import { recordSalaryAgreementUse } from '@/lib/salary-profile-store';
 import type { PayrollSettingsEvidence } from './calculation-inputs';
 import { roundPayrollAmount } from './component-calculation';
 import type { StatutoryPayrollProvenance } from './statutory-pipeline';
@@ -35,9 +36,11 @@ import type { StatutoryPayrollProvenance } from './statutory-pipeline';
  * the existing `employee_salary_payroll_use` ledger identity
  * (`payroll_agreements` source, `payroll_generation` evidence) when absent,
  * so reviewing that agreement range stays blocked after generation. The
- * ledger's typed salary helpers do not yet recognise the `payroll_agreements`
- * source; extending `SalaryAgreementSource` and its readers, and advancing
- * the legacy salary timeline version, remain app-adapter work.
+ * ledger write goes through `recordSalaryAgreementUse` on this same
+ * connection: the Employee row lock above is already held, and a newly
+ * created use row advances the legacy salary timeline version exactly once
+ * in the caller's transaction (a duplicate use row advances nothing), so a
+ * stale legacy editor can never write over a month payroll already used.
  *
  * No route calls this yet. Preview/draft wiring is a later slice.
  */
@@ -978,17 +981,17 @@ export async function recordPayrollSlipProvenance(
 			${input.recordedBy ?? null})
 	`);
 
-	const [useRows] = await db.execute(sql`
-		SELECT id FROM employee_salary_payroll_use
-		WHERE employee_id = ${input.employeeId}
-		  AND month_key = ${monthDate}
-		  AND agreement_source_key = ${payrollAgreementSource}
-		  AND agreement_key = ${payload.agreement.agreementId}
-		LIMIT 1
-		FOR UPDATE
-	`);
-	if (idRowsSchema.parse(useRows).length === 0) {
-		const evidenceContext = JSON.stringify({
+	// Durable payroll use through the shared ledger writer. This connection
+	// already holds the Employee lock, so the writer's identity check and the
+	// timeline version advance (only when it creates a new row) run under
+	// that same lock in the caller's transaction.
+	await recordSalaryAgreementUse(connection, {
+		employeeId: input.employeeId,
+		agreementId: payload.agreement.agreementId,
+		agreementSource: payrollAgreementSource,
+		month: basePayload.month,
+		evidence: 'payroll_generation',
+		evidenceContext: {
 			slip_id: input.slipId,
 			provenance_version: PAYROLL_SLIP_PROVENANCE_VERSION,
 			agreement_version: payload.agreement.agreementVersion,
@@ -996,16 +999,9 @@ export async function recordPayrollSlipProvenance(
 			calculator_version: payload.calculator.calculatorVersion,
 			timesheet_submission_id: payload.submittedTimesheet.submissionId,
 			timesheet_revision: payload.submittedTimesheet.revision,
-		});
-		await db.execute(sql`
-			INSERT INTO employee_salary_payroll_use
-				(employee_id, month, agreement_id, agreement_source, evidence,
-				 is_ambiguous, evidence_context, first_used_by)
-			VALUES (${input.employeeId}, ${monthDate}, ${payload.agreement.agreementId},
-				${payrollAgreementSource}, 'payroll_generation', 0,
-				${evidenceContext}, ${input.recordedBy ?? null})
-		`);
-	}
+		},
+		actorId: input.recordedBy ?? null,
+	});
 
 	const stored = await readPayrollSlipProvenanceBySlipId(
 		connection,

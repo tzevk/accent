@@ -26,3 +26,4 @@
 
 - [payroll-agreement.test.ts](../../../../../src/lib/payroll-agreement.test.ts) proves the pure resolution never treats copied CTC as reviewed terms, rejects hourly terms without a wage component, and reads pre-feature hourly terms as unresolved.
 - The agreements route test proves authorization, actor, validation, and refusal mapping with the IO functions faked. It does not prove MariaDB behavior; the copy/review SQL has no disposable-database run yet.
+- [index.test.ts](../../../../../src/server/payroll-agreements/index.test.ts) proves the review range guard refuses dated in-range and unknown-month `payroll_agreements` payroll use and allows an out-of-range review, on a mocked connection.

@@ -374,6 +374,51 @@ describe('salary profile directory — requested period, not newest history', ()
 		});
 	});
 
+	it('does not attribute payroll_agreements use to a canonical agreement with the same id (#501)', () => {
+		const batch = (evidence: SalaryUseEvidence[]) =>
+			buildSalaryProfileBatch({
+				employees,
+				canonical,
+				legacy,
+				timelineVersions,
+				useEvidence: evidence,
+				period: datePeriod('2026-11-15'),
+				requestedIds: [1],
+			}).data['1'];
+
+		const payrollOnly = batch([
+			payrollUse(1, 100, 'payroll_agreements', '2026-10-01'),
+		]);
+		// Legacy selection is unchanged; only the use disclosure names the month.
+		expect(payrollOnly).toMatchObject({
+			state: 'selected',
+			agreement_id: 100,
+			source: 'employee_salary_profile',
+			used: false,
+			use_months: ['2026-10-01'],
+			use_ambiguous: false,
+			use_unknown_history: false,
+		});
+
+		const mixed = batch([
+			payrollUse(1, 100, 'payroll_agreements', '2026-10-01'),
+			payrollUse(1, 100, 'employee_salary_profile', '2026-09-01'),
+		]);
+		expect(mixed?.used).toBe(true);
+		expect(mixed?.use_months).toEqual(['2026-09-01', '2026-10-01']);
+
+		const unknownMonth = batch([
+			payrollUse(1, 55, 'payroll_agreements', null, true),
+		]);
+		expect(unknownMonth).toMatchObject({
+			state: 'selected',
+			agreement_id: 100,
+			use_ambiguous: true,
+			use_unknown_history: true,
+			use_months: [],
+		});
+	});
+
 	it('exposes source-qualified use state and timeline versions', () => {
 		const result = build(datePeriod('2026-11-15'));
 
@@ -517,6 +562,34 @@ describe('salary profile batch and resolve projection', () => {
 			profile: null,
 		});
 		expect(resolution?.employee.full_name).toBe('Grace Hopper');
+	});
+
+	it('discloses payroll_agreements use months without marking the canonical agreement used (#501)', async () => {
+		const fake = new FakeSalaryDirectoryDb({
+			employees: [
+				{ ...employee(1, 'E-001', 'Ada', 'Lovelace', 'Payroll'), isDelete: 0 },
+			],
+			canonical: [profile(100, 1, '2024-01-01', { employer_cost: 50000 })],
+			legacy: [],
+			timelines: [{ employee_id: 1, version: 3 }],
+			uses: [payrollUse(1, 100, 'payroll_agreements', '2026-10-01')],
+		});
+
+		const resolution = await loadSalaryProfileResolution(
+			fake,
+			1,
+			parseSalaryResolveQuery(new URLSearchParams({ date: '2026-11-15' }))
+		);
+
+		expect(resolution).toMatchObject({
+			employee_id: 1,
+			state: 'selected',
+			agreement_id: 100,
+			source: 'employee_salary_profile',
+			used: false,
+			use_months: ['2026-10-01'],
+			use_ambiguous: false,
+		});
 	});
 
 	it('returns an explicit ambiguous resolve instead of choosing one agreement', async () => {
@@ -747,6 +820,33 @@ describe('salary profile directory bulk loading', () => {
 			expect(call.params).not.toContain(4);
 			expect(call.params).not.toContain(5);
 		}
+	});
+
+	it('parses payroll_agreements use rows in the bulk loader without losing their source (#501)', async () => {
+		const fake = new FakeSalaryDirectoryDb({
+			employees: [
+				{
+					...employee(1, 'E-001', 'Ada', 'Lovelace', 'Payroll', 'active'),
+					isDelete: 0,
+				},
+			],
+			canonical: [profile(200, 1, '2024-01-01', { employer_cost: 50000 })],
+			uses: [payrollUse(1, 200, 'payroll_agreements', '2026-10-01')],
+		});
+
+		const result = await loadSalaryProfileDirectory(
+			fake,
+			parseSalaryDirectoryQuery(new URLSearchParams({ date: '2026-11-15' }))
+		);
+
+		expect(result.data).toHaveLength(1);
+		expect(result.data[0]).toMatchObject({
+			agreement: { agreement_id: 200, source: 'employee_salary_profile' },
+			use_months: ['2026-10-01'],
+			use_ambiguous: false,
+			use_unknown_history: false,
+		});
+		expect(result.data[0].agreement?.used).toBe(false);
 	});
 
 	it('keeps inactive search matches hidden until the include_inactive opt-in', async () => {

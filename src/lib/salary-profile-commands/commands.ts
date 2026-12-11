@@ -583,6 +583,40 @@ function exactUseFailure(
 			);
 		}
 		const anchor = salaryMonthAnchor(row.month, state.employeeStart);
+		if (row.agreement_source === 'payroll_agreements') {
+			// A legacy command can never select a payroll agreement, but it can
+			// change which legacy agreement covers the payroll-used month. Fail
+			// closed only when the post-change legacy coverage of that month
+			// differs; an out-of-range change leaves the month untouched. The
+			// payroll id itself is never matched against a legacy row.
+			const before = coverageSignature(
+				state.canonical,
+				anchor,
+				'employee_salary_profile',
+				employeeId,
+				now
+			);
+			const after = coverageSignature(
+				postCanonical,
+				anchor,
+				'employee_salary_profile',
+				employeeId,
+				now
+			);
+			if (before !== after) {
+				return sqlFailure(
+					'protected',
+					409,
+					'This change would alter legacy coverage of a month used by a payroll agreement',
+					{
+						month: row.month,
+						agreement_id: row.agreement_id,
+						agreement_source: row.agreement_source,
+					}
+				);
+			}
+			continue;
+		}
 		if (row.agreement_source === 'employee_salary_profile') {
 			const resolution = resolveSalaryAgreementAt(postCanonical, anchor, {
 				source: 'employee_salary_profile',

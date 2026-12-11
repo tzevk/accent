@@ -14,16 +14,17 @@ A Payroll Slip must name the agreement it was priced from, or say why it cannot.
 
 ## Resolution order
 
-| Step                                     | Rule                                                                                                                                       |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| Recorded provenance                      | A valid `salary_profile_id` plus `salary_profile_source` wins, even when that agreement no longer covers the month or was later cancelled. |
-| Recorded row missing                     | The result stays `unavailable` and discloses `recorded_agreement_missing`. Another covering agreement is not substituted.                  |
-| Recorded row owned by another Employee   | The result stays `unavailable` and discloses `recorded_agreement_employee_mismatch`.                                                       |
-| Half-written provenance                  | One provenance field without the other is `incomplete_recorded_provenance`, not permission to guess.                                       |
-| Legacy slip                              | Resolve the single active canonical agreement at `max(month start, joining date)`. Ambiguity wins over any fallback.                       |
-| Legacy fallback                          | Only an uncovered canonical period may use one covering `salary_structures` row.                                                           |
-| Existing Employee already at month start | The anchor is the month start. A rate edit mid-month does not reprice them.                                                                |
-| Mid-month joiner                         | The anchor is the joining date. A joining date after the slip month blocks the period with `joining_after_slip_month`.                     |
+| Step                                     | Rule                                                                                                                                                                                                |
+| ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Recorded provenance                      | A valid `salary_profile_id` plus `salary_profile_source` wins, even when that agreement no longer covers the month or was later cancelled.                                                          |
+| Recorded row missing                     | The result stays `unavailable` and discloses `recorded_agreement_missing`. Another covering agreement is not substituted.                                                                           |
+| Recorded row owned by another Employee   | The result stays `unavailable` and discloses `recorded_agreement_employee_mismatch`.                                                                                                                |
+| Recorded `payroll_agreements` source     | Recognised and preserved, but never resolved against the legacy tables: the result stays `unavailable` and discloses `recorded_agreement_unsupported_source`, with no profile-derived Basic (#501). |
+| Half-written provenance                  | One provenance field without the other is `incomplete_recorded_provenance`, not permission to guess.                                                                                                |
+| Legacy slip                              | Resolve the single active canonical agreement at `max(month start, joining date)`. Ambiguity wins over any fallback.                                                                                |
+| Legacy fallback                          | Only an uncovered canonical period may use one covering `salary_structures` row.                                                                                                                    |
+| Existing Employee already at month start | The anchor is the month start. A rate edit mid-month does not reprice them.                                                                                                                         |
+| Mid-month joiner                         | The anchor is the joining date. A joining date after the slip month blocks the period with `joining_after_slip_month`.                                                                              |
 
 ## Salary Type and Basic
 

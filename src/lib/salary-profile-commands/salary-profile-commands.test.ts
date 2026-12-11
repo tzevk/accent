@@ -980,6 +980,174 @@ describe('salary command core — known-month ambiguity (#437)', () => {
 	});
 });
 
+describe('salary command core — payroll_agreements payroll use (#501)', () => {
+	const payrollUse = (overrides: Row = {}): Row =>
+		salaryUseRow({
+			agreement_id: 99,
+			agreement_source: 'payroll_agreements',
+			...overrides,
+		});
+
+	const reviseDecember = {
+		operation: 'revise' as const,
+		employee_id: EMPLOYEE_ID,
+		agreement_id: AGREEMENT_ID,
+		expected_timeline_version: 4,
+		effective_from: '2026-12-01',
+		salary_type: 'monthly',
+		employer_cost: 30000,
+		std_hours_per_day: 8,
+	};
+
+	it('blocks correcting a canonical agreement that starts in a payroll_agreements used month', async () => {
+		const state = createState({
+			use: [payrollUse({ month: '2026-11-01' })],
+		});
+
+		const outcome = await runSalaryCommand(fakeDb(state), correctionInput, {
+			actorId: 9,
+			now: NOW,
+		});
+
+		expect(outcome.ok).toBe(false);
+		if (outcome.ok) throw new Error('expected payroll-use protection');
+		expect(outcome.code).toBe('used');
+		expect(state.updates).toHaveLength(0);
+		expect(state.canonical[0].employer_cost).toBe('26000.00');
+	});
+
+	it('blocks every timeline write when payroll_agreements use has no provable month', async () => {
+		const state = createState({
+			use: [payrollUse({ month: null, is_ambiguous: 1 })],
+		});
+
+		const outcome = await runSalaryCommand(fakeDb(state), reviseDecember, {
+			actorId: 9,
+			now: NOW,
+		});
+
+		expect(outcome.ok).toBe(false);
+		if (outcome.ok) throw new Error('expected unknown-history conflict');
+		expect(outcome.code).toBe('ambiguous_history');
+		expect(state.inserts).toHaveLength(0);
+	});
+
+	it('allows a future revision when dated payroll_agreements use is out of range and coverage is unchanged', async () => {
+		const state = createState({
+			canonical: [unusedAgreement({ effective_from: '2026-10-01' })],
+			// Same numeric id as the canonical agreement: source still differs.
+			use: [payrollUse({ month: '2026-10-01', agreement_id: AGREEMENT_ID })],
+		});
+
+		const outcome = await runSalaryCommand(fakeDb(state), reviseDecember, {
+			actorId: 9,
+			now: NOW,
+		});
+
+		expect(outcome.ok).toBe(true);
+		if (!outcome.ok) throw new Error(outcome.message);
+		expect(state.canonical).toHaveLength(2);
+		expect(
+			state.canonical.find((row) => Number(row.id) === AGREEMENT_ID)
+				?.effective_to
+		).toBe('2026-11-30');
+	});
+
+	it('allows a future revision with mixed canonical and payroll_agreements use in the earlier month', async () => {
+		const state = createState({
+			canonical: [unusedAgreement({ effective_from: '2026-10-01' })],
+			use: [
+				salaryUseRow({ month: '2026-10-01' }),
+				payrollUse({ id: 2, month: '2026-10-01' }),
+			],
+		});
+
+		const outcome = await runSalaryCommand(fakeDb(state), reviseDecember, {
+			actorId: 9,
+			now: NOW,
+		});
+
+		expect(outcome.ok).toBe(true);
+		if (!outcome.ok) throw new Error(outcome.message);
+		expect(state.canonical).toHaveLength(2);
+	});
+
+	it('blocks a revision into a dated payroll_agreements used month', async () => {
+		const state = createState({
+			canonical: [unusedAgreement({ effective_from: '2026-09-01' })],
+			use: [payrollUse({ month: '2026-10-01' })],
+		});
+
+		const outcome = await runSalaryCommand(
+			fakeDb(state),
+			{ ...reviseDecember, effective_from: '2026-10-01' },
+			{ actorId: 9, now: '2026-10-15' }
+		);
+
+		expect(outcome.ok).toBe(false);
+		if (outcome.ok) throw new Error('expected payroll-use protection');
+		expect(outcome.code).toBe('used');
+		expect(state.inserts).toHaveLength(0);
+	});
+
+	it('fails closed on a malformed agreement source in dated use evidence', async () => {
+		const state = createState({
+			canonical: [unusedAgreement({ effective_from: '2026-10-01' })],
+			use: [
+				salaryUseRow({
+					month: '2026-10-01',
+					agreement_source: 'bogus_source',
+				}),
+			],
+		});
+
+		const outcome = await runSalaryCommand(fakeDb(state), reviseDecember, {
+			actorId: 9,
+			now: NOW,
+		});
+
+		expect(outcome.ok).toBe(false);
+		if (outcome.ok) throw new Error('expected protected malformed evidence');
+		expect(outcome.code).toBe('protected');
+		expect(state.inserts).toHaveLength(0);
+	});
+
+	it('discloses dated payroll_agreements use in the timeline read without changing legacy selection', async () => {
+		const state = createState({ use: [payrollUse({ month: '2026-11-01' })] });
+
+		const result = await readSalaryTimeline(fakeDb(state), EMPLOYEE_ID, {
+			serverDate: NOW,
+			month: '2026-11',
+			permissions: { update: true, delete: true },
+		});
+
+		expect(result.ok).toBe(true);
+		if (!result.ok) throw new Error(result.message);
+		expect(result.timeline.use).toMatchObject({
+			used: true,
+			ambiguous: false,
+			unknown_history: false,
+			months: ['2026-11-01'],
+			agreements: [
+				{ agreement_id: 99, agreement_source: 'payroll_agreements' },
+			],
+		});
+		expect(result.timeline.current).toMatchObject({
+			state: 'selected',
+			agreement_id: AGREEMENT_ID,
+			agreement_source: 'employee_salary_profile',
+		});
+		const agreement = result.timeline.agreements.find(
+			(row) => row.agreement_id === AGREEMENT_ID
+		);
+		// Month-level protection: the canonical agreement starts in the used
+		// month, so it is read-only even though the use names another source.
+		expect(agreement?.read_only).toBe(true);
+		expect(agreement?.actions).not.toContain('correct');
+		expect(agreement?.action_blockers).toContain('used');
+	});
+});
+
 describe('salary command core — cancellation and initial setup (#437)', () => {
 	it('cancels a scheduled revision, retains it and reconnects predecessor coverage', async () => {
 		const state = createState({

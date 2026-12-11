@@ -10,6 +10,7 @@ import Decimal from 'decimal.js';
 import { toNumber } from '@/lib/money';
 import {
 	classifySalaryAgreement,
+	isSalaryAgreementSource,
 	normalizeSalaryDate,
 	normalizeSalaryMonth,
 	type SalaryAgreementClassification,
@@ -568,11 +569,7 @@ export function ambiguousCandidates(
 	const seen = new Set<string>();
 	const add = (source: unknown, id: unknown) => {
 		const agreementId = positiveInteger(id);
-		if (
-			(source !== 'employee_salary_profile' &&
-				source !== 'salary_structures') ||
-			agreementId === null
-		) {
+		if (!isSalaryAgreementSource(source) || agreementId === null) {
 			return;
 		}
 		const key = `${source}:${agreementId}`;

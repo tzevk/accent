@@ -16,12 +16,14 @@
  * transaction to roll back, including evidence and version changes.
  *
  * Use evidence is durable and source-qualified: canonical
- * `employee_salary_profile` id 7 and legacy `salary_structures` id 7 are
- * different agreements. Evidence is never edited or deleted by cancellation,
- * slip deletion, run reopen or a salary correction.
+ * `employee_salary_profile` id 7, legacy `salary_structures` id 7, and
+ * #501 `payroll_agreements` id 7 are three different agreements. Evidence
+ * is never edited or deleted by cancellation, slip deletion, run reopen
+ * or a salary correction.
  */
 
 import {
+	isSalaryAgreementSource,
 	normalizeSalaryMonth,
 	type SalaryAgreementSource,
 	type SalaryProfileRow,
@@ -108,11 +110,6 @@ export interface SalaryAgreementReadOptions {
 	source?: SalaryAgreementSource;
 	forUpdate?: boolean;
 }
-
-const AGREEMENT_SOURCES: readonly SalaryAgreementSource[] = [
-	'employee_salary_profile',
-	'salary_structures',
-];
 
 const USE_SOURCES: readonly SalaryUseSource[] = [
 	'payroll_generation',
@@ -207,10 +204,7 @@ function flagValue(value: unknown): boolean {
 }
 
 function isAgreementSource(value: unknown): value is SalaryAgreementSource {
-	return (
-		typeof value === 'string' &&
-		AGREEMENT_SOURCES.includes(value as SalaryAgreementSource)
-	);
+	return isSalaryAgreementSource(value);
 }
 
 function isUseSource(value: unknown): value is SalaryUseSource {
@@ -418,6 +412,13 @@ export async function readSalaryAgreements(
 	if (!isAgreementSource(source)) {
 		throw new RangeError(`Invalid salary agreement source "${source}"`);
 	}
+	if (source === 'payroll_agreements') {
+		// Recognised for payroll-use evidence, but its ids live in the separate
+		// Payroll Agreements table. Never read a legacy table under this source.
+		throw new RangeError(
+			'payroll_agreements agreements are not read from the legacy salary tables'
+		);
+	}
 	const table =
 		source === 'salary_structures'
 			? 'salary_structures'
@@ -478,7 +479,8 @@ export async function readSalaryUseEvidence(
 	const where = ['employee_id = ?'];
 	const params: Array<string | number | boolean | null> = [id];
 	if (month !== null) {
-		where.push('(month_key = ? OR (month IS NULL AND is_ambiguous = 1))');
+		// Unknown-month evidence (from any source) blocks every month.
+		where.push('(month_key = ? OR month IS NULL)');
 		params.push(month);
 	}
 	if (agreementId !== null && agreementSource !== null) {
@@ -538,7 +540,9 @@ export function summarizeSalaryUseEvidence(
 			ambiguous = true;
 		}
 		if (row.month === null) {
-			if (row.is_ambiguous) unknownHistory = true;
+			// A null month is unknown-month history by definition, whatever flag
+			// the row carries; it blocks every month until reviewed.
+			unknownHistory = true;
 		} else {
 			months.add(row.month);
 		}
@@ -711,7 +715,7 @@ export async function recordSalaryAgreementUse(
 		`SELECT 1
        FROM employee_salary_payroll_use
       WHERE employee_id = ?
-        AND (month_key = ? OR (month IS NULL AND is_ambiguous = 1))
+        AND (month_key = ? OR month IS NULL)
         AND (agreement_id IS NULL OR is_ambiguous = 1)
       LIMIT 1`,
 		[employeeId, month]

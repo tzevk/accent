@@ -19,6 +19,9 @@ const connection = {
 		typeof query === 'string'
 			? Promise.resolve()
 			: mocks.execute(query, values),
+	// The shared salary store writes through `execute(sql, params)`, like a
+	// real PoolConnection.
+	execute: (sql: unknown, values?: unknown) => mocks.execute(sql, values),
 } as unknown as PoolConnection;
 
 const settings: PayrollSettingsEvidence = {
@@ -281,17 +284,68 @@ describe('buildPayrollSlipProvenancePayload', () => {
 	});
 });
 
+function mockRecorderDb(
+	payload: unknown,
+	options: { useExists: boolean; timelineVersion: number | null }
+) {
+	mocks.execute.mockImplementation(async (query: unknown, values?: unknown) => {
+		const text =
+			`${JSON.stringify(query ?? '')} ${JSON.stringify(values ?? [])}`.toLowerCase();
+		// Direct store `execute(sql, params)` writes return a header object;
+		// Drizzle writes ignore the result, so either shape is fine there.
+		const writeResult =
+			typeof query === 'string'
+				? [{ affectedRows: 1 }]
+				: [[{ affectedRows: 1 }]];
+		if (text.includes('insert into employee_salary_payroll_use')) {
+			return writeResult;
+		}
+		if (text.includes('insert into payroll_slip_provenance')) {
+			return writeResult;
+		}
+		if (text.includes('from payroll_slips')) {
+			return [[slipRow]];
+		}
+		if (text.includes('employee_salary_timelines')) {
+			if (text.includes('update employee_salary_timelines')) {
+				return writeResult;
+			}
+			if (text.includes('insert into employee_salary_timelines')) {
+				return writeResult;
+			}
+			return [
+				options.timelineVersion === null
+					? []
+					: [{ employee_id: 42, version: options.timelineVersion }],
+			];
+		}
+		if (text.includes('from employees')) {
+			return [
+				[
+					{
+						id: 42,
+						joining_date: null,
+						hire_date: null,
+						isDelete: 0,
+					},
+				],
+			];
+		}
+		if (text.includes('from payroll_slip_provenance')) {
+			return text.includes('for update') ? [[]] : [[storedRow(payload)]];
+		}
+		if (text.includes('from employee_salary_payroll_use')) {
+			if (text.includes('select 1')) return [[]];
+			return [options.useExists ? [{ id: 77 }] : []];
+		}
+		return [[]];
+	});
+}
+
 describe('recordPayrollSlipProvenance', () => {
 	it('records provenance and durable use in the caller transaction', async () => {
 		const payload = buildPayrollSlipProvenancePayload(monthlyInput());
-		mocks.execute
-			.mockResolvedValueOnce([[{ id: 42 }]])
-			.mockResolvedValueOnce([[slipRow]])
-			.mockResolvedValueOnce([[]])
-			.mockResolvedValueOnce([[{ affectedRows: 1 }]])
-			.mockResolvedValueOnce([[]])
-			.mockResolvedValueOnce([[{ affectedRows: 1 }]])
-			.mockResolvedValueOnce([[storedRow({ ...payload })]]);
+		mockRecorderDb({ ...payload }, { useExists: false, timelineVersion: 3 });
 
 		const stored = await recordPayrollSlipProvenance(
 			connection,
@@ -308,21 +362,18 @@ describe('recordPayrollSlipProvenance', () => {
 		expect(text).toContain('payroll_slip_provenance');
 		expect(text).toContain('employee_salary_payroll_use');
 		expect(text).toContain('payroll_agreements');
-		expect(text).toContain('agreementVersion');
+		expect(text).toContain('agreement_version');
+		// A newly recorded use row advances the legacy timeline version once,
+		// under the Employee lock already held in this transaction (#501).
+		expect(text).toContain('UPDATE employee_salary_timelines');
 		expect(text).not.toContain('UPDATE payroll_slips');
 		expect(text).not.toContain('INSERT INTO payroll_slips');
 		expect(text).not.toContain('employee_salary_profile');
 	});
 
-	it('skips the use ledger insert when durable use already exists', async () => {
+	it('creates timeline version 1 when a new use row is recorded for an Employee with no timeline row', async () => {
 		const payload = buildPayrollSlipProvenancePayload(monthlyInput());
-		mocks.execute
-			.mockResolvedValueOnce([[{ id: 42 }]])
-			.mockResolvedValueOnce([[slipRow]])
-			.mockResolvedValueOnce([[]])
-			.mockResolvedValueOnce([[{ affectedRows: 1 }]])
-			.mockResolvedValueOnce([[{ id: 77 }]])
-			.mockResolvedValueOnce([[storedRow({ ...payload })]]);
+		mockRecorderDb({ ...payload }, { useExists: false, timelineVersion: null });
 
 		const stored = await recordPayrollSlipProvenance(
 			connection,
@@ -330,9 +381,23 @@ describe('recordPayrollSlipProvenance', () => {
 		);
 
 		expect(stored?.id).toBe(9001);
-		// Six statements: employee lock, slip read, provenance check, provenance
-		// insert, use check, read-back. No second use insert.
-		expect(mocks.execute).toHaveBeenCalledTimes(6);
+		expect(allCallText()).toContain('INSERT INTO employee_salary_timelines');
+	});
+
+	it('skips the use ledger insert and timeline advance when durable use already exists', async () => {
+		const payload = buildPayrollSlipProvenancePayload(monthlyInput());
+		mockRecorderDb({ ...payload }, { useExists: true, timelineVersion: 3 });
+
+		const stored = await recordPayrollSlipProvenance(
+			connection,
+			monthlyInput()
+		);
+
+		expect(stored?.id).toBe(9001);
+		const text = allCallText();
+		expect(text).not.toContain('INSERT INTO employee_salary_payroll_use');
+		expect(text).not.toContain('UPDATE employee_salary_timelines');
+		expect(text).not.toContain('INSERT INTO employee_salary_timelines');
 	});
 
 	it('rejects a slip whose legacy totals disagree with the calculation', async () => {
