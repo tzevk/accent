@@ -45,15 +45,25 @@ import type { IndiaIncomeTaxStageInput } from './statutory-pipeline';
  * `unavailable` state, never into a fallback value.
  *
  * Recorded-slip contribution, stated plainly so no reader overclaims it:
- * - Tax deducted: each recorded slip in the Indian fiscal year to date
- *   supplies its stored `tds` column, including a recorded zero. A slip
- *   whose `tds` is null or unreadable supplies nothing for its month.
- * - Taxable earnings and periodic Professional Tax: recorded slips supply
- *   no usable figure. `payroll_slips` has no taxable-earnings column (gross
- *   is never substituted), and its `pt` column was priced by the legacy
- *   Maharashtra-only schedule, so it cannot evidence periodic PT for the
- *   half-yearly/yearly states. Those figures come only from reviewed
- *   opening records whose coverage reconciles month by month.
+ * - Tax deducted: only counted slips supply their stored `tds` column —
+ *   paid/processed slips in a finalized/paid run, plus grandfathered
+ *   no-run legacy slips when paid. Draft or unpaid slips never count as
+ *   tax deducted; their months fall to reviewed openings or gap. A counted
+ *   slip whose `tds` is null or unreadable supplies nothing for its month
+ *   and blocks that month by name.
+ * - Taxable earnings and periodic Professional Tax: an authoritative
+ *   newly calculated slip supplies its frozen provenance instead of a
+ *   reviewed opening — `currentTaxableEarnings` for taxable earnings, and
+ *   the frozen gross plus Professional Tax line for periodic PT. Authoritative
+ *   means the month's Payroll Run is `finalized` or `paid`, the slip's
+ *   payment status is `paid` or `processed`, and the frozen provenance
+ *   Employee, month, and company all match this calculation. Gross pay is
+ *   never substituted for taxable earnings, and an opening fragment covering
+ *   a month a provenance slip also covers blocks instead of double-counting.
+ * - Legacy slips without frozen provenance supply no taxable or periodic PT
+ *   figure (`payroll_slips` has no taxable-earnings column, and its `pt`
+ *   column was priced by the legacy Maharashtra-only schedule), so those
+ *   months still require reviewed opening records.
  *
  * Reconciliation is per figure and per month. Every month from the later of
  * the fiscal-year start and the employment start, up to the month before
@@ -87,6 +97,21 @@ export type StatutoryEmploymentEvidence =
 	| Readonly<{ state: 'unavailable' }>
 	| Readonly<{ state: 'not_found' }>;
 
+/** Frozen figures read from one slip's recorded calculation provenance. */
+export type RecordedSlipProvenanceEvidence = Readonly<{
+	employeeId: number;
+	/** Provenance month as `YYYY-MM`. */
+	month: string;
+	/** Frozen payload `companyKey`; null on pre-field rows, which supply no figures. */
+	company: string | null;
+	/** Frozen current-period taxable earnings, or null when not calculated. */
+	currentTaxableEarnings: string | null;
+	/** Frozen slip gross pay (the periodic PT base), or null when unreadable. */
+	grossPay: string | null;
+	/** Frozen Professional Tax line amount, or null when no such line exists. */
+	professionalTax: string | null;
+}>;
+
 export type RecordedSlipEvidence = Readonly<{
 	slipId: number;
 	/** Payroll month as `YYYY-MM`. */
@@ -94,6 +119,12 @@ export type RecordedSlipEvidence = Readonly<{
 	/** Stored `tds` column as decimal text, or null when not recorded. */
 	taxDeducted: string | null;
 	paymentStatus: string | null;
+	/** Payroll Run status for the slip month, or null when no run exists. */
+	runStatus?: string | null;
+	/** Frozen provenance figures; absent on legacy slips. */
+	provenance?: RecordedSlipProvenanceEvidence | null;
+	/** Stored `pt` column as decimal text; corroborates an absent frozen PT line. */
+	storedProfessionalTax?: string | null;
 }>;
 
 export type RecordedSlipTaxEvidence =
@@ -162,6 +193,8 @@ export type StatutoryInputBlockerCode =
 	| 'opening_overlap'
 	| 'tax_opening_overlaps_recorded_slip'
 	| 'opening_gap'
+	| 'opening_overlaps_recorded_slip'
+	| 'recorded_slip_provenance_mismatch'
 	| 'recorded_slips_unavailable'
 	| 'recorded_slip_tax_unavailable'
 	| 'recorded_slip_duplicate_month'
@@ -339,6 +372,71 @@ function parseAmountText(value: string | null): string | null {
 	const amount = R(text);
 	if (amount.lt(0) || !amount.isFinite()) return null;
 	return amount.toFixed();
+}
+
+/** Run statuses that lock a month (pinned Payroll Run workflow). */
+const AUTHORITATIVE_RUN_STATUSES: Readonly<Record<string, true>> = {
+	finalized: true,
+	paid: true,
+};
+/** Slip payment statuses that evidence a submitted, payable slip. */
+const AUTHORITATIVE_PAYMENT_STATUSES: Readonly<Record<string, true>> = {
+	paid: true,
+	processed: true,
+};
+
+/**
+ * Provenance identity is trustworthy for this calculation: present, and its
+ * Employee, month, and company all match the slip and the caller evidence.
+ */
+function hasValidProvenanceIdentity(
+	slip: RecordedSlipEvidence,
+	employeeId: number,
+	companyKey: string
+): boolean {
+	const provenance = slip.provenance;
+	return (
+		provenance != null &&
+		provenance.employeeId === employeeId &&
+		provenance.month === slip.month &&
+		provenance.company === companyKey
+	);
+}
+
+/**
+ * A slip may supply frozen-provenance figures only when its Payroll Run is
+ * finalized/paid, the slip was paid/processed, and the provenance identity
+ * validates. Legacy slips and draft months fall back to reviewed openings.
+ */
+function hasAuthoritativeProvenance(
+	slip: RecordedSlipEvidence,
+	employeeId: number,
+	companyKey: string
+): boolean {
+	return (
+		slip.runStatus != null &&
+		AUTHORITATIVE_RUN_STATUSES[slip.runStatus] === true &&
+		slip.paymentStatus != null &&
+		AUTHORITATIVE_PAYMENT_STATUSES[slip.paymentStatus] === true &&
+		hasValidProvenanceIdentity(slip, employeeId, companyKey)
+	);
+}
+
+/**
+ * Stored-tax history counts only submitted money: paid/processed slips in
+ * a finalized/paid run, plus grandfathered legacy slips with no Payroll
+ * Run row at all (published under the run-visibility rule) when paid. A
+ * present draft/processing/cancelled run, or an unpaid slip, never counts
+ * as tax deducted. Fixture slips with no run status keep the legacy
+ * no-run reading.
+ */
+function countsForTaxHistory(slip: RecordedSlipEvidence): boolean {
+	return (
+		slip.paymentStatus != null &&
+		AUTHORITATIVE_PAYMENT_STATUSES[slip.paymentStatus] === true &&
+		(slip.runStatus == null ||
+			AUTHORITATIVE_RUN_STATUSES[slip.runStatus] === true)
+	);
 }
 
 // ── Fragment collection ─────────────────────────────────────────────────
@@ -667,10 +765,35 @@ export function buildStatutoryPayrollInputs(
 				continue;
 			}
 			usedSlips.push(slip);
+			if (!countsForTaxHistory(slip)) continue;
 			const amount = parseAmountText(slip.taxDeducted);
 			if (amount !== null) {
 				slipTaxByMonth.set(slip.month, { slip, amount });
 			}
+		}
+	}
+
+	// Frozen provenance identity is validated here, once, for every used
+	// slip: a mismatch blocks the provenance figures (taxable earnings and
+	// periodic PT) instead of trusting amounts frozen for another Employee,
+	// month, or company. A pre-field row (frozen company absent) supplies
+	// no figures and falls back to reviewed openings without a mismatch.
+	// The stored-slip tax path below is unaffected.
+	for (const slip of usedSlips) {
+		const provenance = slip.provenance;
+		if (
+			provenance != null &&
+			(provenance.employeeId !== input.employeeId ||
+				provenance.month !== slip.month ||
+				(provenance.company !== null &&
+					provenance.company !== input.companyKey))
+		) {
+			reasons.push({
+				code: 'recorded_slip_provenance_mismatch',
+				slipId: slip.slipId,
+				month: slip.month,
+				message: `Recorded Payroll Slip #${slip.slipId} frozen provenance names Employee #${provenance.employeeId} for ${provenance.month} at company ${provenance.company ?? '(none)'}, not Employee #${input.employeeId} for ${slip.month} at ${input.companyKey}. Its frozen amounts are not used.`,
+			});
 		}
 	}
 
@@ -748,39 +871,81 @@ export function buildStatutoryPayrollInputs(
 		});
 	};
 
-	// Taxable earnings (slips supply none).
+	// Taxable earnings (reviewed openings plus authoritative slip provenance).
 	let taxableFigure: StatutoryFigureReconciliation = notRequiredFigure();
-	if (incomeTaxConfigured && openingsUnavailable) {
-		reportOpeningsUnavailable();
-		taxableFigure = blockedFigure();
-	} else if (incomeTaxConfigured) {
+	if (incomeTaxConfigured) {
 		const fragments = moneyFragments('taxableEarnings', windowMonths);
 		assertNoFragmentOverlap('taxableEarnings', fragments);
-		const covered = new Set(fragments.flatMap((f) => f.months));
+		const slipTaxableByMonth = new Map<
+			string,
+			{ slip: RecordedSlipEvidence; amount: string }
+		>();
+		for (const slip of usedSlips) {
+			if (
+				!hasAuthoritativeProvenance(slip, input.employeeId, input.companyKey)
+			) {
+				continue;
+			}
+			const amount = parseAmountText(
+				slip.provenance?.currentTaxableEarnings ?? null
+			);
+			if (amount !== null) {
+				slipTaxableByMonth.set(slip.month, { slip, amount });
+			}
+		}
+		for (const fragment of fragments) {
+			for (const month of fragment.months) {
+				const hit = slipTaxableByMonth.get(month);
+				if (hit) {
+					reasons.push({
+						code: 'opening_overlaps_recorded_slip',
+						figure: 'taxableEarnings',
+						recordId: fragment.recordId,
+						slipId: hit.slip.slipId,
+						month,
+						message: `Opening record #${fragment.recordId} covers taxableEarnings for ${month}, which also has authoritative provenance on Payroll Slip #${hit.slip.slipId}. Counting both would double-count that month.`,
+					});
+				}
+			}
+		}
+		const covered = new Set<string>([
+			...fragments.flatMap((f) => f.months),
+			...slipTaxableByMonth.keys(),
+		]);
 		const missing = windowMonths.filter((month) => !covered.has(month));
 		gapBlocker(
 			'taxableEarnings',
 			missing,
-			'reviewed opening figures; recorded slips carry no taxable-earnings figure'
+			'authoritative recorded Payroll Slip provenance or reviewed opening figures'
 		);
+		if (missing.length > 0 && openingsUnavailable) {
+			reportOpeningsUnavailable();
+		}
 		const figureBlocked =
 			missing.length > 0 ||
 			reasons.some(
 				(reason) =>
-					reason.figure === 'taxableEarnings' && reason.code !== 'opening_gap'
+					(reason.figure === 'taxableEarnings' &&
+						reason.code !== 'opening_gap') ||
+					reason.code === 'recorded_slip_provenance_mismatch'
 			);
 		if (!figureBlocked && periodValid) {
-			const total = fragments.reduce(
-				(sum, fragment) => add(sum, fragment.amount),
-				R(0)
-			);
+			let total = R(0);
+			const slipIds: number[] = [];
+			for (const fragment of fragments) {
+				total = add(total, fragment.amount);
+			}
+			for (const { slip, amount } of slipTaxableByMonth.values()) {
+				total = add(total, amount);
+				slipIds.push(slip.slipId);
+			}
 			taxableFigure = {
 				status: 'explicit',
 				amount: total.toFixed(),
 				grossAmount: null,
 				coveredMonths: [...covered].sort(),
 				sourceRecordIds: fragments.map((f) => f.recordId),
-				slipIds: [],
+				slipIds,
 			};
 		} else {
 			taxableFigure = {
@@ -809,7 +974,7 @@ export function buildStatutoryPayrollInputs(
 			assertNoFragmentOverlap('taxDeducted', fragments);
 			for (const fragment of fragments) {
 				for (const month of fragment.months) {
-					const slip = usedSlips.find((row) => row.month === month);
+					const slip = slipTaxByMonth.get(month)?.slip;
 					if (slip) {
 						reasons.push({
 							code: 'tax_opening_overlaps_recorded_slip',
@@ -823,6 +988,7 @@ export function buildStatutoryPayrollInputs(
 				}
 			}
 			for (const slip of usedSlips) {
+				if (!countsForTaxHistory(slip)) continue;
 				if (!slipTaxByMonth.has(slip.month)) {
 					reasons.push({
 						code: 'recorded_slip_tax_unavailable',
@@ -985,18 +1151,18 @@ export function buildStatutoryPayrollInputs(
 			} else if (periodValid) {
 				try {
 					const config = getProfessionalTaxStateConfig(state, period.startDate);
-					if (config.frequency !== 'monthly' && openingsUnavailable) {
-						reportOpeningsUnavailable();
-						professionalTaxFigure = blockedFigure();
-					} else if (config.frequency !== 'monthly') {
+					if (config.frequency !== 'monthly') {
 						const ptPeriod =
 							config.frequency === 'yearly'
 								? fiscalYearPeriod(period.startDate)
 								: halfYearPeriod(period.startDate);
-						const ptWindow = enumerateMonths(
-							monthOf(ptPeriod.start),
-							targetMonth
-						);
+						const ptWindowStartMonth =
+							employmentStart !== null &&
+							isValidDay(employmentStart) &&
+							monthOf(employmentStart) > monthOf(ptPeriod.start)
+								? monthOf(employmentStart)
+								: monthOf(ptPeriod.start);
+						const ptWindow = enumerateMonths(ptWindowStartMonth, targetMonth);
 						const ptWindowSet = new Set(ptWindow);
 						const fragments: ProfessionalTaxFragment[] = [];
 						for (const { record, terms } of validOpenings) {
@@ -1025,22 +1191,87 @@ export function buildStatutoryPayrollInputs(
 							});
 						}
 						assertNoFragmentOverlap('professionalTax', fragments);
-						const covered = new Set(fragments.flatMap((f) => f.months));
+						// Authoritative provenance slips inside the PT window supply
+						// the exact frozen gross plus Professional Tax line. The
+						// pinned pipeline emits no PT line at zero, so an absent
+						// line evidences zero only when the slip's stored PT
+						// column agrees; otherwise the month covers nothing.
+						const slipPtByMonth = new Map<
+							string,
+							{ slip: RecordedSlipEvidence; gross: string; tax: string }
+						>();
+						for (const slip of usedSlips) {
+							if (!ptWindowSet.has(slip.month)) continue;
+							if (
+								!hasAuthoritativeProvenance(
+									slip,
+									input.employeeId,
+									input.companyKey
+								)
+							) {
+								continue;
+							}
+							const gross = parseAmountText(slip.provenance?.grossPay ?? null);
+							const lineTax = parseAmountText(
+								slip.provenance?.professionalTax ?? null
+							);
+							const tax =
+								lineTax ??
+								(parseAmountText(slip.storedProfessionalTax ?? null) === '0'
+									? '0'
+									: null);
+							if (gross === null || tax === null) continue;
+							slipPtByMonth.set(slip.month, { slip, gross, tax });
+						}
+						for (const fragment of fragments) {
+							for (const month of fragment.months) {
+								const hit = slipPtByMonth.get(month);
+								if (hit) {
+									reasons.push({
+										code: 'opening_overlaps_recorded_slip',
+										figure: 'professionalTax',
+										recordId: fragment.recordId,
+										slipId: hit.slip.slipId,
+										month,
+										message: `Opening record #${fragment.recordId} covers professionalTax for ${month}, which also has authoritative provenance on Payroll Slip #${hit.slip.slipId}. Counting both would double-count that month.`,
+									});
+								}
+							}
+						}
+						const covered = new Set<string>([
+							...fragments.flatMap((f) => f.months),
+							...slipPtByMonth.keys(),
+						]);
 						const missing = ptWindow.filter((month) => !covered.has(month));
 						gapBlocker(
 							'professionalTax',
 							missing,
-							'reviewed opening figures; recorded slip Professional Tax was priced by the legacy Maharashtra schedule and cannot evidence this state'
+							'authoritative recorded Payroll Slip provenance or reviewed opening figures; legacy recorded slip Professional Tax was priced by the Maharashtra schedule and cannot evidence this state'
 						);
+						if (missing.length > 0 && openingsUnavailable) {
+							reportOpeningsUnavailable();
+						}
 						const figureBlocked = reasons.some(
-							(reason) => reason.figure === 'professionalTax'
+							(reason) =>
+								reason.figure === 'professionalTax' ||
+								reason.code === 'recorded_slip_provenance_mismatch'
 						);
 						if (!figureBlocked) {
 							let gross = R(0);
 							let tax = R(0);
+							const slipIds: number[] = [];
 							for (const fragment of fragments) {
 								gross = add(gross, fragment.grossAmount);
 								tax = add(tax, fragment.professionalTaxAmount);
+							}
+							for (const {
+								slip,
+								gross: slipGross,
+								tax: slipTax,
+							} of slipPtByMonth.values()) {
+								gross = add(gross, slipGross);
+								tax = add(tax, slipTax);
+								slipIds.push(slip.slipId);
 							}
 							priorProfessionalTax = {
 								gross: gross.toFixed(),
@@ -1052,7 +1283,7 @@ export function buildStatutoryPayrollInputs(
 								grossAmount: gross.toFixed(),
 								coveredMonths: [...covered].sort(),
 								sourceRecordIds: fragments.map((f) => f.recordId),
-								slipIds: [],
+								slipIds,
 							};
 						} else {
 							professionalTaxFigure = {
@@ -1245,7 +1476,12 @@ const slipRowsSchema = z.array(
 		id: z.number().int().positive(),
 		month: z.union([z.string(), z.date()]),
 		tds: z.union([z.string(), z.number()]).nullable(),
+		pt: z.union([z.string(), z.number()]).nullable().optional(),
 		payment_status: z.string().nullable(),
+		run_status: z.string().nullable().optional(),
+		provenance_employee_id: z.number().int().positive().nullable().optional(),
+		provenance_month: z.union([z.string(), z.date()]).nullable().optional(),
+		provenance_payload: z.unknown().optional(),
 	})
 );
 
@@ -1258,6 +1494,70 @@ function storedDayText(value: string | Date | null): string | null {
 	}
 	const text = value.trim();
 	return text === '' ? null : text.slice(0, 10);
+}
+
+/** The frozen figures this reader may reuse from a provenance payload. */
+const slipPayloadFiguresSchema = z.object({
+	companyKey: z.string().optional(),
+	totals: z.object({ grossPay: z.string() }),
+	components: z.object({
+		deductions: z.array(z.object({ code: z.string(), amount: z.string() })),
+	}),
+	statutoryProvenance: z
+		.object({
+			grossPay: z.string().nullable().optional(),
+			incomeTax: z
+				.object({
+					status: z.string(),
+					currentTaxableEarnings: z.string().optional(),
+				})
+				.optional(),
+		})
+		.optional(),
+});
+
+/**
+ * Reads only the exact frozen figures: current taxable earnings (solely
+ * from a calculated income-tax provenance), slip gross pay (the periodic
+ * PT base), and the single Professional Tax deduction line. Anything
+ * unreadable or absent reads as null here and covers no month downstream;
+ * gross is never used as taxable earnings.
+ */
+function extractProvenanceFigures(payload: unknown): Readonly<{
+	companyKey: string | null;
+	currentTaxableEarnings: string | null;
+	grossPay: string | null;
+	professionalTax: string | null;
+}> {
+	const empty = {
+		companyKey: null,
+		currentTaxableEarnings: null,
+		grossPay: null,
+		professionalTax: null,
+	};
+	let raw: unknown = payload;
+	if (typeof raw === 'string') {
+		try {
+			raw = JSON.parse(raw);
+		} catch {
+			return empty;
+		}
+	}
+	const parsed = slipPayloadFiguresSchema.safeParse(raw);
+	if (!parsed.success) return empty;
+	const statutory = parsed.data.statutoryProvenance;
+	const ptLines = parsed.data.components.deductions.filter(
+		(line) => line.code === 'Professional_Tax'
+	);
+	return {
+		companyKey: parsed.data.companyKey ?? null,
+		currentTaxableEarnings:
+			statutory?.incomeTax?.status === 'calculated'
+				? (statutory.incomeTax.currentTaxableEarnings ?? null)
+				: null,
+		grossPay: statutory?.grossPay ?? parsed.data.totals.grossPay,
+		professionalTax: ptLines.length === 1 ? ptLines[0]!.amount : null,
+	};
 }
 
 async function readStatutoryEmployment(
@@ -1302,24 +1602,52 @@ async function readRecordedSlipTax(
 ): Promise<RecordedSlipTaxEvidence> {
 	try {
 		const [rows] = await drizzle({ client: connection }).execute(sql`
-			SELECT id, month, tds, payment_status
-			FROM payroll_slips
-			WHERE employee_id = ${employeeId}
-			  AND month >= ${fiscalYearStart}
-			  AND month < ${periodStart}
-			ORDER BY month ASC, id ASC
+			SELECT ps.id, ps.month, ps.tds, ps.pt, ps.payment_status,
+			       pr.status AS run_status,
+			       pp.employee_id AS provenance_employee_id,
+			       pp.month AS provenance_month,
+			       pp.payload AS provenance_payload
+			FROM payroll_slips ps
+			LEFT JOIN payroll_runs pr
+			  ON pr.month = MONTH(ps.month) AND pr.year = YEAR(ps.month)
+			  AND pr.run_number = 1
+			LEFT JOIN payroll_slip_provenance pp
+			  ON pp.slip_id = ps.id AND pp.employee_id = ps.employee_id
+			WHERE ps.employee_id = ${employeeId}
+			  AND ps.month >= ${fiscalYearStart}
+			  AND ps.month < ${periodStart}
+			ORDER BY ps.month ASC, ps.id ASC
 		`);
 		const slips = slipRowsSchema.parse(rows);
 		const evidence: RecordedSlipEvidence[] = [];
 		for (const slip of slips) {
 			const day = storedDayText(slip.month);
+			const provenanceEmployeeId = slip.provenance_employee_id ?? null;
+			const provenanceDay = storedDayText(slip.provenance_month ?? null);
+			const figures = extractProvenanceFigures(slip.provenance_payload);
 			evidence.push({
 				slipId: slip.id,
 				// An unreadable stored month stays visibly invalid for the
 				// builder instead of being dropped here.
 				month: day === null ? '' : day.slice(0, 7),
 				taxDeducted: slip.tds === null ? null : String(slip.tds).trim(),
+				storedProfessionalTax: slip.pt == null ? null : String(slip.pt).trim(),
 				paymentStatus: slip.payment_status,
+				runStatus: slip.run_status ?? null,
+				// Company identity comes only from the frozen payload
+				// `companyKey` (absent on pre-field rows); the Employee's
+				// current company is never used as proof.
+				provenance:
+					provenanceEmployeeId === null
+						? null
+						: {
+								employeeId: provenanceEmployeeId,
+								month: provenanceDay === null ? '' : provenanceDay.slice(0, 7),
+								company: figures.companyKey,
+								currentTaxableEarnings: figures.currentTaxableEarnings,
+								grossPay: figures.grossPay,
+								professionalTax: figures.professionalTax,
+							},
 			});
 		}
 		return { state: 'read', slips: evidence };

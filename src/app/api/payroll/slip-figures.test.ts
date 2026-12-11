@@ -28,7 +28,12 @@ const { GET: getSlips } = await import('@/app/api/payroll/slips/route');
 const { GET: getBulkPdf } = await import('@/app/api/payroll/bulk-pdf/route');
 const { renderSlipsPdf, slipSalaryContextNotice } =
 	await import('@/lib/slip-pdf');
-const { slipFigures, normalizedSlipFigures } = await import('@/lib/payroll');
+const {
+	slipFigures,
+	normalizedSlipFigures,
+	isFrappePayrollSlip,
+	ptAdjustmentFor,
+} = await import('@/lib/payroll');
 
 const grant = grantFor(mocks.mockEnsurePermission);
 
@@ -425,5 +430,173 @@ describe('Payroll Slip figures are derived once (issue #251)', () => {
 		expect(slipSalaryContextNotice({ state: 'ambiguous' })).toContain(
 			'MORE THAN ONE SALARY AGREEMENT'
 		);
+	});
+});
+
+describe('Frappe-priced Payroll Slips (#501) keep their calculated figures', () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+		mocks.mockDbConnect.mockResolvedValue({
+			execute: mocks.mockExecute,
+			release: vi.fn(),
+		});
+		stubQueries(FIXED_DA);
+	});
+
+	const frappeRow = {
+		id: 501,
+		month: MONTH,
+		employee_id: 21,
+		basic: '30000.00',
+		da_used: '4500.00',
+		da: '4500.00',
+		salary_profile_id: 701,
+		salary_profile_source: 'payroll_agreements',
+		salary_context: {
+			figure_basic: 99999,
+			salary_profile_source: 'payroll_agreements',
+		},
+		total_earnings: '75000.00',
+		total_deductions: '5000.00',
+		net_pay: '70000.00',
+		pt: '200.00',
+		profile_basic: 88888,
+	};
+
+	it('identifies Frappe slips by recorded source, on the row or its context', () => {
+		expect(isFrappePayrollSlip(frappeRow)).toBe(true);
+		expect(
+			isFrappePayrollSlip({
+				salary_context: { agreement_source: 'payroll_agreements' },
+			})
+		).toBe(true);
+		expect(isFrappePayrollSlip(SLIP_ROWS[0])).toBe(false);
+		expect(isFrappePayrollSlip(null)).toBe(false);
+	});
+
+	it('never resplits Frappe Basic/DA by the legacy DA rate, whatever profiles say', () => {
+		// A fixed scheduled DA of 2500 re-splits every legacy slip above; the
+		// Frappe slip's calculated DA of 4500 stands, and its Basic never
+		// absorbs the difference.
+		expect(rawFigures(frappeRow)).toEqual({
+			basic: 30000,
+			da: 4500,
+			basicPlusDa: 34500,
+			gross: 75000,
+			deductions: 5000,
+			net: 70000,
+		});
+		expect(slipFigures(frappeRow, { scheduledDA: 2500 }).da).toBe(4500);
+
+		// A stored zero Basic on a Frappe slip (an hourly slip priced from
+		// submitted Payable Hours lands its wage in other earnings) is a real
+		// zero: no context figure and no profile key repairs it.
+		const zeroBasic = {
+			...frappeRow,
+			basic: '0.00',
+			da_used: '0.00',
+			da: '0.00',
+			total_earnings: '12000.00',
+		};
+		expect(rawFigures(zeroBasic)).toMatchObject({
+			basic: 0,
+			da: 0,
+			basicPlusDa: 0,
+			gross: 12000,
+		});
+	});
+
+	it('exempts Frappe slips from the February PT correction only', () => {
+		const february = '2026-02-01';
+		expect(Number(ptAdjustmentFor(frappeRow, february))).toBe(0);
+		// Legacy slips keep the flat February correction (300 - stored 200).
+		expect(Number(ptAdjustmentFor({ pt: '200.00' }, february))).toBe(100);
+		expect(Number(ptAdjustmentFor({ pt: '200.00' }, MONTH))).toBe(0);
+	});
+
+	it('never labels a Frappe agreement unconfirmed for missing from the legacy context', () => {
+		// The legacy context reader reports a `payroll_agreements` slip as
+		// `unavailable` because it resolves no Salary Profile for it. That
+		// reviewed agreement is confirmed by its own provenance, so the
+		// printed disclosure must stay silent in either source spelling.
+		expect(
+			slipSalaryContextNotice({
+				state: 'unavailable',
+				salary_profile_source: 'payroll_agreements',
+			})
+		).toBe('');
+		expect(
+			slipSalaryContextNotice({
+				state: 'unavailable',
+				agreement_source: 'payroll_agreements',
+			})
+		).toBe('');
+		// A legacy slip the context genuinely cannot confirm keeps its notice.
+		expect(slipSalaryContextNotice({ state: 'unavailable' })).toContain(
+			'COULD NOT BE CONFIRMED'
+		);
+	});
+
+	it('keeps stored Basic/DA in the listing and the PDF under a fixed legacy DA rate', async () => {
+		mocks.mockExecute.mockImplementation(async (sql: unknown) => {
+			const text = String(sql);
+			if (text.includes('FROM payroll_schedules')) return [FIXED_DA, undefined];
+			if (text.includes('FROM employee_salary_profile'))
+				return [PROFILES, undefined];
+			if (text.includes('FROM payroll_slips')) return [[frappeRow], undefined];
+			return [[], undefined];
+		});
+
+		const expected = {
+			basic: 30000,
+			da: 4500,
+			basicPlusDa: 34500,
+			gross: 75000,
+			deductions: 5000,
+			net: 70000,
+		};
+
+		const listed = await listedSlips();
+		expect(listed.map(normalizedFigures)).toEqual([expected]);
+		// A normalized-row reader (dashboard, company sheet, PDF document)
+		// reads the same split back without deriving it again.
+		expect(listed.map(normalizedSlipFigures)).toEqual([expected]);
+
+		const rendered = await pdfSlips();
+		expect(rendered.map(normalizedFigures)).toEqual([expected]);
+		expect(rendered.map(normalizedSlipFigures)).toEqual([expected]);
+		// The context the PDF was handed is the legacy reader's `unavailable`
+		// for this source, yet the document prints no unconfirmed disclosure.
+		expect(rendered[0]?.salary_context).toMatchObject({
+			state: 'unavailable',
+			salary_profile_source: 'payroll_agreements',
+		});
+		expect(slipSalaryContextNotice(rendered[0]?.salary_context)).toBe('');
+	});
+
+	it('does not search the legacy DA schedule to normalize an all-Frappe PDF batch', async () => {
+		mocks.mockExecute.mockImplementation(async (sql: unknown) => {
+			const text = String(sql);
+			if (text.includes('FROM payroll_schedules')) return [FIXED_DA, undefined];
+			if (text.includes('FROM employee_salary_profile'))
+				return [PROFILES, undefined];
+			if (text.includes('FROM payroll_slips')) return [[frappeRow], undefined];
+			return [[], undefined];
+		});
+
+		const rendered = await pdfSlips();
+		expect(rendered.map(normalizedSlipFigures)).toEqual([
+			{
+				basic: 30000,
+				da: 4500,
+				basicPlusDa: 34500,
+				gross: 75000,
+				deductions: 5000,
+				net: 70000,
+			},
+		]);
+		expect(
+			statements().some((sql) => sql.includes('FROM payroll_schedules'))
+		).toBe(false);
 	});
 });

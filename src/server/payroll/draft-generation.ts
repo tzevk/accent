@@ -203,6 +203,8 @@ export type PayrollDraftPlan = Readonly<{
 export type BuildPayrollDraftPlanInput = Readonly<{
 	employeeId: number;
 	month: string;
+	/** Exact reviewed company key from the preview selection; frozen into provenance. */
+	companyKey: string;
 	recordedBy?: number | null;
 	slip: PayrollCalculationResult;
 	evidence: Readonly<{
@@ -931,6 +933,7 @@ export function buildPayrollDraftPlan(
 	const provenanceInput: Omit<RecordPayrollSlipProvenanceInput, 'slipId'> = {
 		employeeId: input.employeeId,
 		month: input.month,
+		companyKey: input.companyKey,
 		...(input.recordedBy === undefined ? {} : { recordedBy: input.recordedBy }),
 		calculator: {
 			calculatorId: 'statutory-pipeline',
@@ -1056,6 +1059,7 @@ export async function generatePayrollDraft(
 	const built = buildPayrollDraftPlan({
 		employeeId: input.employeeId,
 		month: input.month,
+		companyKey: input.companyKey,
 		recordedBy: input.recordedBy,
 		slip: preview.pipeline.slip,
 		evidence: preview.evidence,

@@ -189,6 +189,11 @@ describe('pay-period spreading', () => {
 		expect(result.effectiveRemainingSubPeriods.toString()).toBe('5.5');
 		// (182000 - 62000) / 5.5 = 21818.1818..., halved for payment days.
 		expect(result.payPeriodTdsExact.toString()).toBe('10909.090909090909091');
+		// The pipeline reinserts this pre-share amount on the variable tax
+		// row and lets payment-days proration apply the share exactly once.
+		expect(result.currentPeriodTaxExact.toString()).toBe(
+			'21818.181818181818182'
+		);
 		expect(result.payPeriodTds.toString()).toBe('10909.09');
 	});
 

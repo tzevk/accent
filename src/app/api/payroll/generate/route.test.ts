@@ -7,7 +7,9 @@ const mocks = vi.hoisted(() => ({
 	mockDbConnect: vi.fn(),
 	mockWithDb: vi.fn(),
 	mockWithTransaction: vi.fn(),
-	mockPreviewPayrollCalculation: vi.fn(),
+	mockPreviewActivatedPayroll: vi.fn(),
+	mockResolvePayrollGenerationActivation: vi.fn(),
+	mockDiscoverPayrollGenerationCandidates: vi.fn(),
 	mockEnsurePermission: vi.fn(),
 	mockExecute: vi.fn(),
 	mockGenerateMonthlyPayroll: vi.fn(),
@@ -24,8 +26,12 @@ vi.mock('@/utils/database', () => ({
 	withDb: mocks.mockWithDb,
 	withTransaction: mocks.mockWithTransaction,
 }));
-vi.mock('@/server/payroll/payroll-preview', () => ({
-	previewPayrollCalculation: mocks.mockPreviewPayrollCalculation,
+vi.mock('@/server/payroll/generation-wiring', () => ({
+	previewActivatedPayroll: mocks.mockPreviewActivatedPayroll,
+	resolvePayrollGenerationActivation:
+		mocks.mockResolvePayrollGenerationActivation,
+	discoverPayrollGenerationCandidates:
+		mocks.mockDiscoverPayrollGenerationCandidates,
 }));
 vi.mock('@/utils/api-permissions', () => ({
 	ensurePermission: mocks.mockEnsurePermission,
@@ -110,8 +116,6 @@ const frappeBody = (overrides: Record<string, unknown> = {}) => ({
 	employee_id: 7,
 	preview: true,
 	calculator: 'frappe',
-	companyKey: 'Accent Techno Solutions Pvt Ltd',
-	incomeTax: { kind: 'none' },
 	...overrides,
 });
 
@@ -134,7 +138,8 @@ const expectRejectedFrappePreview = async (res: Response) => {
 	const body = await res.json();
 	expect(body.success).toBe(false);
 	expect(typeof body.error).toBe('string');
-	expect(mocks.mockPreviewPayrollCalculation).not.toHaveBeenCalled();
+	expect(mocks.mockPreviewActivatedPayroll).not.toHaveBeenCalled();
+	expect(mocks.mockResolvePayrollGenerationActivation).not.toHaveBeenCalled();
 	expect(mocks.mockWithDb).not.toHaveBeenCalled();
 	expect(mocks.mockExecute).not.toHaveBeenCalled();
 	expectNoWrites();
@@ -172,6 +177,10 @@ describe('payroll generate API — roster eligibility and Payroll Run lock (issu
 		});
 		mocks.mockLoadPayrollRunRoster.mockResolvedValue(roster());
 		mocks.mockPayrollGenerationRefusal.mockReturnValue(null);
+		mocks.mockResolvePayrollGenerationActivation.mockResolvedValue({
+			kind: 'missing',
+		});
+		mocks.mockDiscoverPayrollGenerationCandidates.mockResolvedValue([]);
 	});
 
 	it('denies a caller without payroll:create', async () => {
@@ -311,6 +320,52 @@ describe('payroll generate API — roster eligibility and Payroll Run lock (issu
 		);
 	});
 
+	it('ignores caller company/tax overrides in write generation and returns its blocked summary unchanged', async () => {
+		grant('payroll:create');
+		mocks.mockExecute.mockResolvedValue([[DRAFT_RUN], undefined]);
+		mocks.mockGenerateMonthlyPayroll.mockResolvedValue({
+			month: '2026-08-01',
+			total: 1,
+			success: 0,
+			failed: 1,
+			skipped: 0,
+			errors: [],
+			blocked: [
+				{
+					employee_id: 7,
+					employee_code: 'EMP007',
+					stage: 'statutory-selection',
+					code: 'payroll_period_missing',
+					message: 'No explicit Payroll Period evidence was supplied.',
+				},
+			],
+		});
+
+		const res = await POST(
+			jsonRequest({
+				month: '2026-08-01',
+				all: true,
+				companyKey: 'Accent Co',
+				incomeTax: { kind: 'bogus' },
+			})
+		);
+
+		expect(res.status).toBe(200);
+		const body = await res.json();
+		expect(body.results.blocked).toEqual([
+			expect.objectContaining({
+				employee_id: 7,
+				code: 'payroll_period_missing',
+			}),
+		]);
+		const options = mocks.mockGenerateMonthlyPayroll.mock.calls[0]?.[4];
+		expect(options).not.toHaveProperty('companyKey');
+		expect(options).toMatchObject({
+			payrollRunId: 7,
+			db: expect.objectContaining({ execute: mocks.mockExecute }),
+		});
+	});
+
 	it('previews through the shared roster without creating a run', async () => {
 		grant('payroll:create');
 		mocks.mockCalculateEmployeePayroll.mockResolvedValue({ net_pay: 100 });
@@ -326,6 +381,11 @@ describe('payroll generate API — roster eligibility and Payroll Run lock (issu
 			expect.anything(),
 			'2026-08-01'
 		);
+		expect(mocks.mockResolvePayrollGenerationActivation).toHaveBeenCalledWith(
+			expect.objectContaining({ execute: mocks.mockExecute }),
+			'2026-08-01'
+		);
+		expect(mocks.mockPreviewActivatedPayroll).not.toHaveBeenCalled();
 		expect(mocks.mockCalculateEmployeePayroll).toHaveBeenCalledWith(
 			7,
 			'2026-08-01',
@@ -386,57 +446,35 @@ describe('payroll generate API — roster eligibility and Payroll Run lock (issu
 		expect(mocks.mockCalculateEmployeePayroll).not.toHaveBeenCalled();
 	});
 
-	it('previews through the Frappe calculator when calculator=frappe, passing the result through', async () => {
+	it('previews through the shared stored-evidence seam when calculator=frappe, ignoring caller pricing overrides', async () => {
 		grant('payroll:create');
-		const incomeTax = {
-			kind: 'configured',
-			taxSlab: {
-				name: 'New Tax Regime: 2025-2026',
-				effectiveFrom: '2025-04-01',
-				allowTaxExemption: false,
-				standardTaxExemptionAmount: '75000',
-				taxReliefLimit: '1200000',
-				marginalReliefLimit: '1275000',
-				slabs: [{ fromAmount: '0', toAmount: '400000', percent: '0' }],
-				surchargeSlabs: [],
-				otherTaxesAndCharges: [
-					{
-						description: 'Health & Education Cess',
-						percent: '4',
-						minTaxableIncome: '0',
-						maxTaxableIncome: '0',
-					},
-				],
-			},
-			remainingSubPeriods: { state: 'explicit', amount: '6' },
-			taxableEarningCodes: ['BASIC'],
-			tdsComponentCode: 'INCOME_TAX',
-			tdsPrecision: 2,
-		};
 		const calculated = {
 			kind: 'calculated',
-			pipeline: {
+			employeeId: 7,
+			month: '2026-08-01',
+			preview: {
 				kind: 'calculated',
-				slip: { grossPay: '100000' },
-				provenance: { filingReadiness: { ready: false } },
-			},
-			evidence: {
-				period: { startDate: '2026-08-01', endDate: '2026-08-31' },
-				componentNames: { BASIC: 'Basic' },
+				pipeline: {
+					kind: 'calculated',
+					slip: { grossPay: '100000' },
+					provenance: { filingReadiness: { ready: false } },
+				},
+				evidence: {
+					period: { startDate: '2026-08-01', endDate: '2026-08-31' },
+					componentNames: { BASIC: 'Basic' },
+				},
 			},
 		};
-		mocks.mockPreviewPayrollCalculation.mockResolvedValue(calculated);
+		mocks.mockPreviewActivatedPayroll.mockResolvedValue(calculated);
 
 		const res = await POST(
-			jsonRequest({
-				month: '2026-08',
-				employee_id: 7,
-				preview: true,
-				calculator: 'frappe',
-				companyKey: 'Accent Techno Solutions Pvt Ltd',
-				incomeTax,
-				componentNames: { BASIC: 'Basic' },
-			})
+			jsonRequest(
+				frappeBody({
+					companyKey: 42,
+					incomeTax: { kind: 'bogus' },
+					componentNames: { BASIC: 123 },
+				})
+			)
 		);
 
 		expect(res.status).toBe(200);
@@ -445,47 +483,48 @@ describe('payroll generate API — roster eligibility and Payroll Run lock (issu
 		expect(body.preview).toBe(true);
 		expect(body.calculator).toBe('frappe');
 		expect(body.data).toEqual(calculated);
+		expect(body.data.preview).toEqual(calculated.preview);
 		expect(mocks.mockWithDb).toHaveBeenCalledTimes(1);
 		expect(mocks.mockWithTransaction).not.toHaveBeenCalled();
-		expect(mocks.mockPreviewPayrollCalculation).toHaveBeenCalledTimes(1);
-		expect(mocks.mockPreviewPayrollCalculation).toHaveBeenCalledWith(
+		// The explicit preview is not activation-gated in the route: the
+		// seam runs on stored evidence before rollout too.
+		expect(mocks.mockResolvePayrollGenerationActivation).not.toHaveBeenCalled();
+		expect(mocks.mockPreviewActivatedPayroll).toHaveBeenCalledTimes(1);
+		expect(mocks.mockPreviewActivatedPayroll).toHaveBeenCalledWith(
 			expect.objectContaining({ execute: mocks.mockExecute }),
-			{
-				employeeId: 7,
-				month: '2026-08',
-				companyKey: 'Accent Techno Solutions Pvt Ltd',
-				incomeTax,
-				componentNames: { BASIC: 'Basic' },
-			}
+			7,
+			'2026-08'
 		);
 		expect(mocks.mockCalculateEmployeePayroll).not.toHaveBeenCalled();
 		expect(mocks.mockLoadPayrollRunRoster).not.toHaveBeenCalled();
 		expect(runStatements()).toEqual([]);
 	});
 
-	it('returns Frappe preview blockers as 422 with stages and evidence, writing nothing', async () => {
+	it('returns stored-evidence preview blocks as structured 422, writing nothing', async () => {
 		grant('payroll:create');
+		const entries = [
+			{
+				employee_id: 7,
+				employee_code: 'EMP007',
+				stage: 'statutory-selection',
+				code: 'payroll_company_missing',
+				message: 'No statutory company evidence covers 2026-08.',
+			},
+			{
+				employee_id: 7,
+				employee_code: 'EMP007',
+				stage: 'calculation-inputs',
+				code: 'agreement_missing',
+				message: 'No payroll agreement covers 2026-08-01.',
+			},
+		];
 		const blocked = {
 			kind: 'blocked',
-			blockers: [
-				{
-					stage: 'calculation-inputs',
-					code: 'agreement_missing',
-					message: 'No payroll agreement covers 2026-08-01.',
-				},
-				{
-					stage: 'statutory-inputs',
-					code: 'opening_gap',
-					message: 'No evidence covers taxDeducted for 2026-07.',
-					figure: 'taxDeducted',
-				},
-			],
-			evidence: {
-				period: { startDate: '2026-08-01', endDate: '2026-08-31' },
-				componentNames: {},
-			},
+			employeeId: 7,
+			month: '2026-08-01',
+			blocked: entries,
 		};
-		mocks.mockPreviewPayrollCalculation.mockResolvedValue(blocked);
+		mocks.mockPreviewActivatedPayroll.mockResolvedValue(blocked);
 
 		const res = await POST(jsonRequest(frappeBody()));
 
@@ -495,20 +534,33 @@ describe('payroll generate API — roster eligibility and Payroll Run lock (issu
 		expect(body.preview).toBe(true);
 		expect(body.calculator).toBe('frappe');
 		expect(body.code).toBe('payroll_preview_blocked');
-		expect(body.error).toBe('No payroll agreement covers 2026-08-01.');
+		expect(body.error).toBe(entries[0]?.message);
 		expect(body.data).toEqual(blocked);
-		expect(body.blockers).toEqual(blocked.blockers);
-		expect(body.evidence).toEqual(blocked.evidence);
-		expect(mocks.mockPreviewPayrollCalculation).toHaveBeenCalledTimes(1);
-		expect(mocks.mockPreviewPayrollCalculation).toHaveBeenCalledWith(
+		expect(body.blocked).toEqual(entries);
+		expect(mocks.mockPreviewActivatedPayroll).toHaveBeenCalledWith(
 			expect.objectContaining({ execute: mocks.mockExecute }),
-			{
-				employeeId: 7,
-				month: '2026-08',
-				companyKey: 'Accent Techno Solutions Pvt Ltd',
-				incomeTax: { kind: 'none' },
-			}
+			7,
+			'2026-08'
 		);
+		expect(mocks.mockCalculateEmployeePayroll).not.toHaveBeenCalled();
+		expectNoWrites();
+	});
+
+	it('returns 404 when the employee is not a stored-evidence preview candidate', async () => {
+		grant('payroll:create');
+		const notCandidate = { kind: 'not_candidate', employeeId: 7 };
+		mocks.mockPreviewActivatedPayroll.mockResolvedValue(notCandidate);
+
+		const res = await POST(jsonRequest(frappeBody()));
+
+		expect(res.status).toBe(404);
+		const body = await res.json();
+		expect(body.success).toBe(false);
+		expect(body.preview).toBe(true);
+		expect(body.calculator).toBe('frappe');
+		expect(body.code).toBe('payroll_preview_not_candidate');
+		expect(body.error).toContain('not a payroll candidate');
+		expect(body.data).toEqual(notCandidate);
 		expect(mocks.mockCalculateEmployeePayroll).not.toHaveBeenCalled();
 		expectNoWrites();
 	});
@@ -519,7 +571,7 @@ describe('payroll generate API — roster eligibility and Payroll Run lock (issu
 		const res = await POST(jsonRequest(frappeBody()));
 
 		expect(res.status).toBe(403);
-		expect(mocks.mockPreviewPayrollCalculation).not.toHaveBeenCalled();
+		expect(mocks.mockPreviewActivatedPayroll).not.toHaveBeenCalled();
 		expect(mocks.mockWithDb).not.toHaveBeenCalled();
 		expect(mocks.mockDbConnect).not.toHaveBeenCalled();
 		expect(mocks.mockExecute).not.toHaveBeenCalled();
@@ -547,8 +599,94 @@ describe('payroll generate API — roster eligibility and Payroll Run lock (issu
 		expect(body.calculator).toBeUndefined();
 		expect(body.data).toEqual({ net_pay: 100 });
 		expect(mocks.mockCalculateEmployeePayroll).toHaveBeenCalled();
-		expect(mocks.mockPreviewPayrollCalculation).not.toHaveBeenCalled();
+		expect(mocks.mockPreviewActivatedPayroll).not.toHaveBeenCalled();
 		expect(mocks.mockWithDb).not.toHaveBeenCalled();
+	});
+
+	it('routes the existing preview to the stored-evidence preview when activation applies, so preview and draft agree', async () => {
+		grant('payroll:create');
+		mocks.mockResolvePayrollGenerationActivation.mockResolvedValue({
+			kind: 'found',
+			startMonth: '2026-08',
+		});
+		const calculated = {
+			kind: 'calculated',
+			employeeId: 7,
+			month: '2026-08-01',
+			preview: {
+				kind: 'calculated',
+				pipeline: { kind: 'calculated', slip: { grossPay: '100000' } },
+				evidence: {
+					period: { startDate: '2026-08-01', endDate: '2026-08-31' },
+					componentNames: {},
+				},
+			},
+		};
+		mocks.mockPreviewActivatedPayroll.mockResolvedValue(calculated);
+
+		const res = await POST(
+			jsonRequest({ month: '2026-08-01', employee_id: 7, preview: true })
+		);
+
+		expect(res.status).toBe(200);
+		const body = await res.json();
+		expect(body.success).toBe(true);
+		expect(body.preview).toBe(true);
+		expect(body.calculator).toBeUndefined();
+		expect(body.data).toEqual(calculated);
+		expect(mocks.mockResolvePayrollGenerationActivation).toHaveBeenCalledWith(
+			expect.objectContaining({ execute: mocks.mockExecute }),
+			'2026-08-01'
+		);
+		expect(mocks.mockPreviewActivatedPayroll).toHaveBeenCalledWith(
+			expect.objectContaining({ execute: mocks.mockExecute }),
+			7,
+			'2026-08-01'
+		);
+		expect(mocks.mockCalculateEmployeePayroll).not.toHaveBeenCalled();
+		expect(mocks.mockLoadPayrollRunRoster).not.toHaveBeenCalled();
+		expectNoWrites();
+	});
+
+	it('returns activated legacy preview blocks as structured 422 without the legacy calculator', async () => {
+		grant('payroll:create');
+		mocks.mockResolvePayrollGenerationActivation.mockResolvedValue({
+			kind: 'found',
+			startMonth: '2026-08',
+		});
+		const entries = [
+			{
+				employee_id: 7,
+				employee_code: 'EMP007',
+				stage: 'payroll-calculation-settings',
+				code: 'payroll_settings_missing',
+				message: 'No payroll calculation settings cover 2026-08-01.',
+			},
+		];
+		const blocked = {
+			kind: 'blocked',
+			employeeId: 7,
+			month: '2026-08-01',
+			blocked: entries,
+		};
+		mocks.mockPreviewActivatedPayroll.mockResolvedValue(blocked);
+
+		const res = await POST(
+			jsonRequest({ month: '2026-08-01', employee_id: 7, preview: true })
+		);
+
+		expect(res.status).toBe(422);
+		const body = await res.json();
+		expect(body.success).toBe(false);
+		expect(body.preview).toBe(true);
+		expect(body.calculator).toBeUndefined();
+		expect(body.code).toBe('payroll_preview_blocked');
+		expect(body.error).toBe(entries[0]?.message);
+		expect(body.data).toEqual(blocked);
+		expect(body.blocked).toEqual(entries);
+		expect(mocks.mockCalculateEmployeePayroll).not.toHaveBeenCalled();
+		expect(mocks.mockLoadPayrollRunRoster).not.toHaveBeenCalled();
+		expectNoWrites();
 	});
 
 	it('rejects Frappe months that are not strictly YYYY-MM with 400, never reaching the service', async () => {
@@ -559,42 +697,6 @@ describe('payroll generate API — roster eligibility and Payroll Run lock (issu
 				await POST(jsonRequest(frappeBody({ month })))
 			);
 			expect(body.error).toContain('month');
-		}
-	});
-
-	it('rejects a missing, blank, or non-string companyKey for the Frappe path', async () => {
-		grant('payroll:create');
-
-		for (const companyKey of [undefined, '', '   ', 42]) {
-			const body = await expectRejectedFrappePreview(
-				await POST(jsonRequest(frappeBody({ companyKey })))
-			);
-			expect(body.error).toContain('companyKey');
-		}
-	});
-
-	it('rejects a missing incomeTax stage for the Frappe path', async () => {
-		grant('payroll:create');
-
-		const body = await expectRejectedFrappePreview(
-			await POST(jsonRequest(frappeBody({ incomeTax: undefined })))
-		);
-		expect(body.error).toContain('incomeTax');
-	});
-
-	it('rejects malformed incomeTax shapes instead of inventing defaults', async () => {
-		grant('payroll:create');
-
-		for (const incomeTax of [
-			{ kind: 'bogus' },
-			{ kind: 'none', taxSlab: {} },
-			{ kind: 'configured' },
-			{ kind: 'configured', taxSlab: { name: 'Partial' } },
-			'none',
-		]) {
-			await expectRejectedFrappePreview(
-				await POST(jsonRequest(frappeBody({ incomeTax })))
-			);
 		}
 	});
 
@@ -609,22 +711,6 @@ describe('payroll generate API — roster eligibility and Payroll Run lock (issu
 		}
 	});
 
-	it('rejects componentNames that are not a strict string map', async () => {
-		grant('payroll:create');
-
-		for (const componentNames of [
-			{ BASIC: 123 },
-			{ BASIC: null },
-			['Basic'],
-			'Basic',
-		]) {
-			const body = await expectRejectedFrappePreview(
-				await POST(jsonRequest(frappeBody({ componentNames })))
-			);
-			expect(body.error).toContain('componentNames');
-		}
-	});
-
 	it('rejects an unsupported calculator value without touching the database', async () => {
 		grant('payroll:create');
 
@@ -632,22 +718,6 @@ describe('payroll generate API — roster eligibility and Payroll Run lock (issu
 			await POST(jsonRequest(frappeBody({ calculator: 'legacy' })))
 		);
 		expect(body.error).toContain('calculator');
-	});
-
-	it('ignores unknown top-level fields on the Frappe path, matching the existing convention of this route', async () => {
-		grant('payroll:create');
-		mocks.mockPreviewPayrollCalculation.mockResolvedValue({
-			kind: 'calculated',
-			pipeline: { kind: 'calculated' },
-			evidence: { componentNames: {} },
-		});
-
-		const res = await POST(
-			jsonRequest(frappeBody({ unknown_field: 'ignored' }))
-		);
-
-		expect(res.status).toBe(200);
-		expect(mocks.mockPreviewPayrollCalculation).toHaveBeenCalledTimes(1);
 	});
 
 	it('rejects calculator=frappe without preview:true and never falls through to generation', async () => {

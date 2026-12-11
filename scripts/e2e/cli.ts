@@ -7,6 +7,7 @@ import { createRunId } from './contracts.ts';
 import { startE2EHarness, type E2EHarness } from './environment.ts';
 import {
 	discoverSpecFiles,
+	focusedGroupServerEnv,
 	planFullSuiteGroups,
 	selectGroupShard,
 	shouldGroupFullSuite,
@@ -79,7 +80,9 @@ async function runPlaywright(
 async function runSingleHarness(invocation: E2EInvocation): Promise<number> {
 	let harness: E2EHarness;
 	try {
-		harness = await startE2EHarness();
+		harness = await startE2EHarness({
+			serverEnv: focusedGroupServerEnv(invocation.playwrightArgs),
+		});
 	} catch (error) {
 		process.stderr.write(`${errorMessage(error)}\n`);
 		return 1;
@@ -242,7 +245,13 @@ async function runGroupedSuite(
 			let startupError: unknown = null;
 			if (interruptedSignal === null) {
 				try {
-					harness = await startE2EHarness({ projectRoot, appLogFile });
+					harness = await startE2EHarness({
+						projectRoot,
+						appLogFile,
+						// Group-scoped pin only (validated in groups.ts); every
+						// other group starts with the activation variable unset.
+						serverEnv: group.serverEnv,
+					});
 				} catch (error) {
 					startupError = error;
 				}

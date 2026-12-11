@@ -65,6 +65,52 @@ const SLIP: Row = {
 	salary_type: null,
 };
 
+/**
+ * A Frappe-priced February slip (#501): every figure below is the stored
+ * snapshot the calculation produced — PT 200 (not the legacy flat February
+ * 300), a stored MLWF in February, loan/advance columns, TDS/LWF/other
+ * deductions inside the stored totals, and one recorded LOP day. Gross is
+ * Basic+DA+HRA+other allowances; deductions sum to the stored total.
+ */
+const FRAPPE_FEB_SLIP: Row = {
+	...SLIP,
+	id: 501,
+	month: '2026-02-01',
+	salary_profile_id: 701,
+	salary_profile_source: 'payroll_agreements',
+	salary_type: 'monthly',
+	basic: '30000.00',
+	da_used: '4500.00',
+	da: '4500.00',
+	hra: '10000.00',
+	other_allowances: '5500.00',
+	total_earnings: '50000.00',
+	gross: '50000.00',
+	pf_employee: '1800.00',
+	pt: '200.00',
+	mlwf: '50.00',
+	lwf: '25.00',
+	loan: '700.00',
+	advance: '300.00',
+	tds: '1000.00',
+	other_deductions: '75.00',
+	total_deductions: '4150.00',
+	net_pay: '45850.00',
+	lop_days: '1.00',
+	days_absent: '1.00',
+	days_leave: '0.00',
+};
+
+/** A fixed legacy DA rate that re-splits legacy slips but never a Frappe one. */
+const FIXED_DA: Row[] = [
+	{
+		value_type: 'fixed',
+		value: 2500,
+		effective_from: '2026-04-01',
+		effective_to: null,
+	},
+];
+
 const COVERING_PROFILE: Row = {
 	id: 1,
 	employee_id: 7,
@@ -96,16 +142,19 @@ function mockDb(options: {
 	profiles?: Row[];
 	structures?: Row[];
 	liveLwp?: Row[];
+	da?: Row[];
 }): void {
 	const slips = options.slips ?? [SLIP];
 	const profiles = options.profiles ?? [];
 	const structures = options.structures ?? [];
 	const liveLwp = options.liveLwp ?? [];
+	const da = options.da ?? [];
 
 	mocks.mockExecute.mockImplementation(async (sql: string) => {
 		const text = String(sql);
 		if (text.includes('FROM payroll_slips ps')) return [slips, undefined];
 		if (text.includes('FROM employee_attendance')) return [liveLwp, undefined];
+		if (text.includes('FROM payroll_schedules')) return [da, undefined];
 		if (text.includes('FROM employee_salary_profile'))
 			return [profiles, undefined];
 		if (text.includes('FROM salary_structures')) return [structures, undefined];
@@ -232,5 +281,119 @@ describe('salary-sheet export — recorded salary context (#441)', () => {
 				String(sql).includes('employee_attendance_summary')
 			)
 		).toBe(false);
+	});
+
+	it('reports a February Frappe slip exactly as stored, independent of every legacy rule', async () => {
+		grant('payroll:read');
+		mockDb({
+			slips: [FRAPPE_FEB_SLIP],
+			da: FIXED_DA,
+			// A covering legacy agreement whose loan/advance instructions
+			// must never replace the Frappe slip's stored columns.
+			profiles: [
+				{
+					...COVERING_PROFILE,
+					id: 801,
+					effective_from: '2026-01-01',
+					loan_amount_per_month: '500.00',
+					advance_active: 1,
+					advance_amount: '900.00',
+				},
+			],
+			// Live attendance disagrees with the recorded LOP day; the
+			// stored `lop_days` is what the Frappe calculation was priced from.
+			liveLwp: [{ employee_id: 7, lwp_days: '3', attendance_rows: 5 }],
+		});
+
+		const res = await get('?month=2026-02-01');
+
+		expect(res.status).toBe(200);
+		const sheet = await workbookSheet(res);
+		const row = sheet.getRow(7);
+		// Stored Basic/DA stand: the fixed legacy DA rate never re-splits them.
+		expect(row.getCell(16).value).toBe(30000);
+		expect(row.getCell(17).value).toBe(4500);
+		// Stored PT stands in February (not the legacy flat 300) and the
+		// stored MLWF is not gated to June/December.
+		expect(row.getCell(29).value).toBe(200);
+		expect(row.getCell(34).value).toBe(50);
+		// Stored loan/advance stand, never the covering legacy profile's.
+		expect(row.getCell(30).value).toBe(700);
+		expect(row.getCell(31).value).toBe(300);
+		expect(row.getCell(32).value).toBe(1000);
+		// Stored totals stand, TDS/LWF/other deductions included.
+		expect(row.getCell(26).value).toBe(50000);
+		expect(row.getCell(35).value).toBe(4150);
+		expect(row.getCell(36).value).toBe(45850);
+		// Recorded LWP stands over live attendance: 28-day February with
+		// four Sundays, one LOP day — Present 23, Paid 27.
+		expect(row.getCell(8).value).toBe(28);
+		expect(row.getCell(11).value).toBe(1);
+		expect(row.getCell(10).value).toBe(27);
+		expect(row.getCell(9).value).toBe(23);
+		// No legacy rate search and no live-attendance fetch for this slip.
+		const statements = mocks.mockExecute.mock.calls.map(([sql]) => String(sql));
+		expect(
+			statements.some((sql) => sql.includes('FROM payroll_schedules'))
+		).toBe(false);
+		expect(
+			statements.some((sql) => sql.includes('FROM employee_attendance'))
+		).toBe(false);
+	});
+
+	it('still applies the February PT, MLWF gate and DA rate to a legacy February slip', async () => {
+		grant('payroll:read');
+		mockDb({
+			slips: [
+				{
+					...SLIP,
+					month: '2026-02-01',
+					pt: '200.00',
+					mlwf: '50.00',
+					lop_days: '2.00',
+				},
+			],
+			da: FIXED_DA,
+		});
+
+		const res = await get('?month=2026-02-01');
+
+		expect(res.status).toBe(200);
+		const sheet = await workbookSheet(res);
+		const row = sheet.getRow(7);
+		// The legacy rules are untouched: flat February PT, MLWF only in
+		// June/December, and the scheduled DA re-splits Basic+DA.
+		expect(row.getCell(29).value).toBe(300);
+		expect(row.getCell(34).value).toBe(0);
+		expect(row.getCell(17).value).toBe(2500);
+		expect(row.getCell(16).value).toBe(27500);
+		expect(row.getCell(26).value).toBe(40000);
+		expect(row.getCell(35).value).toBe(2100);
+		expect(row.getCell(36).value).toBe(37900);
+		expect(row.getCell(11).value).toBe(2);
+	});
+
+	it('reports a Frappe Contract slip in-hand amount as its stored net pay', async () => {
+		grant('payroll:read');
+		mockDb({
+			slips: [
+				{
+					...FRAPPE_FEB_SLIP,
+					month: MONTH,
+					salary_type: 'contract',
+				},
+			],
+		});
+
+		const res = await get(`?month=${MONTH}&salary_type=contract`);
+
+		expect(res.status).toBe(200);
+		const sheet = await workbookSheet(res);
+		const row = sheet.getRow(7);
+		expect(row.getCell(3).value).toBe(50000);
+		expect(row.getCell(4).value).toBe(1000);
+		// Stored net pay, not gross-minus-TDS alone.
+		expect(row.getCell(5).value).toBe(45850);
+		expect(sheet.getRow(8).getCell(5).value).toBe(45850);
 	});
 });

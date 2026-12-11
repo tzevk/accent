@@ -29,6 +29,13 @@ import {
 	salaryIssueLabel,
 	SALARY_ISSUE,
 } from '@/app/api/payroll/_lib/payroll-run';
+import {
+	generateActivatedMonthlyPayroll,
+	generateActivatedPayrollBatch,
+	generateActivatedPayrollSlip,
+	payrollGenerationPeriodStart,
+	resolvePayrollGenerationActivation,
+} from '@/server/payroll/generation-wiring';
 
 export { calculatePayroll, normalizeSalaryProfile };
 
@@ -912,6 +919,59 @@ export async function generatePayrollSlip(employeeId, month, options = {}) {
 		);
 	}
 
+	// Activation gate (#501): PAYROLL_FRAPPE_START_MONTH (strict YYYY-MM)
+	// names the first open period on the new calculator; at/after it a
+	// covering validated settings row is also required. Either resolves
+	// in the wiring on this same transaction — no caller company or
+	// Payroll Period override is forwarded (stored selection evidence
+	// only). Unset/pre-start keeps the legacy path below exactly as
+	// before; malformed activation or invalid active settings evidence
+	// is a named fail-closed blocker there, never a legacy fallback.
+	const activation = await resolvePayrollGenerationActivation(
+		db,
+		payrollGenerationPeriodStart(month)
+	);
+	if (activation.kind !== 'missing') {
+		const result = await generateActivatedPayrollSlip(db, requestedId, month, {
+			activation,
+			actorId: options.actorId ?? null,
+		});
+		if (result.kind === 'created') {
+			return {
+				id: result.slipId,
+				employee_id: requestedId,
+				month: result.month,
+				created_at: new Date(),
+			};
+		}
+		if (result.kind === 'already_exists') {
+			throw new Error(
+				`Payroll slip already exists for employee ${requestedId} for month ${month}`
+			);
+		}
+		if (result.kind === 'not_candidate') {
+			throw new PayrollGenerationError(
+				`Employee ${requestedId} is not on the ${month} payroll roster, so no Payroll Slip can be generated.`,
+				{
+					status: 422,
+					code: 'payroll_member_not_found',
+					employeeId: requestedId,
+				}
+			);
+		}
+		const first = result.blocked[0];
+		throw new PayrollGenerationError(
+			first?.message ??
+				`Payroll cannot be generated for employee ${requestedId}.`,
+			{
+				status: 422,
+				code: first?.code ?? 'payroll_generation_blocked',
+				reviewReason: first?.stage ?? null,
+				employeeId: requestedId,
+			}
+		);
+	}
+
 	// The run row lock is held; take the Employee lock before reading terms.
 	const roster = await loadLockedEmployeeRoster(db, month, [requestedId]);
 	const member = findRosterMember(roster, requestedId);
@@ -1209,6 +1269,24 @@ export async function generateMonthlyPayroll(
 	}
 
 	const db = options.db;
+	// Activation gate (#501), as in generatePayrollSlip: the env start
+	// month plus covering validated settings hands the whole run to the
+	// Frappe-calculator wiring on this same transaction (its result adds
+	// a `blocked` summary field and preserves every legacy summary
+	// field — one pricing path per run, never mixed); unset/pre-start
+	// keeps the legacy path below. No caller company/Payroll Period
+	// override is forwarded. Bonus flags are legacy-only pricing inputs
+	// and do not reach the activated calculator.
+	const activation = await resolvePayrollGenerationActivation(
+		db,
+		payrollGenerationPeriodStart(month)
+	);
+	if (activation.kind !== 'missing') {
+		return generateActivatedMonthlyPayroll(db, month, salaryType, {
+			activation,
+			actorId: options.actorId ?? null,
+		});
+	}
 	const validSalaryTypes = [
 		'monthly',
 		'hourly',
@@ -1468,6 +1546,21 @@ export async function generatePayrollSlipsBatch(
 	}
 
 	const db = options.db;
+	// Activation gate (#501), as in generateMonthlyPayroll: the env start
+	// month plus covering validated settings hands the batch to the
+	// activated wiring on this transaction (stored selection evidence
+	// only, no caller company/Payroll Period override); unset/pre-start
+	// keeps the legacy batch below.
+	const activation = await resolvePayrollGenerationActivation(
+		db,
+		payrollGenerationPeriodStart(month)
+	);
+	if (activation.kind !== 'missing') {
+		return generateActivatedPayrollBatch(db, employeeIds, month, {
+			activation,
+			actorId: options.actorId ?? null,
+		});
+	}
 	const numericIds = [];
 	const seenIds = new Set();
 	for (const value of employeeIds) {

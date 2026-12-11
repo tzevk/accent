@@ -7,6 +7,8 @@ const mocks = vi.hoisted(() => ({
 	mockExecute: vi.fn(),
 	mockLoadPayrollRunRoster: vi.fn(),
 	mockLoadFrozenPayrollRunRoster: vi.fn(),
+	mockResolveActivation: vi.fn(),
+	mockDiscoverCandidates: vi.fn(),
 }));
 
 vi.mock('@/utils/database', () => ({
@@ -26,6 +28,10 @@ vi.mock('@/utils/api-permissions', () => ({
 vi.mock('@/lib/payroll-run-roster', () => ({
 	loadPayrollRunRoster: mocks.mockLoadPayrollRunRoster,
 	loadFrozenPayrollRunRoster: mocks.mockLoadFrozenPayrollRunRoster,
+}));
+vi.mock('@/server/payroll/generation-wiring', () => ({
+	resolvePayrollGenerationActivation: mocks.mockResolveActivation,
+	discoverPayrollGenerationCandidates: mocks.mockDiscoverCandidates,
 }));
 
 const { GET } = await import('@/app/api/payroll/runs/route');
@@ -112,6 +118,26 @@ const frozenRoster = (members = ELIGIBLE_MEMBERS) => ({
 	})),
 });
 
+const candidate = (
+	employeeId: number,
+	code: string,
+	name: string,
+	overrides: Record<string, unknown> = {}
+) => ({
+	employeeId,
+	employeeCode: code,
+	name,
+	employmentIssue: null,
+	salaryType: 'monthly',
+	...overrides,
+});
+
+const frappeSlip = (employeeId: number) => ({
+	...monthSlips([employeeId])[0],
+	id: employeeId,
+	salary_profile_source: 'payroll_agreements',
+});
+
 interface RunsState {
 	run: Record<string, unknown> | null;
 	slips: unknown[];
@@ -139,6 +165,8 @@ describe('payroll runs API — month status, totals and derived paid indicator (
 		});
 		mocks.mockLoadPayrollRunRoster.mockResolvedValue(roster());
 		mocks.mockLoadFrozenPayrollRunRoster.mockResolvedValue(null);
+		mocks.mockResolveActivation.mockResolvedValue({ kind: 'missing' });
+		mocks.mockDiscoverCandidates.mockResolvedValue([]);
 	});
 
 	it('denies a caller without payroll:read', async () => {
@@ -477,6 +505,180 @@ describe('payroll runs API — month status, totals and derived paid indicator (
 			excluded_count: 0,
 			can_finalize: false,
 		});
+		expect(mocks.mockLoadPayrollRunRoster).not.toHaveBeenCalled();
+	});
+
+	it('does not correct February PT for a Frappe-priced slip', async () => {
+		grant('payroll:read');
+		state = {
+			run: { ...DRAFT_RUN, month: 2 },
+			slips: [
+				{
+					...monthSlips([11])[0],
+					gross: '45000.00',
+					total_earnings: '54000.00',
+					total_deductions: '2000.00',
+					net_pay: '52000.00',
+					total_employer_contributions: '3250.00',
+					pt: '200.00',
+					salary_profile_source: 'payroll_agreements',
+				},
+			],
+		};
+
+		const res = await GET(runRequest('2026-02-01'));
+
+		const body = await res.json();
+		// The recorded Frappe source exempts the slip from the legacy flat
+		// February PT correction (which would report 2100 / 51900).
+		expect(body.data.summary.total_deductions).toBe(2000);
+		expect(body.data.summary.total_net_pay).toBe(52000);
+		const slipSql = mocks.mockExecute.mock.calls
+			.map(([sql]) => String(sql))
+			.find((sql) => sql.includes('FROM payroll_slips'));
+		expect(slipSql).toContain('ps.salary_profile_source');
+	});
+
+	it('answers draft readiness from the activated candidate population', async () => {
+		grant('payroll:read');
+		mocks.mockResolveActivation.mockResolvedValue({
+			kind: 'found',
+			startMonth: '2026-08',
+		});
+		mocks.mockDiscoverCandidates.mockResolvedValue([
+			candidate(11, 'EMP011', 'Asha Rao'),
+			candidate(13, 'EMP013', 'Meera Nair'),
+			candidate(14, 'EMP014', 'Future Hire', {
+				employmentIssue: 'employment_dates_missing',
+			}),
+		]);
+		state = {
+			run: DRAFT_RUN,
+			slips: [
+				frappeSlip(11),
+				{
+					...monthSlips([13])[0],
+					salary_profile_source: 'employee_salary_profile',
+				},
+				monthSlips([99])[0],
+			],
+		};
+
+		const res = await GET(runRequest('2026-08-01'));
+
+		expect(res.status).toBe(200);
+		const body = await res.json();
+		// Meera's legacy-priced slip is no Frappe slip, so she counts as
+		// missing hers; her missing legacy profile is not a gap here.
+		expect(body.data.readiness).toEqual({
+			basis: 'live',
+			eligible_count: 2,
+			slip_count: 3,
+			missing_slip_count: 1,
+			missing_profile_count: 0,
+			ambiguous_salary_count: 0,
+			unpriced_salary_count: 0,
+			employment_issue_count: 1,
+			unexpected_slip_count: 1,
+			excluded_count: 0,
+			can_finalize: false,
+		});
+		expect(mocks.mockDiscoverCandidates).toHaveBeenCalledWith(
+			expect.objectContaining({ execute: mocks.mockExecute }),
+			{
+				month: '2026-08-01',
+				start: '2026-08-01',
+				end: '2026-08-31',
+				scopeIds: null,
+				lock: false,
+			}
+		);
+		expect(mocks.mockLoadPayrollRunRoster).not.toHaveBeenCalled();
+	});
+
+	it('reports an activated draft ready when every candidate has a Frappe slip', async () => {
+		grant('payroll:read');
+		mocks.mockResolveActivation.mockResolvedValue({
+			kind: 'found',
+			startMonth: '2026-08',
+		});
+		mocks.mockDiscoverCandidates.mockResolvedValue([
+			candidate(11, 'EMP011', 'Asha Rao'),
+			candidate(13, 'EMP013', 'Meera Nair'),
+		]);
+		state = { run: DRAFT_RUN, slips: [frappeSlip(11), frappeSlip(13)] };
+
+		const res = await GET(runRequest('2026-08-01'));
+
+		const body = await res.json();
+		expect(body.data.readiness).toEqual({
+			basis: 'live',
+			eligible_count: 2,
+			slip_count: 2,
+			missing_slip_count: 0,
+			missing_profile_count: 0,
+			ambiguous_salary_count: 0,
+			unpriced_salary_count: 0,
+			employment_issue_count: 0,
+			unexpected_slip_count: 0,
+			excluded_count: 0,
+			can_finalize: true,
+		});
+	});
+
+	it('fails closed when activation is blocked instead of answering from the legacy roster', async () => {
+		grant('payroll:read');
+		mocks.mockResolveActivation.mockResolvedValue({
+			kind: 'blocked',
+			code: 'payroll_activation_invalid',
+			message:
+				'PAYROLL_FRAPPE_START_MONTH "2026-13" is not a valid YYYY-MM start month for the Frappe payroll calculation.',
+		});
+
+		const res = await GET(runRequest('2026-08-01'));
+
+		expect(res.status).toBe(409);
+		const body = await res.json();
+		expect(body.success).toBe(false);
+		expect(body.code).toBe('payroll_activation_invalid');
+		expect(body.error).toContain('not a valid YYYY-MM start month');
+		expect(mocks.mockDiscoverCandidates).not.toHaveBeenCalled();
+		expect(mocks.mockLoadPayrollRunRoster).not.toHaveBeenCalled();
+	});
+
+	it('counts a saved Payroll Agreement member in a locked run without consulting activation', async () => {
+		grant('payroll:read');
+		state = {
+			run: { ...DRAFT_RUN, status: 'finalized' },
+			slips: monthSlips([13]),
+		};
+		mocks.mockLoadFrozenPayrollRunRoster.mockResolvedValue(
+			frozenRoster([
+				member(13, 'EMP013', 'Meera Nair', {
+					salary_profile: null,
+					profile_source: 'payroll_agreements',
+					profile_id: 502,
+				}),
+			])
+		);
+
+		const res = await GET(runRequest('2026-08-01'));
+
+		const body = await res.json();
+		expect(body.data.readiness).toEqual({
+			basis: 'frozen',
+			eligible_count: 1,
+			slip_count: 1,
+			missing_slip_count: 0,
+			missing_profile_count: 0,
+			ambiguous_salary_count: 0,
+			unpriced_salary_count: 0,
+			employment_issue_count: 0,
+			unexpected_slip_count: 0,
+			excluded_count: 0,
+			can_finalize: false,
+		});
+		expect(mocks.mockResolveActivation).not.toHaveBeenCalled();
 		expect(mocks.mockLoadPayrollRunRoster).not.toHaveBeenCalled();
 	});
 });

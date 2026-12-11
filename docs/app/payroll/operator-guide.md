@@ -9,10 +9,10 @@ started, locked and paid, and what to check when a number looks wrong.
 > migration/cutover procedure and its current verification state are in
 > [Salary Profiles migration and rollout](salary-profiles-rollout.md).
 
-The money is **hours-based**
-([ADR-0010](../../adr/0010-hours-logged-pay-basis.md)): a Payroll Slip pays the
+Before the first approved Frappe payroll month, pay is **hours-based**
+([ADR-0010](../../adr/0010-hours-logged-pay-basis.md)). A Payroll Slip pays the
 Salary Profile's CTC apportioned over the month's working hours, at the hours
-the employee logged on project activities.
+the Employee logged on Project activities.
 
 ```
 Gross (base)  = Hourly Rate × Logged Hours
@@ -234,6 +234,32 @@ payroll-only reader without granting any salary data of its own, and every API
 authorizes each request. `employees:read` alone neither opens the workspace nor
 shows the salary summary, and employee access never grants salary write.
 
+## Frappe calculation rollout
+
+[ADR-0040](../../adr/0040-frappe-payroll-calculation-on-accent-data.md) uses
+reviewed Payroll Agreements rather than legacy CTC for newly priced slips.
+Monthly pay uses agreed earnings and payment days. Hourly pay uses the agreed
+wage and submitted Payable Hours, including an explicit submitted zero.
+Recorded Payroll Slips keep their figures.
+
+1. Compare the candidate with the pinned Frappe reference and prove the
+   migration and Payroll Run on a disposable copy.
+2. Verify the intended deployment's actual database target and migration
+   status before deploying code that needs the schema. In Vercel, a Preview
+   deployment can still select production credentials. Do not migrate a
+   shared database to repair a preview.
+3. In Salary Profiles, copy and review the terms in Payroll Agreements. The
+   original Salary Profile stays as evidence. Check Payable Hours in the
+   Timesheet Report. Record the applicable calculation settings, statutory
+   selections, and reviewed opening figures where history is missing.
+4. After approval, record the first open Payroll Run month and its deployment
+   revision in the rollout record. Set `PAYROLL_FRAPPE_START_MONTH` to that
+   month (`YYYY-MM`) on the verified deployment. Leave it unset before that
+   approval. Do not move it after any slip has been generated.
+5. Use the existing Payroll Run workflow. Resolve named blockers rather than
+   substituting legacy CTC or live Logged Hours. Review any statutory files
+   before submitting them outside Accent.
+
 ## The month's lifecycle
 
 ```mermaid
@@ -306,7 +332,7 @@ every payroll API additionally checks `RESOURCES.PAYROLL` (generate needs
 3. **Review**: the **Payroll** stream opens the company sheet grid described
    below; the **Contract** stream keeps its existing
    `Days / Present / Hrs Logged / Rate/Hr / Basic … Gross / PF … Deductions /
-Net Pay / Status` table, totals and Payment tile. Click a Full Name or
+   Net Pay / Status` table, totals and Payment tile. Click a Full Name or
    Employee name for the slip document. This is where a ₹0 or short month must
    be caught — after Finalize it is frozen.
 4. **Finalize Payroll Run** — review the **Payroll completeness** section before confirming.

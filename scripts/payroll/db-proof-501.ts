@@ -5,8 +5,10 @@
  * This script owns one throwaway database: it refuses an existing target,
  * creates it on loopback MariaDB 10.11, runs every Accent migration through
  * the shared Drizzle runner, exercises the real agreement copy/retry/review,
- * Timesheet submission, and calculation-settings record/list code against
- * MariaDB, then drops the database.
+ * Timesheet submission, calculation-settings record/list, and the activated
+ * generation wiring (`PAYROLL_FRAPPE_START_MONTH` gate,
+ * `resolvePayrollGenerationActivation`, `generateActivatedPayrollSlip`)
+ * code against MariaDB, then drops the database.
  * It keeps the read-only legacy `employee_salary_profile` table untouched:
  * the table definition and its synthetic rows are snapshotted before and
  * after every operation and must be identical.
@@ -90,10 +92,12 @@ function installResolver(): void {
 			return false;
 		}
 	};
-	// Relative application imports omit the extension for TypeScript files.
-	// The `@/` alias may also name the one JavaScript utility module. Never
-	// resolve `.js` for relative specifiers: hooks also see CommonJS
-	// `require` calls inside `node_modules`, which own their resolution.
+	// Relative application imports omit the extension (TypeScript files,
+	// and ESM `.js` files such as `payroll-calculation.js` importing
+	// `./payroll-config`). The `@/` alias may also name a JavaScript
+	// utility module. Specifiers from inside `node_modules` never reach
+	// these branches (see the guard below), so their own resolution —
+	// including CommonJS `require` handling — is untouched.
 	const existingFile = (base: string, extensions: string[]): string | null => {
 		if (isFile(base)) return base;
 		for (const extension of extensions) {
@@ -122,7 +126,7 @@ function installResolver(): void {
 				typeof context.parentURL === 'string'
 			) {
 				const base = fileURLToPath(new URL(specifier, context.parentURL));
-				const found = existingFile(base, ['.ts', '.tsx']);
+				const found = existingFile(base, ['.ts', '.tsx', '.js']);
 				if (found !== null)
 					return nextResolve(pathToFileURL(found).href, context);
 			}
@@ -1079,6 +1083,556 @@ async function main(): Promise<void> {
 			'legacy Salary Profiles schema or rows changed during the proof'
 		);
 
+		// ── Activated generation wiring: env gate + real slip generation ──
+		// Runs after the counts and legacy checks above so its fixtures
+		// cannot disturb them. PAYROLL_FRAPPE_START_MONTH is read per call
+		// inside resolvePayrollGenerationActivation; this script is its own
+		// process, so setting it here mutates no caller environment and the
+		// original value is restored before exit. Dynamic imports stay,
+		// as above: application modules may only load after every database
+		// branch is pinned to the disposable target.
+		const generation =
+			await import('../../src/server/payroll/generation-wiring.ts');
+		const slipProvenance =
+			await import('../../src/server/payroll/slip-provenance.ts');
+		const statutoryEvidence =
+			await import('../../src/server/payroll-statutory-evidence/index.ts');
+		const previousStartMonth = process.env.PAYROLL_FRAPPE_START_MONTH;
+		try {
+			delete process.env.PAYROLL_FRAPPE_START_MONTH;
+			check(
+				generation.resolvePayrollFrappeStartMonth().state === 'unset',
+				'proof must start from an unset activation decision'
+			);
+			const unsetActivation = await withDb((db: PoolConnection) =>
+				generation.resolvePayrollGenerationActivation(db, '2026-08')
+			);
+			check(
+				unsetActivation.kind === 'missing',
+				'unset PAYROLL_FRAPPE_START_MONTH must keep the legacy path'
+			);
+
+			process.env.PAYROLL_FRAPPE_START_MONTH = '2026-8';
+			check(
+				generation.resolvePayrollFrappeStartMonth().state === 'invalid',
+				'a non YYYY-MM activation decision must read as invalid'
+			);
+			const invalidActivation = await withDb((db: PoolConnection) =>
+				generation.resolvePayrollGenerationActivation(db, '2026-08')
+			);
+			check(
+				invalidActivation.kind === 'blocked' &&
+					invalidActivation.code === 'payroll_activation_invalid',
+				'malformed activation must fail closed as a named blocker'
+			);
+
+			process.env.PAYROLL_FRAPPE_START_MONTH = '2026-08';
+			const preActivation = await withDb((db: PoolConnection) =>
+				generation.resolvePayrollGenerationActivation(db, '2026-07')
+			);
+			check(
+				preActivation.kind === 'missing',
+				'a period before the start month must stay legacy even though recorded settings cover it'
+			);
+			const atStart = await withDb((db: PoolConnection) =>
+				generation.resolvePayrollGenerationActivation(db, '2026-08')
+			);
+			check(
+				atStart.kind === 'found' && atStart.startMonth === '2026-08',
+				'the start month itself must activate on the recorded settings row'
+			);
+			check(reader !== null, 'disposable reader connection missing');
+			const genReader: Connection = reader;
+
+			const GEN_COMPANY = '501 Generation Proof Co';
+			const insertGenEmployee = (
+				code: string,
+				first: string,
+				email: string
+			): Promise<number> =>
+				insertId(
+					genReader,
+					`INSERT INTO employees
+					   (employee_id, first_name, last_name, email, hire_date, joining_date, employee_type, isDelete)
+					 VALUES (?, ?, 'Generation', ?, '2026-01-01', '2026-01-01', 'Payroll', 0)`,
+					[code, first, email]
+				);
+			const monthlyGenId = await insertGenEmployee(
+				'501GEN1',
+				'Monthly',
+				'monthly501gen@example.com'
+			);
+			const hourlyGenId = await insertGenEmployee(
+				'501GEN2',
+				'Hourly',
+				'hourly501gen@example.com'
+			);
+			const unreviewedGenId = await insertGenEmployee(
+				'501GEN3',
+				'Unreviewed',
+				'unreviewed501gen@example.com'
+			);
+			const hourlyActorId = await insertId(
+				reader,
+				`INSERT INTO users (username, password_hash, email, full_name, status, is_active, isDelete, employee_id, permissions)
+				 VALUES (?, ?, ?, ?, 'active', 1, 0, ?, ?)`,
+				[
+					'proof501gen',
+					'not-a-login',
+					'hourly501gen@example.com',
+					'Hourly Generation',
+					hourlyGenId,
+					'[]',
+				]
+			);
+			const monthlyAgreementId = await insertId(
+				reader,
+				`INSERT INTO payroll_agreements
+				   (employee_id, effective_from, is_eligible, terms, reviewed_by, reviewed_at, version)
+				 VALUES (?, '2026-01-01', 1, ?, ?, '2026-01-02 10:00:00', 1)`,
+				[
+					monthlyGenId,
+					JSON.stringify({
+						payBasis: 'monthly',
+						payStream: 'payroll',
+						components: [
+							{
+								code: 'basic',
+								kind: 'earning',
+								amount: '40000.00',
+								proration: 'fixed',
+							},
+							{
+								code: 'hra',
+								kind: 'earning',
+								amount: '16000.00',
+								proration: 'fixed',
+							},
+							{
+								code: 'pf',
+								kind: 'deduction',
+								amount: '4800.00',
+								proration: 'fixed',
+							},
+							{
+								code: 'recovery',
+								kind: 'deduction',
+								amount: '200.00',
+								proration: 'fixed',
+							},
+						],
+					}),
+					actorId,
+				]
+			);
+			const hourlyAgreementId = await insertId(
+				reader,
+				`INSERT INTO payroll_agreements
+				   (employee_id, effective_from, is_eligible, terms, reviewed_by, reviewed_at, version)
+				 VALUES (?, '2026-01-01', 1, ?, ?, '2026-01-02 10:00:00', 1)`,
+				[
+					hourlyGenId,
+					JSON.stringify({
+						payBasis: 'hourly',
+						payStream: 'payroll',
+						hourlyWage: '200.00',
+						hourlyWageComponentCode: 'basic',
+						components: [],
+					}),
+					actorId,
+				]
+			);
+			await insertId(
+				reader,
+				`INSERT INTO employee_salary_profile
+				   (employee_id, effective_from, effective_to, is_active, cancelled_at,
+				    gross_salary, employer_cost, gross, salary_type)
+				 VALUES (?, '2026-01-01', NULL, 1, NULL, 600000.00, 720000.00, 600000.00, 'monthly')`,
+				[unreviewedGenId]
+			);
+			// The unreviewed fixture comes from the supported copy command:
+			// it stores the real legacy source pair (profile id + snapshot)
+			// the `payroll_agreement_source_pair` check requires, with no
+			// terms or reviewer — a genuinely unreviewed agreement.
+			const unreviewedCopied = await withTransaction(
+				(db: PoolConnection) =>
+					agreements.runPayrollAgreementCommand(
+						db,
+						{ operation: 'copy', employeeId: unreviewedGenId },
+						actorId
+					),
+				{ isolation: 'READ COMMITTED' }
+			);
+			check(
+				unreviewedCopied.copied === 1,
+				`expected 1 copied unreviewed agreement for the generation fixture, got ${unreviewedCopied.copied}`
+			);
+			await reader.execute(
+				`INSERT INTO payroll_statutory_company_settings
+					(company_key, effective_from, effective_to, settings, reviewed_by, reviewed_at, version)
+				 VALUES (?, '2026-01-01', NULL, ?, ?, '2026-01-02 10:00:00', 1)`,
+				[
+					GEN_COMPANY,
+					JSON.stringify({
+						epfEnabled: false,
+						esicEnabled: false,
+						professionalTaxEnabled: false,
+						lwfEnabled: false,
+						multiCompanyEnabled: false,
+					}),
+					actorId,
+				]
+			);
+			for (const genEmployeeId of [
+				monthlyGenId,
+				hourlyGenId,
+				unreviewedGenId,
+			]) {
+				await reader.execute(
+					`INSERT INTO payroll_statutory_employee_eligibility
+						(employee_id, effective_from, effective_to, eligibility, reviewed_by, reviewed_at, version)
+					 VALUES (?, '2026-01-01', NULL, ?, ?, '2026-01-02 10:00:00', 1)`,
+					[
+						genEmployeeId,
+						JSON.stringify({
+							epfApplicable: false,
+							contributeOnActualPfWage: false,
+							isPersonWithDisability: false,
+							lwfExempted: false,
+							employmentState: 'Karnataka',
+							vpf: null,
+						}),
+						actorId,
+					]
+				);
+			}
+			// One reviewed stored selection carrying its explicit inline
+			// Payroll Period: the generation reader must use these dates
+			// verbatim (no caller period, no Apr-Mar derivation).
+			await reader.execute(
+				`INSERT INTO payroll_statutory_selections
+				   (company_key, effective_from, effective_to,
+				    payroll_period_start_date, payroll_period_end_date,
+				    tax_slab_name, taxable_earning_codes, tds_component_code,
+				    tds_precision, tds_depends_on_payment_days, component_names,
+				    reviewed_by, reviewed_at, version)
+				 VALUES (?, '2026-04-01', NULL, '2026-04-01', '2027-03-31',
+				    'New Tax Regime: 2025-2026', JSON_ARRAY('basic'), 'INCOME_TAX',
+				    2, 0,
+				    JSON_OBJECT('basic', 'Basic', 'hra', 'House Rent Allowance',
+				                'pf', 'Provident Fund', 'recovery', 'Recovery',
+				                'basic_wage', 'Basic Wage'),
+				    ?, UTC_TIMESTAMP(3), 1)`,
+				[GEN_COMPANY, actorId]
+			);
+			// Reviewed explicit-zero opening evidence for the covered
+			// history before each activated slip (never an invented
+			// fallback): monthly Aug needs Apr–Jul, hourly Oct needs
+			// Apr–Sep, both with an explicit zero other-incomes assertion.
+			for (const { genEmployeeId, throughMonth } of [
+				{ genEmployeeId: monthlyGenId, throughMonth: '2026-07-01' },
+				{ genEmployeeId: hourlyGenId, throughMonth: '2026-09-01' },
+			]) {
+				const recordedOpening = await withTransaction(
+					(db: PoolConnection) =>
+						statutoryEvidence.runStatutoryPayrollEvidenceCommand(
+							db,
+							{
+								operation: 'reviewOpeningFigures',
+								employeeId: genEmployeeId,
+								fiscalYearStart: '2026-04-01',
+								target: null,
+								openings: {
+									taxableEarningsOpening: {
+										amount: '0',
+										coversFromMonth: '2026-04-01',
+										coversThroughMonth: throughMonth,
+									},
+									taxDeductedOpening: {
+										amount: '0',
+										coversFromMonth: '2026-04-01',
+										coversThroughMonth: throughMonth,
+									},
+									professionalTaxOpening: null,
+									otherIncomes: '0',
+								},
+							},
+							actorId
+						),
+					{ isolation: 'READ COMMITTED' }
+				);
+				check(
+					recordedOpening.id > 0,
+					`opening record for employee ${genEmployeeId} was not recorded`
+				);
+			}
+
+			const legacyBeforeGeneration = await legacySnapshot(reader);
+			const countBy = async (
+				sqlText: string,
+				params: Array<string | number>
+			): Promise<number> => {
+				const [rows] = await genReader.execute(sqlText, params);
+				return Number((rows as Array<Record<string, unknown>>)[0]?.n ?? -1);
+			};
+			const slipRowOf = async (
+				slipId: number
+			): Promise<Record<string, unknown>> => {
+				const [rows] = await genReader.execute(
+					`SELECT month, employee_id, basic, hra, other_allowances, pf_employee,
+					        other_deductions, tds, total_earnings, total_deductions,
+					        net_pay, total_employer_contributions, employer_cost,
+					        payment_status, salary_profile_id, salary_profile_source,
+					        salary_type
+					   FROM payroll_slips WHERE id = ?`,
+					[slipId]
+				);
+				const slipRows = rows as Array<Record<string, unknown>>;
+				const row = slipRows[0];
+				check(row !== undefined, `payroll slip ${slipId} was not persisted`);
+				return row;
+			};
+			const generateOne = (genEmployeeId: number, month: string) =>
+				withTransaction(
+					(db: PoolConnection) =>
+						generation.generateActivatedPayrollSlip(db, genEmployeeId, month, {
+							actorId,
+						}),
+					{ isolation: 'READ COMMITTED' }
+				);
+
+			// The pre-activation legacy gate: activated generation refuses
+			// and writes nothing; the legacy calculator path applies.
+			let legacyGateRefused = false;
+			try {
+				await generateOne(monthlyGenId, '2026-07');
+			} catch (error) {
+				legacyGateRefused =
+					error instanceof Error &&
+					error.message.includes('legacy calculator path');
+			}
+			check(
+				legacyGateRefused &&
+					(await countBy(
+						`SELECT COUNT(*) AS n FROM payroll_slips
+						  WHERE employee_id = ? AND month = '2026-07-01'`,
+						[monthlyGenId]
+					)) === 0 &&
+					(await countBy(
+						`SELECT COUNT(*) AS n FROM employee_salary_payroll_use
+						  WHERE employee_id = ? AND month = '2026-07-01'`,
+						[monthlyGenId]
+					)) === 0,
+				'pre-activation generation must refuse as legacy and write no slip or use row'
+			);
+
+			// Activated monthly: full agreed fixed pay with no submitted
+			// Timesheet at all (no worked hours prices nothing away).
+			const monthlyBeforeSubmit = await withDb((db: PoolConnection) =>
+				submissions.readSubmittedTimesheet(
+					{ employeeId: monthlyGenId, month: '2026-08' },
+					db
+				)
+			);
+			check(
+				monthlyBeforeSubmit.kind === 'missing',
+				'activated monthly fixture must have no submitted Timesheet'
+			);
+			const monthlyCreated = await generateOne(monthlyGenId, '2026-08');
+			check(
+				monthlyCreated.kind === 'created' &&
+					monthlyCreated.month === '2026-08-01',
+				`activated monthly generation must create the start-month slip, got ${monthlyCreated.kind === 'blocked' ? JSON.stringify(monthlyCreated.blocked) : monthlyCreated.kind}`
+			);
+			const monthlySlipId =
+				monthlyCreated.kind === 'created' ? monthlyCreated.slipId : 0;
+			check(monthlySlipId > 0, 'activated monthly slip id missing');
+			const monthlySlip = await slipRowOf(monthlySlipId);
+			check(
+				String(monthlySlip.basic) === '40000.00' &&
+					String(monthlySlip.hra) === '16000.00' &&
+					String(monthlySlip.total_earnings) === '56000.00' &&
+					String(monthlySlip.pf_employee) === '4800.00' &&
+					String(monthlySlip.other_deductions) === '200.00' &&
+					String(monthlySlip.tds) === '0.00' &&
+					String(monthlySlip.total_deductions) === '5000.00' &&
+					String(monthlySlip.net_pay) === '51000.00' &&
+					String(monthlySlip.total_employer_contributions) === '0.00' &&
+					String(monthlySlip.employer_cost) === '56000.00' &&
+					String(monthlySlip.payment_status) === 'pending' &&
+					String(monthlySlip.salary_profile_source) === 'payroll_agreements' &&
+					String(monthlySlip.salary_type) === 'monthly' &&
+					String(monthlySlip.month).slice(0, 10) === '2026-08-01' &&
+					Number(monthlySlip.salary_profile_id) === monthlyAgreementId,
+				'activated monthly slip must persist the full agreed fixed pay'
+			);
+			const monthlyProvenance = await withDb((db: PoolConnection) =>
+				slipProvenance.readPayrollSlipProvenanceBySlipId(db, monthlySlipId)
+			);
+			check(
+				monthlyProvenance !== null &&
+					monthlyProvenance.payload.payBasis === 'monthly' &&
+					monthlyProvenance.payload.agreement.agreementId ===
+						monthlyAgreementId &&
+					monthlyProvenance.payload.submittedTimesheet.state === 'missing' &&
+					monthlyProvenance.payload.totals.grossPay === '56000' &&
+					monthlyProvenance.payload.totals.netPay === '51000' &&
+					monthlyProvenance.recordedBy === actorId,
+				'activated monthly provenance must name the agreement, missing Timesheet, totals, and actor'
+			);
+			check(
+				(await countBy(
+					`SELECT COUNT(*) AS n FROM payroll_slip_provenance
+					  WHERE slip_id = ?`,
+					[monthlySlipId]
+				)) === 1 &&
+					(await countBy(
+						`SELECT COUNT(*) AS n FROM employee_salary_payroll_use
+						  WHERE employee_id = ? AND month = '2026-08-01'`,
+						[monthlyGenId]
+					)) === 1,
+				'activated monthly slip must persist exactly one provenance and one durable use row'
+			);
+			const monthlySlipBefore = stable(await slipRowOf(monthlySlipId));
+
+			const monthlyDuplicate = await generateOne(monthlyGenId, '2026-08');
+			check(
+				monthlyDuplicate.kind === 'already_exists',
+				're-running activated generation must report already_exists'
+			);
+			check(
+				stable(await slipRowOf(monthlySlipId)) === monthlySlipBefore &&
+					(await countBy(
+						`SELECT COUNT(*) AS n FROM payroll_slips
+						  WHERE employee_id = ? AND month = '2026-08-01'`,
+						[monthlyGenId]
+					)) === 1,
+				'duplicate activated generation must leave the prior slip figures immutable'
+			);
+
+			// Post-activation hourly: missing submission blocks by name.
+			const hourlyMissingRead = await withDb((db: PoolConnection) =>
+				submissions.readSubmittedTimesheet(
+					{ employeeId: hourlyGenId, month: '2026-09' },
+					db
+				)
+			);
+			check(
+				hourlyMissingRead.kind === 'missing',
+				'hourly missing fixture must start with no submission'
+			);
+			const hourlyMissing = await generateOne(hourlyGenId, '2026-09');
+			check(
+				hourlyMissing.kind === 'blocked' &&
+					hourlyMissing.blocked.some(
+						(entry) => entry.code === 'submitted_timesheet_missing'
+					) &&
+					(await countBy(
+						`SELECT COUNT(*) AS n FROM payroll_slips
+						  WHERE employee_id = ? AND month = '2026-09-01'`,
+						[hourlyGenId]
+					)) === 0,
+				'hourly generation without a submitted Timesheet must block as submitted_timesheet_missing and write nothing'
+			);
+
+			// Post-activation hourly: an explicit submitted zero creates a
+			// zero slip (submitted zero is evidence, missing is not).
+			const octoberPreview = await submissions.previewTimesheet({
+				employeeId: hourlyGenId,
+				month: '2026-10',
+			});
+			check(
+				octoberPreview.kind === 'ready' &&
+					octoberPreview.payable_hours === '0.000000000',
+				'October hourly preview must be an explicit zero'
+			);
+			const octoberSubmit = await submissions.submitTimesheet({
+				employeeId: hourlyGenId,
+				month: '2026-10',
+				actorId: hourlyActorId,
+				revision: octoberPreview.revision,
+			});
+			check(
+				octoberSubmit.kind === 'submitted' &&
+					octoberSubmit.submission.payable_hours === '0.000000000',
+				'October explicit zero submission was not recorded'
+			);
+			const hourlyZero = await generateOne(hourlyGenId, '2026-10');
+			check(
+				hourlyZero.kind === 'created',
+				`hourly generation on a submitted zero must create a slip: ${hourlyZero.kind === 'blocked' ? JSON.stringify(hourlyZero.blocked) : hourlyZero.kind}`
+			);
+			const hourlySlipId =
+				hourlyZero.kind === 'created' ? hourlyZero.slipId : 0;
+			check(hourlySlipId > 0, 'hourly zero slip id missing');
+			const hourlySlip = await slipRowOf(hourlySlipId);
+			check(
+				String(hourlySlip.total_earnings) === '0.00' &&
+					String(hourlySlip.total_deductions) === '0.00' &&
+					String(hourlySlip.net_pay) === '0.00' &&
+					String(hourlySlip.employer_cost) === '0.00' &&
+					String(hourlySlip.salary_type) === 'hourly' &&
+					Number(hourlySlip.salary_profile_id) === hourlyAgreementId,
+				'submitted-zero hourly slip must persist zero totals from the hourly agreement'
+			);
+			const hourlyProvenance = await withDb((db: PoolConnection) =>
+				slipProvenance.readPayrollSlipProvenanceBySlipId(db, hourlySlipId)
+			);
+			check(
+				hourlyProvenance !== null &&
+					hourlyProvenance.payload.payBasis === 'hourly' &&
+					hourlyProvenance.payload.submittedTimesheet.state === 'submitted' &&
+					hourlyProvenance.payload.submittedTimesheet.payableHours ===
+						'0.000000000' &&
+					hourlyProvenance.payload.totals.grossPay === '0',
+				'hourly provenance must record the submitted zero hours verbatim'
+			);
+			check(
+				(await countBy(
+					`SELECT COUNT(*) AS n FROM employee_salary_payroll_use
+					  WHERE employee_id = ? AND month = '2026-10-01'`,
+					[hourlyGenId]
+				)) === 1,
+				'submitted-zero hourly slip must persist its durable use row'
+			);
+
+			// Blocked unreviewed evidence: a roster candidate whose only
+			// agreement is unreviewed blocks by name and writes nothing.
+			const unreviewed = await generateOne(unreviewedGenId, '2026-11');
+			check(
+				unreviewed.kind === 'blocked' &&
+					unreviewed.blocked.some(
+						(entry) => entry.code === 'agreement_unreviewed'
+					) &&
+					(await countBy(
+						`SELECT COUNT(*) AS n FROM payroll_slips
+						  WHERE employee_id = ? AND month = '2026-11-01'`,
+						[unreviewedGenId]
+					)) === 0 &&
+					(await countBy(
+						`SELECT COUNT(*) AS n FROM employee_salary_payroll_use
+						  WHERE employee_id = ? AND month = '2026-11-01'`,
+						[unreviewedGenId]
+					)) === 0,
+				'unreviewed agreement evidence must block generation by name and write nothing'
+			);
+
+			check(
+				stable(await slipRowOf(monthlySlipId)) === monthlySlipBefore,
+				'prior activated slip figures changed during later generation attempts'
+			);
+			check(
+				(await legacySnapshot(reader)) === legacyBeforeGeneration,
+				'activated generation changed the legacy Salary Profiles definition or rows'
+			);
+		} finally {
+			if (previousStartMonth === undefined) {
+				delete process.env.PAYROLL_FRAPPE_START_MONTH;
+			} else {
+				process.env.PAYROLL_FRAPPE_START_MONTH = previousStartMonth;
+			}
+		}
+
 		process.stdout.write(
 			`${JSON.stringify(
 				{
@@ -1095,6 +1649,12 @@ async function main(): Promise<void> {
 						persistedSettingsGateAndPrice: true,
 						legacyHourlyTermsUnresolved: true,
 						hourlyWageComponentPriced: true,
+						activationBoundaryGate: true,
+						activatedMonthlyFullPayWithoutHours: true,
+						activatedHourlyZeroVersusMissing: true,
+						unreviewedEvidenceBlocked: true,
+						activatedSlipProvenanceAndUsePersisted: true,
+						priorSlipImmutableThroughGeneration: true,
 					},
 					employeeId,
 					legacyProfileIds: [activeProfileId, cancelledProfileId],

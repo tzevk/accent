@@ -13,6 +13,7 @@ import { EPF_COMPONENTS_LEFT_OUT_OF_OFFER } from './india-statutory-contribution
 import {
 	calculatePayrollWithIndiaStatutory,
 	type StatutoryPayrollInput,
+	type StatutoryPayrollResult,
 } from './statutory-pipeline';
 
 // Amounts below are the captured pinned-bench outcomes in
@@ -340,6 +341,437 @@ describe('midyear income tax through the pipeline', () => {
 	});
 });
 
+describe('variable-based-on-taxable-salary structure component', () => {
+	// Captured reference (`midyear-tax-reviewed-opening` in expected.json):
+	// taxable 180000, opening taxable 960000, opening tax 62000, six
+	// remaining periods on the 2025-26 new-regime slab gives annual tax
+	// 200720 and a pay-period TDS of 23120 on the Reference Income Tax row.
+	function configuredStage(
+		overrides: Partial<{
+			openingTaxableEarnings: ExplicitTaxAmount;
+			openingTaxDeducted: ExplicitTaxAmount;
+			remainingSubPeriods: ExplicitTaxAmount;
+			taxableEarningCodes: readonly string[];
+			tdsComponentCode: string;
+			tdsPrecision: number;
+			dependsOnPaymentDays: boolean;
+		}> = {}
+	): Extract<StatutoryPayrollInput['incomeTax'], { kind: 'configured' }> {
+		return {
+			kind: 'configured',
+			taxSlab: INDIA_NEW_TAX_REGIME_2025_2026,
+			openingTaxableEarnings: explicit('960000'),
+			openingTaxDeducted: explicit('62000'),
+			remainingSubPeriods: explicit('6'),
+			taxableEarningCodes: ['TAXABLE'],
+			tdsComponentCode: 'INCOME_TAX',
+			tdsPrecision: 2,
+			dependsOnPaymentDays: false,
+			...overrides,
+		};
+	}
+
+	function variableRow(
+		flags: Partial<PayrollComponent> = {}
+	): PayrollComponent {
+		return fixed('INCOME_TAX', '0', {
+			variableBasedOnTaxableSalary: true,
+			...flags,
+		});
+	}
+
+	function withDeductions(
+		deductions: PayrollComponent[]
+	): PayrollCalculationInput {
+		return monthlyStructure({
+			paymentDays: '31',
+			totalWorkingDays: '31',
+			components: {
+				earnings: [fixed('TAXABLE', '180000', { dependsOnPaymentDays: true })],
+				deductions,
+			},
+		});
+	}
+
+	function variableInput(
+		overrides: Partial<StatutoryPayrollInput> = {}
+	): StatutoryPayrollInput {
+		return statutoryInput({
+			structure: withDeductions([
+				fixed('ADVANCE', '500'),
+				variableRow(),
+				fixed('OTHER_DED', '250'),
+			]),
+			period: { startDate: '2026-10-01', endDate: '2026-10-31' },
+			company: { ...NO_STATUTE_COMPANY },
+			employee: {
+				epfApplicable: false,
+				contributeOnActualPfWage: false,
+				isPersonWithDisability: false,
+				lwfExempted: false,
+			},
+			componentNames: {
+				TAXABLE: 'Reference Taxable Earnings',
+				INCOME_TAX: 'Reference Income Tax',
+			},
+			incomeTax: configuredStage(),
+			...overrides,
+		});
+	}
+
+	function expectBlocker(result: StatutoryPayrollResult, code: string) {
+		expect(result.kind).toBe('blocked');
+		if (result.kind !== 'blocked') return;
+		expect(
+			result.blockers.map(({ code: blockerCode }) => blockerCode)
+		).toContain(code);
+	}
+
+	it('prices the row once at its structure position with the captured tax', () => {
+		const result = calculatePayrollWithIndiaStatutory(variableInput());
+		expect(result.kind).toBe('calculated');
+		if (result.kind !== 'calculated') return;
+
+		expect(
+			result.slip.deductions.map(({ code, amount }) => [
+				code,
+				amount.toString(),
+			])
+		).toEqual([
+			['ADVANCE', '500'],
+			['INCOME_TAX', '23120'],
+			['OTHER_DED', '250'],
+		]);
+		const taxLine = result.slip.deductions.find(
+			({ code }) => code === 'INCOME_TAX'
+		);
+		const captured = expectedSlip('midyear-tax-reviewed-opening');
+		expect(
+			R(taxLine?.amount ?? '0').eq(captured.deductions[0]?.amount ?? '0')
+		).toBe(true);
+		expect(
+			result.slip.deductions.filter(({ code }) => code === 'INCOME_TAX')
+		).toHaveLength(1);
+		// No seam TDS line beside the structure row: one tax, priced once.
+		expect(result.statutory.deductions.map(({ code }) => code)).toEqual([]);
+		expect(result.slip.grossPay.toString()).toBe('180000');
+		expect(result.slip.totalDeductions.toString()).toBe('23870');
+		expect(result.slip.netPay.toString()).toBe('156130');
+
+		expect(result.provenance.incomeTax.status).toBe('calculated');
+		if (result.provenance.incomeTax.status !== 'calculated') return;
+		expect(result.provenance.incomeTax.variableTaxComponentCode).toBe(
+			'INCOME_TAX'
+		);
+		expect(result.provenance.incomeTax.tdsComponentCode).toBe('INCOME_TAX');
+		expect(result.provenance.incomeTax.payPeriodTds).toBe('23120');
+	});
+
+	it('prorates a payment-days variable row exactly once, master flag winning', () => {
+		const halfMonth = (row: PayrollComponent) =>
+			calculatePayrollWithIndiaStatutory(
+				variableInput({
+					structure: monthlyStructure({
+						paymentDays: '15.5',
+						totalWorkingDays: '31',
+						components: {
+							earnings: [
+								fixed('TAXABLE', '180000', {
+									dependsOnPaymentDays: true,
+								}),
+							],
+							deductions: [row],
+						},
+					}),
+					incomeTax: configuredStage({ dependsOnPaymentDays: true }),
+				})
+			);
+
+		for (const row of [
+			variableRow({ dependsOnPaymentDays: true }),
+			variableRow({
+				dependsOnPaymentDays: false,
+				masterDependsOnPaymentDays: true,
+			}),
+		]) {
+			const result = halfMonth(row);
+			expect(result.kind).toBe('calculated');
+			if (result.kind !== 'calculated') continue;
+			// Annual tax 182000 on 1875000 taxable; (182000-62000)/5.5 halved
+			// for payment days is 10909.09 — a second proration would halve
+			// it again to 5454.55.
+			expect(
+				result.slip.deductions
+					.find(({ code }) => code === 'INCOME_TAX')
+					?.amount.toString()
+			).toBe('10909.09');
+			expect(result.provenance.incomeTax.status).toBe('calculated');
+			if (result.provenance.incomeTax.status !== 'calculated') continue;
+			expect(result.provenance.incomeTax.paymentDaysShare).toBe('0.5');
+			expect(result.provenance.incomeTax.currentTaxableEarnings).toBe('90000');
+		}
+	});
+
+	it('honours roundToInteger on the variable row after proration', () => {
+		const result = calculatePayrollWithIndiaStatutory(
+			variableInput({
+				structure: monthlyStructure({
+					paymentDays: '15.5',
+					totalWorkingDays: '31',
+					components: {
+						earnings: [
+							fixed('TAXABLE', '180000', { dependsOnPaymentDays: true }),
+						],
+						deductions: [
+							variableRow({
+								dependsOnPaymentDays: true,
+								roundToInteger: true,
+							}),
+						],
+					},
+				}),
+				incomeTax: configuredStage({ dependsOnPaymentDays: true }),
+			})
+		);
+		expect(result.kind).toBe('calculated');
+		if (result.kind !== 'calculated') return;
+		expect(
+			result.slip.deductions
+				.find(({ code }) => code === 'INCOME_TAX')
+				?.amount.toString()
+		).toBe('10909');
+	});
+
+	it('prices the variable row before regional deductions', () => {
+		const result = calculatePayrollWithIndiaStatutory(
+			variableInput({
+				structure: monthlyStructure({
+					paymentDays: '26',
+					totalWorkingDays: '26',
+					components: {
+						earnings: [fixed('BASIC', '180000')],
+						deductions: [fixed('ADVANCE', '500'), variableRow()],
+					},
+				}),
+				period: { startDate: '2026-09-01', endDate: '2026-09-30' },
+				company: { ...STATUTORY_COMPANY },
+				employee: {
+					epfApplicable: true,
+					contributeOnActualPfWage: false,
+					isPersonWithDisability: false,
+					lwfExempted: false,
+					employmentState: 'Karnataka',
+					gender: 'Male',
+				},
+				componentNames: {
+					BASIC: 'Reference Basic Pay',
+					INCOME_TAX: 'Reference Income Tax',
+				},
+				incomeTax: configuredStage({ taxableEarningCodes: ['BASIC'] }),
+			})
+		);
+		expect(result.kind).toBe('calculated');
+		if (result.kind !== 'calculated') return;
+
+		// Structure deductions (tax at its row) first, then the regional
+		// hook order PT then EPF. BASIC 180000 is above both September
+		// ceilings, so each slice caps in full (pinned `cap_pf_wage`):
+		// 15000 × 16/30 + 25000 × 14/30 = 19666.67, PF 12% = 2360. The
+		// captured 21001 September slip sits between the ceilings and caps
+		// at 17800.47 (PF 2136), so that amount does not transfer here.
+		// Karnataka PT above 24999 is 200.
+		expect(
+			result.slip.deductions.map(({ code, amount }) => [
+				code,
+				amount.toString(),
+			])
+		).toEqual([
+			['ADVANCE', '500'],
+			['INCOME_TAX', '23120'],
+			['Professional_Tax', '200'],
+			['Provident_Fund', '2360'],
+		]);
+		expect(result.statutory.deductions.map(({ code }) => code)).not.toContain(
+			'INCOME_TAX'
+		);
+		expect(result.slip.netPay.toString()).toBe('153820');
+	});
+
+	it('honours removeIfZero on a zero-tax variable row', () => {
+		const zeroStructure = (removeIfZero: boolean) =>
+			monthlyStructure({
+				paymentDays: '31',
+				totalWorkingDays: '31',
+				components: {
+					earnings: [fixed('TAXABLE', '0', { dependsOnPaymentDays: true })],
+					deductions: [variableRow({ removeIfZero })],
+				},
+			});
+		const zeroStage = configuredStage({
+			openingTaxableEarnings: explicit('0'),
+			openingTaxDeducted: explicit('0'),
+		});
+
+		const kept = calculatePayrollWithIndiaStatutory(
+			variableInput({
+				structure: zeroStructure(false),
+				incomeTax: zeroStage,
+			})
+		);
+		expect(kept.kind).toBe('calculated');
+		if (kept.kind !== 'calculated') return;
+		expect(
+			kept.slip.deductions.map(({ code, amount }) => [code, amount.toString()])
+		).toEqual([['INCOME_TAX', '0']]);
+
+		const removed = calculatePayrollWithIndiaStatutory(
+			variableInput({
+				structure: zeroStructure(true),
+				incomeTax: zeroStage,
+			})
+		);
+		expect(removed.kind).toBe('calculated');
+		if (removed.kind !== 'calculated') return;
+		expect(removed.slip.deductions).toEqual([]);
+	});
+
+	it('blocks a variable row when the income-tax stage is not configured', () => {
+		const result = calculatePayrollWithIndiaStatutory(
+			variableInput({ incomeTax: { kind: 'none' } })
+		);
+		expectBlocker(result, 'variable_tax_component_unconfigured');
+		if (result.kind !== 'blocked') return;
+		expect(
+			result.blockers.find(
+				({ code }) => code === 'variable_tax_component_unconfigured'
+			)?.component
+		).toBe('INCOME_TAX');
+	});
+
+	it('blocks a variable row carrying a formula or a non-zero amount', () => {
+		expectBlocker(
+			calculatePayrollWithIndiaStatutory(
+				variableInput({
+					structure: withDeductions([
+						variableRow({
+							amount: { kind: 'formula', expression: '1' },
+						}),
+					]),
+				})
+			),
+			'variable_tax_component_amount_or_formula'
+		);
+		expectBlocker(
+			calculatePayrollWithIndiaStatutory(
+				variableInput({
+					structure: withDeductions([
+						fixed('INCOME_TAX', '100', {
+							variableBasedOnTaxableSalary: true,
+						}),
+					]),
+				})
+			),
+			'variable_tax_component_amount_or_formula'
+		);
+	});
+
+	it('blocks a variable flag outside deductions', () => {
+		expectBlocker(
+			calculatePayrollWithIndiaStatutory(
+				variableInput({
+					structure: monthlyStructure({
+						components: {
+							earnings: [
+								fixed('TAXABLE', '180000'),
+								fixed('INCOME_TAX', '0', {
+									variableBasedOnTaxableSalary: true,
+								}),
+							],
+						},
+					}),
+				})
+			),
+			'variable_tax_component_not_deduction'
+		);
+	});
+
+	it('blocks statistical, conditional, and multiple variable rows', () => {
+		expectBlocker(
+			calculatePayrollWithIndiaStatutory(
+				variableInput({
+					structure: withDeductions([variableRow({ statistical: true })]),
+				})
+			),
+			'variable_tax_component_statistical'
+		);
+		expectBlocker(
+			calculatePayrollWithIndiaStatutory(
+				variableInput({
+					structure: withDeductions([
+						variableRow({ condition: 'gross_pay > 0' }),
+					]),
+				})
+			),
+			'variable_tax_component_condition_unsupported'
+		);
+		expectBlocker(
+			calculatePayrollWithIndiaStatutory(
+				variableInput({
+					structure: withDeductions([
+						variableRow(),
+						fixed('INCOME_TAX_2', '0', {
+							variableBasedOnTaxableSalary: true,
+						}),
+					]),
+				})
+			),
+			'variable_tax_component_multiple'
+		);
+	});
+
+	it('blocks stage evidence that disagrees with the variable row', () => {
+		expectBlocker(
+			calculatePayrollWithIndiaStatutory(
+				variableInput({
+					incomeTax: configuredStage({ tdsComponentCode: 'OTHER_TDS' }),
+				})
+			),
+			'variable_tax_component_code_mismatch'
+		);
+		expectBlocker(
+			calculatePayrollWithIndiaStatutory(
+				variableInput({
+					structure: withDeductions([variableRow({ precision: 0 })]),
+				})
+			),
+			'variable_tax_component_precision_mismatch'
+		);
+		expectBlocker(
+			calculatePayrollWithIndiaStatutory(
+				variableInput({
+					structure: withDeductions([
+						variableRow({ dependsOnPaymentDays: true }),
+					]),
+				})
+			),
+			'variable_tax_component_payment_days_conflict'
+		);
+	});
+
+	it('blocks on missing opening evidence instead of pricing the row at zero', () => {
+		expectBlocker(
+			calculatePayrollWithIndiaStatutory(
+				variableInput({
+					incomeTax: configuredStage({
+						openingTaxableEarnings: { state: 'missing' },
+					}),
+				})
+			),
+			'income_tax_missing_opening_taxable_earnings'
+		);
+	});
+});
+
 describe('source-backed ordering through the seam', () => {
 	it('keeps structure lines first, then regional deductions and employer lines', () => {
 		const result = calculatePayrollWithIndiaStatutory({
@@ -526,31 +958,6 @@ describe('missing evidence blocks with named codes', () => {
 		expect(result.blockers.map(({ code }) => code)).toContain(
 			'structure_statutory_seam_in_use'
 		);
-	});
-
-	it('blocks a taxable-salary structure component at the structure phase', () => {
-		const result = calculatePayrollWithIndiaStatutory(
-			statutoryInput({
-				structure: monthlyStructure({
-					components: {
-						earnings: [fixed('BASIC', '21001')],
-						deductions: [
-							fixed('TDS', '0', { variableBasedOnTaxableSalary: true }),
-						],
-					},
-				}),
-			})
-		);
-		expect(result.kind).toBe('blocked');
-		if (result.kind !== 'blocked') return;
-		expect(result.blockers.map(({ code }) => code)).toContain(
-			'structure_calculation_failed'
-		);
-		expect(
-			result.blockers.some(({ message }) =>
-				message.includes('variableBasedOnTaxableSalary')
-			)
-		).toBe(true);
 	});
 
 	it('blocks when no Basic/DA/RA earning can fund PF and ESI wages', () => {

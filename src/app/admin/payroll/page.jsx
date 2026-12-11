@@ -5,10 +5,11 @@ import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import Navbar from '@/components/Navbar';
 import { useSession } from '@/context/SessionContext';
-import { R, add, mul, sub, toNumber } from '@/lib/money';
+import { R, add, sub, toNumber } from '@/lib/money';
 import { formatCurrency, formatMonth, formatNumber } from '@/lib/format';
 import {
 	FEBRUARY_PT,
+	isFrappePayrollSlip,
 	isFebruaryMonth,
 	normalizedSlipFigures,
 	ptAdjustmentFor,
@@ -18,6 +19,7 @@ import { apiGet, apiPost } from '@/lib/api-client';
 import { downloadFile } from '@/lib/download';
 import { InlineSpinner } from '@/components/LoadingSpinner';
 import { PayrollCompanySheetGrid } from '@/components/payroll/PayrollCompanySheetGrid';
+import { PayrollStatutoryExports } from '@/components/payroll/PayrollStatutoryExports';
 import {
 	ArrowDownTrayIcon,
 	ArrowPathIcon,
@@ -103,6 +105,11 @@ export default function PayrollRunDashboard() {
 	const [error, setError] = useState('');
 	const [success, setSuccess] = useState('');
 	const [paymentDate, setPaymentDate] = useState(todayInput);
+	// The last Generate's per-employee blockers, kept for review until the
+	// next Generate for the same month and stream replaces them. Scoped to
+	// that month/stream: switching away hides the list rather than showing
+	// one month's blockers against another month's slips.
+	const [generationBlockers, setGenerationBlockers] = useState(null);
 	const { user } = useSession();
 	const queryClient = useQueryClient();
 
@@ -175,6 +182,13 @@ export default function PayrollRunDashboard() {
 	const canMarkPaid = isFinalized && !isPaid;
 	const canReopen =
 		isFinalized && summary?.paid_slips === 0 && !!user?.is_super_admin;
+	// The durable blocker review list belongs to the month and stream that
+	// produced it; anywhere else it stays hidden rather than misattributed.
+	const visibleBlockers =
+		generationBlockers?.month === month &&
+		generationBlockers?.salary_type === stream
+			? generationBlockers
+			: null;
 
 	/**
 	 * A write moved the month's Payroll Run and the slips behind it, so both
@@ -240,9 +254,46 @@ export default function PayrollRunDashboard() {
 				salary_type: stream,
 			});
 			const results = data.results || {};
-			setSuccess(
-				`Payroll Slips generated for ${streamLabel} employees: ${results.success || 0} created, ${results.skipped || 0} skipped, ${results.failed || 0} failed`
-			);
+			// The activated calculator adds a `blocked` summary: named
+			// per-employee reasons a slip was not generated. Those are a
+			// review list, never a success — keep them durable for this
+			// month/stream and say so plainly. The legacy summary has no
+			// `blocked` field and keeps its existing message below.
+			// Blocked entries carry employee_id/code; the name rides the
+			// summary's `errors` under the same employee_id.
+			const blockedEntries = Array.isArray(results.blocked)
+				? results.blocked
+				: [];
+			if (blockedEntries.length > 0) {
+				const nameById = new Map(
+					(results.errors || [])
+						.filter((entry) => entry?.name)
+						.map((entry) => [String(entry.employee_id), entry.name])
+				);
+				setGenerationBlockers({
+					month,
+					salary_type: stream,
+					results: {
+						success: results.success || 0,
+						skipped: results.skipped || 0,
+						failed: results.failed || 0,
+					},
+					blocked: blockedEntries.map((entry) => ({
+						...entry,
+						name: nameById.get(String(entry.employee_id)) || null,
+					})),
+				});
+				setSuccess('');
+			} else {
+				setGenerationBlockers((previous) =>
+					previous?.month === month && previous?.salary_type === stream
+						? null
+						: previous
+				);
+				setSuccess(
+					`Payroll Slips generated for ${streamLabel} employees: ${results.success || 0} created, ${results.skipped || 0} skipped, ${results.failed || 0} failed`
+				);
+			}
 		} catch (err) {
 			setError(err.message || 'Failed to generate payroll');
 		}
@@ -409,11 +460,16 @@ export default function PayrollRunDashboard() {
 
 	// Calculate summary stats.
 	//
-	// February's PT is a flat ₹300 for everyone, so a slip's stored PT is
-	// corrected by the difference. Both that correction and every total below go
-	// through the money library — never float arithmetic (AGENTS.md), because
-	// these are the numbers finance signs off on.
+	// February's PT is a flat ₹300 for legacy slips, so a legacy slip's stored
+	// PT is corrected by the difference. A proven Frappe slip keeps its own
+	// stored PT — ptAdjustmentFor already returns 0 for one, and the PT cell
+	// and footer below read the same rule through displayPt. Both that
+	// correction and every total below go through the money library — never
+	// float arithmetic (AGENTS.md), because these are the numbers finance
+	// signs off on.
 	const isFeb = isFebruaryMonth(month);
+	const displayPt = (s) =>
+		isFeb && !isFrappePayrollSlip(s) ? FEBRUARY_PT : s.pt;
 	// Every money column reads the shared slip figures (src/lib/payroll.js),
 	// which are the Payroll Slip's own snapshot: Basic, DA, Gross, Deductions
 	// and Net Pay as the month was computed and paid. The listing already
@@ -608,6 +664,49 @@ export default function PayrollRunDashboard() {
 					</div>
 				)}
 
+				{/* The last Generate's blockers stay here for review — durable
+				    until the next Generate for this month/stream — and are
+				    never reported as a successful generation. */}
+				{visibleBlockers && (
+					<section
+						aria-labelledby="payroll-generation-blockers-heading"
+						className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-4"
+					>
+						<h2
+							id="payroll-generation-blockers-heading"
+							className="text-sm font-semibold text-amber-900"
+						>
+							Employees needing review
+						</h2>
+						<p role="status" className="mt-1 text-sm text-amber-900">
+							{visibleBlockers.blocked.length}{' '}
+							{visibleBlockers.blocked.length === 1
+								? 'blocker needs'
+								: 'blockers need'}{' '}
+							review for {formatMonth(month)} ({streamLabel}). No Payroll Slip
+							was generated for the employees below.
+							{visibleBlockers.results.success > 0 &&
+								` ${visibleBlockers.results.success} Payroll Slips were created for other employees.`}
+						</p>
+						<ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-amber-900">
+							{visibleBlockers.blocked.map((blocker, index) => (
+								<li key={`${blocker.employee_id}-${blocker.code}-${index}`}>
+									<span className="font-medium">
+										{blocker.name
+											? `${blocker.name}${blocker.employee_code ? ` (${blocker.employee_code})` : ''}`
+											: blocker.employee_code ||
+												`Employee #${blocker.employee_id}`}
+									</span>{' '}
+									— {blocker.message}{' '}
+									<span className="text-amber-700">
+										({blocker.stage} · {blocker.code})
+									</span>
+								</li>
+							))}
+						</ul>
+					</section>
+				)}
+
 				{/* Filters */}
 				<div className="bg-white rounded-xl shadow-sm border border-gray-200 p-4 mb-6">
 					<div className="flex flex-wrap items-center gap-4">
@@ -745,6 +844,15 @@ export default function PayrollRunDashboard() {
 						</>
 					)}
 				</section>
+
+				{/* Finalized statutory report and file downloads for the
+				    selected month, through the page's existing export
+				    affordances — no separate dashboard. */}
+				<PayrollStatutoryExports
+					month={monthSlug}
+					monthLabel={formatMonth(month)}
+					finalized={isFinalized || isPaid}
+				/>
 
 				{/* Stats Cards */}
 				<div className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5 lg:gap-4">
@@ -999,7 +1107,7 @@ export default function PayrollRunDashboard() {
 												{formatCurrency(slip.esic_employee)}
 											</td>
 											<td className="px-3 py-3 text-right text-red-600">
-												{formatCurrency(isFeb ? FEBRUARY_PT : slip.pt)}
+												{formatCurrency(displayPt(slip))}
 											</td>
 											<td className="px-3 py-3 text-right text-red-600">
 												{formatCurrency(slip.mlwf)}
@@ -1076,11 +1184,7 @@ export default function PayrollRunDashboard() {
 											{formatCurrency(columnTotal('esic_employee'))}
 										</td>
 										<td className="px-3 py-3 text-right text-red-600">
-											{formatCurrency(
-												isFeb
-													? toNumber(mul(FEBRUARY_PT, slips.length))
-													: columnTotal('pt')
-											)}
+											{formatCurrency(sumBy(displayPt))}
 										</td>
 										<td className="px-3 py-3 text-right text-red-600">
 											{formatCurrency(columnTotal('mlwf'))}

@@ -25,6 +25,30 @@ export const FEBRUARY_PT = 300;
 export const isFebruaryMonth = (month) => String(month).slice(5, 7) === '02';
 
 /**
+ * Whether a Payroll Slip was priced by the Frappe calculation (#501,
+ * ADR-0040) rather than the legacy calculator. The draft adapter writes
+ * `salary_profile_source = 'payroll_agreements'` (the
+ * `payrollAgreementSource` in `@/lib/payroll-agreement`) on every slip it
+ * creates, and the recorded/confirmed salary context in
+ * `@/lib/payroll-slip-salary` carries that same source back on rows that
+ * have been through the listing. Either marker identifies the slip; a
+ * legacy slip carries neither. The string stays a local literal so this
+ * shared reader pulls no agreement-schema module into browser bundles.
+ */
+export const isFrappePayrollSlip = (row) => {
+	if (!row || typeof row !== 'object') return false;
+	if (row.salary_profile_source === 'payroll_agreements') return true;
+	const context =
+		row.salary_context && typeof row.salary_context === 'object'
+			? row.salary_context
+			: null;
+	return (
+		context?.salary_profile_source === 'payroll_agreements' ||
+		context?.agreement_source === 'payroll_agreements'
+	);
+};
+
+/**
  * The correction one Payroll Slip's stored PT needs for its month: February's
  * flat FEBRUARY_PT minus what the slip stored, and nothing in any other month.
  *
@@ -32,9 +56,16 @@ export const isFebruaryMonth = (month) => String(month).slice(5, 7) === '02';
  * and the confirmation that signs off on the same month cannot disagree about
  * its deductions. The Excel sheet keeps its own pro-rated PT value instead —
  * that sheet prorates the month, it does not report the slip as stored.
+ *
+ * A Frappe-priced slip (#501) is exempt in every month: its PT column is the
+ * calculated statutory amount the slip was priced with, and replacing it
+ * with the legacy flat February figure would misreport both its deductions
+ * and its net pay.
  */
 export const ptAdjustmentFor = (slip, month) =>
-	isFebruaryMonth(month) ? sub(FEBRUARY_PT, slip.pt) : R(0);
+	!isFrappePayrollSlip(slip) && isFebruaryMonth(month)
+		? sub(FEBRUARY_PT, slip.pt)
+		: R(0);
 
 /** A numeric read of a column that may be a DECIMAL string, null or missing. */
 export const safeNum = (v) => {
@@ -65,6 +96,14 @@ export const safeNum = (v) => {
  * slip's DA, Basic absorbs the difference, so the snapshot's Basic+DA — the
  * number the month was computed with — never moves.
  *
+ * A Frappe-priced Payroll Slip (#501, ADR-0040) is the exception to both
+ * rules above: the new calculator's mapped Basic/DA columns and totals are
+ * authoritative exactly as stored, so no scheduled DA re-splits them and a
+ * legitimately stored zero Basic (an hourly slip priced from submitted
+ * Payable Hours, say) never falls through to any profile-derived repair.
+ * Its component lines and totals live in `payroll_slip_provenance`; this
+ * reader only reports the columns the calculation mapped onto the slip.
+ *
  * Takes a RAW slip row, the shape the queries select. A row that has already
  * been through this (its `basic` is the derived one) must not be fed back in —
  * readers of a normalized row take `gross`/`deductions`/`net` from here and
@@ -73,6 +112,24 @@ export const safeNum = (v) => {
 export function slipFigures(row, { scheduledDA = 0 } = {}) {
 	const storedDa = safeNum(row.da_used) || safeNum(row.da);
 	const storedBasic = safeNum(row.basic);
+
+	// Frappe-priced slips (#501): the stored columns are the calculation's
+	// own output. Basic and DA stand exactly as mapped — the month's legacy
+	// DA Component Rate never re-splits them, and a stored zero Basic is a
+	// real zero here, never a hole for a profile fallback to fill.
+	if (isFrappePayrollSlip(row)) {
+		const basic = R(Math.max(0, storedBasic));
+		const da = R(Math.max(0, storedDa));
+		return {
+			basic: toNumber(basic),
+			da: toNumber(da),
+			basicPlusDa: toNumber(add(basic, da)),
+			// The slip's own earnings total, as for every other slip.
+			gross: safeNum(row.total_earnings) || safeNum(row.gross),
+			deductions: safeNum(row.total_deductions),
+			net: safeNum(row.net_pay),
+		};
+	}
 	// Salary figures go through the money library, never float arithmetic
 	// (AGENTS.md): drift from a `+` here would reach every reader at once.
 	//

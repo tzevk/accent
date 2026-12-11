@@ -12,6 +12,9 @@ const mocks = vi.hoisted(() => ({
 	mockLoadFrozenPayrollRunRoster: vi.fn(),
 	mockRecordSalaryAgreementUse: vi.fn(),
 	mockFreezeMonthAllocations: vi.fn(),
+	mockResolveActivation: vi.fn(),
+	mockDiscoverCandidates: vi.fn(),
+	mockReadProvenance: vi.fn(),
 }));
 
 vi.mock('@/utils/database', () => ({
@@ -38,6 +41,13 @@ vi.mock('@/lib/salary-profile-store', () => ({
 }));
 vi.mock('@/lib/company-expenditure', () => ({
 	freezeMonthAllocations: mocks.mockFreezeMonthAllocations,
+}));
+vi.mock('@/server/payroll/generation-wiring', () => ({
+	resolvePayrollGenerationActivation: mocks.mockResolveActivation,
+	discoverPayrollGenerationCandidates: mocks.mockDiscoverCandidates,
+}));
+vi.mock('@/server/payroll/slip-provenance', () => ({
+	readPayrollSlipProvenanceBySlipId: mocks.mockReadProvenance,
 }));
 
 const { POST } = await import('@/app/api/payroll/runs/finalize/route');
@@ -134,6 +144,97 @@ const roster = (
 	members,
 	excluded,
 });
+
+const candidate = (
+	employeeId: number,
+	code: string,
+	name: string,
+	overrides: Record<string, unknown> = {}
+) => ({
+	employeeId,
+	employeeCode: code,
+	name,
+	employmentIssue: null,
+	salaryType: 'monthly',
+	...overrides,
+});
+
+const frappeSlip = (
+	id: number,
+	employeeId: number,
+	code: string,
+	name: string,
+	agreementId: number,
+	amounts: Record<string, string> = {}
+) => ({
+	id,
+	employee_id: employeeId,
+	employee_code: code,
+	name,
+	payment_status: 'pending',
+	gross: amounts.gross ?? '75000.00',
+	total_earnings: amounts.gross ?? '75000.00',
+	total_deductions: amounts.deductions ?? '5000.00',
+	pt: amounts.pt ?? '200.00',
+	net_pay: amounts.net ?? '70000.00',
+	total_employer_contributions: amounts.employer ?? '9000.00',
+	employer_cost: amounts.ctc ?? '84000.00',
+	salary_profile_id: agreementId,
+	salary_profile_source: 'payroll_agreements',
+	salary_type: 'monthly',
+});
+
+interface FrappeSlipFixture {
+	id: number;
+	employee_id: number;
+	total_earnings: string;
+	total_deductions: string;
+	net_pay: string;
+	total_employer_contributions: string;
+	employer_cost: string;
+}
+
+const provenanceFor = (
+	slip: FrappeSlipFixture,
+	agreementId: number,
+	month = '2026-08-01',
+	totalsOverride: Record<string, string> = {}
+) => ({
+	id: 900 + slip.id,
+	slipId: slip.id,
+	employeeId: slip.employee_id,
+	month,
+	provenanceVersion: 1,
+	agreement: { agreementId, agreementVersion: 2 },
+	payload: {
+		totals: {
+			grossPay: slip.total_earnings,
+			totalDeductions: slip.total_deductions,
+			netPay: slip.net_pay,
+			employerContributionTotal: slip.total_employer_contributions,
+			periodCtc: slip.employer_cost,
+			...totalsOverride,
+		},
+	},
+});
+
+/** Turns on the activated (#501) gate with the given candidates and slips. */
+const activateFrappePeriod = (input: {
+	candidates: unknown[];
+	slips: unknown[];
+	provenanceBySlipId: Record<number, unknown>;
+}) => {
+	mocks.mockResolveActivation.mockResolvedValue({
+		kind: 'found',
+		startMonth: '2026-08',
+	});
+	mocks.mockDiscoverCandidates.mockResolvedValue(input.candidates);
+	state.slips = input.slips;
+	mocks.mockReadProvenance.mockImplementation(
+		async (_db: unknown, slipId: unknown) =>
+			input.provenanceBySlipId[Number(slipId)] ?? null
+	);
+};
 describe('payroll finalize API — roster completeness gate (issue #242)', () => {
 	beforeEach(() => {
 		vi.resetAllMocks();
@@ -163,13 +264,29 @@ describe('payroll finalize API — roster completeness gate (issue #242)', () =>
 			return [[], undefined];
 		});
 		mocks.mockLoadPayrollRunRoster.mockResolvedValue(roster());
-		mocks.mockSavePayrollRunRoster.mockResolvedValue({
-			run_id: 7,
-			month: '2026-08-01',
-			version: 1,
-			frozen_at: null,
-			members: [],
-		});
+		mocks.mockSavePayrollRunRoster.mockImplementation(
+			async (
+				_db: unknown,
+				_runId: unknown,
+				saved: { members: Array<Record<string, unknown>> }
+			) => ({
+				run_id: 7,
+				month: '2026-08-01',
+				version: 1,
+				frozen_at: null,
+				members: saved.members.map((m) => ({
+					employee_id: m.employee_id,
+					employee_code: m.employee_code,
+					name: m.name,
+					employment_start: m.employment_start ?? null,
+					employment_end: m.employment_end ?? null,
+					profile_date: m.profile_date,
+					profile_source: m.profile_source,
+					profile_id: m.profile_id,
+					salary_type: m.salary_type,
+				})),
+			})
+		);
 		mocks.mockFreezeMonthAllocations.mockResolvedValue({
 			allocations: 2,
 			total: 300,
@@ -179,6 +296,9 @@ describe('payroll finalize API — roster completeness gate (issue #242)', () =>
 			ambiguous_prior: false,
 			timeline_version: 1,
 		});
+		mocks.mockResolveActivation.mockResolvedValue({ kind: 'missing' });
+		mocks.mockDiscoverCandidates.mockResolvedValue([]);
+		mocks.mockReadProvenance.mockResolvedValue(null);
 		mocks.mockEnsurePermission.mockImplementation(async () => ({
 			authorized: true,
 			user: { id: 9 },
@@ -446,6 +566,26 @@ describe('payroll finalize API — roster completeness gate (issue #242)', () =>
 		expect(auditInsert()).toBeUndefined();
 	});
 
+	it('refuses to finalize when the persisted roster size mismatches the validated count', async () => {
+		mocks.mockSavePayrollRunRoster.mockResolvedValue({
+			run_id: 7,
+			month: '2026-08-01',
+			version: 1,
+			frozen_at: null,
+			members: [],
+		});
+
+		const res = await POST(jsonRequest({ month: '2026-08-01' }));
+
+		expect(res.status).toBe(500);
+		const body = await res.json();
+		expect(body.details).toMatch(
+			/roster snapshot holds 0 members but 2 were validated/
+		);
+		expect(mocks.mockFreezeMonthAllocations).not.toHaveBeenCalled();
+		expect(auditInsert()).toBeUndefined();
+	});
+
 	it('rolls back the finalize when freezing allocations fails', async () => {
 		mocks.mockFreezeMonthAllocations.mockRejectedValue(
 			new Error('allocation insert failed')
@@ -644,6 +784,17 @@ describe('payroll finalize API — roster completeness gate (issue #242)', () =>
 					profile_id: 11,
 					salary_type: 'monthly',
 				},
+				{
+					employee_id: 12,
+					employee_code: 'EMP012',
+					name: 'Ravi Kumar',
+					employment_start: '2026-01-01',
+					employment_end: null,
+					profile_date: '2026-08-01',
+					profile_source: 'employee_salary_profile',
+					profile_id: 12,
+					salary_type: 'monthly',
+				},
 			],
 		});
 		mocks.mockRecordSalaryAgreementUse.mockRejectedValue(
@@ -659,6 +810,308 @@ describe('payroll finalize API — roster completeness gate (issue #242)', () =>
 		// The audit is the last write: a failed use record aborts it, and the
 		// transaction rolls the status, snapshot and allocation writes back.
 		expect(auditInsert()).toBeUndefined();
+	});
+
+	it('finalizes an activated month against reviewed-agreement candidates and slip provenance', async () => {
+		const ashaSlip = frappeSlip(1, 11, 'EMP011', 'Asha Rao', 501);
+		const meeraSlip = frappeSlip(2, 13, 'EMP013', 'Meera Nair', 502, {
+			gross: '40000.00',
+			deductions: '2000.00',
+			net: '38000.00',
+			employer: '6000.00',
+			ctc: '46000.00',
+		});
+		// Legacy roster: Asha priced from her profile, Meera has none. Neither
+		// legacy gap may block an activated month priced from agreements.
+		mocks.mockLoadPayrollRunRoster.mockResolvedValue(
+			roster([
+				ELIGIBLE_MEMBERS[0],
+				member(13, 'EMP013', 'Meera Nair', {
+					salary_profile: null,
+					profile_source: null,
+					profile_id: null,
+					salary_type: null,
+					salary_issue: 'salary_profile_missing',
+				}),
+			])
+		);
+		activateFrappePeriod({
+			candidates: [
+				candidate(11, 'EMP011', 'Asha Rao'),
+				candidate(13, 'EMP013', 'Meera Nair'),
+			],
+			// Deliberately out of order: use recording must still ascend.
+			slips: [meeraSlip, ashaSlip],
+			provenanceBySlipId: {
+				1: provenanceFor(ashaSlip, 501),
+				2: provenanceFor(meeraSlip, 502),
+			},
+		});
+
+		const res = await POST(jsonRequest({ month: '2026-08-01' }));
+
+		expect(res.status).toBe(200);
+		const body = await res.json();
+		expect(body.data.calculation_source).toBe('frappe_payroll_agreements');
+		expect(body.data.total_employees).toBe(2);
+		expect(body.data.total_gross).toBe(115000);
+		expect(body.data.total_deductions).toBe(7000);
+		expect(body.data.total_net_pay).toBe(108000);
+		expect(body.data.total_employer_contribution).toBe(15000);
+		expect(mocks.mockDiscoverCandidates).toHaveBeenCalledWith(
+			expect.objectContaining({ execute: mocks.mockExecute }),
+			{
+				month: '2026-08-01',
+				start: '2026-08-01',
+				end: '2026-08-31',
+				scopeIds: null,
+				lock: false,
+			}
+		);
+		// Every validated candidate is saved — agreement-only Meera included —
+		// with the Payroll Agreement that priced each slip as provenance.
+		expect(mocks.mockSavePayrollRunRoster).toHaveBeenCalledWith(
+			expect.anything(),
+			7,
+			expect.objectContaining({
+				members: [
+					expect.objectContaining({
+						employee_id: 11,
+						profile_source: 'payroll_agreements',
+						profile_id: 501,
+					}),
+					expect.objectContaining({
+						employee_id: 13,
+						profile_source: 'payroll_agreements',
+						profile_id: 502,
+					}),
+				],
+			}),
+			9
+		);
+		// The finalized headcount equals the persisted roster size.
+		const savedRoster = mocks.mockSavePayrollRunRoster.mock.calls[0][2];
+		expect(savedRoster.members).toHaveLength(body.data.total_employees);
+		// Finalization use is recorded for the Payroll Agreements that priced
+		// the slips — never for Asha's legacy Salary Profile (id 11).
+		expect(mocks.mockRecordSalaryAgreementUse).toHaveBeenCalledTimes(2);
+		expect(mocks.mockRecordSalaryAgreementUse).toHaveBeenNthCalledWith(
+			1,
+			expect.objectContaining({ execute: mocks.mockExecute }),
+			{
+				employeeId: 11,
+				agreementId: 501,
+				agreementSource: 'payroll_agreements',
+				month: '2026-08-01',
+				evidence: 'payroll_finalization',
+				evidenceContext: { payroll_run_id: 7, roster_version: 1, slip_id: 1 },
+				actorId: 9,
+			}
+		);
+		expect(mocks.mockRecordSalaryAgreementUse).toHaveBeenNthCalledWith(
+			2,
+			expect.objectContaining({ execute: mocks.mockExecute }),
+			{
+				employeeId: 13,
+				agreementId: 502,
+				agreementSource: 'payroll_agreements',
+				month: '2026-08-01',
+				evidence: 'payroll_finalization',
+				evidenceContext: { payroll_run_id: 7, roster_version: 1, slip_id: 2 },
+				actorId: 9,
+			}
+		);
+		expect(mocks.mockFreezeMonthAllocations).toHaveBeenCalledWith(
+			expect.objectContaining({ execute: mocks.mockExecute }),
+			'2026-08-01',
+			9
+		);
+	});
+
+	it('does not apply the February PT correction to Frappe-priced slips', async () => {
+		state.run = { ...DRAFT_RUN, month: 2 };
+		const slip = frappeSlip(1, 11, 'EMP011', 'Asha Rao', 501);
+		activateFrappePeriod({
+			candidates: [candidate(11, 'EMP011', 'Asha Rao')],
+			slips: [slip],
+			provenanceBySlipId: { 1: provenanceFor(slip, 501, '2026-02-01') },
+		});
+
+		const res = await POST(jsonRequest({ month: '2026-02-01' }));
+
+		expect(res.status).toBe(200);
+		const body = await res.json();
+		// Stored PT is 200.00; the legacy flat February figure would have
+		// reported deductions of 5100 and net of 69900 instead.
+		expect(body.data.total_deductions).toBe(5000);
+		expect(body.data.total_net_pay).toBe(70000);
+	});
+
+	it('names an agreement-only candidate with no Payroll Slip as missing', async () => {
+		const ashaSlip = frappeSlip(1, 11, 'EMP011', 'Asha Rao', 501);
+		activateFrappePeriod({
+			candidates: [
+				candidate(11, 'EMP011', 'Asha Rao'),
+				candidate(13, 'EMP013', 'Meera Nair'),
+			],
+			slips: [ashaSlip],
+			provenanceBySlipId: { 1: provenanceFor(ashaSlip, 501) },
+		});
+
+		const res = await POST(jsonRequest({ month: '2026-08-01' }));
+
+		expect(res.status).toBe(409);
+		const body = await res.json();
+		expect(body.error).toContain('Meera Nair (EMP013)');
+		expect(body.error).toMatch(/no Payroll Slip/);
+		expect(body.missing_employees).toEqual([
+			{ employee_id: 13, employee_code: 'EMP013', name: 'Meera Nair' },
+		]);
+		expect(body.slips_without_provenance).toEqual([]);
+		expect(
+			statements().some((sql) => sql.includes('UPDATE payroll_runs'))
+		).toBe(false);
+	});
+
+	it('refuses a legacy-priced slip in an activated month instead of falling back', async () => {
+		const legacySlip = {
+			...frappeSlip(1, 11, 'EMP011', 'Asha Rao', 501),
+			salary_profile_id: 11,
+			salary_profile_source: 'employee_salary_profile',
+		};
+		activateFrappePeriod({
+			candidates: [candidate(11, 'EMP011', 'Asha Rao')],
+			slips: [legacySlip],
+			provenanceBySlipId: {},
+		});
+
+		const res = await POST(jsonRequest({ month: '2026-08-01' }));
+
+		expect(res.status).toBe(409);
+		const body = await res.json();
+		expect(body.error).toMatch(/no verifiable Frappe provenance/);
+		expect(body.error).toContain('Asha Rao (EMP011)');
+		expect(body.slips_without_provenance).toEqual([
+			{
+				slip_id: 1,
+				employee_id: 11,
+				employee_code: 'EMP011',
+				name: 'Asha Rao',
+				reason: 'not_frappe_priced',
+			},
+		]);
+		expect(mocks.mockReadProvenance).not.toHaveBeenCalled();
+		expect(
+			statements().some((sql) => sql.includes('UPDATE payroll_runs'))
+		).toBe(false);
+	});
+
+	it('blocks missing or disagreeing provenance by name', async () => {
+		const slip = frappeSlip(1, 11, 'EMP011', 'Asha Rao', 501);
+		activateFrappePeriod({
+			candidates: [candidate(11, 'EMP011', 'Asha Rao')],
+			slips: [slip],
+			provenanceBySlipId: {},
+		});
+
+		let res = await POST(jsonRequest({ month: '2026-08-01' }));
+		expect(res.status).toBe(409);
+		let body = await res.json();
+		expect(body.slips_without_provenance).toEqual([
+			{
+				slip_id: 1,
+				employee_id: 11,
+				employee_code: 'EMP011',
+				name: 'Asha Rao',
+				reason: 'provenance_missing',
+			},
+		]);
+
+		mocks.mockReadProvenance.mockResolvedValue(
+			provenanceFor(slip, 501, '2026-08-01', { grossPay: '1.00' })
+		);
+		res = await POST(jsonRequest({ month: '2026-08-01' }));
+		expect(res.status).toBe(409);
+		body = await res.json();
+		expect(body.slips_without_provenance[0].reason).toBe('provenance_mismatch');
+		expect(
+			statements().some((sql) => sql.includes('UPDATE payroll_runs'))
+		).toBe(false);
+	});
+
+	it('names an activated candidate whose employment dates need review', async () => {
+		const ashaSlip = frappeSlip(1, 11, 'EMP011', 'Asha Rao', 501);
+		activateFrappePeriod({
+			candidates: [
+				candidate(11, 'EMP011', 'Asha Rao'),
+				candidate(12, 'EMP012', 'Ravi Kumar', {
+					employmentIssue: 'employment_dates_missing',
+				}),
+			],
+			slips: [ashaSlip],
+			provenanceBySlipId: { 1: provenanceFor(ashaSlip, 501) },
+		});
+
+		const res = await POST(jsonRequest({ month: '2026-08-01' }));
+
+		expect(res.status).toBe(409);
+		const body = await res.json();
+		expect(body.employees_needing_review).toEqual([
+			{
+				employee_id: 12,
+				employee_code: 'EMP012',
+				name: 'Ravi Kumar',
+				review_reason: 'employment_dates_missing',
+			},
+		]);
+		expect(body.missing_employees).toEqual([]);
+		expect(
+			statements().some((sql) => sql.includes('UPDATE payroll_runs'))
+		).toBe(false);
+	});
+
+	it('fails closed when activation settings are blocked, with no legacy fallback', async () => {
+		mocks.mockResolveActivation.mockResolvedValue({
+			kind: 'blocked',
+			code: 'payroll_settings_missing',
+			message: 'No payroll calculation settings cover 2026-08-01.',
+		});
+
+		const res = await POST(jsonRequest({ month: '2026-08-01' }));
+
+		expect(res.status).toBe(409);
+		const body = await res.json();
+		expect(body.error).toContain(
+			'No payroll calculation settings cover 2026-08-01.'
+		);
+		expect(body.calculation_settings_blocked).toEqual({
+			code: 'payroll_settings_missing',
+			message: 'No payroll calculation settings cover 2026-08-01.',
+		});
+		expect(mocks.mockDiscoverCandidates).not.toHaveBeenCalled();
+		expect(mocks.mockSavePayrollRunRoster).not.toHaveBeenCalled();
+		expect(
+			statements().some((sql) => sql.includes('UPDATE payroll_runs'))
+		).toBe(false);
+	});
+
+	it('refuses an activated month with no proven candidate instead of locking it empty', async () => {
+		activateFrappePeriod({
+			candidates: [],
+			slips: [],
+			provenanceBySlipId: {},
+		});
+
+		const res = await POST(jsonRequest({ month: '2026-08-01' }));
+
+		expect(res.status).toBe(409);
+		const body = await res.json();
+		expect(body.error).toMatch(/no employees are eligible for payroll/);
+		expect(body.error).toMatch(/reviewed Payroll Agreement/);
+		expect(mocks.mockSavePayrollRunRoster).not.toHaveBeenCalled();
+		expect(
+			statements().some((sql) => sql.includes('UPDATE payroll_runs'))
+		).toBe(false);
 	});
 });
 
@@ -690,13 +1143,29 @@ describe('payroll finalize API — the transition is audited (issue #243)', () =
 			return [[], undefined];
 		});
 		mocks.mockLoadPayrollRunRoster.mockResolvedValue(roster());
-		mocks.mockSavePayrollRunRoster.mockResolvedValue({
-			run_id: 7,
-			month: '2026-08-01',
-			version: 1,
-			frozen_at: null,
-			members: [],
-		});
+		mocks.mockSavePayrollRunRoster.mockImplementation(
+			async (
+				_db: unknown,
+				_runId: unknown,
+				saved: { members: Array<Record<string, unknown>> }
+			) => ({
+				run_id: 7,
+				month: '2026-08-01',
+				version: 1,
+				frozen_at: null,
+				members: saved.members.map((m) => ({
+					employee_id: m.employee_id,
+					employee_code: m.employee_code,
+					name: m.name,
+					employment_start: m.employment_start ?? null,
+					employment_end: m.employment_end ?? null,
+					profile_date: m.profile_date,
+					profile_source: m.profile_source,
+					profile_id: m.profile_id,
+					salary_type: m.salary_type,
+				})),
+			})
+		);
 		mocks.mockFreezeMonthAllocations.mockResolvedValue({
 			allocations: 2,
 			total: 300,
@@ -706,6 +1175,9 @@ describe('payroll finalize API — the transition is audited (issue #243)', () =
 			ambiguous_prior: false,
 			timeline_version: 1,
 		});
+		mocks.mockResolveActivation.mockResolvedValue({ kind: 'missing' });
+		mocks.mockDiscoverCandidates.mockResolvedValue([]);
+		mocks.mockReadProvenance.mockResolvedValue(null);
 		mocks.mockEnsurePermission.mockImplementation(async () => ({
 			authorized: true,
 			user: { id: 9 },

@@ -33,12 +33,18 @@ import {
  *
  * Source-backed order (pinned bench, see the phase module headers):
  * 1. Structure earnings and gross (`calculatePayrollComponents`), then
- *    structure deductions and structure employer contributions.
+ *    structure deductions. A `variableBasedOnTaxableSalary` deduction row is
+ *    priced here at its structure position (pinned HRMS `add_tax_components`
+ *    runs inside the deductions pass, before regional deductions): phase 1
+ *    seeds the row at zero, the India income-tax result replaces it in the
+ *    final run with the pre-share structured tax, and the row's own
+ *    payment-days flag prorates it exactly once — the same amount upstream
+ *    writes with `update_component_row` and then prorates. A configured
+ *    stage with no variable structure row keeps the appended seam TDS line.
  * 2. Regional deductions in bench hook order — Professional Tax, ESI, LWF,
- *    EPF/VPF — followed by the income-tax/TDS line when configured. The TDS
- *    row therefore sits after EPF in this pipeline, not at its variable-tax
- *    structure position; totals are order-independent and deductions are
- *    compared by component name upstream.
+ *    EPF/VPF — after the structure deductions, exactly as the pinned
+ *    `apply_regional_deductions` hook injects them after the deductions
+ *    pass that already priced the variable tax row.
  * 3. Regional employer contributions after structure employer rows: ESI
  *    employer first, then EPF/EPS/EDLI/Admin (bench registry order).
  *
@@ -57,7 +63,11 @@ import {
  * - A statutory line that collides with a structure line (by code or by
  *   mapped Frappe component name) blocks instead of the bench
  *   remove-and-re-append behaviour, so one component is never priced by two
- *   sources. The same applies to an ESI employer row the bench would clear
+ *   sources. The single exception is the one variable-tax row matched to
+ *   the configured stage by code, precision, and payment-days flag: it is
+ *   priced once at its structure position and never as an extra seam line;
+ *   conflicting, multiple, or unconfigured variable rows block by name
+ *   instead. The same applies to an ESI employer row the bench would clear
  *   (not-covered or company-disabled): the pipeline blocks rather than
  *   keeping it payable or silently dropping it. EPF company-disabled and
  *   not-applicable keep structure rows, exactly as the bench does.
@@ -87,6 +97,15 @@ export type StatutoryPayrollBlockerCode =
 	| 'duplicate_statutory_line'
 	| 'statutory_employer_conflict'
 	| 'final_calculation_failed'
+	| 'variable_tax_component_not_deduction'
+	| 'variable_tax_component_amount_or_formula'
+	| 'variable_tax_component_statistical'
+	| 'variable_tax_component_condition_unsupported'
+	| 'variable_tax_component_multiple'
+	| 'variable_tax_component_unconfigured'
+	| 'variable_tax_component_code_mismatch'
+	| 'variable_tax_component_precision_mismatch'
+	| 'variable_tax_component_payment_days_conflict'
 	| `income_tax_${string}`;
 
 export type StatutoryPayrollBlocker = Readonly<{
@@ -125,6 +144,9 @@ export type IndiaIncomeTaxStageInput =
 			 * When true the pipeline derives the payment-days share
 			 * (`paymentDays / trunc(totalWorkingDays)`); otherwise the share
 			 * is one, as for a tax row that does not depend on payment days.
+			 * With a variable-tax structure row this flag must agree with
+			 * the row's effective (master-overwritten) flag; when omitted
+			 * the row's flag governs.
 			 */
 			dependsOnPaymentDays?: boolean;
 	  }>;
@@ -187,6 +209,8 @@ export type IncomeTaxProvenance =
 			annualTaxableAmount: string;
 			annualTaxTotal: string;
 			payPeriodTds: string;
+			tdsComponentCode: string;
+			variableTaxComponentCode: string | null;
 			unportedRules: readonly string[];
 	  }>;
 
@@ -343,6 +367,146 @@ function fixedStatutoryComponent(
 	};
 }
 
+type VariableTaxSection = 'earnings' | 'deductions' | 'employerContributions';
+
+type VariableTaxRow = Readonly<{
+	component: PayrollComponent;
+	section: VariableTaxSection;
+}>;
+
+/**
+ * Effective payment-days flag of a structure row: the master flag overwrites
+ * the row flag (pinned HRMS `SalaryStructure.set_missing_values`), and the
+ * slip reads exactly that overwritten flag for the tax share and proration.
+ */
+function effectiveDependsOnPaymentDays(component: PayrollComponent): boolean {
+	return component.masterDependsOnPaymentDays ?? component.dependsOnPaymentDays;
+}
+
+function findVariableTaxComponents(
+	structure: PayrollCalculationInput
+): VariableTaxRow[] {
+	const rows: VariableTaxRow[] = [];
+	const sections: ReadonlyArray<
+		readonly [VariableTaxSection, readonly PayrollComponent[] | undefined]
+	> = [
+		['earnings', structure.components?.earnings],
+		['deductions', structure.components?.deductions],
+		['employerContributions', structure.components?.employerContributions],
+	];
+	for (const [section, components] of sections) {
+		for (const component of components ?? []) {
+			if (!component || typeof component !== 'object') continue;
+			if (component.variableBasedOnTaxableSalary) {
+				rows.push({ component, section });
+			}
+		}
+	}
+	return rows;
+}
+
+const ZERO_AMOUNT_PATTERN = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
+
+/**
+ * Pinned flag rules for a variable tax row: Deduction type only
+ * (`depends_on: eval:doc.type == "Deduction"`), no amount or formula
+ * (`SalaryStructure.validate_component_based_on_tax_slab`; the Accent
+ * encoding of "no amount" is a fixed zero), never statistical (statistical
+ * rows are reference data, never payable slip rows). A recorded condition
+ * blocks rather than being honoured or dropped: the pinned slip prices the
+ * tax row regardless of a structure condition, so either reading of the
+ * flag would silently lose input.
+ */
+function validateVariableTaxComponents(
+	rows: readonly VariableTaxRow[]
+): StatutoryPayrollBlocker[] {
+	const blockers: StatutoryPayrollBlocker[] = [];
+	const deductionCodes: string[] = [];
+	for (const { component, section } of rows) {
+		const code =
+			typeof component.code === 'string'
+				? component.code
+				: String(component.code);
+		if (section !== 'deductions') {
+			blockers.push({
+				code: 'variable_tax_component_not_deduction',
+				component: code,
+				message: `Component ${code} is variableBasedOnTaxableSalary in ${section}: pinned Salary Component allows the flag on Deduction components only. Remove the flag or move the row to deductions.`,
+			});
+			continue;
+		}
+		deductionCodes.push(code);
+		const amount = component.amount;
+		const amountIsZeroPlaceholder =
+			!!amount &&
+			typeof amount === 'object' &&
+			amount.kind === 'fixed' &&
+			((typeof amount.value === 'number' &&
+				Number.isFinite(amount.value) &&
+				R(amount.value).isZero()) ||
+				(typeof amount.value === 'string' &&
+					ZERO_AMOUNT_PATTERN.test(amount.value.trim()) &&
+					R(amount.value.trim()).isZero()));
+		if (!amountIsZeroPlaceholder) {
+			blockers.push({
+				code: 'variable_tax_component_amount_or_formula',
+				component: code,
+				message: `Component ${code} is variableBasedOnTaxableSalary but carries an amount or formula: pinned SalaryStructure rejects amount/formula on such rows. Record it as a fixed zero placeholder; the configured income-tax stage supplies the amount.`,
+			});
+		}
+		if (component.statistical) {
+			blockers.push({
+				code: 'variable_tax_component_statistical',
+				component: code,
+				message: `Component ${code} is variableBasedOnTaxableSalary and statistical: statistical rows are reference data and never become payable deduction lines. Remove the statistical flag.`,
+			});
+		}
+		if (
+			component.condition !== undefined &&
+			(typeof component.condition !== 'string' ||
+				component.condition.trim() !== '')
+		) {
+			blockers.push({
+				code: 'variable_tax_component_condition_unsupported',
+				component: code,
+				message: `Component ${code} is variableBasedOnTaxableSalary with a condition: a condition cannot gate the tax row, and silently honouring or dropping it would lose input. Remove the condition.`,
+			});
+		}
+	}
+	if (deductionCodes.length > 1) {
+		blockers.push({
+			code: 'variable_tax_component_multiple',
+			message: `Components ${deductionCodes.join(', ')} are all variableBasedOnTaxableSalary deductions: the single India income-tax result would price the same annual tax on every row. Keep exactly one variable tax component; multiple variable tax components are not modelled.`,
+		});
+	}
+	return blockers;
+}
+
+/**
+ * Swap every variable-tax deduction row for a plain fixed row produced by
+ * `replacement`, keeping its position and every other flag. Phase 1 uses a
+ * zero placeholder (the pinned slip seeds the abbreviation at 0 before the
+ * tax pass); the final run reinserts the row with the income-tax result.
+ */
+function replaceVariableTaxComponents(
+	structure: PayrollCalculationInput,
+	replacement: (component: PayrollComponent) => PayrollComponent
+): PayrollCalculationInput {
+	return {
+		...structure,
+		components: {
+			...structure.components,
+			deductions: (structure.components?.deductions ?? []).map((component) =>
+				component &&
+				typeof component === 'object' &&
+				component.variableBasedOnTaxableSalary
+					? replacement(component)
+					: component
+			),
+		},
+	};
+}
+
 export function calculatePayrollWithIndiaStatutory(
 	input: StatutoryPayrollInput
 ): StatutoryPayrollResult {
@@ -488,11 +652,38 @@ export function calculatePayrollWithIndiaStatutory(
 		return blocked(emptyEvidence);
 	}
 
+	// Variable-based-on-taxable-salary rows (pinned HRMS
+	// `add_tax_components`): validate the pinned flags first, then let this
+	// pipeline — not the structure calculator — price the single row from
+	// the configured India income-tax stage below.
+	const variableRows = findVariableTaxComponents(structure);
+	const variableBlockers = validateVariableTaxComponents(variableRows);
+	if (variableBlockers.length > 0) {
+		blockers.push(...variableBlockers);
+		return blocked(emptyEvidence);
+	}
+	const variableTaxComponent = variableRows[0]?.component ?? null;
+	if (variableTaxComponent && incomeTaxStage.kind === 'none') {
+		blockers.push({
+			code: 'variable_tax_component_unconfigured',
+			component: variableTaxComponent.code,
+			message: `Component ${variableTaxComponent.code} is variableBasedOnTaxableSalary but the income-tax stage is not configured: the row cannot be priced from its zero placeholder or skipped. Configure the income-tax stage (dated slab and reviewed openings) or remove the flag.`,
+		});
+		return blocked(emptyEvidence);
+	}
+
 	// Phase 1: structure only. Gross, earning amounts, and default amounts
 	// from this run are the wage and taxable bases for later phases.
 	let phase1: PayrollCalculationResult;
 	try {
-		phase1 = calculatePayrollComponents({ ...structure, statutory: undefined });
+		phase1 = calculatePayrollComponents({
+			...replaceVariableTaxComponents(structure, (component) => ({
+				...component,
+				amount: { kind: 'fixed', value: '0' },
+				variableBasedOnTaxableSalary: false,
+			})),
+			statutory: undefined,
+		});
 	} catch (error) {
 		blockers.push({
 			code: 'structure_calculation_failed',
@@ -628,10 +819,10 @@ export function calculatePayrollWithIndiaStatutory(
 			fullCycleTaxable = add(fullCycleTaxable, line.defaultAmount);
 		}
 
-		if (
-			!CODE_PATTERN.test(incomeTaxStage.tdsComponentCode) ||
-			RESERVED_CODES.has(incomeTaxStage.tdsComponentCode)
-		) {
+		const tdsCodeValid =
+			CODE_PATTERN.test(incomeTaxStage.tdsComponentCode) &&
+			!RESERVED_CODES.has(incomeTaxStage.tdsComponentCode);
+		if (!tdsCodeValid) {
 			blockers.push({
 				code: 'income_tax_component_code_invalid',
 				component: incomeTaxStage.tdsComponentCode,
@@ -639,9 +830,48 @@ export function calculatePayrollWithIndiaStatutory(
 			});
 		}
 
+		// The variable row, when present, is the tax line: its code,
+		// precision, and effective payment-days flag must agree with the
+		// configured stage, or the same tax would be priced twice (row plus
+		// seam line) or the row's flags silently overridden.
+		let variableDependsOnPaymentDays: boolean | undefined;
+		if (variableTaxComponent) {
+			variableDependsOnPaymentDays =
+				effectiveDependsOnPaymentDays(variableTaxComponent);
+			if (
+				incomeTaxStage.dependsOnPaymentDays !== undefined &&
+				incomeTaxStage.dependsOnPaymentDays !== variableDependsOnPaymentDays
+			) {
+				blockers.push({
+					code: 'variable_tax_component_payment_days_conflict',
+					component: variableTaxComponent.code,
+					message: `Configured income-tax dependsOnPaymentDays=${String(incomeTaxStage.dependsOnPaymentDays)} conflicts with the effective payment-days flag ${String(variableDependsOnPaymentDays)} of variable tax component ${variableTaxComponent.code} (the master flag overwrites the row flag upstream). Align the stage flag with the row.`,
+				});
+			}
+			if (
+				tdsCodeValid &&
+				incomeTaxStage.tdsComponentCode !== variableTaxComponent.code
+			) {
+				blockers.push({
+					code: 'variable_tax_component_code_mismatch',
+					component: variableTaxComponent.code,
+					message: `Configured TDS component code ${incomeTaxStage.tdsComponentCode} does not match variable tax component ${variableTaxComponent.code}: pricing both would deduct the same tax twice, and dropping either would lose input. Align the stage code with the structure row.`,
+				});
+			}
+			if (incomeTaxStage.tdsPrecision !== variableTaxComponent.precision) {
+				blockers.push({
+					code: 'variable_tax_component_precision_mismatch',
+					component: variableTaxComponent.code,
+					message: `Configured TDS precision ${String(incomeTaxStage.tdsPrecision)} does not match precision ${String(variableTaxComponent.precision)} of variable tax component ${variableTaxComponent.code}. Align them so the row is rounded exactly once.`,
+				});
+			}
+		}
+		const taxDependsOnPaymentDays =
+			incomeTaxStage.dependsOnPaymentDays ?? variableDependsOnPaymentDays;
+
 		let paymentDaysShare: ExplicitTaxAmount | undefined;
 		let derivedShare = R(1);
-		if (incomeTaxStage.dependsOnPaymentDays === true) {
+		if (taxDependsOnPaymentDays === true) {
 			const denominator = R(structure.totalWorkingDays).trunc();
 			if (denominator.isZero()) {
 				blockers.push({
@@ -731,9 +961,14 @@ export function calculatePayrollWithIndiaStatutory(
 			annualTaxableAmount: taxOutcome.annualTaxableAmount.toFixed(),
 			annualTaxTotal: taxOutcome.annualTax.totalTaxAmount.toFixed(),
 			payPeriodTds: taxOutcome.payPeriodTds.toFixed(),
+			tdsComponentCode: incomeTaxStage.tdsComponentCode,
+			variableTaxComponentCode: variableTaxComponent?.code ?? null,
 			unportedRules: [...INDIA_INCOME_TAX_UNPORTED_RULES],
 		};
-		if (taxOutcome.payPeriodTds.gt(0)) {
+		// With a variable structure row the tax already stands at its row
+		// position in the final run; only the stage-only path appends it
+		// through the statutory seam, so the tax is never priced twice.
+		if (!variableTaxComponent && taxOutcome.payPeriodTds.gt(0)) {
 			tdsLine = {
 				component: incomeTaxStage.tdsComponentCode,
 				code: incomeTaxStage.tdsComponentCode,
@@ -813,8 +1048,28 @@ export function calculatePayrollWithIndiaStatutory(
 	// after structure deductions and after structure employer contributions.
 	let slip: PayrollCalculationResult;
 	try {
+		// The variable row rejoins at its structure position carrying the
+		// pre-share structured tax and its own effective payment-days flag,
+		// so the calculator prorates it exactly once, as the pinned slip
+		// prorates the updated tax row. No seam TDS line is added for it.
+		const variableTaxAmountText =
+			incomeTaxResult?.currentPeriodTaxExact.toFixed() ?? null;
+		const finalStructure =
+			variableTaxComponent && variableTaxAmountText !== null
+				? replaceVariableTaxComponents(structure, (component) => ({
+						...component,
+						amount: {
+							kind: 'fixed',
+							value: variableTaxAmountText,
+						},
+						dependsOnPaymentDays: effectiveDependsOnPaymentDays(component),
+						masterDependsOnPaymentDays: undefined,
+						variableBasedOnTaxableSalary: false,
+						condition: undefined,
+					}))
+				: structure;
 		slip = calculatePayrollComponents({
-			...structure,
+			...finalStructure,
 			statutory: {
 				deductions: [
 					...contributions.deductions.map((line) =>

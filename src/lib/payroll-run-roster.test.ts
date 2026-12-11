@@ -701,6 +701,32 @@ describe('work and slip evidence', () => {
 	});
 });
 
+/** One validated member priced by a reviewed Payroll Agreement (#501). */
+function agreementRoster(): PayrollRunRoster {
+	return {
+		month: '2026-10-01',
+		members: [
+			{
+				employee_id: 2,
+				employee_code: 'EMP-2',
+				name: 'Meera Nair',
+				employee_type: 'Intern',
+				employment_start: '2026-10-05',
+				employment_end: null,
+				profile_date: '2026-10-05',
+				salary_profile: null,
+				profile_source: 'payroll_agreements',
+				profile_id: 502,
+				salary_type: 'monthly',
+				salary_issue: null,
+				salary_conflict_ids: [],
+				salary_ctc_source: 'none',
+				issue: null,
+			},
+		],
+		excluded: [],
+	};
+}
 describe('freezePayrollRunMembers', () => {
 	it('freezes identity and provenance but no mutable profile money', () => {
 		const roster = build({
@@ -772,6 +798,31 @@ describe('freezePayrollRunMembers', () => {
 			/Asha Rao \(EMP-1\).*no monthly CTC/s
 		);
 		expect(() => freezePayrollRunMembers(roster)).not.toThrow(/employment/i);
+	});
+
+	it('freezes a Payroll Agreement member with no legacy Salary Profile', () => {
+		const [frozen] = freezePayrollRunMembers(agreementRoster());
+
+		expect(frozen).toEqual({
+			employee_id: 2,
+			employee_code: 'EMP-2',
+			name: 'Meera Nair',
+			employment_start: '2026-10-05',
+			employment_end: null,
+			profile_date: '2026-10-05',
+			profile_source: 'payroll_agreements',
+			profile_id: 502,
+			salary_type: 'monthly',
+		});
+	});
+
+	it('refuses a Payroll Agreement member with no agreement id', () => {
+		const roster = agreementRoster();
+		roster.members[0].profile_id = null;
+
+		expect(() => freezePayrollRunMembers(roster)).toThrow(
+			/Meera Nair \(EMP-2\).*no Payroll Agreement id/
+		);
 	});
 });
 
@@ -1017,6 +1068,24 @@ describe('loadFrozenPayrollRunRoster', () => {
 		await expect(loadFrozenPayrollRunRoster(db, '2026-10')).rejects.toThrow(
 			/repeats employee/
 		);
+	});
+
+	it('parses a snapshot member provenanced to a Payroll Agreement', async () => {
+		const members = freezePayrollRunMembers(agreementRoster());
+		const db = frozenDb({
+			locked: true,
+			snapshot: {
+				month: '2026-10-01',
+				version: 1,
+				frozen_at: null,
+				members: JSON.stringify(members),
+			},
+		});
+
+		const loaded = await loadFrozenPayrollRunRoster(db, '2026-10');
+
+		expect(loaded?.members).toEqual(members);
+		expect(loaded?.members[0].profile_source).toBe('payroll_agreements');
 	});
 });
 

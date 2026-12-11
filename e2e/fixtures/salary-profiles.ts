@@ -59,6 +59,46 @@ export const USED_CTC = 48000;
 export const FIXTURE_LOGGED_HOURS = 160;
 export const FIXTURE_PL_ENTITLEMENT = 21;
 export const FIXTURE_PL_USED = 2;
+/**
+ * Activated-path contract (#501, ADR-0040): the owned server for the
+ * `salary-profiles` group is pinned with PAYROLL_FRAPPE_START_MONTH=
+ * ACTIVATED_START_MONTH (see scripts/e2e/groups.ts). Every legacy fixture
+ * month above (2032-2035, plus the far-future zero month) is before the
+ * start month, so the legacy phases keep pricing exactly as before on the
+ * same server; only the ACTIVATED_MONTH phase below uses the new
+ * calculator. The spec fails closed when the server was not pinned.
+ */
+export const ACTIVATED_START_MONTH = '2040-01';
+export const ACTIVATED_MONTH = '2040-01-01';
+export const ACTIVATED_MONTH_SLUG = '2040-01';
+export const ACTIVATED_AS_OF_DATE = '2040-01-15';
+/** Recorded legacy slip month immediately before activation. */
+export const ACTIVATED_EARLIER_MONTH = '2039-12-01';
+export const ACTIVATED_EARLIER_MONTH_SLUG = '2039-12';
+/** Monthly fixed terms the browser reviews into the copied agreement. */
+export const ACTIVATED_BASIC = 50000;
+export const ACTIVATED_HRA = 20000;
+export const ACTIVATED_PF = 6000;
+export const ACTIVATED_PF_EMPLOYER = 7200;
+export const ACTIVATED_GRATUITY = 2400;
+export const ACTIVATED_GROSS = 70000;
+export const ACTIVATED_TOTAL_DEDUCTIONS = 6000;
+export const ACTIVATED_NET_PAY = 64000;
+export const ACTIVATED_EMPLOYER_CONTRIBUTIONS = 9600;
+export const ACTIVATED_EMPLOYER_COST = 79600;
+/** Dated-revision basic (2040-02) reviewed in the browser; never reprices January. */
+export const ACTIVATED_REVISION_BASIC = 55000;
+export const ACTIVATED_REVISION_MONTH = '2040-02-01';
+/** Recorded earlier-slip literals; generation must never reprice them. */
+export const ACTIVATED_EARLIER_GROSS = 41000;
+export const ACTIVATED_EARLIER_BASIC = 30000;
+export const ACTIVATED_EARLIER_HRA = 11000;
+export const ACTIVATED_EARLIER_PF = 5000;
+export const ACTIVATED_EARLIER_NET_PAY = 36000;
+export const ACTIVATED_EARLIER_EMPLOYER_CONTRIBUTIONS = 5100;
+export const ACTIVATED_EARLIER_PF_EMPLOYER = 3600;
+export const ACTIVATED_EARLIER_GRATUITY = 1500;
+export const ACTIVATED_EARLIER_EMPLOYER_COST = 46100;
 
 const EDITOR_ROLE_NAME = 'E2E 434 Salary Editor';
 const READER_ROLE_NAME = 'E2E 434 Salary Reader';
@@ -103,6 +143,7 @@ export interface SalaryProfilesFixture {
 	month: string;
 	monthSlug: string;
 	/** Directory/editor as-of date inside the generation month. */
+
 	asOfDate: string;
 	/** First of the first future revision month. */
 	revisionMonth: string;
@@ -137,6 +178,57 @@ export interface SalaryProfilesFixture {
 		plEntitlement: number;
 		plUsed: number;
 	};
+	/** Set only by seedActivatedSalaryProfilesFixture; see its contract. */
+	activated?: ActivatedSalaryProfilesFixture;
+}
+/**
+ * The activated-path section, attached by seedActivatedSalaryProfilesFixture
+ * after the legacy seed. Cleanup trusts these exact ids; the section is
+ * optional so legacy-only journeys (access spec) never pay for it.
+ */
+export interface ActivatedSalaryProfilesFixture {
+	employee: SalaryFixtureEmployee;
+	legacyProfileId: number;
+	earlierSlipId: number;
+	/**
+	 * Finalized December 2039 Payroll Run: the paid earlier slip counts as
+	 * tax history only inside a finalized/paid run (or with no run at all);
+	 * seeding the run makes that explicit instead of relying on ambient
+	 * no-run state in the disposable database.
+	 */
+	earlierRunId: number;
+	/** Draft Payroll Run for ACTIVATED_MONTH; generation reuses this row. */
+	runId: number;
+	/** Namespaced statutory company key, also the Employee's company_name. */
+	companyKey: string;
+	calculationSettingsId: number;
+	statutorySelectionId: number;
+	companySettingsId: number;
+	employeeEligibilityId: number;
+	openingsId: number;
+}
+
+export interface ActivatedPayrollAgreementRow {
+	id: number;
+	employeeId: number;
+	legacyProfileId: number | null;
+	effectiveFrom: string | null;
+	effectiveTo: string | null;
+	isEligible: number;
+	/** Decoded terms JSON, or null while the copy is unreviewed. */
+	terms: Record<string, unknown> | null;
+	reviewedBy: number | null;
+	reviewedAt: string | null;
+	version: number;
+}
+
+export interface ActivatedSalaryProfilesState {
+	/** employee_salary_profile rows: the read-only legacy source. */
+	legacyAgreements: SalaryAgreementRow[];
+	payrollAgreements: ActivatedPayrollAgreementRow[];
+	slips: SalarySlipRow[];
+	run: SalaryRunRow | null;
+	provenanceCount: number;
 }
 
 export interface SalaryAgreementRow {
@@ -234,6 +326,12 @@ export interface SalaryProfilesState {
 
 interface OwnedIds {
 	runId?: number;
+	/** Activated-path rows, deleted by exact id when the section was seeded. */
+	activatedRunId?: number;
+	earlierRunId?: number;
+	calculationSettingsId?: number;
+	statutorySelectionId?: number;
+	companySettingsId?: number;
 	roleIds: Array<{ id: number; name: string }>;
 	userIds: number[];
 	employeeIds: number[];
@@ -253,6 +351,8 @@ interface EmployeeSeed {
 	joiningDate: string;
 	hireDate: string;
 	exitDate?: string | null;
+	/** Exact statutory company key for this Employee; defaults to the legacy company. */
+	companyName?: string;
 }
 
 /**
@@ -481,6 +581,11 @@ export async function cleanupSalaryProfilesFixture(
 ): Promise<void> {
 	await cleanupOwnedIds(connection, {
 		runId: fixture.runId,
+		activatedRunId: fixture.activated?.runId,
+		earlierRunId: fixture.activated?.earlierRunId,
+		calculationSettingsId: fixture.activated?.calculationSettingsId,
+		statutorySelectionId: fixture.activated?.statutorySelectionId,
+		companySettingsId: fixture.activated?.companySettingsId,
 		roleIds: [
 			...(fixture.editor.roleOwned
 				? [{ id: fixture.editor.roleId, name: fixture.editor.roleName }]
@@ -495,6 +600,7 @@ export async function cleanupSalaryProfilesFixture(
 			fixture.employees.contract.id,
 			fixture.employees.zero.id,
 			fixture.employees.used.id,
+			...(fixture.activated ? [fixture.activated.employee.id] : []),
 		],
 	});
 }
@@ -604,6 +710,390 @@ export async function readSalaryProfilesState(
 					status: String(runRows[0].status),
 				}
 			: null,
+	};
+}
+
+/* ── activated-path section (#501) ─────────────────────────────────── */
+
+/**
+ * Seed the activated-path section for ACTIVATED_MONTH (2040-01), later than
+ * every legacy fixture month. Fixed contract the server must honour:
+ *
+ * - the group server carries PAYROLL_FRAPPE_START_MONTH=2040-01 (groups.ts
+ *   seam; the spec fails closed without it) and January's Payroll Run row
+ *   below already exists, so generation reuses it;
+ * - one payroll_calculation_settings row covers 2040-01-01;
+ * - one reviewed payroll_statutory_selections row for the Employee's exact
+ *   company_key covers the month and carries its explicit Payroll Period
+ *   inline (`payroll_period_start_date`/`payroll_period_end_date` =
+ *   2039-04-01..2040-03-31, containing the slip month; never Apr-Mar
+ *   derived by the reader when the row says otherwise);
+ * - reviewed statutory company settings (all statutory toggles off),
+ *   Employee eligibility, and openings covering 2039-04..2039-12 taxable
+ *   (0) and 2039-04..2039-11 tax deducted (0), with December's recorded
+ *   slip supplying December tax (0) and otherIncomes explicitly '0'.
+ *   Taxable code is `basic` only: projected annual taxable (50000 x the
+ *   January remaining periods, opening 0) stays under the pinned New
+ *   Regime 2025-2026 relief limit, so TDS is exactly 0.
+ * - monthly fixed terms are reviewed in the browser, so no submitted
+ *   Payable Hours are consumed or forged here; hourly terms would need a
+ *   real submitted Timesheet instead.
+ *
+ * The Employee's only agreement is the legacy row (employer cost
+ * ACTIVATED_EMPLOYER_COST from 2039-01-01); the browser copies it into
+ * payroll_agreements as unreviewed. A recorded December 2039 legacy slip
+ * proves earlier slips stay recorded. A failed seed deletes its partial
+ * rows before rethrowing; success attaches `fixture.activated` so the
+ * base cleanup deletes every row by exact id.
+ */
+export async function seedActivatedSalaryProfilesFixture(
+	connection: Connection,
+	fixture: SalaryProfilesFixture
+): Promise<ActivatedSalaryProfilesFixture> {
+	if (fixture.activated) {
+		throw new Error('[salary-profiles] activated section already seeded.');
+	}
+	const key = sha256(fixture.namespace).slice(0, 8);
+	const companyKey = fitIdentifier(`${fixture.namespace} Activated Co`, 100);
+	const reviewedAt = '2039-04-02 10:00:00';
+	const owned: {
+		employeeId?: number;
+		runId?: number;
+		earlierRunId?: number;
+		calculationSettingsId?: number;
+		statutorySelectionId?: number;
+		companySettingsId?: number;
+	} = {};
+	try {
+		const employee = await seedEmployee(
+			connection,
+			fixture.searchToken,
+			`${fixture.searchToken}${DEPARTMENT_SUFFIX}`,
+			{
+				codeSuffix: 'FA',
+				lastName: `Activated-${key}`,
+				position: 'Fixture Activated Pay',
+				employeeType: 'Payroll',
+				joiningDate: '2039-01-01',
+				hireDate: '2039-01-01',
+				companyName: companyKey,
+			}
+		);
+		owned.employeeId = employee.id;
+		const legacyProfileId = await seedAgreement(connection, {
+			employeeId: employee.id,
+			effectiveFrom: '2039-01-01',
+			salaryType: 'monthly',
+			employerCost: ACTIVATED_EMPLOYER_COST,
+			plTotal: 0,
+		});
+		const earlierSlipId = await insertRow(
+			connection,
+			`INSERT INTO payroll_slips
+			   (month, employee_id, gross, da_used, basic, hra, conveyance,
+			    call_allowance, other_allowances, bonus, incentive,
+			    total_earnings, pf_employee, esic_employee, pt, lwf, tds,
+			    other_deductions, total_deductions, net_pay, pf_employer,
+			    esic_employer, gratuity, pf_admin, edli,
+			    total_employer_contributions, employer_cost, ctc_used,
+			    salary_profile_id, salary_profile_source, salary_type,
+			    payment_status)
+			 VALUES (?, ?, ?, 0, ?, ?, 0, 0, 0, 0, 0, ?, ?, 0, 0, 0, 0, 0,
+			         ?, ?, ?, 0, ?, 0, 0, ?, ?, ?, ?, 'employee_salary_profile',
+			         'monthly', 'paid')`,
+			[
+				ACTIVATED_EARLIER_MONTH,
+				employee.id,
+				ACTIVATED_EARLIER_GROSS,
+				ACTIVATED_EARLIER_BASIC,
+				ACTIVATED_EARLIER_HRA,
+				ACTIVATED_EARLIER_GROSS,
+				ACTIVATED_EARLIER_PF,
+				ACTIVATED_EARLIER_PF,
+				ACTIVATED_EARLIER_NET_PAY,
+				ACTIVATED_EARLIER_PF_EMPLOYER,
+				ACTIVATED_EARLIER_GRATUITY,
+				ACTIVATED_EARLIER_EMPLOYER_CONTRIBUTIONS,
+				ACTIVATED_EARLIER_EMPLOYER_COST,
+				ACTIVATED_EARLIER_EMPLOYER_COST,
+				legacyProfileId,
+			]
+		);
+		// Finalized December run: the paid slip above then counts as tax
+		// history under the submitted-money rule (paid slip + finalized run),
+		// instead of depending on there being no December run row at all.
+		owned.earlierRunId = await insertRow(
+			connection,
+			`INSERT INTO payroll_runs (
+            month, year, run_number, status, total_employees, total_gross,
+            total_deductions, total_net_pay, total_employer_contribution, remarks
+          ) VALUES (12, 2039, 1, 'finalized', 1, ?, ?, ?, ?, ?)`,
+			[
+				ACTIVATED_EARLIER_GROSS,
+				ACTIVATED_EARLIER_PF,
+				ACTIVATED_EARLIER_NET_PAY,
+				ACTIVATED_EARLIER_EMPLOYER_CONTRIBUTIONS,
+				`[salary-profiles ${fixture.namespace} activated earlier] disposable fixture`,
+			]
+		);
+		owned.runId = await insertRow(
+			connection,
+			`INSERT INTO payroll_runs (
+            month, year, run_number, status, total_employees, total_gross,
+            total_deductions, total_net_pay, total_employer_contribution, remarks
+          ) VALUES (1, 2040, 1, 'draft', 0, 0, 0, 0, 0, ?)`,
+			[`[salary-profiles ${fixture.namespace} activated] disposable fixture`]
+		);
+		owned.calculationSettingsId = await insertRow(
+			connection,
+			`INSERT INTO payroll_calculation_settings
+			   (version, effective_from, effective_to, payroll_based_on,
+			    include_holidays_in_total_working_days,
+			    consider_marked_attendance_on_holidays,
+			    consider_unmarked_attendance_as,
+			    daily_wages_fraction_for_half_day, rounding)
+			 VALUES (1, '2040-01-01', NULL, 'Leave', 0, 0, 'Present', 0.5,
+			         'commercial')`,
+			[]
+		);
+		owned.companySettingsId = await insertRow(
+			connection,
+			`INSERT INTO payroll_statutory_company_settings
+			   (company_key, effective_from, effective_to, settings,
+			    reviewed_by, reviewed_at, version)
+			 VALUES (?, '2039-04-01', NULL, ?, ?, ?, 1)`,
+			[
+				companyKey,
+				JSON.stringify({
+					epfEnabled: false,
+					esicEnabled: false,
+					professionalTaxEnabled: false,
+					lwfEnabled: false,
+					multiCompanyEnabled: false,
+				}),
+				fixture.editor.userId,
+				reviewedAt,
+			]
+		);
+		const employeeEligibilityId = await insertRow(
+			connection,
+			`INSERT INTO payroll_statutory_employee_eligibility
+			   (employee_id, effective_from, effective_to, eligibility,
+			    reviewed_by, reviewed_at, version)
+			 VALUES (?, '2039-04-01', NULL, ?, ?, ?, 1)`,
+			[
+				employee.id,
+				JSON.stringify({
+					epfApplicable: false,
+					contributeOnActualPfWage: false,
+					isPersonWithDisability: false,
+					lwfExempted: false,
+					employmentState: 'Karnataka',
+					vpf: null,
+				}),
+				fixture.editor.userId,
+				reviewedAt,
+			]
+		);
+		owned.statutorySelectionId = await insertRow(
+			connection,
+			`INSERT INTO payroll_statutory_selections
+			   (company_key, effective_from, effective_to,
+			    payroll_period_start_date, payroll_period_end_date,
+			    tax_slab_name, taxable_earning_codes, tds_component_code,
+			    tds_precision, tds_depends_on_payment_days, component_names,
+			    reviewed_by, reviewed_at, version, review_history)
+			 VALUES (?, '2039-04-01', NULL, '2039-04-01', '2040-03-31',
+			         'New Tax Regime: 2025-2026', ?, 'INCOME_TAX', 2, 0, ?,
+			         ?, ?, 1, '[]')`,
+			[
+				companyKey,
+				JSON.stringify(['basic']),
+				JSON.stringify({
+					basic: 'Basic Salary',
+					hra: 'House Rent Allowance',
+					pf: 'Provident Fund',
+					pf_employer: 'Provident Fund (Employer)',
+					gratuity: 'Gratuity',
+					INCOME_TAX: 'Income Tax',
+				}),
+				fixture.editor.userId,
+				reviewedAt,
+			]
+		);
+		const openingsId = await insertRow(
+			connection,
+			`INSERT INTO payroll_statutory_openings
+			   (employee_id, fiscal_year_start, openings, reviewed_by,
+			    reviewed_at, version, review_history)
+			 VALUES (?, '2039-04-01', ?, ?, ?, 1, '[]')`,
+			[
+				employee.id,
+				JSON.stringify({
+					taxableEarningsOpening: {
+						amount: '0',
+						coversFromMonth: '2039-04-01',
+						coversThroughMonth: '2039-12-01',
+					},
+					taxDeductedOpening: {
+						amount: '0',
+						coversFromMonth: '2039-04-01',
+						coversThroughMonth: '2039-11-01',
+					},
+					professionalTaxOpening: null,
+					otherIncomes: '0',
+				}),
+				fixture.editor.userId,
+				reviewedAt,
+			]
+		);
+		const activated: ActivatedSalaryProfilesFixture = {
+			employee: { ...employee, employeeType: 'Payroll' },
+			legacyProfileId,
+			earlierSlipId,
+			earlierRunId: owned.earlierRunId,
+			runId: owned.runId,
+			companyKey,
+			calculationSettingsId: owned.calculationSettingsId,
+			statutorySelectionId: owned.statutorySelectionId,
+			companySettingsId: owned.companySettingsId,
+			employeeEligibilityId,
+			openingsId,
+		};
+		fixture.activated = activated;
+		return activated;
+	} catch (error) {
+		if (owned.employeeId !== undefined) {
+			const employeeIds = [owned.employeeId];
+			for (const table of [
+				'payroll_statutory_openings',
+				'payroll_statutory_employee_eligibility',
+				'payroll_slips',
+				'employee_salary_profile',
+			] as const) {
+				await deleteByIds(connection, table, 'employee_id', employeeIds);
+			}
+			await deleteByIds(connection, 'employees', 'id', employeeIds);
+		}
+		if (owned.runId !== undefined) {
+			await connection.execute('DELETE FROM payroll_runs WHERE id = ?', [
+				owned.runId,
+			]);
+		}
+		if (owned.earlierRunId !== undefined) {
+			await connection.execute('DELETE FROM payroll_runs WHERE id = ?', [
+				owned.earlierRunId,
+			]);
+		}
+		for (const [table, id] of [
+			['payroll_calculation_settings', owned.calculationSettingsId],
+			['payroll_statutory_selections', owned.statutorySelectionId],
+			['payroll_statutory_company_settings', owned.companySettingsId],
+		] as const) {
+			if (id !== undefined) {
+				await connection.execute(`DELETE FROM ${table} WHERE id = ?`, [id]);
+			}
+		}
+		throw error;
+	}
+}
+
+interface PayrollAgreementReadRow extends RowDataPacket {
+	id: number;
+	employee_id: number;
+	legacy_profile_id: number | null;
+	effective_from: string | null;
+	effective_to: string | null;
+	is_eligible: number;
+	terms: unknown;
+	reviewed_by: number | null;
+	reviewed_at: string | Date | null;
+	version: number;
+}
+
+/**
+ * Independent activated-path readback on the caller's connection: the
+ * legacy source rows, the copied/reviewed Payroll Agreements, every slip
+ * for the activated Employee, its January run row, and provenance count.
+ */
+export async function readActivatedSalaryProfilesState(
+	connection: Connection,
+	fixture: SalaryProfilesFixture
+): Promise<ActivatedSalaryProfilesState> {
+	const activated = fixture.activated;
+	if (!activated) {
+		throw new Error('[salary-profiles] activated section is not seeded.');
+	}
+	const employeeId = activated.employee.id;
+	const legacy = await queryRows<AgreementReadRow>(
+		connection,
+		`SELECT id, employee_id, salary_type, employer_cost, gross_salary,
+            gross, contract_amount, effective_from, effective_to, is_active,
+            cancelled_at, cancelled_by, cancelled_reason, std_hours_per_day,
+            std_working_days, pl_total
+       FROM employee_salary_profile
+      WHERE employee_id = ?
+      ORDER BY effective_from, id`,
+		[employeeId]
+	);
+	const agreements = await queryRows<PayrollAgreementReadRow>(
+		connection,
+		`SELECT id, employee_id, legacy_profile_id, effective_from,
+            effective_to, is_eligible, terms, reviewed_by, reviewed_at,
+            version
+       FROM payroll_agreements
+      WHERE employee_id = ?
+      ORDER BY effective_from, id`,
+		[employeeId]
+	);
+	const slips = await queryRows<SlipReadRow>(
+		connection,
+		`SELECT id, employee_id, month, gross, ctc_used, basis_hours,
+            hourly_rate, logged_hours, total_earnings, total_deductions,
+            net_pay, employer_cost, salary_profile_id,
+            salary_profile_source, salary_type, payment_status
+       FROM payroll_slips
+      WHERE employee_id = ?
+      ORDER BY month, id`,
+		[employeeId]
+	);
+	const runRows = await queryRows<RunReadRow>(
+		connection,
+		`SELECT id, month, year, run_number, status
+       FROM payroll_runs WHERE id = ? LIMIT 1`,
+		[activated.runId]
+	);
+	const provenance = await queryRows<RowDataPacket & { n: number }>(
+		connection,
+		'SELECT COUNT(*) AS n FROM payroll_slip_provenance WHERE employee_id = ?',
+		[employeeId]
+	);
+	return {
+		legacyAgreements: legacy.map(mapAgreement),
+		payrollAgreements: agreements.map((row) => ({
+			id: Number(row.id),
+			employeeId: Number(row.employee_id),
+			legacyProfileId:
+				row.legacy_profile_id === null ? null : Number(row.legacy_profile_id),
+			effectiveFrom: dateOnly(row.effective_from),
+			effectiveTo: dateOnly(row.effective_to),
+			isEligible: Number(row.is_eligible),
+			terms: parseJsonObject(row.terms),
+			reviewedBy: row.reviewed_by === null ? null : Number(row.reviewed_by),
+			reviewedAt: row.reviewed_at === null ? null : String(row.reviewed_at),
+			version: Number(row.version),
+		})),
+		slips: slips.map(mapSlip),
+		run: runRows[0]
+			? {
+					id: Number(runRows[0].id),
+					month: Number(runRows[0].month),
+					year: Number(runRows[0].year),
+					runNumber: Number(runRows[0].run_number),
+					status: String(runRows[0].status),
+				}
+			: null,
+		provenanceCount: Number(provenance[0]?.n ?? 0),
 	};
 }
 
@@ -793,8 +1283,7 @@ async function seedEmployee(
         employee_id, first_name, last_name, email, position, department,
         hire_date, joining_date, exit_date, status, employee_type, grade,
         designation, company_name, isDelete
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, 'E2E', ?, 
-                'Accent Techno Solutions Pvt Ltd', 0)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, 'E2E', ?, ?, 0)`,
 		[
 			employeeCode,
 			firstName,
@@ -807,6 +1296,7 @@ async function seedEmployee(
 			seed.exitDate ?? null,
 			seed.employeeType,
 			seed.position,
+			seed.companyName ?? 'Accent Techno Solutions Pvt Ltd',
 		]
 	);
 	return {
@@ -933,6 +1423,17 @@ async function cleanupOwnedIds(
 				'employee_id',
 				employeeIds
 			);
+			// Activated-path rows must go before slips/employees (provenance
+			// references the slip; submissions FK-restrict the Employee).
+			for (const table of [
+				'payroll_slip_provenance',
+				'payroll_agreements',
+				'employee_timesheet_submissions',
+				'payroll_statutory_employee_eligibility',
+				'payroll_statutory_openings',
+			] as const) {
+				await deleteByIds(connection, table, 'employee_id', employeeIds);
+			}
 			await deleteByIds(
 				connection,
 				'payroll_slips',
@@ -984,6 +1485,35 @@ async function cleanupOwnedIds(
 			await connection.execute('DELETE FROM payroll_runs WHERE id = ?', [
 				owned.runId,
 			]);
+		}
+
+		if (owned.activatedRunId !== undefined) {
+			await connection.execute('DELETE FROM payroll_runs WHERE id = ?', [
+				owned.activatedRunId,
+			]);
+		}
+		if (owned.earlierRunId !== undefined) {
+			await connection.execute('DELETE FROM payroll_runs WHERE id = ?', [
+				owned.earlierRunId,
+			]);
+		}
+		if (owned.calculationSettingsId !== undefined) {
+			await connection.execute(
+				'DELETE FROM payroll_calculation_settings WHERE id = ?',
+				[owned.calculationSettingsId]
+			);
+		}
+		if (owned.statutorySelectionId !== undefined) {
+			await connection.execute(
+				'DELETE FROM payroll_statutory_selections WHERE id = ?',
+				[owned.statutorySelectionId]
+			);
+		}
+		if (owned.companySettingsId !== undefined) {
+			await connection.execute(
+				'DELETE FROM payroll_statutory_company_settings WHERE id = ?',
+				[owned.companySettingsId]
+			);
 		}
 
 		for (const role of owned.roleIds) {

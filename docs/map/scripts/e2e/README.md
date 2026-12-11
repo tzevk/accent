@@ -27,6 +27,11 @@ The harness creates one disposable MariaDB database and one owned Next server pe
 
 With no positional spec path and no selector or interactive flag, the CLI runs the grouped full suite. Paths, `--grep`, `--last-failed`, `--only-changed`, `--shard`, `--ui`, `--debug`, and `--list` keep the single-harness focused path. Non-selector options such as `--workers=1` are forwarded to every group.
 
+A focused run naming exact spec paths from one group reuses that group's
+server settings. To debug the activated Salary Profiles journey, name
+`e2e/specs/salary-profiles.spec.ts` explicitly. A broad pattern, `--grep`
+alone, or a mixed-group selection never activates the calculator.
+
 `E2E_GROUP_SHARD` is accepted only in GitHub Actions and only for the grouped path.
 
 ## Database and app ownership

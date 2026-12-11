@@ -1,6 +1,7 @@
 import { createPool, type Pool } from 'mysql2/promise';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
+	listPayrollStatutorySelections,
 	readPayrollStatutorySelection,
 	recordPayrollStatutorySelection,
 } from './statutory-selection';
@@ -37,11 +38,17 @@ const explicitDate = (date: string): ExplicitCalendarDateEvidence => ({
 	date,
 });
 
-const command = (effectiveFrom: string) => ({
+const command = (
+	effectiveFrom: string,
+	payrollPeriodStartDate: string,
+	payrollPeriodEndDate: string
+) => ({
 	companyKey: 'Accent Techno Solutions Pvt Ltd',
 	taxSlabName: 'New Tax Regime: 2025-2026',
 	effectiveFrom,
 	effectiveTo: null,
+	payrollPeriodStartDate,
+	payrollPeriodEndDate,
 	taxableEarningCodes: ['TAXABLE'],
 	tdsComponentCode: 'INCOME_TAX',
 	tdsPrecision: 2,
@@ -50,21 +57,13 @@ const command = (effectiveFrom: string) => ({
 	target: null,
 });
 
-const readFor = (
-	pool: Pool,
-	month: string,
-	periodStart: string,
-	periodEnd: string
-) =>
+// Omits `payrollPeriod` on purpose: reads must consume the persisted
+// company's persisted Payroll Period stored on the covering selection row.
+const readFor = (pool: Pool, month: string) =>
 	readPayrollStatutorySelection(pool as never, {
 		month,
 		joiningDate: explicitDate('2020-01-01'),
 		relievingDate: { state: 'explicit_none' },
-		payrollPeriod: {
-			state: 'explicit',
-			startDate: periodStart,
-			endDate: periodEnd,
-		},
 	});
 
 describeIntegration('payroll statutory selection — MariaDB', () => {
@@ -81,10 +80,36 @@ describeIntegration('payroll statutory selection — MariaDB', () => {
 			dateStrings: true,
 		});
 		await pool.query('DELETE FROM payroll_statutory_selections');
+		// Writer anchor prerequisite: a committed company-settings row for
+		// the company (also the known-company evidence for the writer).
+		await pool.query(
+			`DELETE FROM payroll_statutory_company_settings WHERE company_key = ?`,
+			['Accent Techno Solutions Pvt Ltd']
+		);
+		await pool.query(
+			`INSERT INTO payroll_statutory_company_settings
+				(company_key, effective_from, effective_to, settings,
+				 reviewed_by, reviewed_at, version)
+			 VALUES (?, '2026-04-01', NULL, ?, 7, UTC_TIMESTAMP(3), 1)`,
+			[
+				'Accent Techno Solutions Pvt Ltd',
+				JSON.stringify({
+					epfEnabled: false,
+					esicEnabled: false,
+					professionalTaxEnabled: false,
+					lwfEnabled: false,
+					multiCompanyEnabled: false,
+				}),
+			]
+		);
 	});
 
 	afterAll(async () => {
 		await pool.query('DELETE FROM payroll_statutory_selections');
+		await pool.query(
+			`DELETE FROM payroll_statutory_company_settings WHERE company_key = ?`,
+			['Accent Techno Solutions Pvt Ltd']
+		);
 		await pool.end();
 	});
 
@@ -94,23 +119,38 @@ describeIntegration('payroll statutory selection — MariaDB', () => {
 			await connection.beginTransaction();
 			const recorded = await recordPayrollStatutorySelection(
 				connection,
-				command('2026-04-01'),
+				command('2026-04-01', '2026-04-01', '2027-03-31'),
 				7
 			);
 			expect(recorded.id).toBeGreaterThan(0);
 			expect(recorded.version).toBe(1);
+			expect(recorded.payrollPeriodStartDate).toBe('2026-04-01');
+			expect(recorded.payrollPeriodEndDate).toBe('2027-03-31');
 			await connection.commit();
 		} finally {
 			connection.release();
 		}
 
-		const result = await readFor(pool, '2026-10', '2026-04-01', '2027-03-31');
+		const result = await readFor(pool, '2026-10');
 		expect(result.kind).toBe('ready');
 		if (result.kind !== 'ready') return;
 		expect(result.companyKey).toBe('Accent Techno Solutions Pvt Ltd');
 		expect(result.incomeTax.remainingSubPeriods).toEqual({
 			state: 'explicit',
 			amount: '6',
+		});
+		expect(result.payrollPeriod).toEqual({
+			startDate: '2026-04-01',
+			endDate: '2027-03-31',
+			frequency: 'Monthly',
+		});
+		expect(result.selection.payrollPeriodStartDate).toBe('2026-04-01');
+		expect(result.selection.payrollPeriodEndDate).toBe('2027-03-31');
+		const listed = await listPayrollStatutorySelections(pool as never);
+		expect(listed).toHaveLength(1);
+		expect(listed[0]).toMatchObject({
+			payrollPeriodStartDate: '2026-04-01',
+			payrollPeriodEndDate: '2027-03-31',
 		});
 	});
 
@@ -120,7 +160,7 @@ describeIntegration('payroll statutory selection — MariaDB', () => {
 			await connection.beginTransaction();
 			await recordPayrollStatutorySelection(
 				connection,
-				command('2027-04-01'),
+				command('2027-04-01', '2027-04-01', '2028-03-31'),
 				7
 			);
 			await connection.commit();
@@ -128,16 +168,25 @@ describeIntegration('payroll statutory selection — MariaDB', () => {
 			connection.release();
 		}
 
-		const before = await readFor(pool, '2026-10', '2026-04-01', '2027-03-31');
+		const before = await readFor(pool, '2026-10');
 		expect(before.kind).toBe('ready');
 		if (before.kind === 'ready') {
 			expect(before.selection.effectiveTo).toBe('2027-03-31');
+			expect(before.payrollPeriod.startDate).toBe('2026-04-01');
+			expect(before.payrollPeriod.endDate).toBe('2027-03-31');
 		}
-		const after = await readFor(pool, '2027-05', '2027-04-01', '2028-03-31');
+		const after = await readFor(pool, '2027-05');
 		expect(after.kind).toBe('ready');
 		if (after.kind === 'ready') {
 			expect(after.selection.effectiveFrom).toBe('2027-04-01');
 			expect(after.selection.effectiveTo).toBeNull();
+			expect(after.selection.payrollPeriodStartDate).toBe('2027-04-01');
+			expect(after.selection.payrollPeriodEndDate).toBe('2028-03-31');
+			expect(after.payrollPeriod).toEqual({
+				startDate: '2027-04-01',
+				endDate: '2028-03-31',
+				frequency: 'Monthly',
+			});
 		}
 	});
 
@@ -146,7 +195,11 @@ describeIntegration('payroll statutory selection — MariaDB', () => {
 		try {
 			await connection.beginTransaction();
 			await expect(
-				recordPayrollStatutorySelection(connection, command('2026-06-01'), 7)
+				recordPayrollStatutorySelection(
+					connection,
+					command('2026-06-01', '2026-04-01', '2027-03-31'),
+					7
+				)
 			).rejects.toMatchObject({
 				code: 'payroll_statutory_selection_overlap',
 			});
@@ -154,5 +207,18 @@ describeIntegration('payroll statutory selection — MariaDB', () => {
 		} finally {
 			connection.release();
 		}
+	});
+
+	it('blocks a slip month outside the persisted payroll period', async () => {
+		const result = await readFor(pool, '2028-05');
+		expect(result.kind).toBe('blocked');
+		if (result.kind !== 'blocked') return;
+		expect(
+			result.blockers.some(
+				({ code, periodFactorCode }) =>
+					code === 'period_factor_blocked' &&
+					periodFactorCode === 'slip-period-outside-payroll-period'
+			)
+		).toBe(true);
 	});
 });

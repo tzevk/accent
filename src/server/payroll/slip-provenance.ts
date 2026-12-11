@@ -108,6 +108,12 @@ export type RecordPayrollSlipProvenanceInput = Readonly<{
 	employeeId: number;
 	/** Payroll month as `YYYY-MM`; the slip row stores `YYYY-MM-01`. */
 	month: string;
+	/**
+	 * Exact reviewed company key from the true preview selection. Frozen
+	 * into every new payload so later reconciliation and statutory exports
+	 * compare this identity instead of the Employee's current company.
+	 */
+	companyKey: string;
 	recordedBy?: number | null;
 	calculator: Readonly<{
 		calculatorId: string;
@@ -159,6 +165,8 @@ type StoredTimesheet = Readonly<{
 export type PayrollSlipProvenancePayload = Readonly<{
 	schemaVersion: typeof PAYROLL_SLIP_PROVENANCE_VERSION;
 	month: string;
+	/** Frozen at recording; absent only on pre-field version 1 payloads. */
+	companyKey?: string;
 	calculator: Readonly<{
 		calculatorId: string;
 		calculatorVersion: number;
@@ -472,6 +480,12 @@ export function buildPayrollSlipProvenancePayload(
 	if (typeof input.month !== 'string' || !MONTH_PATTERN.test(input.month)) {
 		fail('invalid_input', 'Payroll month must be YYYY-MM.');
 	}
+	if (typeof input.companyKey !== 'string' || input.companyKey.trim() === '') {
+		fail(
+			'invalid_input',
+			'Company key from the preview selection is required and must not be blank.'
+		);
+	}
 	if (input.payBasis !== 'monthly' && input.payBasis !== 'hourly') {
 		fail('invalid_input', 'Pay basis must be monthly or hourly.');
 	}
@@ -659,6 +673,7 @@ export function buildPayrollSlipProvenancePayload(
 	const payload: PayrollSlipProvenancePayload = {
 		schemaVersion: PAYROLL_SLIP_PROVENANCE_VERSION,
 		month: input.month,
+		companyKey: input.companyKey,
 		calculator: {
 			calculatorId: calculator.calculatorId,
 			calculatorVersion: calculator.calculatorVersion,
@@ -733,6 +748,7 @@ const lineSchema = z.object({
 const payloadSchema = z.object({
 	schemaVersion: z.literal(PAYROLL_SLIP_PROVENANCE_VERSION),
 	month: z.string(),
+	companyKey: z.string().optional(),
 	calculator: z.object({
 		calculatorId: z.string(),
 		calculatorVersion: z.number().int(),

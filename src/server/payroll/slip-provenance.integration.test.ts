@@ -60,6 +60,7 @@ describeIntegration('payroll slip provenance — MariaDB', () => {
 			slipId,
 			employeeId,
 			month,
+			companyKey: 'Integration Company',
 			calculator: {
 				calculatorId: 'statutory-pipeline',
 				calculatorVersion: 1,

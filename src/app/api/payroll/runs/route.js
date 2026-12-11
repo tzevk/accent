@@ -67,18 +67,19 @@ export async function GET(request) {
 		const run = await findPayrollRun(db, period);
 		const slips = await findMonthSlips(db, period.month);
 		const summary = summarizeSlipRows(slips, period.month);
-		const readiness = await loadPayrollRunReadiness(
-			db,
-			period,
-			run,
-			slips
-		);
+		const readiness = await loadPayrollRunReadiness(db, period, run, slips);
 
 		return NextResponse.json({
 			success: true,
 			data: { run, summary, readiness },
 		});
 	} catch (error) {
+		if (error.status === 409) {
+			return NextResponse.json(
+				{ success: false, error: error.message, code: error.code },
+				{ status: 409 }
+			);
+		}
 		console.error('GET /api/payroll/runs error:', error);
 		return NextResponse.json(
 			{

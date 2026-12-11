@@ -11,6 +11,7 @@ import {
 	assertGroupCoverage,
 	assertGroupPlan,
 	discoverSpecFiles,
+	focusedGroupServerEnv,
 	planFullSuiteGroups,
 	selectGroupShard,
 	shouldGroupFullSuite,
@@ -42,6 +43,24 @@ function captureError(run: () => unknown): Error {
 	}
 	throw new Error('Expected the group plan to be rejected');
 }
+
+describe('focused runtime settings', () => {
+	const spec = 'e2e/specs/salary-profiles.spec.ts';
+
+	it('gives the selected activated spec the same environment as CI', () => {
+		expect(focusedGroupServerEnv(['--ui', '--workers', '1', spec])).toEqual({
+			PAYROLL_FRAPPE_START_MONTH: '2040-01',
+		});
+	});
+
+	it('does not activate broader, mixed, or grep-only selections', () => {
+		expect(focusedGroupServerEnv(['e2e/specs'])).toBeUndefined();
+		expect(focusedGroupServerEnv(['--grep', spec])).toBeUndefined();
+		expect(
+			focusedGroupServerEnv([spec, 'e2e/specs/salary-profile-access.spec.ts'])
+		).toBeUndefined();
+	});
+});
 
 describe('anonymous login budget', () => {
 	it('fits four planned logins plus the startup probe through one retry', () => {

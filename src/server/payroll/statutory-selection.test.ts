@@ -20,6 +20,7 @@ import {
 } from './statutory-inputs';
 import {
 	payrollStatutorySelectionCommandSchema,
+	listPayrollStatutorySelections,
 	readPayrollStatutorySelection,
 	recordPayrollStatutorySelection,
 	resolvePayrollStatutorySelection,
@@ -39,6 +40,8 @@ function storedRow(
 		companyKey: COMPANY_KEY,
 		effectiveFrom: '2026-04-01',
 		effectiveTo: null,
+		payrollPeriodStartDate: '2026-04-01',
+		payrollPeriodEndDate: '2027-03-31',
 		taxSlabName: 'New Tax Regime: 2025-2026',
 		taxableEarningCodes: ['TAXABLE'],
 		tdsComponentCode: 'INCOME_TAX',
@@ -251,6 +254,58 @@ describe('resolvePayrollStatutorySelection', () => {
 		).toContain('payroll_period_unavailable');
 	});
 
+	it('uses the persisted payroll period when caller period evidence is omitted', () => {
+		const result = resolve([storedRow()], { payrollPeriod: undefined });
+		expect(result.kind).toBe('ready');
+		if (result.kind !== 'ready') return;
+		expect(result.payrollPeriod).toEqual({
+			startDate: '2026-04-01',
+			endDate: '2027-03-31',
+			frequency: 'Monthly',
+		});
+		expect(result.selection).toMatchObject({
+			payrollPeriodStartDate: '2026-04-01',
+			payrollPeriodEndDate: '2027-03-31',
+		});
+	});
+
+	it('blocks payroll_period_missing when omitted and no covering selection carries a period', () => {
+		const result = resolve([], { payrollPeriod: undefined });
+		expect(result.kind).toBe('blocked');
+		expect(blockerCodes(result)).toContain('selection_missing');
+		expect(blockerCodes(result)).toContain('payroll_period_missing');
+	});
+
+	it('blocks a slip month outside the persisted payroll period when omitted', () => {
+		const result = resolve([storedRow()], {
+			month: '2027-05',
+			payrollPeriod: undefined,
+		});
+		expect(result.kind).toBe('blocked');
+		if (result.kind !== 'blocked') return;
+		expect(
+			result.blockers.some(
+				({ periodFactorCode }) =>
+					periodFactorCode === 'slip-period-outside-payroll-period'
+			)
+		).toBe(true);
+	});
+
+	it('blocks invalid persisted payroll period dates on the covering selection', () => {
+		expect(
+			blockerCodes(
+				resolve([storedRow({ payrollPeriodEndDate: '2026-03-31' })], {
+					payrollPeriod: undefined,
+				})
+			)
+		).toContain('selection_invalid');
+		expect(
+			blockerCodes(
+				resolve([storedRow({ payrollPeriodStartDate: '2026-02-30' })])
+			)
+		).toContain('selection_invalid');
+	});
+
 	it('propagates period-factor blockers (missing joining date)', () => {
 		const result = resolve([storedRow()], {
 			joiningDate: { state: 'missing' },
@@ -295,6 +350,8 @@ describe('payrollStatutorySelectionCommandSchema', () => {
 		taxSlabName: 'New Tax Regime: 2025-2026',
 		effectiveFrom: '2026-04-01',
 		effectiveTo: null,
+		payrollPeriodStartDate: '2026-04-01',
+		payrollPeriodEndDate: '2027-03-31',
 		taxableEarningCodes: ['TAXABLE'],
 		tdsComponentCode: 'INCOME_TAX',
 		tdsPrecision: 2,
@@ -326,6 +383,10 @@ describe('payrollStatutorySelectionCommandSchema', () => {
 		expect(reject({ tdsPrecision: -1 })).toBe(false);
 		expect(reject({ effectiveTo: '2026-03-31' })).toBe(false);
 		expect(reject({ componentNames: { TAXABLE: '  ' } })).toBe(false);
+		expect(reject({ payrollPeriodEndDate: '2026-03-31' })).toBe(false);
+		expect(reject({ payrollPeriodStartDate: '2026-02-30' })).toBe(false);
+		expect(reject({ payrollPeriodStartDate: undefined })).toBe(false);
+		expect(reject({ effectiveFrom: '2028-01-01' })).toBe(false);
 	});
 });
 
@@ -337,6 +398,8 @@ function rawRow(overrides: Record<string, unknown> = {}) {
 		company_key: COMPANY_KEY,
 		effective_from: '2026-04-01',
 		effective_to: null,
+		payroll_period_start_date: '2026-04-01',
+		payroll_period_end_date: '2027-03-31',
 		tax_slab_name: 'New Tax Regime: 2025-2026',
 		taxable_earning_codes: ['TAXABLE'],
 		tds_component_code: 'INCOME_TAX',
@@ -372,12 +435,15 @@ function fakeConnection(responses: readonly unknown[]) {
 const selectRows = (rows: unknown[]) => [rows, []];
 const insertHeader = [{ insertId: 42, affectedRows: 1 }, []];
 const updateHeader = [{ affectedRows: 1 }, []];
+const anchorRows = selectRows([{ id: 3 }]);
 
 const validCommand = {
 	companyKey: COMPANY_KEY,
 	taxSlabName: 'New Tax Regime: 2025-2026',
 	effectiveFrom: '2026-04-01',
 	effectiveTo: null,
+	payrollPeriodStartDate: '2026-04-01',
+	payrollPeriodEndDate: '2027-03-31',
 	taxableEarningCodes: ['TAXABLE'],
 	tdsComponentCode: 'INCOME_TAX',
 	tdsPrecision: 2,
@@ -388,7 +454,11 @@ const validCommand = {
 
 describe('recordPayrollStatutorySelection', () => {
 	it('inserts a reviewed selection into an empty table', async () => {
-		const { connection } = fakeConnection([selectRows([]), insertHeader]);
+		const { connection, sqlCalls } = fakeConnection([
+			anchorRows,
+			selectRows([]),
+			insertHeader,
+		]);
 		const recorded = await recordPayrollStatutorySelection(
 			connection,
 			validCommand,
@@ -399,12 +469,43 @@ describe('recordPayrollStatutorySelection', () => {
 			version: 1,
 			companyKey: COMPANY_KEY,
 			taxSlabName: 'New Tax Regime: 2025-2026',
+			payrollPeriodStartDate: '2026-04-01',
+			payrollPeriodEndDate: '2027-03-31',
 			reviewedBy: 7,
+		});
+		expect(
+			sqlCalls.some(
+				(text) =>
+					text.includes('INSERT INTO payroll_statutory_selections') &&
+					text.includes('payroll_period_start_date') &&
+					text.includes('payroll_period_end_date')
+			)
+		).toBe(true);
+		expect(sqlCalls[0]).toContain('payroll_statutory_company_settings');
+		expect(sqlCalls[0]).toContain('FOR UPDATE');
+	});
+
+	it('refuses moving reviewed payroll period dates on a target revision', async () => {
+		const { connection } = fakeConnection([anchorRows, selectRows([rawRow()])]);
+		await expect(
+			recordPayrollStatutorySelection(
+				connection,
+				{
+					...validCommand,
+					payrollPeriodStartDate: '2026-05-01',
+					target: { id: 11, version: 1 },
+				},
+				7
+			)
+		).rejects.toMatchObject({
+			code: 'payroll_statutory_selection_reviewed_dates',
+			status: 422,
 		});
 	});
 
 	it('refuses an overlap that is not a sole open-ended predecessor', async () => {
 		const { connection } = fakeConnection([
+			anchorRows,
 			selectRows([rawRow({ effective_to: '2026-12-31' })]),
 		]);
 		await expect(
@@ -417,13 +518,19 @@ describe('recordPayrollStatutorySelection', () => {
 
 	it('closes a sole open-ended predecessor and inserts the successor', async () => {
 		const { connection, sqlCalls } = fakeConnection([
+			anchorRows,
 			selectRows([rawRow()]),
 			updateHeader,
 			insertHeader,
 		]);
 		const recorded = await recordPayrollStatutorySelection(
 			connection,
-			{ ...validCommand, effectiveFrom: '2027-04-01' },
+			{
+				...validCommand,
+				effectiveFrom: '2027-04-01',
+				payrollPeriodStartDate: '2027-04-01',
+				payrollPeriodEndDate: '2028-03-31',
+			},
 			7
 		);
 		expect(recorded).toMatchObject({ id: 42, version: 1 });
@@ -437,7 +544,7 @@ describe('recordPayrollStatutorySelection', () => {
 	});
 
 	it('refuses moving reviewed dates on a target revision', async () => {
-		const { connection } = fakeConnection([selectRows([rawRow()])]);
+		const { connection } = fakeConnection([anchorRows, selectRows([rawRow()])]);
 		await expect(
 			recordPayrollStatutorySelection(
 				connection,
@@ -452,7 +559,7 @@ describe('recordPayrollStatutorySelection', () => {
 	});
 
 	it('refuses a stale target version', async () => {
-		const { connection } = fakeConnection([selectRows([rawRow()])]);
+		const { connection } = fakeConnection([anchorRows, selectRows([rawRow()])]);
 		await expect(
 			recordPayrollStatutorySelection(
 				connection,
@@ -475,6 +582,31 @@ describe('recordPayrollStatutorySelection', () => {
 			)
 		).rejects.toMatchObject({ status: 400 });
 		expect(query).not.toHaveBeenCalled();
+	});
+
+	it('rejects a company with no company-settings anchor row', async () => {
+		const { connection, query } = fakeConnection([selectRows([])]);
+		await expect(
+			recordPayrollStatutorySelection(connection, validCommand, 7)
+		).rejects.toMatchObject({
+			code: 'payroll_statutory_selection_company_unknown',
+			status: 422,
+		});
+		expect(query).toHaveBeenCalledTimes(1);
+	});
+
+	it('maps anchor lock waits to a 409 conflict', async () => {
+		const lockError = Object.assign(new Error('Lock wait timeout'), {
+			code: 'ER_LOCK_WAIT_TIMEOUT',
+			errno: 1205,
+		});
+		const { connection } = fakeConnection([lockError]);
+		await expect(
+			recordPayrollStatutorySelection(connection, validCommand, 7)
+		).rejects.toMatchObject({
+			code: 'payroll_statutory_selection_conflict',
+			status: 409,
+		});
 	});
 });
 
@@ -499,6 +631,67 @@ describe('readPayrollStatutorySelection', () => {
 			expect(text.toUpperCase()).not.toContain('INSERT');
 			expect(text.toUpperCase()).not.toContain('UPDATE');
 		}
+	});
+
+	it('consumes the persisted payroll period when caller evidence is omitted', async () => {
+		const { connection, sqlCalls } = fakeConnection([selectRows([rawRow()])]);
+		const result = await readPayrollStatutorySelection(
+			connection,
+			resolverInput({ payrollPeriod: undefined })
+		);
+		expect(result.kind).toBe('ready');
+		if (result.kind !== 'ready') return;
+		expect(result.payrollPeriod).toEqual({
+			startDate: '2026-04-01',
+			endDate: '2027-03-31',
+			frequency: 'Monthly',
+		});
+		expect(result.selection).toMatchObject({
+			payrollPeriodStartDate: '2026-04-01',
+			payrollPeriodEndDate: '2027-03-31',
+		});
+		expect(sqlCalls[0]).toContain('payroll_period_start_date');
+		expect(sqlCalls[0]).toContain('payroll_period_end_date');
+	});
+
+	it('lists stored selections with period fields, passing unknown terms through', async () => {
+		const { connection, sqlCalls } = fakeConnection([
+			selectRows([
+				rawRow(),
+				rawRow({
+					id: 12,
+					company_key: 'Other Company Pvt Ltd',
+					payroll_period_start_date: '2025-04-01',
+					payroll_period_end_date: '2026-03-31',
+					tax_slab_name: 'Invented Regime: 2099',
+					reviewed_by: null,
+					reviewed_at: null,
+				}),
+			]),
+		]);
+		const rows = await listPayrollStatutorySelections(connection);
+		expect(rows).toHaveLength(2);
+		expect(rows[0]).toMatchObject({
+			companyKey: COMPANY_KEY,
+			payrollPeriodStartDate: '2026-04-01',
+			payrollPeriodEndDate: '2027-03-31',
+		});
+		expect(rows[1]).toMatchObject({
+			companyKey: 'Other Company Pvt Ltd',
+			payrollPeriodStartDate: '2025-04-01',
+			payrollPeriodEndDate: '2026-03-31',
+			taxSlabName: 'Invented Regime: 2099',
+			reviewedBy: null,
+		});
+		expect(sqlCalls[0]).toContain('SELECT');
+		expect(sqlCalls[0]).toContain('ORDER BY company_key ASC');
+	});
+
+	it('lists only one company when a companyKey is supplied', async () => {
+		const { connection, sqlCalls } = fakeConnection([selectRows([rawRow()])]);
+		const rows = await listPayrollStatutorySelections(connection, COMPANY_KEY);
+		expect(rows).toHaveLength(1);
+		expect(sqlCalls[0]).toContain('WHERE company_key');
 	});
 });
 

@@ -1,6 +1,9 @@
 import { NextResponse } from 'next/server';
 import { dbConnect, withDb, withTransaction } from '@/utils/database';
-import { previewPayrollCalculation } from '@/server/payroll/payroll-preview';
+import {
+	previewActivatedPayroll,
+	resolvePayrollGenerationActivation,
+} from '@/server/payroll/generation-wiring';
 import { parseFrappePreviewRequest } from '@/app/api/payroll/generate/frappe-preview';
 import {
 	ensurePermission,
@@ -41,6 +44,51 @@ const memberLabel = (member) =>
 	member?.name ? `${member.name} (${member.employee_code})` : null;
 
 /**
+ * Maps the shared stored-evidence preview result onto the preview
+ * envelope: calculated 200 (the result carries its `.preview`),
+ * blocked 422 with the named `blocked` reasons, not_candidate 404.
+ * `calculator` is set only on the explicit Frappe preview path.
+ */
+const activatedPreviewResponse = (result, { calculator, month }) => {
+	const calculatorField = calculator ? { calculator } : {};
+	if (result.kind === 'calculated') {
+		return NextResponse.json({
+			success: true,
+			preview: true,
+			...calculatorField,
+			data: result,
+		});
+	}
+	if (result.kind === 'blocked') {
+		return NextResponse.json(
+			{
+				success: false,
+				preview: true,
+				...calculatorField,
+				error:
+					result.blocked[0]?.message ??
+					'The Frappe payroll preview is blocked.',
+				code: 'payroll_preview_blocked',
+				data: result,
+				blocked: result.blocked,
+			},
+			{ status: 422 }
+		);
+	}
+	return NextResponse.json(
+		{
+			success: false,
+			preview: true,
+			...calculatorField,
+			error: `Employee ${result.employeeId} is not a payroll candidate for ${month}.`,
+			code: 'payroll_preview_not_candidate',
+			data: result,
+		},
+		{ status: 404 }
+	);
+};
+
+/**
  * POST - Generate payroll slip(s)
  *
  * Body options:
@@ -48,23 +96,39 @@ const memberLabel = (member) =>
  * 2. Generate for all employees: { month: '2025-12-01', all: true }
  * 3. Generate without saving: { employee_id: 123, month: '2025-12-01', preview: true }
  * 4. Preview with the Frappe calculator (#501, ADR-0040): { employee_id: 123,
- *    month: '2025-12', preview: true, calculator: 'frappe', companyKey,
- *    incomeTax, componentNames? } — read-only, no Payroll Run lock or writes.
- *    Month is strictly YYYY-MM here; `incomeTax` is the preview service's
- *    stage object verbatim ({ kind: 'none' } or { kind: 'configured', ... }).
- *    Calculated returns 200 with the service result in `data`; blocked
- *    returns 422 with stage-tagged `blockers` and `evidence`. Without the
- *    calculator flag every existing mode above is unchanged.
+ *    month: '2025-12', preview: true, calculator: 'frappe' } — read-only,
+ *    no Payroll Run lock or writes. Month is strictly YYYY-MM here. The
+ *    company, tax and Payroll Period evidence is the stored, reviewed
+ *    evidence behind `previewActivatedPayroll`; caller-supplied
+ *    company/tax/period fields are ignored, never trusted as pricing
+ *    overrides. The explicit preview runs before activation too, for
+ *    pre-rollout comparison. Calculated returns 200 with the result
+ *    (its `.preview`) in `data`; blocked returns 422 with the named
+ *    `blocked` reasons; a non-candidate returns 404. Without the
+ *    calculator flag every existing mode above is unchanged, except
+ *    the legacy preview (mode 3) routes to the same stored-evidence
+ *    preview when activation applies to its period, so an activated
+ *    preview and its draft agree.
+ *
+ * Write modes are period-gated (#501, ADR-0040): when a persisted payroll
+ * calculation-settings row covers the period start, the calculator hands
+ * the write to the Frappe-calculator wiring inside the same transaction
+ * (summary results gain an additive `blocked` field); with no covering
+ * row the legacy calculator runs exactly as before. The route passes no
+ * caller company or Payroll Period selection: the statutory selection
+ * must resolve from stored evidence alone.
  *
  * Generating creates the month's Payroll Run as `draft` on first use and
  * reuses it afterwards; a finalized run locks the month and refuses to
  * regenerate its Payroll Slips (issue #242).
  *
  * Every mode — single, batch, all and the legacy preview — takes its membership and
- * Salary Profile from `loadPayrollRunRoster`. The Frappe-calculator preview
- * (mode 4) takes neither: it calls `previewPayrollCalculation` directly on
- * one pooled connection, with no roster read, Payroll Run lock, transaction,
- * provenance, or payroll-use recording. The write modes run inside one
+ * Salary Profile from `loadPayrollRunRoster`, except an activated
+ * preview, which takes the wiring's candidate discovery instead. The
+ * Frappe-calculator preview (mode 4) calls `previewActivatedPayroll`
+ * directly on one pooled connection (`withDb`), with no roster read,
+ * Payroll Run lock, transaction, provenance, or payroll-use recording.
+ * The write modes run inside one
  * transaction holding `SELECT ... FOR UPDATE` on the month's Payroll Run row,
  * so Generate and Finalize for the same month cannot interleave: a Generate
  * that starts first either commits its slips before Finalize's completeness
@@ -73,7 +137,7 @@ const memberLabel = (member) =>
  * re-reads current agreement terms under them, closes the documented
  * unavailability reasons, and commits each slip's exact source-qualified
  * agreement provenance plus durable Employee/agreement/month use on the same
- * connection. A failed generation rolls both back; the legacy preview takes
+ * connection. A failed generation rolls both back; a preview takes
  * no write lock and marks nothing used.
  */
 export async function POST(request) {
@@ -98,9 +162,6 @@ export async function POST(request) {
 			all,
 			preview,
 			calculator,
-			companyKey,
-			incomeTax,
-			componentNames,
 			salary_type,
 			include_bonus,
 			bonus_employee_ids,
@@ -136,9 +197,6 @@ export async function POST(request) {
 			const frappeRequest = parseFrappePreviewRequest({
 				employeeId: employee_id,
 				month,
-				companyKey,
-				incomeTax,
-				componentNames,
 			});
 			if (!frappeRequest.ok) {
 				return NextResponse.json(
@@ -148,35 +206,21 @@ export async function POST(request) {
 			}
 
 			// One pooled connection, no transaction and no Payroll Run lock:
-			// the preview service only reads, and records no provenance or use.
+			// the shared preview only reads stored evidence, and records no
+			// provenance or use. It runs before activation too, so a caller
+			// can verify the Frappe result ahead of rollout.
 			const result = await withDb((db) =>
-				previewPayrollCalculation(db, frappeRequest.value)
+				previewActivatedPayroll(
+					db,
+					frappeRequest.value.employeeId,
+					frappeRequest.value.month
+				)
 			);
 
-			if (result.kind === 'calculated') {
-				return NextResponse.json({
-					success: true,
-					preview: true,
-					calculator: 'frappe',
-					data: result,
-				});
-			}
-
-			return NextResponse.json(
-				{
-					success: false,
-					preview: true,
-					calculator: 'frappe',
-					error:
-						result.blockers[0]?.message ??
-						'The Frappe payroll preview is blocked.',
-					code: 'payroll_preview_blocked',
-					data: result,
-					blockers: result.blockers,
-					evidence: result.evidence,
-				},
-				{ status: 422 }
-			);
+			return activatedPreviewResponse(result, {
+				calculator: 'frappe',
+				month: frappeRequest.value.month,
+			});
 		}
 
 		if (!month) {
@@ -204,6 +248,26 @@ export async function POST(request) {
 			let db;
 			try {
 				db = await dbConnect();
+				// When the Frappe calculator is activated for this period, the
+				// existing preview reads the same stored evidence the draft
+				// generation will write from, so preview and draft agree.
+				// With no activation, the legacy roster preview below runs
+				// exactly as before.
+				const activation = await resolvePayrollGenerationActivation(
+					db,
+					periodMonth
+				);
+				if (activation.kind !== 'missing') {
+					const result = await previewActivatedPayroll(
+						db,
+						Number(employee_id),
+						periodMonth
+					);
+					return activatedPreviewResponse(result, {
+						month: periodMonth,
+					});
+				}
+
 				const roster = await loadPayrollRunRoster(db, periodMonth);
 				const member =
 					roster.members.find(
@@ -326,7 +390,11 @@ export async function POST(request) {
 						salary_type || null,
 						!!include_bonus,
 						bonusIds,
-						{ db, payrollRunId: run.id, actorId }
+						{
+							db,
+							payrollRunId: run.id,
+							actorId,
+						}
 					);
 
 					return {
@@ -351,7 +419,11 @@ export async function POST(request) {
 						periodMonth,
 						!!include_bonus,
 						bonusIds,
-						{ db, payrollRunId: run.id, actorId }
+						{
+							db,
+							payrollRunId: run.id,
+							actorId,
+						}
 					);
 
 					return {

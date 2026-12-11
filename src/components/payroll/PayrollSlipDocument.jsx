@@ -1,5 +1,5 @@
 import { formatDateNumeric, formatMonth } from '@/lib/format';
-import { normalizedSlipFigures } from '@/lib/payroll';
+import { isFrappePayrollSlip, normalizedSlipFigures } from '@/lib/payroll';
 
 /**
  * What the document says when the slip's salary history cannot establish a
@@ -28,7 +28,9 @@ export default function PayrollSlipDocument({ slip }) {
 	// print the stored DECIMAL strings, so keep two decimals to hold the same
 	// characters on screen.
 	const { gross, deductions, net } = normalizedSlipFigures(slip);
-	const salaryNotice = SALARY_CONTEXT_NOTICE[slip.salary_context?.state] ?? '';
+	const salaryNotice = isFrappePayrollSlip(slip)
+		? ''
+		: (SALARY_CONTEXT_NOTICE[slip.salary_context?.state] ?? '');
 
 	return (
 		<div

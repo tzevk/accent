@@ -9,13 +9,21 @@
  */
 
 import { R, add, sub, toNumber } from '@/lib/money';
-import { ptAdjustmentFor, slipFigures } from '@/lib/payroll';
+import {
+	isFrappePayrollSlip,
+	ptAdjustmentFor,
+	slipFigures,
+} from '@/lib/payroll';
 import { withTransaction } from '@/utils/database';
 import { SALARY_WRITE_ISOLATION } from '@/lib/salary-write-isolation';
 import {
 	loadFrozenPayrollRunRoster,
 	loadPayrollRunRoster,
 } from '@/lib/payroll-run-roster';
+import {
+	discoverPayrollGenerationCandidates,
+	resolvePayrollGenerationActivation,
+} from '@/server/payroll/generation-wiring';
 
 /** Run statuses that lock the month against regenerating its Payroll Slips. */
 const LOCKED_STATUSES = ['finalized', 'paid'];
@@ -35,6 +43,15 @@ export const SALARY_ISSUE = Object.freeze({
  */
 export function salaryIssueOf(member) {
 	if (member.salary_issue) return member.salary_issue;
+	// A Payroll Agreement member (#501) is priced by the agreement, so no
+	// legacy Salary Profile is required for salary readiness.
+	if (
+		member.profile_source === 'payroll_agreements' &&
+		Number.isInteger(Number(member.profile_id)) &&
+		Number(member.profile_id) > 0
+	) {
+		return null;
+	}
 	return member.salary_profile ? null : SALARY_ISSUE.MISSING_PROFILE;
 }
 
@@ -243,6 +260,7 @@ export async function findMonthSlips(db, month) {
 		`SELECT ps.id, ps.employee_id, ps.payment_status, ps.payment_date,
               ps.payment_reference, ps.gross, ps.total_earnings,
               ps.total_deductions, ps.net_pay, ps.pt,
+              ps.salary_profile_source,
               ps.total_employer_contributions,
               e.employee_id AS employee_code,
               CONCAT(e.first_name, ' ', e.last_name) AS name
@@ -329,6 +347,16 @@ export async function summarizeMonthSlips(db, month) {
  * (`ambiguous_salary_count`) and an existing agreement with no usable CTC
  * (`unpriced_salary_count`). Salary ambiguity is never reported as an
  * employment-date problem.
+ *
+ * Activated (#501) draft months answer from the same generation candidate
+ * population Finalize validates (legacy roster plus reviewed-agreement-only
+ * employees), never from legacy Salary Profiles alone: a candidate without a
+ * legacy profile is not a missing-profile gap there, and only a Frappe-priced
+ * slip counts toward readiness. Blocked activation (malformed config or
+ * unreadable/invalid calculation settings) throws instead of answering from
+ * the legacy roster — fail closed, exactly as Finalize refuses. Locked runs
+ * keep answering from their saved roster or the legacy basis above, untouched
+ * by activation.
  */
 export async function loadPayrollRunReadiness(db, period, run, slips) {
 	const slipEmployeeIds = new Set(
@@ -374,6 +402,65 @@ export async function loadPayrollRunReadiness(db, period, run, slips) {
 			unexpected_slip_count: 0,
 			excluded_count: 0,
 			can_finalize: false,
+		};
+	}
+	// Activated draft months (#501): same candidate population Finalize gates
+	// on, read without locks. `missing` keeps the legacy live roster below
+	// exactly as before.
+	const activation = await resolvePayrollGenerationActivation(db, period.month);
+	if (activation.kind === 'blocked') {
+		throw Object.assign(new Error(activation.message), {
+			code: activation.code,
+			status: 409,
+		});
+	}
+	if (activation.kind === 'found') {
+		const lastDay = new Date(
+			Date.UTC(period.year, period.monthNumber, 0)
+		).getUTCDate();
+		const candidates = await discoverPayrollGenerationCandidates(db, {
+			month: period.month,
+			start: period.month,
+			end: `${period.month.slice(0, 7)}-${String(lastDay).padStart(2, '0')}`,
+			scopeIds: null,
+			lock: false,
+		});
+		const reviewCount = candidates.filter(
+			(candidate) => candidate.employmentIssue
+		).length;
+		const priced = candidates.filter((candidate) => !candidate.employmentIssue);
+		const frappeSlipEmployeeIds = new Set(
+			slips
+				.filter((slip) => isFrappePayrollSlip(slip))
+				.map((slip) => Number(slip.employee_id))
+		);
+		const missingSlipCount = priced.filter(
+			(candidate) => !frappeSlipEmployeeIds.has(Number(candidate.employeeId))
+		).length;
+		const candidateIds = new Set(
+			candidates.map((candidate) => Number(candidate.employeeId))
+		);
+		const unexpectedSlipCount = slips.filter(
+			(slip) => !candidateIds.has(Number(slip.employee_id))
+		).length;
+		return {
+			basis: 'live',
+			eligible_count: priced.length,
+			slip_count: slipCount,
+			missing_slip_count: missingSlipCount,
+			missing_profile_count: 0,
+			ambiguous_salary_count: 0,
+			unpriced_salary_count: 0,
+			employment_issue_count: reviewCount,
+			unexpected_slip_count: unexpectedSlipCount,
+			excluded_count: 0,
+			can_finalize:
+				!!run &&
+				run.status === 'draft' &&
+				priced.length > 0 &&
+				missingSlipCount === 0 &&
+				reviewCount === 0 &&
+				unexpectedSlipCount === 0,
 		};
 	}
 

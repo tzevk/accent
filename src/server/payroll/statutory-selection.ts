@@ -1,4 +1,4 @@
-import { sql } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/mysql2';
 import type { PoolConnection } from 'mysql2/promise';
 import { z } from 'zod';
@@ -32,21 +32,21 @@ import type { StatutoryIncomeTaxEvidenceInput } from './statutory-inputs';
  * recording a selection needs no audit-enum widening and touches no existing
  * table. The legacy `employee_salary_profile` table is never read or written.
  *
- * Payroll Period evidence must be explicit. Pinned-bench proof (HRMS
+ * Payroll Period evidence must be explicit. The company's verified Payroll
+ * Period start/end are recorded explicitly on the selection row itself
+ * (`payroll_period_start_date` / `payroll_period_end_date`, both required and
+ * range-validated at write time): they are the reader's default period
+ * evidence when a caller omits `payrollPeriod`. Pinned-bench proof (HRMS
  * 1b2d7e03): the `Payroll Period` doctype declares company, start_date and
  * end_date all `reqd: 1` with no default value, `validate()` only checks the
  * range and per-company overlap, and `get_payroll_period` resolves a slip's
  * period by containment with no fallback record. The onboarding step is
  * literally "Create Payroll Period". So there is no bench default Apr–Mar
- * window to derive from: without explicit period evidence this resolver
- * blocks (`payroll_period_missing` / `_unavailable`) instead of inventing
+ * window to derive from: without explicit period evidence (caller-supplied,
+ * or the selected company's persisted period) this resolver blocks
+ * (`payroll_period_missing` / `_unavailable`) instead of inventing
  * fiscal-year boundaries. The remaining-sub-periods count itself always
  * comes from `derivePayrollPeriodFactor` (Monthly only).
- *
- * This module has no route or UI caller yet and is not wired into preview or
- * generation; its ready output is shaped exactly like the income-tax
- * evidence `buildStatutoryPayrollInputs` consumes, plus `componentNames`
- * for the preview compose path.
  */
 
 // ── Stored row and normalized terms ─────────────────────────────────────
@@ -56,6 +56,8 @@ export type StoredPayrollStatutorySelectionRow = Readonly<{
 	companyKey: string;
 	effectiveFrom: string | null;
 	effectiveTo: string | null;
+	payrollPeriodStartDate: string | null;
+	payrollPeriodEndDate: string | null;
 	taxSlabName: unknown;
 	taxableEarningCodes: unknown;
 	tdsComponentCode: unknown;
@@ -69,6 +71,8 @@ export type StoredPayrollStatutorySelectionRow = Readonly<{
 
 export type PayrollStatutorySelectionTerms = Readonly<{
 	companyKey: string;
+	payrollPeriodStartDate: string;
+	payrollPeriodEndDate: string;
 	taxSlabName: string;
 	taxableEarningCodes: readonly string[];
 	tdsComponentCode: string;
@@ -151,6 +155,17 @@ function validateSelectionTerms(row: StoredPayrollStatutorySelectionRow): {
 	const companyKey =
 		typeof row.companyKey === 'string' ? row.companyKey.trim() : '';
 	if (companyKey === '') fields.push('companyKey');
+	if (!isValidDay(row.payrollPeriodStartDate)) {
+		fields.push('payrollPeriodStartDate');
+	}
+	if (!isValidDay(row.payrollPeriodEndDate)) {
+		fields.push('payrollPeriodEndDate');
+	} else if (
+		isValidDay(row.payrollPeriodStartDate) &&
+		row.payrollPeriodEndDate < row.payrollPeriodStartDate
+	) {
+		fields.push('payrollPeriodEndDate');
+	}
 	const taxSlabName =
 		typeof row.taxSlabName === 'string' ? row.taxSlabName.trim() : '';
 	if (
@@ -185,6 +200,8 @@ function validateSelectionTerms(row: StoredPayrollStatutorySelectionRow): {
 	return {
 		terms: {
 			companyKey,
+			payrollPeriodStartDate: row.payrollPeriodStartDate!,
+			payrollPeriodEndDate: row.payrollPeriodEndDate!,
 			taxSlabName,
 			taxableEarningCodes: taxableEarningCodes!,
 			tdsComponentCode: tdsComponentCode!,
@@ -216,7 +233,13 @@ export type PayrollStatutorySelectionResolverInput = Readonly<{
 	companyKey?: string | null;
 	joiningDate: ExplicitCalendarDateEvidence;
 	relievingDate: ExplicitCalendarDateEvidence;
-	payrollPeriod: PayrollPeriodEvidence;
+	/**
+	 * Explicit Payroll Period evidence from the caller. Omit (undefined) to
+	 * consume the selected company's persisted period from its covering
+	 * selection row; an explicit `missing`/`unavailable` still blocks by
+	 * name, and no period is ever derived (no Apr–Mar default).
+	 */
+	payrollPeriod?: PayrollPeriodEvidence;
 }>;
 
 export type PayrollStatutorySelectionEvidence =
@@ -256,6 +279,8 @@ export type PayrollStatutorySelectionProvenance = Readonly<{
 	companyKey: string;
 	effectiveFrom: string;
 	effectiveTo: string | null;
+	payrollPeriodStartDate: string;
+	payrollPeriodEndDate: string;
 	taxSlabName: string;
 	reviewedBy: number;
 	reviewedAt: string;
@@ -314,6 +339,17 @@ function rowDatesInvalid(
 	) {
 		fields.push('effectiveTo');
 	}
+	if (!isValidDay(row.payrollPeriodStartDate)) {
+		fields.push('payrollPeriodStartDate');
+	}
+	if (!isValidDay(row.payrollPeriodEndDate)) {
+		fields.push('payrollPeriodEndDate');
+	} else if (
+		isValidDay(row.payrollPeriodStartDate) &&
+		row.payrollPeriodEndDate < row.payrollPeriodStartDate
+	) {
+		fields.push('payrollPeriodEndDate');
+	}
 	return fields;
 }
 
@@ -354,46 +390,48 @@ export function resolvePayrollStatutorySelection(
 		});
 	}
 
-	// Payroll period factor (runs even when selection fails, so both stages
-	// report in one pass). No explicit period evidence, no derivation.
+	// Payroll period factor, applied after selection resolution below so an
+	// omitted caller period can consume the selected company's persisted
+	// period. Both stages still report in one pass; no explicit period
+	// evidence (caller or persisted), no derivation.
 	let periodFactor: Extract<
 		PayrollPeriodFactorResult,
 		{ kind: 'calculated' }
 	> | null = null;
-	const periodEvidence = input.payrollPeriod;
-	if (!periodEvidence || periodEvidence.state === 'missing') {
-		blockers.push({
-			code: 'payroll_period_missing',
-			field: 'payrollPeriod',
-			message:
-				'No explicit Payroll Period evidence was supplied. A Payroll Period is a recorded company record with its own start and end dates (no bench default), so supply it explicitly instead of deriving fiscal-year boundaries.',
-		});
-	} else if (periodEvidence.state === 'unavailable') {
-		blockers.push({
-			code: 'payroll_period_unavailable',
-			field: 'payrollPeriod',
-			message:
-				'The Payroll Period evidence is unavailable: resolve the failed read before deriving remaining sub-periods.',
-		});
-	} else if (periodEvidence.state !== 'explicit') {
-		blockers.push({
-			code: 'payroll_period_missing',
-			field: 'payrollPeriod',
-			message: 'The Payroll Period evidence state is not recognized.',
-		});
-	} else if (slipPeriod) {
-		const factor = derivePayrollPeriodFactor({
-			payrollPeriodStartDate: periodEvidence.startDate,
-			payrollPeriodEndDate: periodEvidence.endDate,
-			slipPeriodStartDate: slipPeriod.startDate,
-			slipPeriodEndDate: slipPeriod.endDate,
-			payrollFrequency: periodEvidence.frequency ?? 'Monthly',
-			joiningDate: input.joiningDate ?? { state: 'missing' },
-			relievingDate: input.relievingDate ?? { state: 'missing' },
-		});
-		if (factor.kind === 'calculated') {
-			periodFactor = factor;
-		} else {
+	const applyPeriodEvidence = (periodEvidence: PayrollPeriodEvidence) => {
+		if (!periodEvidence || periodEvidence.state === 'missing') {
+			blockers.push({
+				code: 'payroll_period_missing',
+				field: 'payrollPeriod',
+				message:
+					'No explicit Payroll Period evidence was supplied. A Payroll Period is a recorded company record with its own start and end dates (no bench default), so supply it explicitly instead of deriving fiscal-year boundaries.',
+			});
+		} else if (periodEvidence.state === 'unavailable') {
+			blockers.push({
+				code: 'payroll_period_unavailable',
+				field: 'payrollPeriod',
+				message:
+					'The Payroll Period evidence is unavailable: resolve the failed read before deriving remaining sub-periods.',
+			});
+		} else if (periodEvidence.state !== 'explicit') {
+			blockers.push({
+				code: 'payroll_period_missing',
+				field: 'payrollPeriod',
+				message: 'The Payroll Period evidence state is not recognized.',
+			});
+		} else if (slipPeriod) {
+			const factor = derivePayrollPeriodFactor({
+				payrollPeriodStartDate: periodEvidence.startDate,
+				payrollPeriodEndDate: periodEvidence.endDate,
+				slipPeriodStartDate: slipPeriod.startDate,
+				slipPeriodEndDate: slipPeriod.endDate,
+				payrollFrequency: periodEvidence.frequency ?? 'Monthly',
+				joiningDate: input.joiningDate ?? { state: 'missing' },
+				relievingDate: input.relievingDate ?? { state: 'missing' },
+			});
+			if (factor.kind === 'calculated') {
+				return factor;
+			}
 			for (const blocker of factor.blockers) {
 				blockers.push({
 					code: 'period_factor_blocked',
@@ -403,7 +441,8 @@ export function resolvePayrollStatutorySelection(
 				});
 			}
 		}
-	}
+		return null;
+	};
 
 	// Selection resolution.
 	let terms: PayrollStatutorySelectionTerms | null = null;
@@ -445,7 +484,7 @@ export function resolvePayrollStatutorySelection(
 				code: 'selection_invalid',
 				field: fields[0],
 				recordId: malformedDateRow.id,
-				message: `Stored statutory selection #${malformedDateRow.id} has invalid effective dates (${fields.join(', ')}), so coverage cannot be proven.`,
+				message: `Stored statutory selection #${malformedDateRow.id} has invalid effective or Payroll Period dates (${fields.join(', ')}), so coverage cannot be proven.`,
 			});
 		} else {
 			const covering = candidates.filter((row) =>
@@ -509,6 +548,8 @@ export function resolvePayrollStatutorySelection(
 							companyKey: validated.terms!.companyKey,
 							effectiveFrom: row.effectiveFrom!,
 							effectiveTo: row.effectiveTo,
+							payrollPeriodStartDate: validated.terms.payrollPeriodStartDate,
+							payrollPeriodEndDate: validated.terms.payrollPeriodEndDate,
 							taxSlabName: validated.terms.taxSlabName,
 							reviewedBy: row.reviewedBy,
 							reviewedAt: row.reviewedAt,
@@ -540,6 +581,28 @@ export function resolvePayrollStatutorySelection(
 				}
 			}
 		}
+	}
+
+	// Payroll period: caller-supplied explicit evidence wins verbatim
+	// (existing callers/tests); omitted evidence consumes the selected
+	// company's persisted period from its covering selection row — never
+	// another company's row and never an invented fiscal window.
+	const callerPeriod = input.payrollPeriod;
+	if (callerPeriod !== undefined) {
+		periodFactor = applyPeriodEvidence(callerPeriod);
+	} else if (terms) {
+		periodFactor = applyPeriodEvidence({
+			state: 'explicit',
+			startDate: terms.payrollPeriodStartDate,
+			endDate: terms.payrollPeriodEndDate,
+		});
+	} else {
+		blockers.push({
+			code: 'payroll_period_missing',
+			field: 'payrollPeriod',
+			message:
+				'No explicit Payroll Period evidence was supplied and no covering statutory selection for the company carries a persisted Payroll Period. Record a selection with its verified Payroll Period start and end dates instead of deriving fiscal-year boundaries.',
+		});
 	}
 
 	if (
@@ -609,6 +672,8 @@ export const payrollStatutorySelectionCommandSchema = z
 			.transform((value) => value.trim()),
 		effectiveFrom: validDaySchema,
 		effectiveTo: validDaySchema.nullable(),
+		payrollPeriodStartDate: validDaySchema,
+		payrollPeriodEndDate: validDaySchema,
 		taxableEarningCodes: z
 			.array(usableCodeSchema)
 			.min(1, 'Name at least one taxable earning code')
@@ -665,6 +730,24 @@ export const payrollStatutorySelectionCommandSchema = z
 				message: 'End date must be on or after the start date.',
 			});
 		}
+		if (command.payrollPeriodEndDate < command.payrollPeriodStartDate) {
+			context.addIssue({
+				code: 'custom',
+				path: ['payrollPeriodEndDate'],
+				message: 'Payroll Period end date must be on or after the start date.',
+			});
+		} else if (
+			command.effectiveFrom > command.payrollPeriodEndDate ||
+			(command.effectiveTo !== null &&
+				command.effectiveTo < command.payrollPeriodStartDate)
+		) {
+			context.addIssue({
+				code: 'custom',
+				path: ['payrollPeriodStartDate'],
+				message:
+					'The effective dates must overlap the Payroll Period: no payroll month could use a selection whose effective window lies entirely outside its Payroll Period.',
+			});
+		}
 		if (
 			new Set(command.taxableEarningCodes).size !==
 			command.taxableEarningCodes.length
@@ -711,6 +794,8 @@ export type RecordedPayrollStatutorySelection = Readonly<{
 	companyKey: string;
 	effectiveFrom: string;
 	effectiveTo: string | null;
+	payrollPeriodStartDate: string;
+	payrollPeriodEndDate: string;
 	taxSlabName: string;
 	taxableEarningCodes: readonly string[];
 	tdsComponentCode: string;
@@ -753,6 +838,8 @@ type RawStoredSelectionRow = Readonly<{
 	company_key: string;
 	effective_from: string | Date | null;
 	effective_to: string | Date | null;
+	payroll_period_start_date: string | Date | null;
+	payroll_period_end_date: string | Date | null;
 	tax_slab_name: unknown;
 	taxable_earning_codes: unknown;
 	tds_component_code: unknown;
@@ -771,6 +858,8 @@ const rawSelectionRowSchema = z.array(
 		company_key: z.string(),
 		effective_from: z.union([z.string(), z.date()]).nullable(),
 		effective_to: z.union([z.string(), z.date()]).nullable(),
+		payroll_period_start_date: z.union([z.string(), z.date()]).nullable(),
+		payroll_period_end_date: z.union([z.string(), z.date()]).nullable(),
 		tax_slab_name: z.unknown(),
 		taxable_earning_codes: z.unknown(),
 		tds_component_code: z.unknown(),
@@ -792,6 +881,8 @@ function toStoredRow(
 		companyKey: raw.company_key,
 		effectiveFrom: storedText(raw.effective_from),
 		effectiveTo: storedText(raw.effective_to),
+		payrollPeriodStartDate: storedText(raw.payroll_period_start_date),
+		payrollPeriodEndDate: storedText(raw.payroll_period_end_date),
 		taxSlabName: raw.tax_slab_name,
 		taxableEarningCodes: parsedJsonSafe(raw.taxable_earning_codes),
 		tdsComponentCode: raw.tds_component_code,
@@ -821,7 +912,8 @@ async function storedSelectionRows(
 	companyKey: string
 ): Promise<RawStoredSelectionRow[]> {
 	const [rows] = await db.execute(sql`
-		SELECT id, company_key, effective_from, effective_to, tax_slab_name,
+		SELECT id, company_key, effective_from, effective_to,
+		       payroll_period_start_date, payroll_period_end_date, tax_slab_name,
 		       taxable_earning_codes, tds_component_code, tds_precision,
 		       tds_depends_on_payment_days, component_names, reviewed_by,
 		       reviewed_at, version, review_history
@@ -831,6 +923,81 @@ async function storedSelectionRows(
 		FOR UPDATE
 	`);
 	return rawSelectionRowSchema.parse(rows);
+}
+
+function isLockConflictError(error: unknown): boolean {
+	let current: unknown = error;
+	for (let depth = 0; depth < 3; depth += 1) {
+		if (typeof current !== 'object' || current === null) return false;
+		const { code, errno, cause } = current as {
+			code?: unknown;
+			errno?: unknown;
+			cause?: unknown;
+		};
+		if (
+			code === 'ER_LOCK_DEADLOCK' ||
+			code === 'ER_LOCK_WAIT_TIMEOUT' ||
+			errno === 1213 ||
+			errno === 1205
+		) {
+			return true;
+		}
+		current = cause;
+	}
+	return false;
+}
+
+function lockConflictSelectionError(): PayrollStatutorySelectionError {
+	return new PayrollStatutorySelectionError(
+		409,
+		'payroll_statutory_selection_conflict',
+		'Another statutory selection change for this company is in progress. Reload and retry.'
+	);
+}
+
+/** Runs one writer statement, mapping lock waits/deadlocks to a 409. */
+async function executeSelectionWrite(db: SelectionDb, query: SQL) {
+	try {
+		return await db.execute(query);
+	} catch (error) {
+		if (isLockConflictError(error)) throw lockConflictSelectionError();
+		throw error;
+	}
+}
+
+/**
+ * Stable committed anchor for writer serialization: locks the company's
+ * statutory company-settings rows FOR UPDATE (held until the caller commits,
+ * so READ COMMITTED phantoms cannot slip two overlapping first inserts past
+ * an empty selections range). No settings row means the company is unknown
+ * to statutory payroll configuration — record its settings first.
+ */
+async function lockCompanySettingsAnchor(
+	db: SelectionDb,
+	companyKey: string
+): Promise<void> {
+	try {
+		const [rows] = await db.execute(sql`
+			SELECT id FROM payroll_statutory_company_settings
+			WHERE company_key = ${companyKey}
+			ORDER BY id ASC
+			FOR UPDATE
+		`);
+		const anchors = z
+			.array(z.object({ id: z.number().int().positive() }))
+			.parse(rows);
+		if (anchors.length === 0) {
+			throw new PayrollStatutorySelectionError(
+				422,
+				'payroll_statutory_selection_company_unknown',
+				`No statutory company settings exist for company "${companyKey}". Record the company settings before recording a statutory selection.`
+			);
+		}
+	} catch (error) {
+		if (error instanceof PayrollStatutorySelectionError) throw error;
+		if (isLockConflictError(error)) throw lockConflictSelectionError();
+		throw error;
+	}
 }
 
 function rangesOverlap(
@@ -848,6 +1015,8 @@ function historyEntry(raw: RawStoredSelectionRow) {
 		companyKey: raw.company_key,
 		effectiveFrom: storedText(raw.effective_from),
 		effectiveTo: storedText(raw.effective_to),
+		payrollPeriodStartDate: storedText(raw.payroll_period_start_date),
+		payrollPeriodEndDate: storedText(raw.payroll_period_end_date),
 		taxSlabName: raw.tax_slab_name,
 		taxableEarningCodes: parsedJsonSafe(raw.taxable_earning_codes),
 		tdsComponentCode: raw.tds_component_code,
@@ -867,15 +1036,17 @@ function historyEntry(raw: RawStoredSelectionRow) {
  * owns the transaction (READ COMMITTED, like the statutory-evidence writer)
  * and supplies the session actor; this command never begins/commits/releases
  * and takes no Employee lock — the selection is company-scoped configuration
- * with no Employee row to lock, so serialization is the `FOR UPDATE` lock on
- * that company's selection rows inside the caller's transaction (the same
- * lock scope the statutory-evidence company-settings writer uses).
+ * with no Employee row to lock, so serialization locks the company's
+ * statutory company-settings rows as the stable anchor (held to the caller's
+ * commit) and then its selection rows, both FOR UPDATE inside the caller's
+ * transaction; lock waits/deadlocks surface as a 409 conflict.
  *
  * A new (targetless) record that overlaps exactly one open-ended reviewed
  * predecessor closes it the day before the new window starts (version bumped,
  * prior state appended to its review history); any other overlap refuses
- * fail-closed. Revising a reviewed row keeps its effective dates immutable:
- * record a dated successor instead of moving a reviewed window.
+ * fail-closed. Revising a reviewed row keeps its effective and Payroll
+ * Period dates immutable: record a dated successor instead of moving a
+ * reviewed window.
  */
 export async function recordPayrollStatutorySelection(
 	connection: PoolConnection,
@@ -900,14 +1071,21 @@ export async function recordPayrollStatutorySelection(
 	}
 	const command = parsed.data;
 	const db = dbFor(connection);
-	const rawRows = await storedSelectionRows(db, command.companyKey);
+	await lockCompanySettingsAnchor(db, command.companyKey);
+	let rawRows: RawStoredSelectionRow[];
+	try {
+		rawRows = await storedSelectionRows(db, command.companyKey);
+	} catch (error) {
+		if (isLockConflictError(error)) throw lockConflictSelectionError();
+		throw error;
+	}
 	for (const raw of rawRows) {
 		const fields = rowDatesInvalid(toStoredRow(raw));
 		if (fields.length > 0) {
 			throw new PayrollStatutorySelectionError(
 				422,
 				'payroll_statutory_selection_invalid',
-				`Stored statutory selection #${raw.id} has invalid effective dates (${fields.join(', ')}). Fix the stored dates before recording a new selection.`
+				`Stored statutory selection #${raw.id} has invalid effective or Payroll Period dates (${fields.join(', ')}). Fix the stored dates before recording a new selection.`
 			);
 		}
 	}
@@ -933,12 +1111,16 @@ export async function recordPayrollStatutorySelection(
 		isReviewed &&
 		current !== undefined &&
 		(storedText(current.effective_from) !== command.effectiveFrom ||
-			storedText(current.effective_to) !== command.effectiveTo)
+			storedText(current.effective_to) !== command.effectiveTo ||
+			storedText(current.payroll_period_start_date) !==
+				command.payrollPeriodStartDate ||
+			storedText(current.payroll_period_end_date) !==
+				command.payrollPeriodEndDate)
 	) {
 		throw new PayrollStatutorySelectionError(
 			422,
 			'payroll_statutory_selection_reviewed_dates',
-			'Reviewed dates cannot be changed. Record a dated revision instead.'
+			'Reviewed effective and Payroll Period dates cannot be changed. Record a dated revision instead.'
 		);
 	}
 	const overlaps = rawRows.filter(
@@ -969,21 +1151,28 @@ export async function recordPayrollStatutorySelection(
 		);
 	}
 	if (reviewedPredecessor) {
-		await db.execute(sql`
+		await executeSelectionWrite(
+			db,
+			sql`
 			UPDATE payroll_statutory_selections
 			SET effective_to = ${previousSalaryDay(command.effectiveFrom)},
 			    version = version + 1,
 			    review_history = ${withHistory(reviewedPredecessor.review_history, historyEntry(reviewedPredecessor))}
 			WHERE id = ${reviewedPredecessor.id}
-		`);
+		`
+		);
 	}
 
 	const componentNamesText = JSON.stringify(command.componentNames);
 	const taxableCodesText = JSON.stringify(command.taxableEarningCodes);
 	if (current) {
-		await db.execute(sql`
+		await executeSelectionWrite(
+			db,
+			sql`
 			UPDATE payroll_statutory_selections
-			SET tax_slab_name = ${command.taxSlabName},
+			SET payroll_period_start_date = ${command.payrollPeriodStartDate},
+			    payroll_period_end_date = ${command.payrollPeriodEndDate},
+			    tax_slab_name = ${command.taxSlabName},
 			    taxable_earning_codes = ${taxableCodesText},
 			    tds_component_code = ${command.tdsComponentCode},
 			    tds_precision = ${command.tdsPrecision},
@@ -994,13 +1183,16 @@ export async function recordPayrollStatutorySelection(
 			    version = ${current.version + 1},
 			    review_history = ${withHistory(current.review_history, historyEntry(current))}
 			WHERE id = ${current.id}
-		`);
+		`
+		);
 		return {
 			id: current.id,
 			version: current.version + 1,
 			companyKey: command.companyKey,
 			effectiveFrom: command.effectiveFrom,
 			effectiveTo: command.effectiveTo,
+			payrollPeriodStartDate: command.payrollPeriodStartDate,
+			payrollPeriodEndDate: command.payrollPeriodEndDate,
 			taxSlabName: command.taxSlabName,
 			taxableEarningCodes: [...command.taxableEarningCodes],
 			tdsComponentCode: command.tdsComponentCode,
@@ -1010,17 +1202,22 @@ export async function recordPayrollStatutorySelection(
 			reviewedBy: actorId,
 		};
 	}
-	const [inserted] = await db.execute(sql`
+	const [inserted] = await executeSelectionWrite(
+		db,
+		sql`
 		INSERT INTO payroll_statutory_selections
-			(company_key, effective_from, effective_to, tax_slab_name,
-			 taxable_earning_codes, tds_component_code, tds_precision,
-			 tds_depends_on_payment_days, component_names, reviewed_by, reviewed_at)
+			(company_key, effective_from, effective_to, payroll_period_start_date,
+			 payroll_period_end_date, tax_slab_name, taxable_earning_codes,
+			 tds_component_code, tds_precision, tds_depends_on_payment_days,
+			 component_names, reviewed_by, reviewed_at)
 		VALUES
 			(${command.companyKey}, ${command.effectiveFrom}, ${command.effectiveTo},
+			 ${command.payrollPeriodStartDate}, ${command.payrollPeriodEndDate},
 			 ${command.taxSlabName}, ${taxableCodesText}, ${command.tdsComponentCode},
 			 ${command.tdsPrecision}, ${command.tdsDependsOnPaymentDays ? 1 : 0},
 			 ${componentNamesText}, ${actorId}, UTC_TIMESTAMP(3))
-	`);
+	`
+	);
 	const id = z
 		.object({ insertId: z.number().int().positive() })
 		.parse(inserted).insertId;
@@ -1030,6 +1227,8 @@ export async function recordPayrollStatutorySelection(
 		companyKey: command.companyKey,
 		effectiveFrom: command.effectiveFrom,
 		effectiveTo: command.effectiveTo,
+		payrollPeriodStartDate: command.payrollPeriodStartDate,
+		payrollPeriodEndDate: command.payrollPeriodEndDate,
 		taxSlabName: command.taxSlabName,
 		taxableEarningCodes: [...command.taxableEarningCodes],
 		tdsComponentCode: command.tdsComponentCode,
@@ -1048,6 +1247,8 @@ const selectionReadRowSchema = z.array(
 		company_key: z.string(),
 		effective_from: z.union([z.string(), z.date()]).nullable(),
 		effective_to: z.union([z.string(), z.date()]).nullable(),
+		payroll_period_start_date: z.union([z.string(), z.date()]).nullable(),
+		payroll_period_end_date: z.union([z.string(), z.date()]).nullable(),
 		tax_slab_name: z.unknown(),
 		taxable_earning_codes: z.unknown(),
 		tds_component_code: z.unknown(),
@@ -1067,6 +1268,8 @@ const selectionReadRowSchema = z.array(
  * never a guessed selection. With an explicit `companyKey` only that
  * company's rows are read; without one every row is read so ambiguity across
  * companies can be reported instead of guessed away.
+ * When `input.payrollPeriod` is omitted the resolver consumes the covering
+ * selection's persisted Payroll Period for that company (see resolver).
  */
 export async function readPayrollStatutorySelection(
 	connection: PoolConnection,
@@ -1082,19 +1285,23 @@ export async function readPayrollStatutorySelection(
 		const [rows] =
 			explicitKey !== null && explicitKey !== ''
 				? await db.execute(sql`
-						SELECT id, company_key, effective_from, effective_to, tax_slab_name,
-						       taxable_earning_codes, tds_component_code, tds_precision,
-						       tds_depends_on_payment_days, component_names, reviewed_by,
-						       reviewed_at, version
+						SELECT id, company_key, effective_from, effective_to,
+						       payroll_period_start_date, payroll_period_end_date,
+						       tax_slab_name, taxable_earning_codes,
+						       tds_component_code, tds_precision,
+						       tds_depends_on_payment_days, component_names,
+						       reviewed_by, reviewed_at, version
 						FROM payroll_statutory_selections
 						WHERE company_key = ${explicitKey}
 						ORDER BY effective_from ASC, version ASC, id ASC
 					`)
 				: await db.execute(sql`
-						SELECT id, company_key, effective_from, effective_to, tax_slab_name,
-						       taxable_earning_codes, tds_component_code, tds_precision,
-						       tds_depends_on_payment_days, component_names, reviewed_by,
-						       reviewed_at, version
+						SELECT id, company_key, effective_from, effective_to,
+						       payroll_period_start_date, payroll_period_end_date,
+						       tax_slab_name, taxable_earning_codes,
+						       tds_component_code, tds_precision,
+						       tds_depends_on_payment_days, component_names,
+						       reviewed_by, reviewed_at, version
 						FROM payroll_statutory_selections
 						ORDER BY effective_from ASC, version ASC, id ASC
 					`);
@@ -1111,4 +1318,47 @@ export async function readPayrollStatutorySelection(
 		evidence = { state: 'unavailable' };
 	}
 	return resolvePayrollStatutorySelection(evidence, input);
+}
+
+/**
+ * Lists recorded selections on the caller's connection (SELECT only, no
+ * writes, no lock, no release, no access logic of its own) as stored rows:
+ * the read projection is decoded (dates to text, JSON columns parsed when
+ * parseable) but terms are NOT validated — unknown slab names, invalid
+ * codes and unreviewed rows pass through as stored for the operator UI to
+ * render defensively. An omitted/null/blank `companyKey` lists every
+ * company; a non-empty key lists only that company's rows. Read failures
+ * propagate to the caller.
+ */
+export async function listPayrollStatutorySelections(
+	connection: PoolConnection,
+	companyKey?: string | null
+): Promise<StoredPayrollStatutorySelectionRow[]> {
+	const db = dbFor(connection);
+	const key = typeof companyKey === 'string' ? companyKey.trim() : '';
+	const [rows] =
+		key !== ''
+			? await db.execute(sql`
+					SELECT id, company_key, effective_from, effective_to,
+					       payroll_period_start_date, payroll_period_end_date,
+					       tax_slab_name, taxable_earning_codes,
+					       tds_component_code, tds_precision,
+					       tds_depends_on_payment_days, component_names,
+					       reviewed_by, reviewed_at, version
+					FROM payroll_statutory_selections
+					WHERE company_key = ${key}
+					ORDER BY company_key ASC, effective_from ASC, version ASC, id ASC
+				`)
+			: await db.execute(sql`
+					SELECT id, company_key, effective_from, effective_to,
+					       payroll_period_start_date, payroll_period_end_date,
+					       tax_slab_name, taxable_earning_codes,
+					       tds_component_code, tds_precision,
+					       tds_depends_on_payment_days, component_names,
+					       reviewed_by, reviewed_at, version
+					FROM payroll_statutory_selections
+					ORDER BY company_key ASC, effective_from ASC, version ASC, id ASC
+				`);
+	const rawRows = selectionReadRowSchema.parse(rows);
+	return rawRows.map((raw) => toStoredRow({ ...raw, review_history: '[]' }));
 }

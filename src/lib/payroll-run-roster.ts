@@ -39,6 +39,10 @@
  * mutable and already frozen on the Payroll Slips and allocations. A reopened
  * draft is not finalized, so `loadFrozenPayrollRunRoster` returns null for it;
  * re-finalizing appends the next version instead of overwriting history.
+ * Activated (#501) months may provenance a member to a reviewed Payroll
+ * Agreement (`payroll_agreements`) instead of a legacy profile table; the
+ * frozen loader accepts that source alongside the legacy sources recorded
+ * before it existed, so older snapshots keep parsing unchanged.
  */
 
 import {
@@ -56,7 +60,8 @@ import { normalizeSalaryProfile } from '@/utils/payroll-calculation';
 
 export type PayrollRunProfileSource =
 	| 'employee_salary_profile'
-	| 'salary_structures';
+	| 'salary_structures'
+	| 'payroll_agreements';
 
 export type PayrollRunMemberIssue =
 	| 'employment_dates_missing'
@@ -1024,10 +1029,16 @@ function freezeBlockers(roster: PayrollRunRoster): string[] {
 		}
 		// Older hand-built rosters do not carry `salary_issue`; a null profile is
 		// still the ordinary missing-agreement gap. Salary problems never become
-		// employment-date messages.
+		// employment-date messages. A Payroll Agreement member (#501) is priced
+		// by the agreement rather than a legacy Salary Profile, so a null legacy
+		// profile is not a missing agreement for them.
 		const salaryIssue =
 			member.salary_issue ??
-			(member.salary_profile === null ? 'salary_profile_missing' : null);
+			(member.profile_source === 'payroll_agreements'
+				? null
+				: member.salary_profile === null
+					? 'salary_profile_missing'
+					: null);
 		if (salaryIssue === 'salary_profile_missing') {
 			blockers.push(`${label} has no Salary Profile for the month`);
 		} else if (salaryIssue === 'salary_profile_ambiguous') {
@@ -1047,14 +1058,23 @@ function freezeBlockers(roster: PayrollRunRoster): string[] {
 			);
 		}
 		if (salaryIssue === null) {
-			if (member.salary_profile === null) {
+			if (
+				member.salary_profile === null &&
+				member.profile_source !== 'payroll_agreements'
+			) {
 				blockers.push(`${label} has no Salary Profile`);
 			}
 			if (member.profile_source === null) {
 				blockers.push(`${label} has no Salary Profile source`);
 			}
 			if (positiveInteger(member.profile_id) === null) {
-				blockers.push(`${label} has no Salary Profile id`);
+				blockers.push(
+					`${label} has no ${
+						member.profile_source === 'payroll_agreements'
+							? 'Payroll Agreement'
+							: 'Salary Profile'
+					} id`
+				);
 			}
 			if (text(member.salary_type) === null) {
 				blockers.push(`${label} has no salary type`);
@@ -1239,7 +1259,8 @@ function frozenMember(
 		employeeId === null ||
 		profileId === null ||
 		(profileSource !== 'employee_salary_profile' &&
-			profileSource !== 'salary_structures') ||
+			profileSource !== 'salary_structures' &&
+			profileSource !== 'payroll_agreements') ||
 		profileDate === null ||
 		salaryType === null ||
 		employeeCode === null ||

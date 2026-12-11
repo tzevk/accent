@@ -198,6 +198,7 @@ function buildPlan(
 	const input: BuildPayrollDraftPlanInput = {
 		employeeId: 42,
 		month: '2026-06',
+		companyKey: 'Draft Proof Co',
 		recordedBy: 7,
 		slip: calculatedSlip(slipOverrides),
 		evidence: { calculationInput: calculationInput(evidenceOverrides) },

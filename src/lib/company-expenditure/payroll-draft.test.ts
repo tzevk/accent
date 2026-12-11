@@ -1,9 +1,23 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { reviewReconciliation } from './close';
 import { loadPayrollMonth } from './payroll';
 import type { PayrollMonthInterpretation } from './payroll';
 import type { SqlConnection } from './records';
 import type { CompanyReconciliation } from './types';
+
+const mocks = vi.hoisted(() => ({
+	mockResolveActivation: vi.fn(),
+	mockDiscoverCandidates: vi.fn(),
+}));
+
+vi.mock('@/server/payroll/generation-wiring', () => ({
+	resolvePayrollGenerationActivation: mocks.mockResolveActivation,
+	discoverPayrollGenerationCandidates: mocks.mockDiscoverCandidates,
+}));
+
+// Legacy by default: activation is consulted only for draft months.
+mocks.mockResolveActivation.mockResolvedValue({ kind: 'missing' });
+mocks.mockDiscoverCandidates.mockResolvedValue([]);
 
 const MONTH = '2026-09';
 

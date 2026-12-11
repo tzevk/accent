@@ -8,6 +8,7 @@ import { formatCurrency, formatDate } from '@/lib/format';
 import { useRouter } from 'next/navigation';
 import { ArrowLeftIcon } from '@heroicons/react/24/outline';
 import { PayrollCalculationSettingsPanel } from '@/components/payroll/PayrollCalculationSettingsPanel';
+import { PayrollStatutorySelectionPanel } from '@/components/payroll/PayrollStatutorySelectionPanel';
 
 export default function ComponentRatesPage() {
 	const router = useRouter();
@@ -576,6 +577,10 @@ export default function ComponentRatesPage() {
 
 				<div className="mt-6">
 					<PayrollCalculationSettingsPanel />
+				</div>
+
+				<div className="mt-6">
+					<PayrollStatutorySelectionPanel />
 				</div>
 			</div>
 		</div>

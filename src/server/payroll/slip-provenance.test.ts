@@ -40,6 +40,7 @@ function monthlyInput(
 		slipId: 501,
 		employeeId: 42,
 		month: '2026-02',
+		companyKey: 'Accent Techno Solutions Pvt Ltd',
 		recordedBy: 7,
 		calculator: {
 			calculatorId: 'statutory-pipeline',
@@ -147,6 +148,7 @@ describe('buildPayrollSlipProvenancePayload', () => {
 
 		expect(payload.schemaVersion).toBe(1);
 		expect(payload.month).toBe('2026-02');
+		expect(payload.companyKey).toBe('Accent Techno Solutions Pvt Ltd');
 		expect(payload.components.earnings).toEqual([
 			{
 				code: 'basic',
@@ -188,6 +190,19 @@ describe('buildPayrollSlipProvenancePayload', () => {
 			revision: null,
 			payableHours: null,
 		});
+	});
+
+	it('requires the frozen company key on new writes', () => {
+		expect(() =>
+			buildPayrollSlipProvenancePayload(monthlyInput({ companyKey: '  ' }))
+		).toThrowError(expect.objectContaining({ code: 'invalid_input' }));
+		expect(() =>
+			buildPayrollSlipProvenancePayload(
+				monthlyInput({
+					companyKey: undefined as unknown as string,
+				})
+			)
+		).toThrowError(expect.objectContaining({ code: 'invalid_input' }));
 	});
 
 	it('rejects totals that do not add up from the components', () => {
@@ -461,6 +476,16 @@ describe('read Payroll Slip provenance', () => {
 		).rejects.toThrowError(
 			expect.objectContaining({ code: 'unsupported_version' })
 		);
+	});
+
+	it('decodes a pre-field payload without a company key', async () => {
+		const payload = buildPayrollSlipProvenancePayload(monthlyInput());
+		delete payload.companyKey;
+		mocks.execute.mockResolvedValueOnce([[storedRow(payload)]]);
+
+		const stored = await readPayrollSlipProvenanceBySlipId(connection, 501);
+		expect(stored?.payload.companyKey).toBeUndefined();
+		expect(stored?.payload.month).toBe('2026-02');
 	});
 
 	it('reads by employee and month and returns an empty list when none', async () => {

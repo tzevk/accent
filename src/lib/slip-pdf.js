@@ -10,6 +10,7 @@
 import { jsPDF } from 'jspdf';
 import { formatDateNumeric, formatMonth } from '@/lib/format';
 import {
+	isFrappePayrollSlip,
 	normalizedSlipFigures,
 	resolveScheduledDA,
 	safeNum,
@@ -40,6 +41,13 @@ const pdfAmount = (v) => {
  * document from implying a confirmed Basic it does not have.
  */
 export function slipSalaryContextNotice(context) {
+	// A Frappe-priced slip (#501) is priced from a reviewed Payroll
+	// Agreement, but the legacy context reader deliberately does not
+	// resolve that agreement from the Salary Profile tables — it reports
+	// the context as `unavailable` with the `payroll_agreements` source.
+	// That is not an unconfirmed agreement, so the legacy disclosure must
+	// never be printed for it; the stored slip amounts stand as calculated.
+	if (isFrappePayrollSlip({ salary_context: context })) return '';
 	if (context?.state === 'unavailable')
 		return 'SALARY AGREEMENT FOR THIS MONTH COULD NOT BE CONFIRMED; RECORDED SLIP AMOUNTS ARE SHOWN UNCHANGED';
 	if (context?.state === 'ambiguous')
@@ -429,11 +437,19 @@ function renderSlip(doc, slip, yStart) {
  * `month` is the first-of-month date the slips belong to.
  */
 export async function normalizeSlips(db, rows, month) {
+	// The legacy DA Component Rate search serves legacy slips only: a
+	// Frappe-priced slip (#501) keeps its stored Basic/DA split exactly, so
+	// searching the month's schedule for an all-Frappe batch would be a
+	// fresh rate lookup that cannot be allowed to price anything. In a
+	// mixed batch the one search still runs for the legacy rows, and
+	// `slipFigures` ignores it for the Frappe rows.
 	let scheduledDA = 0;
-	try {
-		scheduledDA = await resolveScheduledDA(db, month);
-	} catch (daErr) {
-		console.log('DA fetch for the Payroll Slip PDF skipped:', daErr.message);
+	if (rows.some((row) => !isFrappePayrollSlip(row))) {
+		try {
+			scheduledDA = await resolveScheduledDA(db, month);
+		} catch (daErr) {
+			console.log('DA fetch for the Payroll Slip PDF skipped:', daErr.message);
+		}
 	}
 
 	return rows.map((row) => {

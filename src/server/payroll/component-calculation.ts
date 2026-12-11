@@ -18,7 +18,10 @@ import { add, div, isZero, mul, R, sub } from '@/lib/money';
  * hourly wages priced from submitted Payable Hours. Anything else throws
  * a named error instead of being silently mispriced. India Payroll
  * statutory rules are not ported here; callers supply those rows through
- * the `statutory` seam when that stage lands.
+ * the `statutory` seam. Variable-based-on-taxable-salary rows are refused
+ * here so their zero placeholder is never priced as a real amount;
+ * `statutory-pipeline.ts` prices the single such row from the India
+ * income-tax result at its structure position.
  */
 
 type DecimalInput = string | number;
@@ -72,7 +75,11 @@ export type PayrollComponent = Readonly<{
 	precision: number;
 	/** Restricted condition expression; a false condition omits the row. */
 	condition?: string;
-	/** Tax-stage variable components are owned by the statutory stage. */
+	/**
+	 * Tax-stage variable components are owned by the statutory pipeline
+	 * (`statutory-pipeline.ts`); this calculator refuses them so a tax row
+	 * is never silently priced from its placeholder.
+	 */
 	variableBasedOnTaxableSalary?: boolean;
 }>;
 

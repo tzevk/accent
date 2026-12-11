@@ -39,6 +39,12 @@ import {
 import type { SalaryCtcSource } from '@/lib/salary-ctc';
 import { calculatePayroll } from '@/utils/payroll-calculation';
 import {
+	discoverPayrollGenerationCandidates,
+	resolvePayrollGenerationActivation,
+	type PayrollGenerationCandidate,
+} from '@/server/payroll/generation-wiring';
+import type { PoolConnection } from 'mysql2/promise';
+import {
 	getEffectivePayrollSchedule,
 	getWorkingDaysForMonth,
 	type EffectivePayrollSchedule,
@@ -672,6 +678,27 @@ function draftSalaryEvidence(
 	};
 }
 
+/**
+ * Salary evidence for an activated (#501) draft candidate: priced by a
+ * reviewed Payroll Agreement, never by a legacy Salary Profile, so no legacy
+ * CTC is substituted and the draft estimate stays unknown until a Payroll
+ * Slip is recorded for the month.
+ */
+function agreementSalaryEvidence(
+	candidate: PayrollGenerationCandidate
+): PayrollSalaryEvidence {
+	return {
+		availability: 'unavailable',
+		issue: null,
+		profile_id: null,
+		profile_source: 'payroll_agreements',
+		salary_type: candidate.salaryType,
+		ctc_source: 'none',
+		conflict_ids: [],
+		legacy_fallback: false,
+	};
+}
+
 function salarySummaryOf(
 	rows: readonly PayrollEmployeeCostRow[]
 ): PayrollSalarySummary {
@@ -786,6 +813,48 @@ export async function loadPayrollMonth(
 		]);
 	}
 
+	// Activated (#501) draft months report the generation candidate population
+	// (legacy roster plus reviewed-agreement-only employees), read without
+	// locks — the same population Finalize gates on. Locked months never
+	// consult activation: the saved/legacy evidence above stands untouched.
+	// Blocked activation fails closed instead of silently reporting the legacy
+	// population for an activated period.
+	const agreementCandidates = new Map<number, PayrollGenerationCandidate>();
+	let activatedDraft = false;
+	if (basis === 'draft') {
+		const generationDb = db as unknown as PoolConnection;
+		const activation = await resolvePayrollGenerationActivation(
+			generationDb,
+			monthDay
+		);
+		if (activation.kind === 'blocked') {
+			throw Object.assign(new Error(activation.message), {
+				code: activation.code,
+				status: 409,
+			});
+		}
+		if (activation.kind === 'found') {
+			activatedDraft = true;
+			const [yearText, monthText] = monthDay.split('-');
+			const lastDay = new Date(
+				Date.UTC(Number(yearText), Number(monthText), 0)
+			).getUTCDate();
+			const candidates = await discoverPayrollGenerationCandidates(
+				generationDb,
+				{
+					month: monthDay,
+					start: monthDay,
+					end: `${monthDay.slice(0, 7)}-${String(lastDay).padStart(2, '0')}`,
+					scopeIds: null,
+					lock: false,
+				}
+			);
+			for (const candidate of candidates) {
+				agreementCandidates.set(candidate.employeeId, candidate);
+			}
+		}
+	}
+
 	const slipByEmployee = new Map(slips.map((slip) => [slip.employeeId, slip]));
 	const allocationBySlip = new Map(
 		allocations.map((allocation) => [allocation.slipId, allocation])
@@ -810,6 +879,12 @@ export async function loadPayrollMonth(
 			// belongs to the readiness gate, not to the cost rows.
 			if (hasEvidence) population.add(member.employee_id);
 		}
+		// Agreement-only candidates (#501) belong to the draft rows even before
+		// a slip or Logged Hours exists: generation would price them, so the
+		// report must not drop them for lacking a legacy Salary Profile.
+		for (const candidate of agreementCandidates.values()) {
+			population.add(candidate.employeeId);
+		}
 	} else {
 		// Locked membership is the saved set (when it exists) plus the actual
 		// slips and allocations. A legacy run without a snapshot keeps only
@@ -828,11 +903,16 @@ export async function loadPayrollMonth(
 		const savedMember =
 			basis === 'saved' ? (savedById.get(employeeId) ?? null) : null;
 		const liveMember = liveById.get(employeeId) ?? null;
+		const agreementCandidate = agreementCandidates.get(employeeId) ?? null;
 		const inSaved = basis === 'saved' ? savedMember !== null : null;
 		// A saved member's dates were validated at Finalize. Everyone else is
 		// described by the roster evidence available now, for review disclosure.
 		const employmentIssue: PayrollEmploymentIssue | null =
-			savedMember === null ? (liveMember?.issue ?? null) : null;
+			savedMember === null
+				? (liveMember?.issue ??
+					(agreementCandidate?.employmentIssue as PayrollEmploymentIssue | null) ??
+					null)
+				: null;
 		const destinations = hours.byEmployee.get(employeeId) ?? [];
 		const hourLines = destinations.map((line) => ({ ...line }));
 		const loggedHours = round2(
@@ -854,13 +934,16 @@ export async function loadPayrollMonth(
 			recorded !== null
 				? emptySalaryEvidence('recorded')
 				: basis === 'draft'
-					? draftSalaryEvidence(liveMember)
+					? agreementCandidate !== null
+						? agreementSalaryEvidence(agreementCandidate)
+						: draftSalaryEvidence(liveMember)
 					: emptySalaryEvidence('not_consulted');
 		// An employment-date issue blocks pricing until it is reviewed; the
 		// row stays visible with its evidence instead of disappearing. A salary
 		// gap or invalid CTC is already unavailable and never priced.
 		const profile =
 			basis === 'draft' &&
+			!activatedDraft &&
 			employmentIssue === null &&
 			salary.availability === 'available'
 				? (liveMember?.salary_profile ?? null)
@@ -869,9 +952,11 @@ export async function loadPayrollMonth(
 			? recorded.payStream
 			: savedMember
 				? payStreamOf(savedMember.salary_type)
-				: basis === 'draft' && liveMember?.salary_type
-					? payStreamOf(liveMember.salary_type)
-					: 'unknown';
+				: agreementCandidate?.salaryType
+					? payStreamOf(agreementCandidate.salaryType)
+					: basis === 'draft' && liveMember?.salary_type
+						? payStreamOf(liveMember.salary_type)
+						: 'unknown';
 
 		let estimatedAmount: number | null = null;
 		if (!recorded && profile !== null && workingDays && schedule) {
@@ -901,7 +986,9 @@ export async function loadPayrollMonth(
 			runStatus !== null &&
 			(basis === 'saved'
 				? savedMember !== null
-				: basis === 'draft' && salary.availability === 'available');
+				: basis === 'draft' &&
+					(salary.availability === 'available' ||
+						(agreementCandidate !== null && employmentIssue === null)));
 		// Salary-unavailable pricing is a draft statement: a locked row is never
 		// priced from a live profile, so it is unknown for its own stated reason
 		// (outside roster, missing allocation, or legacy roster). Missing,
@@ -918,7 +1005,15 @@ export async function loadPayrollMonth(
 			slip === null &&
 			allocation === null &&
 			loggedHours > 0;
-		const identityMember = savedMember ?? liveMember;
+		const identityMember =
+			savedMember ??
+			liveMember ??
+			(agreementCandidate
+				? {
+						employee_code: agreementCandidate.employeeCode,
+						name: agreementCandidate.name,
+					}
+				: null);
 		const employeeCode =
 			recorded?.employeeCode ??
 			identityMember?.employee_code ??
