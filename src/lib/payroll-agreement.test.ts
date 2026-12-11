@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+	parseStoredPayrollAgreementTerms,
 	payrollAgreementTermsSchema,
 	selectPayrollAgreement,
 	type PayrollAgreement,
@@ -9,6 +10,7 @@ const reviewedTerms = {
 	payBasis: 'hourly',
 	payStream: 'contract',
 	hourlyWage: '0.00',
+	hourlyWageComponentCode: 'basic_wage',
 	components: [],
 } as const;
 
@@ -64,6 +66,82 @@ describe('effective payroll agreements', () => {
 				'2026-11-30'
 			)
 		).toMatchObject({ kind: 'ambiguous', agreementIds: [1, 2] });
+	});
+
+	it('requires an hourly wage component that new reviews cannot omit, reserve, or reuse', () => {
+		const { hourlyWageComponentCode: _omitted, ...withoutCode } = reviewedTerms;
+		expect(payrollAgreementTermsSchema.safeParse(withoutCode).success).toBe(
+			false
+		);
+		expect(
+			payrollAgreementTermsSchema.safeParse({
+				...reviewedTerms,
+				hourlyWageComponentCode: 'gross_pay',
+			}).success
+		).toBe(false);
+		expect(
+			payrollAgreementTermsSchema.safeParse({
+				...reviewedTerms,
+				components: [
+					{
+						code: 'basic_wage',
+						kind: 'earning',
+						amount: '10',
+						proration: 'fixed',
+					},
+				],
+			}).success
+		).toBe(false);
+		expect(
+			payrollAgreementTermsSchema.safeParse({
+				payBasis: 'monthly',
+				payStream: 'payroll',
+				hourlyWageComponentCode: 'basic_wage',
+				components: [
+					{
+						code: 'basic',
+						kind: 'earning',
+						amount: '0',
+						proration: 'payment_days',
+					},
+				],
+			}).success
+		).toBe(false);
+	});
+
+	it('reads pre-feature hourly terms as unresolved stored terms, never as complete', () => {
+		const stored = parseStoredPayrollAgreementTerms({
+			payBasis: 'hourly',
+			payStream: 'contract',
+			hourlyWage: '250.50',
+			components: [],
+		});
+		expect(stored).toEqual({
+			payBasis: 'hourly',
+			payStream: 'contract',
+			hourlyWage: '250.50',
+			hourlyWageComponentCode: null,
+			components: [],
+		});
+		expect(
+			selectPayrollAgreement(
+				[
+					agreement({
+						terms: stored,
+						reviewedBy: 7,
+						reviewedAt: '2026-11-23 12:00:00',
+					}),
+				],
+				'2026-11-30'
+			)
+		).toMatchObject({
+			kind: 'unreviewed',
+			agreementId: 1,
+			message: expect.stringMatching(/hourly wage component/),
+		});
+		expect(() =>
+			parseStoredPayrollAgreementTerms({ payBasis: 'hourly' })
+		).toThrow();
 	});
 
 	it('requires explicit monthly earnings or an hourly wage', () => {

@@ -34,7 +34,7 @@ Route files under `src/app/admin/payroll/salary-profiles/` mount these component
 - Cancel is a soft cancellation: it retains the scheduled agreement as Cancelled, requires a reason, and restores predecessor coverage.
 - `useUnsavedNavigationGuard` tracks the sentinel by position, not by its state payload. Discard traverses past the sentinel and editor in one step; a deep link with no history falls back to the directory.
 - `SalaryProfileHistory` trusts the server's `actions` array and additionally checks `permissions.can_update` / `can_delete`. Used agreements can block correction while still allowing revision; the blocker text says why.
-- `PayrollAgreementsPanel` is the only write surface for pay terms (#501): previous Salary Profiles arrive as unreviewed copies with recorded references, and the form validates the shared terms schema before posting. Reviewed dates stay locked in the edit form; a dated revision starts a new agreement.
+- `PayrollAgreementsPanel` is the only write surface for pay terms (#501): previous Salary Profiles arrive as unreviewed copies with recorded references, and the form validates the shared terms schema before posting. Reviewed dates stay locked in the edit form; a dated revision starts a new agreement. Hourly terms also require the hourly wage component code beside the wage; pre-feature hourly agreements stay labelled Unreviewed with their wage and components prefilled so only the missing selection needs recording.
 
 ## Workarounds and traps
 

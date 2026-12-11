@@ -117,7 +117,7 @@ A fix to mistaken values in a newly saved, unused Salary Revision, not a change 
 _Avoid_: Salary hike, New salary agreement, Salary Revision
 
 **Payroll Agreement**:
-A reviewed agreement in the separate `payroll_agreements` table that can price future payroll under ADR-0040: explicit monthly component amounts or an Agreed Hourly Wage, with its effective dates and reviewer recorded. A copy of a Salary Profile starts unreviewed; its preserved source values are references, never pay terms, and legacy CTC never supplies a missing wage. The previous Salary Profile table stays read-only and unchanged. A missing, unreviewed, or ambiguous agreement for a date blocks that Employee's new Payroll Slip pricing; recorded slips keep their figures.
+A reviewed agreement in the separate `payroll_agreements` table that can price future payroll under ADR-0040: explicit monthly component amounts or an Agreed Hourly Wage priced through its recorded hourly wage component, with its effective dates and reviewer recorded. A copy of a Salary Profile starts unreviewed; its preserved source values are references, never pay terms, and legacy CTC never supplies a missing wage. The previous Salary Profile table stays read-only and unchanged. A missing, unreviewed, or ambiguous agreement for a date blocks that Employee's new Payroll Slip pricing; recorded slips keep their figures.
 _Avoid_: Salary Profile (for the new reviewed table), Copied Salary Profile, Legacy CTC agreement
 
 **Salary Use Protection**:
