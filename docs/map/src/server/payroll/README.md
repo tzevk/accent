@@ -4,10 +4,12 @@
 
 ## Entry points
 
-| File                                                                                             | Responsibility                                                                                              |
-| ------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
-| [component-calculation.ts](../../../../../src/server/payroll/component-calculation.ts)           | `calculatePayrollComponents`: fixed, formula, and hourly earning amounts with Frappe ordering and proration |
-| [component-calculation.test.ts](../../../../../src/server/payroll/component-calculation.test.ts) | Focused proof for proration, formulas, hourly evidence, rounding modes, the statutory seam, and rejections  |
+| File                                                                                             | Responsibility                                                                                                   |
+| ------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
+| [component-calculation.ts](../../../../../src/server/payroll/component-calculation.ts)           | `calculatePayrollComponents`: fixed, formula, and hourly earning amounts with Frappe ordering and proration      |
+| [component-calculation.test.ts](../../../../../src/server/payroll/component-calculation.test.ts) | Focused proof for proration, formulas, hourly evidence, rounding modes, the statutory seam, and rejections       |
+| [statutory-files.ts](../../../../../src/server/payroll/statutory-files.ts)                       | Pure EPF register/ECR, ESIC register/CSV, and LWF register/CSV formatting from recorded slip evidence            |
+| [statutory-files.test.ts](../../../../../src/server/payroll/statutory-files.test.ts)             | Captured ECR bytes, pinned-source ESIC/LWF CSV literals, threshold barriers, rounding, and missing-data refusals |
 
 ## Boundaries
 
@@ -17,6 +19,7 @@
 - Hourly earnings use the agreed hourly wage times submitted Payable Hours. A missing submission and a failed time read throw distinct errors; an explicit submitted zero is valid.
 - The `statutory` input is the seam for the India Payroll stage: its deductions run after structure deductions and its employer contributions after structure employer contributions. No statutory rule is calculated here, and taxable-salary variable components are rejected until that stage owns them.
 - Money arithmetic uses `src/lib/money.ts`. The caller passes the Frappe rounding system setting explicitly: `bankers-legacy` (Frappe default), `bankers`, or `commercial`.
+- `statutory-files.ts` formats only. The caller supplies recorded slip/contribution evidence, selects submitted/in-scope slips, and applies company/date/status filters; missing identity or wage evidence blocks the ECR instead of being invented. ECR output matches the captured bytes in `scripts/payroll/reference/expected.json`. No ESIC/LWF CSV bytes were captured there, so those literals are hand-derived from the pinned India Payroll register sources and remain unverified against a WSL capture. File generation never submits or remits.
 
 ## Related context
 
