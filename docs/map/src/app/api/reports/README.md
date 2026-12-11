@@ -23,7 +23,7 @@ Two report families have their own guides because their gates and command surfac
 | [`project-status/route.ts`](../../../../../../src/app/api/reports/project-status/route.ts)                                       | One row per non-deleted Project.                                      |
 | [`project-status/[projectId]/route.ts`](../../../../../../src/app/api/reports/project-status/%5BprojectId%5D/route.ts)           | Project header plus roster, or a person × day matrix.                 |
 | [`sales-register/route.ts`](../../../../../../src/app/api/reports/sales-register/route.ts)                                       | Invoice register with tax, receipts, and receivables.                 |
-| [`timesheet-report/route.ts`](../../../../../../src/app/api/reports/timesheet-report/route.ts)                                   | One employee's monthly timesheet.                                     |
+| [`timesheet-report/route.ts`](../../../../../../src/app/api/reports/timesheet-report/route.ts)                                   | One employee's monthly timesheet with its recorded submission.        |
 | [`timesheet-report/download/route.ts`](../../../../../../src/app/api/reports/timesheet-report/download/route.ts)                 | Timesheet Excel.                                                      |
 
 ## Access gate

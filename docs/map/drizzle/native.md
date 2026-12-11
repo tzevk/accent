@@ -1,6 +1,6 @@
 # drizzle/<timestamp>_<name>/
 
-**Scope:** the seven current forward migrations that use Drizzle v1 Kit v3 folder layout.
+**Scope:** the eight current forward migrations that use Drizzle v1 Kit v3 folder layout.
 
 Each folder is one migration. It contains `migration.sql` and `snapshot.json`. The folder name, including its UTC timestamp, is permanent identity.
 
@@ -15,6 +15,7 @@ Each folder is one migration. It contains `migration.sql` and `snapshot.json`. T
 | [20261203162129_deleted_project_activity_entries](../../../drizzle/20261203162129_deleted_project_activity_entries/migration.sql) | Retention table for deleted work periods and legacy daily entries.                                                                                                   | No foreign keys by design, so deleting an assignment, user, or project cannot erase retained evidence. `payload` must be valid JSON.                                                                                            |
 | [20261204091945_proposal_quotation_history](../../../drizzle/20261204091945_proposal_quotation_history/migration.sql)             | One editable draft per Proposal and append-only numbered revisions.                                                                                                  | Unique draft per Proposal. Unique `(proposal_id, revision_number)`. JSON validity checks. Saved revisions are immutable evidence in the module; the SQL enforces uniqueness, not immutability.                                  |
 | [20261211045725_payroll_agreements](../../../drizzle/20261211045725_payroll_agreements/migration.sql)                             | Separate `payroll_agreements` table for reviewed Payroll Agreements (issue #501).                                                                                    | `legacy_profile_id` unique, so a previous profile copies once. Check constraints pair source ID with snapshot and require terms/reviewer/dates together. `employee_salary_profile` is untouched.                                |
+| [20261211045936_submitted_timesheet_evidence](../../../drizzle/20261211045936_submitted_timesheet_evidence/migration.sql)         | Versioned recorded Timesheet submissions per Employee and month, with evidence JSON and Payable Hours.                                                               | Unique `(employee_id, month, version)`. Evidence must be valid JSON and hours are `DECIMAL(16,9)`. Employee and submitting-user foreign keys restrict deletion of recorded evidence.                                            |
 
 ## Boundaries and decisions
 
@@ -22,6 +23,7 @@ Each folder is one migration. It contains `migration.sql` and `snapshot.json`. T
 - **Leave lifecycle:** [src/server/leaves/manual-sandwich.ts](../../../src/server/leaves/manual-sandwich.ts) and the leave routes consume the ownership and half-day fields. [ADR-0005](../../../docs/adr/0005-sandwich-leave-warn-then-deduct.md) owns the warning/deduction rule.
 - **Proposal quotation:** [src/server/proposals/quotation.ts](../../../src/server/proposals/quotation.ts) writes drafts and revisions. [src/server/proposals/db-schema.ts](../../../src/server/proposals/db-schema.ts) is a partial mapping, not a generation source.
 - **Payroll agreements:** [src/server/payroll-agreements/index.ts](../../../src/server/payroll-agreements/index.ts) copies previous Salary Profiles into `payroll_agreements` as unreviewed records. The legacy table stays read-only (ADR-0040).
+- **Submitted Timesheet evidence:** [src/server/timesheets/submissions.ts](../../../src/server/timesheets/submissions.ts) records versioned `employee_timesheet_submissions` rows from Work Period plus legacy-entry evidence. Rows are never rewritten; a changed revision submits a new version.
 - **Idempotence is local, not runner-owned.** The runner executes each migration once by ledger, but `repair_leave_lifecycle` also guards its data claims against NULLs. Do not rely on re-running a folder after a partial manual edit.
 
 ## Workarounds and traps

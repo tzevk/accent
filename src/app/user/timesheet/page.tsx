@@ -2,7 +2,7 @@
 
 import { Suspense, useEffect, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
 	CalendarIcon,
 	ChevronLeftIcon,
@@ -13,14 +13,22 @@ import Navbar from '@/components/Navbar';
 import LoadingSpinner from '@/components/LoadingSpinner';
 import { Button } from '@/components/ui/button';
 import { useSession } from '@/context/SessionContext';
-import { apiGet } from '@/lib/api-client';
+import { apiGet, apiPost } from '@/lib/api-client';
+import {
+	formatPayableHours,
+	TimesheetSubmissionSummary,
+} from '@/app/reports/timesheet-report/submission-summary';
+import type {
+	TimesheetPreview,
+	TimesheetSubmission,
+} from '@/server/timesheets/submissions';
 import TimesheetGrid, {
 	monthLabel,
 	type TimesheetGridData,
 } from '@/app/reports/timesheet-report/timesheet-grid';
 
 /**
- * My Timesheet — the signed-in employee's own monthly timesheet, read-only.
+ * My Timesheet — the signed-in employee's monthly grid and payroll submission.
  *
  * Served by /api/me/timesheet, which derives identity from the session user's
  * linked Employee record, so the page has no employee picker: it can only ever
@@ -39,11 +47,14 @@ interface MyTimesheetResponse {
 		current_month: string;
 	};
 	/** Null when the account has no linked Employee record */
-	data: TimesheetGridData | null;
+	data: (TimesheetGridData & { logged_hours: number | null }) | null;
+	submission?: TimesheetSubmission;
+	preview?: TimesheetPreview;
 }
 
 function UserTimesheetPageInner() {
 	const router = useRouter();
+	const queryClient = useQueryClient();
 	const searchParams = useSearchParams();
 	const session = useSession() as {
 		loading: boolean;
@@ -76,8 +87,32 @@ function UserTimesheetPageInner() {
 
 	const meta = timesheetQuery.data?.meta ?? null;
 	const data = timesheetQuery.data?.data ?? null;
+	const submission = timesheetQuery.data?.submission;
+	const preview = timesheetQuery.data?.preview;
 	const months = meta?.months ?? [];
 	const loadError = timesheetQuery.error?.message ?? '';
+	const submitMutation = useMutation({
+		mutationFn: (payload: { month: string; revision: string }) =>
+			apiPost('/api/me/timesheet', payload),
+		onSuccess: async () => {
+			await Promise.all([
+				queryClient.invalidateQueries({ queryKey: ['me', 'timesheet'] }),
+				queryClient.invalidateQueries({
+					queryKey: ['reports', 'timesheet-report'],
+				}),
+			]);
+		},
+	});
+	const currentRevision =
+		submission?.kind === 'submitted' ? submission.submission.revision : null;
+	const canSubmit =
+		preview?.kind === 'ready' &&
+		(submission?.kind === 'missing' || submission?.kind === 'submitted') &&
+		preview.revision !== currentRevision;
+	const submissionError =
+		submitMutation.isError && submitMutation.variables.month === data?.month
+			? submitMutation.error.message
+			: null;
 
 	// The month on screen: the honoured request, else the month the response
 	// carries (the current month), else the endpoint's stated default.
@@ -162,7 +197,7 @@ function UserTimesheetPageInner() {
 												onClick={() =>
 													previousMonth && setRequestedMonth(previousMonth)
 												}
-												disabled={!previousMonth}
+												disabled={!previousMonth || submitMutation.isPending}
 												aria-label="Show the previous offered month"
 											>
 												<ChevronLeftIcon className="h-4 w-4" aria-hidden />
@@ -180,12 +215,78 @@ function UserTimesheetPageInner() {
 												onClick={() =>
 													nextMonth && setRequestedMonth(nextMonth)
 												}
-												disabled={!nextMonth}
+												disabled={!nextMonth || submitMutation.isPending}
 												aria-label="Show the next offered month"
 											>
 												Next month
 												<ChevronRightIcon className="h-4 w-4" aria-hidden />
 											</Button>
+										</div>
+										<div className="mb-4 rounded-lg border border-border bg-card p-4">
+											<TimesheetSubmissionSummary
+												loggedHours={data.logged_hours}
+												submission={submission}
+											/>
+											{canSubmit && (
+												<div className="mt-3 flex flex-wrap items-center gap-3">
+													<p className="text-sm">
+														Payable Hours to submit:{' '}
+														<strong>
+															{formatPayableHours(preview.payable_hours)}
+														</strong>
+													</p>
+													<Button
+														type="button"
+														disabled={
+															submitMutation.isPending ||
+															!!submissionError ||
+															timesheetQuery.isFetching
+														}
+														onClick={() =>
+															submitMutation.mutate({
+																month: data.month,
+																revision: preview.revision,
+															})
+														}
+													>
+														{submitMutation.isPending
+															? 'Submitting…'
+															: currentRevision
+																? 'Submit updated Timesheet'
+																: 'Submit Timesheet'}
+													</Button>
+												</div>
+											)}
+											<div role="status" className="text-sm">
+												{submissionError && (
+													<p className="mt-3">{submissionError}</p>
+												)}
+												{submitMutation.isSuccess &&
+													submitMutation.variables.month === data.month && (
+														<p className="mt-3">Timesheet submitted.</p>
+													)}
+												{preview?.kind === 'unavailable' && (
+													<p className="mt-3">
+														Could not read the work records for this month.
+													</p>
+												)}
+											</div>
+											{(preview?.kind === 'unavailable' ||
+												submission?.kind === 'unavailable' ||
+												submissionError) && (
+												<Button
+													type="button"
+													variant="outline"
+													className="mt-3"
+													disabled={timesheetQuery.isFetching}
+													onClick={async () => {
+														await timesheetQuery.refetch();
+														submitMutation.reset();
+													}}
+												>
+													Reload Timesheet
+												</Button>
+											)}
 										</div>
 										<div className="overflow-x-auto">
 											<TimesheetGrid data={data} />

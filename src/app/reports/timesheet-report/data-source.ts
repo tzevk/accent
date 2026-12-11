@@ -131,6 +131,8 @@ export interface TsSettings {
 }
 
 export interface TimesheetData {
+	/** Uncapped live Project hours. Null means the assignment read failed. */
+	logged_hours: number | null;
 	employee: TsEmployee | null;
 	/** YYYY-MM */
 	month: string;
@@ -640,6 +642,7 @@ export async function fetchTimesheetData(
 	// Project/activity rows use a recorded assignment Employee id when
 	// present; only rows without one fall back to the linked account.
 	let projects: TsProject[] = [];
+	let loggedHours: number | null = null;
 	try {
 		const [projectRows] = (await query(
 			`SELECT uaa.project_id, uaa.activity_name, uaa.discipline_name, uaa.status,
@@ -661,6 +664,10 @@ export async function fetchTimesheetData(
 			[employeeId, employeeId]
 		)) as [DbRow[], unknown];
 		projects = buildProjectRows(projectRows, month);
+		loggedHours = projects.reduce(
+			(total, project) => total + project.total_hours,
+			0
+		);
 	} catch {
 		/* table may not exist */
 	}
@@ -669,6 +676,7 @@ export async function fetchTimesheetData(
 
 	const y = Number(month.split('-')[0]);
 	return {
+		logged_hours: loggedHours,
 		employee,
 		month,
 		year: y || 0,

@@ -4,6 +4,10 @@ import { hasPermission } from '@/utils/rbac';
 import { RESOURCES, PERMISSIONS } from '@/utils/permissions';
 import { hasProjectActivitiesFieldPermission } from '@/utils/report-permissions';
 import {
+	readSubmittedTimesheet,
+	submittedTimesheetMonths,
+} from '@/server/timesheets/submissions';
+import {
 	fetchTimesheetMeta,
 	fetchTimesheetData,
 } from '@/app/reports/timesheet-report/data-source';
@@ -64,7 +68,13 @@ export async function GET(request: Request) {
 
 		// Meta-only request: fill the filter bar.
 		if (!employeeIdParam || !month) {
-			const meta = await fetchTimesheetMeta();
+			const [meta, submittedMonths] = await Promise.all([
+				fetchTimesheetMeta(),
+				submittedTimesheetMonths(),
+			]);
+			meta.months = [...new Set([...meta.months, ...submittedMonths])]
+				.sort()
+				.reverse();
 			return NextResponse.json({ success: true, meta, data: null });
 		}
 
@@ -83,7 +93,10 @@ export async function GET(request: Request) {
 		}
 
 		const data = await fetchTimesheetData(employeeId, month);
-		return NextResponse.json({ success: true, data });
+		const submission = data.employee
+			? await readSubmittedTimesheet({ employeeId, month })
+			: undefined;
+		return NextResponse.json({ success: true, data, submission });
 	} catch (error: unknown) {
 		console.error('Timesheet report error:', error);
 		return NextResponse.json(

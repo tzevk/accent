@@ -5,6 +5,7 @@ import type {
 	Page,
 	Response,
 } from '@playwright/test';
+import type { RowDataPacket } from 'mysql2/promise';
 import { test, expect } from '../support/test.ts';
 import { signInThroughUi } from '../support/auth.ts';
 import {
@@ -300,7 +301,18 @@ test('work period reaches My Timesheet across IST midnight', async ({
 	namespace,
 }) => {
 	const seeded = await seedEmployeeWorkPeriodFixture(db, namespace);
-	fixture = seeded;
+	fixture = {
+		async dispose() {
+			try {
+				await db.execute(
+					'DELETE FROM employee_timesheet_submissions WHERE employee_id = ?',
+					[seeded.employee.id]
+				);
+			} finally {
+				await seeded.dispose();
+			}
+		},
+	};
 	await signInThroughRequest(request, seeded.manager);
 	const overnightId = await expectMutation(
 		await request.post('/api/work-periods', {
@@ -535,6 +547,14 @@ test('work period reaches My Timesheet across IST midnight', async ({
 	await expect(legacyCells.nth(3)).toHaveText('01:15');
 	await expect(legacyCells.last()).toHaveText('1:15:00');
 	await expectMonthlyTotal(page, '2:45:00');
+	await expect(page.getByText('Not submitted', { exact: true })).toBeVisible();
+	await expect(page.getByText(/Payable Hours to submit: 2\.75/)).toBeVisible();
+	await page
+		.getByRole('button', { name: 'Submit Timesheet', exact: true })
+		.click();
+	await expect(
+		page.getByText('Timesheet submitted.', { exact: true })
+	).toBeVisible();
 
 	// The canonical overnight period stays editable although its Date Completed
 	// is historical. Choosing a new Work Date must keep the recorded endpoint
@@ -603,6 +623,16 @@ test('work period reaches My Timesheet across IST midnight', async ({
 	await expect(legacyCells.nth(3)).toHaveText('01:15');
 	await expect(legacyCells.last()).toHaveText('1:15:00');
 	await expectMonthlyTotal(page, '3:15:00');
+	await expect(page.getByText('3.25', { exact: true })).toBeVisible();
+	await expect(page.getByText('2.75', { exact: true })).toBeVisible();
+	const [submissions] = await db.execute<RowDataPacket[]>(
+		`SELECT payable_hours, submitted_by
+		 FROM employee_timesheet_submissions WHERE employee_id = ? AND month = ?`,
+		[seeded.employee.id, '2024-07']
+	);
+	expect(submissions).toEqual([
+		{ payable_hours: '2.750000000', submitted_by: seeded.login.userId },
+	]);
 
 	const periods = await readWorkPeriods(db, { employeeId: seeded.employee.id });
 	expect(periods).toHaveLength(2);
