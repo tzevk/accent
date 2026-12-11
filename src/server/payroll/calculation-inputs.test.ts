@@ -289,6 +289,297 @@ describe('buildPayrollCalculationInput — monthly agreement', () => {
 	});
 });
 
+const explicitMonthly: PayrollAgreementResolution = {
+	kind: 'reviewed',
+	source: 'payroll_agreements',
+	agreement: {
+		id: 31,
+		employeeId: 42,
+		legacyProfileId: null,
+		effectiveFrom: '2026-01-01',
+		effectiveTo: null,
+		terms: {
+			payBasis: 'monthly',
+			payStream: 'payroll',
+			components: [
+				{
+					code: 'basic',
+					kind: 'earning',
+					amountKind: 'fixed',
+					amount: '1000.00',
+					proration: 'payment_days',
+					statistical: false,
+					excludeFromTotal: false,
+					variableBasedOnTaxableSalary: false,
+					removeIfZero: false,
+					roundToInteger: false,
+					precision: 2,
+				},
+				{
+					code: 'hra',
+					kind: 'earning',
+					amountKind: 'formula',
+					formula: 'basic * 0.333',
+					condition: 'basic > 0',
+					proration: 'fixed',
+					statistical: false,
+					excludeFromTotal: false,
+					variableBasedOnTaxableSalary: false,
+					removeIfZero: false,
+					roundToInteger: false,
+					precision: 0,
+				},
+				{
+					code: 'bonus',
+					kind: 'earning',
+					amountKind: 'fixed',
+					amount: '100.00',
+					condition: 'basic > 2000',
+					proration: 'fixed',
+					statistical: false,
+					excludeFromTotal: false,
+					variableBasedOnTaxableSalary: false,
+					removeIfZero: false,
+					roundToInteger: false,
+					precision: 2,
+				},
+				{
+					code: 'stat_ref',
+					kind: 'earning',
+					amountKind: 'fixed',
+					amount: '500.00',
+					proration: 'fixed',
+					statistical: true,
+					excludeFromTotal: false,
+					variableBasedOnTaxableSalary: false,
+					removeIfZero: false,
+					roundToInteger: false,
+					precision: 2,
+				},
+				{
+					code: 'noncash',
+					kind: 'earning',
+					amountKind: 'fixed',
+					amount: '50.00',
+					proration: 'fixed',
+					statistical: false,
+					excludeFromTotal: true,
+					variableBasedOnTaxableSalary: false,
+					removeIfZero: false,
+					roundToInteger: false,
+					precision: 2,
+				},
+				{
+					code: 'pf',
+					kind: 'deduction',
+					amountKind: 'formula',
+					formula: 'basic * 0.12',
+					proration: 'fixed',
+					statistical: false,
+					excludeFromTotal: false,
+					variableBasedOnTaxableSalary: false,
+					removeIfZero: false,
+					roundToInteger: false,
+					precision: 2,
+				},
+			],
+		},
+		reviewedAt: '2026-01-02 10:00:00',
+		reviewedBy: 7,
+		version: 4,
+	},
+};
+
+describe('buildPayrollCalculationInput — explicit component rules', () => {
+	it('maps formula, condition, flags, and precision and prices them end to end', () => {
+		const result = buildPayrollCalculationInput(
+			evidence({ agreement: explicitMonthly })
+		);
+
+		expect(result.kind).toBe('ready');
+		if (result.kind !== 'ready') return;
+		expect(result.input.components.earnings).toContainEqual({
+			code: 'hra',
+			amount: { kind: 'formula', expression: 'basic * 0.333' },
+			dependsOnPaymentDays: false,
+			excludeFromTotal: false,
+			statistical: false,
+			removeIfZero: false,
+			roundToInteger: false,
+			precision: 0,
+			condition: 'basic > 0',
+			variableBasedOnTaxableSalary: false,
+		});
+		expect(result.input.components.earnings).toContainEqual(
+			expect.objectContaining({
+				code: 'bonus',
+				condition: 'basic > 2000',
+			})
+		);
+		expect(result.input.components.deductions).toContainEqual(
+			expect.objectContaining({
+				code: 'pf',
+				amount: { kind: 'formula', expression: 'basic * 0.12' },
+			})
+		);
+		// Mixed precisions have no single shared value to report.
+		expect(result.evidence.componentPrecision).toBeNull();
+
+		const calculated = calculatePayrollComponents(result.input);
+		// Full February: basic 1000, hra 333 at precision 0, bonus omitted by
+		// its condition, stat_ref reference-only, noncash excluded from gross.
+		expect(calculated.earnings.map(({ code }) => code)).toEqual([
+			'basic',
+			'hra',
+			'noncash',
+		]);
+		expect(calculated.statisticalComponents.map(({ code }) => code)).toEqual([
+			'stat_ref',
+		]);
+		expect(calculated.grossPay.toString()).toBe('1333');
+		expect(calculated.deductions[0]?.amount.toString()).toBe('120');
+		expect(calculated.netPay.toString()).toBe('1213');
+	});
+
+	it('blocks an explicit-rules component that omits precision instead of defaulting it', () => {
+		if (explicitMonthly.kind !== 'reviewed') throw new Error('fixture');
+		const components = explicitMonthly.agreement.terms.components.map(
+			(component) =>
+				component.code === 'hra'
+					? { ...component, precision: undefined }
+					: component
+		);
+		const result = buildPayrollCalculationInput(
+			evidence({
+				agreement: {
+					...explicitMonthly,
+					agreement: {
+						...explicitMonthly.agreement,
+						terms: {
+							...explicitMonthly.agreement.terms,
+							components,
+						},
+					},
+				},
+			})
+		);
+
+		expect(result.kind).toBe('blocked');
+		if (result.kind !== 'blocked') return;
+		expect(result.reasons).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					code: 'component_precision_missing',
+					componentCode: 'hra',
+					field: 'precision',
+				}),
+			])
+		);
+	});
+
+	it('blocks an invalid formula supplied directly to the adapter', () => {
+		if (explicitMonthly.kind !== 'reviewed') throw new Error('fixture');
+		const components = explicitMonthly.agreement.terms.components.map(
+			(component) =>
+				component.code === 'hra'
+					? { ...component, formula: 'basic % 2' }
+					: component
+		);
+		const result = buildPayrollCalculationInput(
+			evidence({
+				agreement: {
+					...explicitMonthly,
+					agreement: {
+						...explicitMonthly.agreement,
+						terms: {
+							...explicitMonthly.agreement.terms,
+							components,
+						},
+					},
+				},
+			})
+		);
+
+		expect(result.kind).toBe('blocked');
+		if (result.kind !== 'blocked') return;
+		expect(result.reasons).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					code: 'component_formula_invalid',
+					componentCode: 'hra',
+					field: 'formula',
+				}),
+			])
+		);
+	});
+
+	it('maps a taxable-salary variable flag through, where the calculator still refuses it', () => {
+		const taxableVariable: PayrollAgreementResolution = {
+			kind: 'reviewed',
+			source: 'payroll_agreements',
+			agreement: {
+				id: 32,
+				employeeId: 42,
+				legacyProfileId: null,
+				effectiveFrom: '2026-01-01',
+				effectiveTo: null,
+				terms: {
+					payBasis: 'monthly',
+					payStream: 'payroll',
+					components: [
+						{
+							code: 'basic',
+							kind: 'earning',
+							amountKind: 'fixed',
+							amount: '1000.00',
+							proration: 'fixed',
+							statistical: false,
+							excludeFromTotal: false,
+							variableBasedOnTaxableSalary: false,
+							removeIfZero: false,
+							roundToInteger: false,
+							precision: 2,
+						},
+						{
+							code: 'tds',
+							kind: 'deduction',
+							amountKind: 'fixed',
+							amount: '0.00',
+							proration: 'fixed',
+							statistical: false,
+							excludeFromTotal: false,
+							variableBasedOnTaxableSalary: true,
+							removeIfZero: false,
+							roundToInteger: false,
+							precision: 2,
+						},
+					],
+				},
+				reviewedAt: '2026-01-02 10:00:00',
+				reviewedBy: 7,
+				version: 1,
+			},
+		};
+		const result = buildPayrollCalculationInput(
+			evidence({ agreement: taxableVariable })
+		);
+
+		expect(result.kind).toBe('ready');
+		if (result.kind !== 'ready') return;
+		expect(result.input.components.deductions).toContainEqual(
+			expect.objectContaining({
+				code: 'tds',
+				variableBasedOnTaxableSalary: true,
+			})
+		);
+		// Remaining gap: the pure calculator owns no taxable-salary tax
+		// stage yet, so pricing this input still throws its named refusal.
+		expect(() => calculatePayrollComponents(result.input)).toThrow(
+			/variableBasedOnTaxableSalary/
+		);
+	});
+});
+
 describe('buildPayrollCalculationInput — blockers without invented defaults', () => {
 	it('blocks when Frappe payroll settings are not supplied', () => {
 		const result = buildPayrollCalculationInput(

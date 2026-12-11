@@ -207,6 +207,56 @@ describe('payroll agreements route (#501)', () => {
 		expect(mocks.mockWithTransaction).not.toHaveBeenCalled();
 	});
 
+	it('rejects an invalid component formula before opening a transaction', async () => {
+		const flags = {
+			statistical: false,
+			excludeFromTotal: false,
+			variableBasedOnTaxableSalary: false,
+			removeIfZero: false,
+			roundToInteger: false,
+		};
+		const response = await POST(
+			postRequest({
+				operation: 'review',
+				employeeId: 11,
+				target: { id: 5, version: 1 },
+				effectiveFrom: '2026-11-01',
+				effectiveTo: null,
+				terms: {
+					payBasis: 'monthly',
+					payStream: 'payroll',
+					components: [
+						{
+							code: 'basic',
+							kind: 'earning',
+							amountKind: 'fixed',
+							amount: '1000.00',
+							proration: 'payment_days',
+							...flags,
+							precision: 2,
+						},
+						{
+							code: 'hra',
+							kind: 'earning',
+							amountKind: 'formula',
+							formula: 'nope * 2',
+							proration: 'fixed',
+							...flags,
+							precision: 2,
+						},
+					],
+				},
+			})
+		);
+
+		expect(response.status).toBe(400);
+		await expect(response.json()).resolves.toMatchObject({
+			success: false,
+			error: expect.stringMatching(/Unknown reference "nope"/),
+		});
+		expect(mocks.mockWithTransaction).not.toHaveBeenCalled();
+	});
+
 	it('maps a domain refusal to its own status and message', async () => {
 		mocks.mockRunPayrollAgreementCommand.mockRejectedValue(
 			new PayrollAgreementError(

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
 	calculatePayrollComponents,
+	validatePayrollComponentExpression,
 	type PayrollComponent,
 	type PayrollCalculationInput,
 } from './component-calculation';
@@ -527,6 +528,59 @@ describe('unsupported and invalid inputs', () => {
 				},
 			})
 		).toThrow(/hourly.*payment days|WAGES/i);
+	});
+
+	it('validates expressions for review on the same restricted grammar', () => {
+		expect(() =>
+			validatePayrollComponentExpression({
+				code: 'HRA',
+				expression: 'min(BASIC * 0.5, 400) + max(0, leave_without_pay)',
+				mode: 'formula',
+				references: ['BASIC'],
+			})
+		).not.toThrow();
+		expect(() =>
+			validatePayrollComponentExpression({
+				code: 'HRA',
+				expression: 'BASIC > 0 and payment_days > 0',
+				mode: 'condition',
+				references: ['BASIC'],
+			})
+		).not.toThrow();
+		// Strict at review: unknown references reject even in a branch the
+		// runtime parser would short-circuit for its dummy values.
+		expect(() =>
+			validatePayrollComponentExpression({
+				code: 'HRA',
+				expression: 'payment_days > 99 and NOPE > 0',
+				mode: 'condition',
+				references: ['BASIC'],
+			})
+		).toThrow(/Unknown reference "NOPE"/);
+		expect(() =>
+			validatePayrollComponentExpression({
+				code: 'HRA',
+				expression: 'abs(BASIC)',
+				mode: 'formula',
+				references: ['BASIC'],
+			})
+		).toThrow(/Unsupported function "abs"/);
+		expect(() =>
+			validatePayrollComponentExpression({
+				code: 'HRA',
+				expression: 'BASIC % 2',
+				mode: 'formula',
+				references: ['BASIC'],
+			})
+		).toThrow(/Unsupported character "%"/);
+		expect(() =>
+			validatePayrollComponentExpression({
+				code: 'HRA',
+				expression: 'BASIC and BASIC',
+				mode: 'formula',
+				references: ['BASIC'],
+			})
+		).toThrow(/Unsupported keyword "and"/);
 	});
 
 	it('supports min, max, ceil and floor in formulas', () => {

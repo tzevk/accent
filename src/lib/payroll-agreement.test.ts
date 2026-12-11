@@ -31,6 +31,28 @@ function agreement(fields: Partial<PayrollAgreement> = {}): PayrollAgreement {
 	};
 }
 
+const explicitFlags = {
+	statistical: false,
+	excludeFromTotal: false,
+	variableBasedOnTaxableSalary: false,
+	removeIfZero: false,
+	roundToInteger: false,
+} as const;
+
+function monthlyWith(components: unknown[]) {
+	return { payBasis: 'monthly', payStream: 'payroll', components };
+}
+
+const explicitBasic = {
+	code: 'basic',
+	kind: 'earning',
+	amountKind: 'fixed',
+	amount: '1000.00',
+	proration: 'payment_days',
+	...explicitFlags,
+	precision: 2,
+} as const;
+
 describe('effective payroll agreements', () => {
 	it('never treats copied CTC as reviewed terms', () => {
 		expect(selectPayrollAgreement([agreement()], '2026-11-30')).toMatchObject({
@@ -172,5 +194,264 @@ describe('effective payroll agreements', () => {
 				],
 			}).success
 		).toBe(true);
+	});
+
+	it('decodes legacy stored components unchanged, without inventing rules', () => {
+		const stored = parseStoredPayrollAgreementTerms(
+			monthlyWith([
+				{
+					code: 'basic',
+					kind: 'earning',
+					amount: '1000.00',
+					proration: 'payment_days',
+				},
+			])
+		);
+		expect(stored).toEqual(
+			monthlyWith([
+				{
+					code: 'basic',
+					kind: 'earning',
+					amount: '1000.00',
+					proration: 'payment_days',
+				},
+			])
+		);
+		expect(stored.components[0]).not.toHaveProperty('precision');
+		expect(stored.components[0]).not.toHaveProperty('statistical');
+		expect(stored.components[0]).not.toHaveProperty('amountKind');
+	});
+
+	it('round-trips explicit formula, condition, flag, and precision terms', () => {
+		const terms = monthlyWith([
+			explicitBasic,
+			{
+				code: 'hra',
+				kind: 'earning',
+				amountKind: 'formula',
+				formula: 'basic * 0.5',
+				condition: 'basic > 0',
+				proration: 'fixed',
+				statistical: false,
+				excludeFromTotal: false,
+				variableBasedOnTaxableSalary: false,
+				removeIfZero: true,
+				roundToInteger: true,
+				precision: 0,
+			},
+			{
+				code: 'stat_ref',
+				kind: 'earning',
+				amountKind: 'fixed',
+				amount: '500.00',
+				proration: 'fixed',
+				statistical: true,
+				excludeFromTotal: false,
+				variableBasedOnTaxableSalary: false,
+				removeIfZero: false,
+				roundToInteger: false,
+				precision: 2,
+			},
+		]);
+		const parsed = payrollAgreementTermsSchema.parse(terms);
+		expect(parsed).toEqual(terms);
+		expect(parseStoredPayrollAgreementTerms(terms)).toEqual(terms);
+		// Explicit false and zero stay present, unlike a legacy component.
+		expect(parsed.components[1]).toHaveProperty('statistical', false);
+		expect(parsed.components[1]).toHaveProperty('precision', 0);
+	});
+
+	it('rejects fixed and formula contradictions in either direction', () => {
+		const cases = [
+			[{ ...explicitBasic, formula: 'basic * 2' }, 'formula'],
+			[
+				{
+					code: 'hra',
+					kind: 'earning',
+					amountKind: 'formula',
+					amount: '10',
+					formula: 'basic * 2',
+					proration: 'fixed',
+					...explicitFlags,
+					precision: 2,
+				},
+				'amount',
+			],
+			[
+				{
+					code: 'hra',
+					kind: 'earning',
+					amountKind: 'formula',
+					proration: 'fixed',
+					...explicitFlags,
+					precision: 2,
+				},
+				'formula',
+			],
+			[
+				{
+					code: 'hra',
+					kind: 'earning',
+					amountKind: 'fixed',
+					proration: 'fixed',
+					...explicitFlags,
+					precision: 2,
+				},
+				'amount',
+			],
+		] as const;
+		for (const [component, field] of cases) {
+			const result = payrollAgreementTermsSchema.safeParse(
+				monthlyWith([explicitBasic, component])
+			);
+			expect(result.success).toBe(false);
+			if (result.success) continue;
+			expect(
+				result.error.issues.some(
+					(issue) =>
+						issue.path[0] === 'components' &&
+						issue.path[1] === 1 &&
+						issue.path[2] === field
+				)
+			).toBe(true);
+		}
+	});
+
+	it('rejects invalid formulas and conditions at review time', () => {
+		const formulaCases = [
+			'abs(basic)',
+			'basic % 2',
+			'nope * 2',
+			'basic *',
+			'basic / 0',
+			'hra + 1',
+			'pf * 0.1',
+		];
+		for (const formula of formulaCases) {
+			const result = payrollAgreementTermsSchema.safeParse(
+				monthlyWith([
+					explicitBasic,
+					{
+						code: 'hra',
+						kind: 'earning',
+						amountKind: 'formula',
+						formula,
+						proration: 'fixed',
+						...explicitFlags,
+						precision: 2,
+					},
+					{
+						code: 'pf',
+						kind: 'deduction',
+						amount: '10',
+						proration: 'fixed',
+					},
+				])
+			);
+			expect(result.success, formula).toBe(false);
+			if (result.success) continue;
+			expect(
+				result.error.issues.some(
+					(issue) =>
+						issue.path[0] === 'components' &&
+						issue.path[1] === 1 &&
+						issue.path[2] === 'formula'
+				),
+				formula
+			).toBe(true);
+		}
+
+		for (const condition of ['nope > 0', 'basic >', 'basic === 1']) {
+			const result = payrollAgreementTermsSchema.safeParse(
+				monthlyWith([
+					explicitBasic,
+					{
+						code: 'hra',
+						kind: 'earning',
+						amountKind: 'fixed',
+						amount: '10',
+						condition,
+						proration: 'fixed',
+						...explicitFlags,
+						precision: 2,
+					},
+				])
+			);
+			expect(result.success, condition).toBe(false);
+			if (result.success) continue;
+			expect(
+				result.error.issues.some(
+					(issue) =>
+						issue.path[0] === 'components' &&
+						issue.path[1] === 1 &&
+						issue.path[2] === 'condition'
+				),
+				condition
+			).toBe(true);
+		}
+	});
+
+	it('requires explicit precision and flags on explicit-rules components', () => {
+		const withoutPrecision = payrollAgreementTermsSchema.safeParse(
+			monthlyWith([
+				explicitBasic,
+				{
+					code: 'hra',
+					kind: 'earning',
+					amountKind: 'formula',
+					formula: 'basic * 0.5',
+					proration: 'fixed',
+					...explicitFlags,
+				},
+			])
+		);
+		expect(withoutPrecision.success).toBe(false);
+		if (!withoutPrecision.success) {
+			expect(
+				withoutPrecision.error.issues.some(
+					(issue) => issue.path[2] === 'precision'
+				)
+			).toBe(true);
+		}
+
+		const { statistical: _statistical, ...withoutStatistical } = explicitBasic;
+		const withoutFlag = payrollAgreementTermsSchema.safeParse(
+			monthlyWith([withoutStatistical])
+		);
+		expect(withoutFlag.success).toBe(false);
+		if (!withoutFlag.success) {
+			expect(
+				withoutFlag.error.issues.some(
+					(issue) => issue.path[2] === 'statistical'
+				)
+			).toBe(true);
+		}
+
+		const badPrecision = payrollAgreementTermsSchema.safeParse(
+			monthlyWith([{ ...explicitBasic, precision: 7 }])
+		);
+		expect(badPrecision.success).toBe(false);
+	});
+
+	it('rejects reserved component codes at review time', () => {
+		for (const code of ['gross_pay', 'leave_without_pay', 'payment_days']) {
+			const result = payrollAgreementTermsSchema.safeParse(
+				monthlyWith([
+					{ ...explicitBasic, code },
+					{ ...explicitBasic, code: 'hra' },
+				])
+			);
+			expect(result.success, code).toBe(false);
+			if (result.success) continue;
+			expect(
+				result.error.issues.some(
+					(issue) =>
+						issue.path[0] === 'components' &&
+						issue.path[1] === 0 &&
+						issue.path[2] === 'code'
+				),
+				code
+			).toBe(true);
+		}
 	});
 });

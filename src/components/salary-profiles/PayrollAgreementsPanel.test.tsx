@@ -79,6 +79,54 @@ function reviewedAgreement(): PayrollAgreement {
 	};
 }
 
+function formulaAgreement(): PayrollAgreement {
+	return {
+		id: 8,
+		employeeId: 11,
+		legacyProfileId: null,
+		legacySnapshot: null,
+		effectiveFrom: '2026-12-01',
+		effectiveTo: null,
+		isEligible: true,
+		terms: {
+			payBasis: 'monthly',
+			payStream: 'payroll',
+			components: [
+				{
+					code: 'basic',
+					kind: 'earning',
+					amountKind: 'fixed',
+					amount: '1000.00',
+					proration: 'payment_days',
+					statistical: false,
+					excludeFromTotal: false,
+					variableBasedOnTaxableSalary: false,
+					removeIfZero: false,
+					roundToInteger: false,
+					precision: 2,
+				},
+				{
+					code: 'hra',
+					kind: 'earning',
+					amountKind: 'formula',
+					formula: 'basic * 0.5',
+					condition: 'basic > 0',
+					proration: 'fixed',
+					statistical: false,
+					excludeFromTotal: false,
+					variableBasedOnTaxableSalary: false,
+					removeIfZero: false,
+					roundToInteger: true,
+					precision: 0,
+				},
+			],
+		},
+		reviewedAt: '2026-11-20 10:00:00',
+		reviewedBy: 9,
+		version: 2,
+	};
+}
+
 const api = {
 	agreements: [] as PayrollAgreement[],
 	canUpdate: true,
@@ -232,8 +280,15 @@ describe('PayrollAgreementsPanel (#501)', () => {
 					{
 						code: 'basic',
 						kind: 'earning',
+						amountKind: 'fixed',
 						amount: '25000.00',
 						proration: 'payment_days',
+						statistical: false,
+						excludeFromTotal: false,
+						variableBasedOnTaxableSalary: false,
+						removeIfZero: false,
+						roundToInteger: false,
+						precision: 2,
 					},
 				],
 			},
@@ -272,8 +327,15 @@ describe('PayrollAgreementsPanel (#501)', () => {
 				{
 					code: 'allowance',
 					kind: 'earning',
+					amountKind: 'fixed',
 					amount: '10.00',
 					proration: 'payment_days',
+					statistical: false,
+					excludeFromTotal: false,
+					variableBasedOnTaxableSalary: false,
+					removeIfZero: false,
+					roundToInteger: false,
+					precision: 2,
 				},
 			],
 		});
@@ -321,6 +383,107 @@ describe('PayrollAgreementsPanel (#501)', () => {
 				],
 			},
 		});
+	});
+
+	it('reads back stored formula, condition, and flag rules', async () => {
+		api.agreements = [formulaAgreement()];
+		renderPanel();
+
+		expect(await screen.findByText(/formula basic \* 0\.5/)).toBeTruthy();
+		expect(screen.getByText(/condition basic > 0/)).toBeTruthy();
+		expect(screen.getByText(/precision 0/)).toBeTruthy();
+		expect(screen.getByText(/rounds to an integer/)).toBeTruthy();
+	});
+
+	it('records a formula component with a condition, precision, and flags', async () => {
+		const user = userEvent.setup();
+		api.agreements = [unreviewedCopy()];
+		renderPanel();
+
+		await user.click(
+			await screen.findByRole('button', { name: /Review agreement #5/ })
+		);
+		await user.click(screen.getByRole('button', { name: /Add component/ }));
+		await user.type(screen.getByLabelText(/Component 1 code/), 'basic');
+		await user.type(screen.getByLabelText(/Component 1 amount/), '1000.00');
+		await user.click(screen.getByRole('button', { name: /Add component/ }));
+		await user.type(screen.getByLabelText(/Component 2 code/), 'hra');
+		await user.selectOptions(
+			screen.getByLabelText(/Component 2 calculation type/),
+			'formula'
+		);
+		await user.type(
+			screen.getByLabelText(/Component 2 formula/),
+			'basic * 0.5'
+		);
+		await user.type(
+			screen.getByLabelText(/Component 2 condition/),
+			'basic > 0'
+		);
+		const precision = screen.getByLabelText(/Component 2 precision/);
+		await user.clear(precision);
+		await user.type(precision, '0');
+		await user.click(screen.getByLabelText(/Component 2 statistical/));
+		await user.click(
+			screen.getByRole('button', { name: /Save reviewed terms/ })
+		);
+
+		await waitFor(() => expect(api.posts).toHaveLength(1));
+		expect(api.posts[0]?.terms).toMatchObject({
+			payBasis: 'monthly',
+			components: [
+				expect.objectContaining({ code: 'basic', amount: '1000.00' }),
+				{
+					code: 'hra',
+					kind: 'earning',
+					amountKind: 'formula',
+					formula: 'basic * 0.5',
+					condition: 'basic > 0',
+					proration: 'payment_days',
+					statistical: true,
+					excludeFromTotal: false,
+					variableBasedOnTaxableSalary: false,
+					removeIfZero: false,
+					roundToInteger: false,
+					precision: 0,
+				},
+			],
+		});
+	});
+
+	it('links an invalid formula error to its field and does not save', async () => {
+		const user = userEvent.setup();
+		api.agreements = [unreviewedCopy()];
+		renderPanel();
+
+		await user.click(
+			await screen.findByRole('button', { name: /Review agreement #5/ })
+		);
+		await user.click(screen.getByRole('button', { name: /Add component/ }));
+		await user.type(screen.getByLabelText(/Component 1 code/), 'basic');
+		await user.type(screen.getByLabelText(/Component 1 amount/), '1000.00');
+		await user.click(screen.getByRole('button', { name: /Add component/ }));
+		await user.type(screen.getByLabelText(/Component 2 code/), 'hra');
+		await user.selectOptions(
+			screen.getByLabelText(/Component 2 calculation type/),
+			'formula'
+		);
+		await user.type(
+			screen.getByLabelText(/Component 2 formula/),
+			'unknown_code * 2'
+		);
+		await user.click(
+			screen.getByRole('button', { name: /Save reviewed terms/ })
+		);
+
+		const formulaInput = screen.getByLabelText(
+			/Component 2 formula/
+		) as HTMLInputElement;
+		expect(
+			await screen.findByRole('link', { name: /Component 2 formula/ })
+		).toBeTruthy();
+		expect(formulaInput.getAttribute('aria-invalid')).toBe('true');
+		expect(api.posts).toHaveLength(0);
 	});
 
 	it('offers no copy or review actions to a read-only payroll user', async () => {

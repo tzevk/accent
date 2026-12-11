@@ -3,7 +3,11 @@ import { sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/mysql2';
 import type { PoolConnection } from 'mysql2/promise';
 import { z } from 'zod';
-import type { PayrollAgreementResolution } from '@/lib/payroll-agreement';
+import {
+	hasExplicitPayrollComponentRules,
+	PAYROLL_COMPONENT_BOOLEAN_FIELDS,
+	type PayrollAgreementResolution,
+} from '@/lib/payroll-agreement';
 import { add, mul, R, sub } from '@/lib/money';
 import { resolvePayrollAgreement } from '@/server/payroll-agreements';
 import { readSubmittedTimesheet } from '@/server/timesheets/submissions';
@@ -12,11 +16,12 @@ import {
 	readPayrollCalculationSettings,
 	type PayrollCalculationSettingsProvenance,
 } from './calculation-settings';
-import type {
-	PayrollCalculationInput,
-	PayrollComponent,
-	PayrollRoundingMode,
-	SubmittedPayableHours,
+import {
+	validatePayrollComponentExpression,
+	type PayrollCalculationInput,
+	type PayrollComponent,
+	type PayrollRoundingMode,
+	type SubmittedPayableHours,
 } from './component-calculation';
 
 /**
@@ -38,13 +43,21 @@ import type {
  * latest first). Accent calendar/leave rows only enter through the explicit
  * evidence shapes below; their sources are preserved in the result evidence.
  * This is a normalization seam for later preview/draft wiring, not a claim of
- * full Frappe parity: the flat Payroll Agreement cannot yet express formulas,
- * conditions, statistical or total-excluded rows, tax-variable components, or
- * per-component precision. Hourly agreements name their wage component
- * explicitly; pre-feature hourly terms without that selection stay blocked.
+ * full Frappe parity. A reviewed component may record a fixed amount or a
+ * restricted formula, a condition, payment-day proration, and explicit
+ * statistical / exclude-from-total / variable-based-on-taxable-salary /
+ * remove-if-zero / round-to-integer flags with a precision from 0 to 6;
+ * those fields map onto the calculator input unchanged. A legacy component
+ * recording none of them keeps today's mapping (precision 2, every flag
+ * false). Hourly agreements name their wage component explicitly;
+ * pre-feature hourly terms without that selection stay blocked.
  */
 
-/** Component precision derived from the agreement amount schema (at most two decimal places). */
+/**
+ * Precision for legacy fixed components and the synthesized hourly earning,
+ * derived from the agreement amount schema (at most two decimal places).
+ * Explicit-rules components carry their own recorded precision instead.
+ */
 export const PAYROLL_COMPONENT_PRECISION = 2;
 
 const COMPONENT_CODE_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -193,7 +206,12 @@ export type PayrollCalculationEvidenceSummary = Readonly<{
 	totalWorkingDays: string | null;
 	leaveWithoutPayDays: string | null;
 	absentDays: string | null;
-	componentPrecision: typeof PAYROLL_COMPONENT_PRECISION;
+	/**
+	 * The one precision shared by every mapped component, or null when
+	 * components record different precisions (each mapped component still
+	 * carries its own). Legacy-only agreements report 2.
+	 */
+	componentPrecision: number | null;
 }>;
 
 export type PayrollCalculationInputResult =
@@ -1097,23 +1115,185 @@ function mapAgreement(
 			continue;
 		}
 		seen.add(code);
-		if (!AGREEMENT_AMOUNT_PATTERN.test(component.amount)) {
-			reasons.push({
-				code: 'component_amount_invalid',
-				message: `Component ${code} amount "${component.amount}" is not a recorded agreement amount.`,
-				componentCode: code,
-			});
-			continue;
+		// Explicit-rules components must state precision and every flag; the
+		// calculator contract defines no default for either, so a directly
+		// supplied resolution that omits one blocks instead of inventing it.
+		// A purely legacy component keeps today's derived mapping below.
+		const explicit = hasExplicitPayrollComponentRules(component);
+		let precision = PAYROLL_COMPONENT_PRECISION;
+		let statistical = false;
+		let excludeFromTotal = false;
+		let removeIfZero = false;
+		let roundToInteger = false;
+		if (explicit) {
+			let explicitValid = true;
+			if (component.precision === undefined) {
+				explicitValid = false;
+				reasons.push({
+					code: 'component_precision_missing',
+					message: `Component ${code} records calculation rules without a precision. Record precision from 0 to 6 before pricing.`,
+					componentCode: code,
+					field: 'precision',
+				});
+			} else if (
+				!Number.isInteger(component.precision) ||
+				component.precision < 0 ||
+				component.precision > 6
+			) {
+				explicitValid = false;
+				reasons.push({
+					code: 'component_precision_invalid',
+					message: `Component ${code} precision must be a whole number from 0 to 6.`,
+					componentCode: code,
+					field: 'precision',
+				});
+			} else {
+				precision = component.precision;
+			}
+			for (const field of PAYROLL_COMPONENT_BOOLEAN_FIELDS) {
+				if (component[field] === undefined) {
+					explicitValid = false;
+					reasons.push({
+						code: 'component_flag_missing',
+						message: `Component ${code} records calculation rules without ${field}. Record every flag explicitly before pricing.`,
+						componentCode: code,
+						field,
+					});
+				}
+			}
+			if (!explicitValid) continue;
+			statistical = component.statistical ?? false;
+			excludeFromTotal = component.excludeFromTotal ?? false;
+			removeIfZero = component.removeIfZero ?? false;
+			roundToInteger = component.roundToInteger ?? false;
+		}
+		const amountKind = component.amountKind ?? 'fixed';
+		const knownReferences = [
+			...terms.components.map(({ code: referenced }) => referenced),
+			...(typeof storedHourlyWageComponentCode === 'string'
+				? [storedHourlyWageComponentCode]
+				: []),
+		];
+		let amount: PayrollComponent['amount'];
+		if (amountKind === 'formula') {
+			if (component.amount !== undefined) {
+				reasons.push({
+					code: 'component_amount_invalid',
+					message: `Component ${code} records both a formula and a fixed amount. Record only the formula.`,
+					componentCode: code,
+					field: 'amount',
+				});
+				continue;
+			}
+			if (
+				typeof component.formula !== 'string' ||
+				component.formula.trim() === ''
+			) {
+				reasons.push({
+					code: 'component_formula_missing',
+					message: `Component ${code} is a formula component without a formula. Record the formula before pricing.`,
+					componentCode: code,
+					field: 'formula',
+				});
+				continue;
+			}
+			try {
+				validatePayrollComponentExpression({
+					code,
+					expression: component.formula,
+					mode: 'formula',
+					references: knownReferences,
+				});
+			} catch (error) {
+				reasons.push({
+					code: 'component_formula_invalid',
+					message:
+						error instanceof Error
+							? error.message
+							: `The formula for component ${code} is not supported.`,
+					componentCode: code,
+					field: 'formula',
+				});
+				continue;
+			}
+			amount = { kind: 'formula', expression: component.formula };
+		} else {
+			if (component.formula !== undefined) {
+				reasons.push({
+					code: 'component_formula_invalid',
+					message: `Component ${code} is a fixed component that records a formula. Record either the amount or the formula.`,
+					componentCode: code,
+					field: 'formula',
+				});
+				continue;
+			}
+			if (component.amount === undefined) {
+				reasons.push({
+					code: 'component_amount_missing',
+					message: `Component ${code} is a fixed component without an amount. Record the amount before pricing.`,
+					componentCode: code,
+					field: 'amount',
+				});
+				continue;
+			}
+			if (!AGREEMENT_AMOUNT_PATTERN.test(component.amount)) {
+				reasons.push({
+					code: 'component_amount_invalid',
+					message: `Component ${code} amount "${component.amount}" is not a recorded agreement amount.`,
+					componentCode: code,
+				});
+				continue;
+			}
+			amount = { kind: 'fixed', value: component.amount };
+		}
+		if (component.condition !== undefined) {
+			if (component.condition.trim() === '') {
+				reasons.push({
+					code: 'component_condition_invalid',
+					message: `Component ${code} records an empty condition. Record a condition or leave it out.`,
+					componentCode: code,
+					field: 'condition',
+				});
+				continue;
+			}
+			try {
+				validatePayrollComponentExpression({
+					code,
+					expression: component.condition,
+					mode: 'condition',
+					references: knownReferences,
+				});
+			} catch (error) {
+				reasons.push({
+					code: 'component_condition_invalid',
+					message:
+						error instanceof Error
+							? error.message
+							: `The condition for component ${code} is not supported.`,
+					componentCode: code,
+					field: 'condition',
+				});
+				continue;
+			}
 		}
 		const mapped: PayrollComponent = {
 			code,
-			amount: { kind: 'fixed', value: component.amount },
+			amount,
 			dependsOnPaymentDays: component.proration === 'payment_days',
-			excludeFromTotal: false,
-			statistical: false,
-			removeIfZero: false,
-			roundToInteger: false,
-			precision: PAYROLL_COMPONENT_PRECISION,
+			excludeFromTotal,
+			statistical,
+			removeIfZero,
+			roundToInteger,
+			precision,
+			...(component.condition !== undefined
+				? { condition: component.condition }
+				: {}),
+			...(component.variableBasedOnTaxableSalary !== undefined
+				? {
+						variableBasedOnTaxableSalary:
+							component.variableBasedOnTaxableSalary,
+					}
+				: {}),
 		};
 		if (component.kind === 'earning') earnings.push(mapped);
 		else if (component.kind === 'deduction') deductions.push(mapped);
@@ -1313,6 +1493,18 @@ export function buildPayrollCalculationInput(
 		}
 	}
 
+	const mappedPrecisions = [
+		...(agreement.components.earnings ?? []),
+		...(agreement.components.deductions ?? []),
+		...(agreement.components.employerContributions ?? []),
+	].map(({ precision }) => precision);
+	const firstPrecision = mappedPrecisions[0];
+	const sharedComponentPrecision =
+		firstPrecision !== undefined &&
+		mappedPrecisions.every((precision) => precision === firstPrecision)
+			? firstPrecision
+			: null;
+
 	const evidenceSummary: PayrollCalculationEvidenceSummary = {
 		employeeId: input.employeeId,
 		month: input.month,
@@ -1335,7 +1527,7 @@ export function buildPayrollCalculationInput(
 		totalWorkingDays,
 		leaveWithoutPayDays,
 		absentDays,
-		componentPrecision: PAYROLL_COMPONENT_PRECISION,
+		componentPrecision: sharedComponentPrecision,
 	};
 
 	if (

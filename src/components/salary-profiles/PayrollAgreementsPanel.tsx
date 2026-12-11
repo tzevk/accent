@@ -1,6 +1,6 @@
 'use client';
 
-import { useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { cn } from '@/lib/cn';
 import { formatCurrency } from '@/lib/format';
@@ -34,9 +34,71 @@ const SECONDARY_BUTTON =
 type ComponentDraft = {
 	code: string;
 	kind: PayrollAgreementComponent['kind'];
+	amountKind: NonNullable<PayrollAgreementComponent['amountKind']>;
 	amount: string;
+	formula: string;
+	condition: string;
 	proration: PayrollAgreementComponent['proration'];
+	statistical: boolean;
+	excludeFromTotal: boolean;
+	variableBasedOnTaxableSalary: boolean;
+	removeIfZero: boolean;
+	roundToInteger: boolean;
+	precision: string;
 };
+
+type ComponentFlagField = Extract<
+	keyof ComponentDraft,
+	| 'statistical'
+	| 'excludeFromTotal'
+	| 'variableBasedOnTaxableSalary'
+	| 'removeIfZero'
+	| 'roundToInteger'
+>;
+
+type FieldError = {
+	path: readonly PropertyKey[];
+	message: string;
+	key: string;
+};
+
+const COMPONENT_FLAG_CONTROLS: ReadonlyArray<{
+	field: ComponentFlagField;
+	suffix: string;
+	label: string;
+	summary: string;
+}> = [
+	{
+		field: 'statistical',
+		suffix: 'statistical',
+		label: 'statistical (reference only)',
+		summary: 'statistical',
+	},
+	{
+		field: 'excludeFromTotal',
+		suffix: 'exclude-from-total',
+		label: 'exclude from total',
+		summary: 'excluded from total',
+	},
+	{
+		field: 'variableBasedOnTaxableSalary',
+		suffix: 'variable-based-on-taxable-salary',
+		label: 'variable based on taxable salary',
+		summary: 'variable based on taxable salary',
+	},
+	{
+		field: 'removeIfZero',
+		suffix: 'remove-if-zero',
+		label: 'remove if zero',
+		summary: 'removed if zero',
+	},
+	{
+		field: 'roundToInteger',
+		suffix: 'round-to-integer',
+		label: 'round to integer',
+		summary: 'rounds to an integer',
+	},
+];
 
 interface AgreementDraft {
 	effectiveFrom: string;
@@ -57,8 +119,17 @@ interface EditingAgreement {
 const EMPTY_COMPONENT: ComponentDraft = {
 	code: '',
 	kind: 'earning',
+	amountKind: 'fixed',
 	amount: '',
+	formula: '',
+	condition: '',
 	proration: 'payment_days',
+	statistical: false,
+	excludeFromTotal: false,
+	variableBasedOnTaxableSalary: false,
+	removeIfZero: false,
+	roundToInteger: false,
+	precision: '2',
 };
 
 const REFERENCE_CURRENCY: ReadonlyArray<readonly [string, string]> = [
@@ -91,8 +162,29 @@ function draftFromAgreement(
 		hourlyWage: terms?.payBasis === 'hourly' ? terms.hourlyWage : '',
 		hourlyWageComponentCode:
 			terms?.payBasis === 'hourly' ? (terms.hourlyWageComponentCode ?? '') : '',
+		// Legacy components arrive without calculation rules. The form shows
+		// the values they were priced with (precision 2, every flag off) as
+		// visible draft values; saving records them explicitly for review.
 		components: terms
-			? terms.components.map((component) => ({ ...component }))
+			? terms.components.map((component) => ({
+					code: component.code,
+					kind: component.kind,
+					amountKind: component.amountKind ?? 'fixed',
+					amount: component.amount ?? '',
+					formula: component.formula ?? '',
+					condition: component.condition ?? '',
+					proration: component.proration,
+					statistical: component.statistical ?? false,
+					excludeFromTotal: component.excludeFromTotal ?? false,
+					variableBasedOnTaxableSalary:
+						component.variableBasedOnTaxableSalary ?? false,
+					removeIfZero: component.removeIfZero ?? false,
+					roundToInteger: component.roundToInteger ?? false,
+					precision:
+						component.precision !== undefined
+							? String(component.precision)
+							: '2',
+				}))
 			: [],
 	};
 }
@@ -125,13 +217,57 @@ function referenceRows(agreement: PayrollAgreement) {
 	return rows;
 }
 
+function componentRuleSummary(component: PayrollAgreementComponent): string[] {
+	const parts: string[] = [];
+	if (component.condition) parts.push(`condition ${component.condition}`);
+	if (component.precision !== undefined) {
+		parts.push(`precision ${component.precision}`);
+	}
+	const flagByField: Record<ComponentFlagField, string> = {
+		statistical: 'statistical',
+		excludeFromTotal: 'excluded from total',
+		variableBasedOnTaxableSalary: 'variable based on taxable salary',
+		removeIfZero: 'removed if zero',
+		roundToInteger: 'rounds to an integer',
+	};
+	for (const { field, summary } of COMPONENT_FLAG_CONTROLS) {
+		if (component[field]) parts.push(flagByField[field] ?? summary);
+	}
+	return parts;
+}
+
+const FIELD_SUFFIX_BY_SCHEMA_FIELD: Record<string, string> = {
+	amountKind: 'amount-kind',
+	excludeFromTotal: 'exclude-from-total',
+	variableBasedOnTaxableSalary: 'variable-based-on-taxable-salary',
+	removeIfZero: 'remove-if-zero',
+	roundToInteger: 'round-to-integer',
+};
+
+const FIELD_LABEL_BY_SCHEMA_FIELD: Record<string, string> = {
+	code: 'code',
+	kind: 'kind',
+	amount: 'amount',
+	amountKind: 'calculation type',
+	formula: 'formula',
+	condition: 'condition',
+	proration: 'proration',
+	statistical: 'statistical',
+	excludeFromTotal: 'exclude from total',
+	variableBasedOnTaxableSalary: 'variable based on taxable salary',
+	removeIfZero: 'remove if zero',
+	roundToInteger: 'round to integer',
+	precision: 'precision',
+};
+
 export function PayrollAgreementsPanel({ employeeId }: { employeeId: number }) {
 	const prefix = useId().replace(/[^a-zA-Z0-9_-]/g, '');
 	const query = usePayrollAgreements(employeeId);
 	const command = usePayrollAgreementCommand(employeeId);
 	const [editing, setEditing] = useState<EditingAgreement | null>(null);
 	const [draft, setDraft] = useState<AgreementDraft | null>(null);
-	const [formError, setFormError] = useState('');
+	const [formErrors, setFormErrors] = useState<FieldError[]>([]);
+	const errorSummaryRef = useRef<HTMLDivElement>(null);
 	const [status, setStatus] = useState('');
 	const [actionError, setActionError] = useState('');
 
@@ -152,7 +288,7 @@ export function PayrollAgreementsPanel({ employeeId }: { employeeId: number }) {
 					: null,
 			datesLocked: mode === 'edit' && agreement.terms !== null,
 		});
-		setFormError('');
+		setFormErrors([]);
 		setActionError('');
 		setStatus('');
 	};
@@ -160,17 +296,17 @@ export function PayrollAgreementsPanel({ employeeId }: { employeeId: number }) {
 	const closeForm = () => {
 		setEditing(null);
 		setDraft(null);
-		setFormError('');
+		setFormErrors([]);
 	};
 
 	const updateDraft = (patch: Partial<AgreementDraft>) => {
 		setDraft((previous) => (previous ? { ...previous, ...patch } : previous));
-		setFormError('');
+		setFormErrors([]);
 	};
 
 	const updateComponent = (
 		index: number,
-		field: keyof ComponentDraft,
+		field: Exclude<keyof ComponentDraft, ComponentFlagField>,
 		value: string
 	) => {
 		setDraft((previous) =>
@@ -183,7 +319,97 @@ export function PayrollAgreementsPanel({ employeeId }: { employeeId: number }) {
 					}
 				: previous
 		);
-		setFormError('');
+		setFormErrors([]);
+	};
+
+	const updateComponentFlag = (
+		index: number,
+		field: ComponentFlagField,
+		checked: boolean
+	) => {
+		setDraft((previous) =>
+			previous
+				? {
+						...previous,
+						components: previous.components.map((component, i) =>
+							i === index ? { ...component, [field]: checked } : component
+						),
+					}
+				: previous
+		);
+		setFormErrors([]);
+	};
+
+	useEffect(() => {
+		if (formErrors.length > 0) errorSummaryRef.current?.focus();
+	}, [formErrors]);
+
+	const componentFieldId = (index: number, suffix: string) =>
+		`${prefix}-component-${index}-${suffix}`;
+	const fieldIdForPath = (path: readonly PropertyKey[]): string => {
+		if (typeof path[1] === 'number') {
+			const field = typeof path[2] === 'string' ? path[2] : 'code';
+			// The original four controls keep their existing ids.
+			if (
+				field === 'code' ||
+				field === 'kind' ||
+				field === 'amount' ||
+				field === 'proration'
+			) {
+				return `${prefix}-${field}-${path[1]}`;
+			}
+			return componentFieldId(
+				path[1],
+				FIELD_SUFFIX_BY_SCHEMA_FIELD[field] ?? field
+			);
+		}
+		if (path[0] === 'hourlyWageComponentCode')
+			return `${prefix}-wage-component`;
+		if (path[0] === 'hourlyWage') return `${prefix}-wage`;
+		if (path[0] === 'components') return `${prefix}-components`;
+		return `${prefix}-form-heading`;
+	};
+	const errorLabelForPath = (path: readonly PropertyKey[]): string => {
+		if (typeof path[1] === 'number') {
+			const field = typeof path[2] === 'string' ? path[2] : '';
+			const label = FIELD_LABEL_BY_SCHEMA_FIELD[field] ?? field;
+			return label
+				? `Component ${path[1] + 1} ${label}`
+				: `Component ${path[1] + 1}`;
+		}
+		if (path[0] === 'hourlyWageComponentCode')
+			return 'Hourly wage component code';
+		if (path[0] === 'hourlyWage') return 'Agreed Hourly Wage';
+		if (path[0] === 'components') return 'Pay components';
+		return 'Pay terms';
+	};
+	const componentFieldError = (
+		index: number,
+		schemaField: string
+	): string | undefined =>
+		formErrors.find(
+			(error) =>
+				error.path[0] === 'components' &&
+				error.path[1] === index &&
+				error.path[2] === schemaField
+		)?.message;
+	const describedByFor = (
+		index: number,
+		suffix: string,
+		helpId?: string
+	): string | undefined => {
+		const ids = [
+			helpId,
+			componentFieldError(
+				index,
+				Object.keys(FIELD_SUFFIX_BY_SCHEMA_FIELD).find(
+					(field) => FIELD_SUFFIX_BY_SCHEMA_FIELD[field] === suffix
+				) ?? suffix
+			)
+				? `${componentFieldId(index, suffix)}-error`
+				: undefined,
+		].filter(Boolean);
+		return ids.length > 0 ? ids.join(' ') : undefined;
 	};
 
 	const copyPrevious = async () => {
@@ -213,6 +439,30 @@ export function PayrollAgreementsPanel({ employeeId }: { employeeId: number }) {
 	const saveReview = async (event: FormEvent) => {
 		event.preventDefault();
 		if (!editing || !draft || busy) return;
+		// Every component leaves the form with explicit calculation rules:
+		// a fixed amount or a formula (never both), an optional condition,
+		// and a recorded precision and flag set.
+		const components: PayrollAgreementTerms['components'] =
+			draft.components.map((component) => ({
+				code: component.code,
+				kind: component.kind,
+				amountKind: component.amountKind,
+				...(component.amountKind === 'fixed'
+					? { amount: component.amount }
+					: { formula: component.formula.trim() }),
+				...(component.condition.trim()
+					? { condition: component.condition.trim() }
+					: {}),
+				proration: component.proration,
+				statistical: component.statistical,
+				excludeFromTotal: component.excludeFromTotal,
+				variableBasedOnTaxableSalary: component.variableBasedOnTaxableSalary,
+				removeIfZero: component.removeIfZero,
+				roundToInteger: component.roundToInteger,
+				...(component.precision.trim() !== ''
+					? { precision: Number(component.precision.trim()) }
+					: {}),
+			}));
 		const candidate: PayrollAgreementTerms =
 			draft.payBasis === 'hourly'
 				? {
@@ -220,17 +470,21 @@ export function PayrollAgreementsPanel({ employeeId }: { employeeId: number }) {
 						payStream: draft.payStream,
 						hourlyWage: draft.hourlyWage,
 						hourlyWageComponentCode: draft.hourlyWageComponentCode,
-						components: draft.components,
+						components,
 					}
 				: {
 						payBasis: 'monthly',
 						payStream: draft.payStream,
-						components: draft.components,
+						components,
 					};
 		const parsed = payrollAgreementTermsSchema.safeParse(candidate);
 		if (!parsed.success) {
-			setFormError(
-				parsed.error.issues[0]?.message ?? 'Check the entered terms.'
+			setFormErrors(
+				parsed.error.issues.map((issue, issueIndex) => ({
+					path: issue.path,
+					message: issue.message || 'Check the entered terms for this field.',
+					key: `${issue.path.join('.')}-${issueIndex}`,
+				}))
 			);
 			return;
 		}
@@ -417,10 +671,16 @@ export function PayrollAgreementsPanel({ employeeId }: { employeeId: number }) {
 														{agreement.terms.components.map((component) => (
 															<li key={component.code}>
 																{component.code} ({component.kind}) —{' '}
-																{formatCurrency(component.amount)} ·{' '}
+																{component.amountKind === 'formula' &&
+																component.formula
+																	? `formula ${component.formula}`
+																	: formatCurrency(component.amount ?? '')}{' '}
+																·{' '}
 																{component.proration === 'fixed'
 																	? 'fixed amount'
 																	: 'prorated by payment days'}
+																{componentRuleSummary(component).length > 0 &&
+																	` · ${componentRuleSummary(component).join(' · ')}`}
 															</li>
 														))}
 													</ul>
@@ -666,7 +926,7 @@ export function PayrollAgreementsPanel({ employeeId }: { employeeId: number }) {
 						)}
 					</fieldset>
 
-					<fieldset className="mt-4">
+					<fieldset id={`${prefix}-components`} className="mt-4">
 						<legend className="text-sm font-medium text-foreground">
 							Pay components
 						</legend>
@@ -697,8 +957,20 @@ export function PayrollAgreementsPanel({ employeeId }: { employeeId: number }) {
 													updateComponent(index, 'code', event.target.value)
 												}
 												placeholder="basic"
+												aria-invalid={
+													componentFieldError(index, 'code') ? true : undefined
+												}
+												aria-describedby={describedByFor(index, 'code')}
 												className={FIELD_CLASS}
 											/>
+											{componentFieldError(index, 'code') && (
+												<p
+													id={`${componentFieldId(index, 'code')}-error`}
+													className="mt-1 text-xs font-medium text-red-700"
+												>
+													{componentFieldError(index, 'code')}
+												</p>
+											)}
 										</div>
 										<div>
 											<label
@@ -719,6 +991,10 @@ export function PayrollAgreementsPanel({ employeeId }: { employeeId: number }) {
 														event.target.value as ComponentDraft['kind']
 													)
 												}
+												aria-invalid={
+													componentFieldError(index, 'kind') ? true : undefined
+												}
+												aria-describedby={describedByFor(index, 'kind')}
 												className={FIELD_CLASS}
 											>
 												<option value="earning">Earning</option>
@@ -727,26 +1003,53 @@ export function PayrollAgreementsPanel({ employeeId }: { employeeId: number }) {
 													Employer contribution
 												</option>
 											</select>
+											{componentFieldError(index, 'kind') && (
+												<p
+													id={`${componentFieldId(index, 'kind')}-error`}
+													className="mt-1 text-xs font-medium text-red-700"
+												>
+													{componentFieldError(index, 'kind')}
+												</p>
+											)}
 										</div>
 										<div>
 											<label
-												htmlFor={`${prefix}-amount-${index}`}
+												htmlFor={componentFieldId(index, 'amount-kind')}
 												className="mb-1 block text-sm font-medium text-foreground"
 											>
-												Component {index + 1} amount
+												Component {index + 1} calculation type
 											</label>
-											<input
-												id={`${prefix}-amount-${index}`}
-												name={`componentAmount${index}`}
-												type="text"
-												inputMode="decimal"
+											<select
+												id={componentFieldId(index, 'amount-kind')}
+												name={`componentAmountKind${index}`}
 												disabled={busy}
-												value={component.amount}
+												value={component.amountKind}
 												onChange={(event) =>
-													updateComponent(index, 'amount', event.target.value)
+													updateComponent(
+														index,
+														'amountKind',
+														event.target.value as ComponentDraft['amountKind']
+													)
 												}
+												aria-invalid={
+													componentFieldError(index, 'amountKind')
+														? true
+														: undefined
+												}
+												aria-describedby={describedByFor(index, 'amount-kind')}
 												className={FIELD_CLASS}
-											/>
+											>
+												<option value="fixed">Fixed amount</option>
+												<option value="formula">Formula</option>
+											</select>
+											{componentFieldError(index, 'amountKind') && (
+												<p
+													id={`${componentFieldId(index, 'amount-kind')}-error`}
+													className="mt-1 text-xs font-medium text-red-700"
+												>
+													{componentFieldError(index, 'amountKind')}
+												</p>
+											)}
 										</div>
 										<div>
 											<label
@@ -767,6 +1070,12 @@ export function PayrollAgreementsPanel({ employeeId }: { employeeId: number }) {
 														event.target.value as ComponentDraft['proration']
 													)
 												}
+												aria-invalid={
+													componentFieldError(index, 'proration')
+														? true
+														: undefined
+												}
+												aria-describedby={describedByFor(index, 'proration')}
 												className={FIELD_CLASS}
 											>
 												<option value="payment_days">
@@ -774,8 +1083,263 @@ export function PayrollAgreementsPanel({ employeeId }: { employeeId: number }) {
 												</option>
 												<option value="fixed">Fixed amount</option>
 											</select>
+											{componentFieldError(index, 'proration') && (
+												<p
+													id={`${componentFieldId(index, 'proration')}-error`}
+													className="mt-1 text-xs font-medium text-red-700"
+												>
+													{componentFieldError(index, 'proration')}
+												</p>
+											)}
 										</div>
 									</div>
+									<div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+										{component.amountKind === 'fixed' ? (
+											<div>
+												<label
+													htmlFor={`${prefix}-amount-${index}`}
+													className="mb-1 block text-sm font-medium text-foreground"
+												>
+													Component {index + 1} amount
+												</label>
+												<input
+													id={`${prefix}-amount-${index}`}
+													name={`componentAmount${index}`}
+													type="text"
+													inputMode="decimal"
+													disabled={busy}
+													value={component.amount}
+													onChange={(event) =>
+														updateComponent(index, 'amount', event.target.value)
+													}
+													aria-invalid={
+														componentFieldError(index, 'amount')
+															? true
+															: undefined
+													}
+													aria-describedby={describedByFor(index, 'amount')}
+													className={FIELD_CLASS}
+												/>
+												{componentFieldError(index, 'amount') && (
+													<p
+														id={`${componentFieldId(index, 'amount')}-error`}
+														className="mt-1 text-xs font-medium text-red-700"
+													>
+														{componentFieldError(index, 'amount')}
+													</p>
+												)}
+											</div>
+										) : (
+											<div>
+												<label
+													htmlFor={componentFieldId(index, 'formula')}
+													className="mb-1 block text-sm font-medium text-foreground"
+												>
+													Component {index + 1} formula
+												</label>
+												<input
+													id={componentFieldId(index, 'formula')}
+													name={`componentFormula${index}`}
+													type="text"
+													disabled={busy}
+													value={component.formula}
+													onChange={(event) =>
+														updateComponent(
+															index,
+															'formula',
+															event.target.value
+														)
+													}
+													autoCapitalize="none"
+													autoCorrect="off"
+													spellCheck={false}
+													aria-invalid={
+														componentFieldError(index, 'formula')
+															? true
+															: undefined
+													}
+													aria-describedby={describedByFor(
+														index,
+														'formula',
+														`${componentFieldId(index, 'formula')}-help`
+													)}
+													className={FIELD_CLASS}
+												/>
+												<p
+													id={`${componentFieldId(index, 'formula')}-help`}
+													className="mt-1 text-xs text-muted-foreground"
+												>
+													Use numbers, earlier component codes, payment_days,
+													total_working_days, gross_pay, or leave_without_pay
+													with + - * / and parentheses, or min, max, ceil,
+													floor. Example: basic * 0.5
+												</p>
+												{componentFieldError(index, 'formula') && (
+													<p
+														id={`${componentFieldId(index, 'formula')}-error`}
+														className="mt-1 text-xs font-medium text-red-700"
+													>
+														{componentFieldError(index, 'formula')}
+													</p>
+												)}
+											</div>
+										)}
+										<div>
+											<label
+												htmlFor={componentFieldId(index, 'condition')}
+												className="mb-1 block text-sm font-medium text-foreground"
+											>
+												Component {index + 1} condition
+											</label>
+											<input
+												id={componentFieldId(index, 'condition')}
+												name={`componentCondition${index}`}
+												type="text"
+												disabled={busy}
+												value={component.condition}
+												onChange={(event) =>
+													updateComponent(
+														index,
+														'condition',
+														event.target.value
+													)
+												}
+												autoCapitalize="none"
+												autoCorrect="off"
+												spellCheck={false}
+												aria-invalid={
+													componentFieldError(index, 'condition')
+														? true
+														: undefined
+												}
+												aria-describedby={describedByFor(
+													index,
+													'condition',
+													`${componentFieldId(index, 'condition')}-help`
+												)}
+												className={FIELD_CLASS}
+											/>
+											<p
+												id={`${componentFieldId(index, 'condition')}-help`}
+												className="mt-1 text-xs text-muted-foreground"
+											>
+												Leave blank to always apply. Use comparisons with
+												earlier codes and context fields such as payment_days,
+												joined by and, or, not. Example: basic &gt; 0
+											</p>
+											{componentFieldError(index, 'condition') && (
+												<p
+													id={`${componentFieldId(index, 'condition')}-error`}
+													className="mt-1 text-xs font-medium text-red-700"
+												>
+													{componentFieldError(index, 'condition')}
+												</p>
+											)}
+										</div>
+										<div>
+											<label
+												htmlFor={componentFieldId(index, 'precision')}
+												className="mb-1 block text-sm font-medium text-foreground"
+											>
+												Component {index + 1} precision
+											</label>
+											<input
+												id={componentFieldId(index, 'precision')}
+												name={`componentPrecision${index}`}
+												type="text"
+												inputMode="numeric"
+												disabled={busy}
+												value={component.precision}
+												onChange={(event) =>
+													updateComponent(
+														index,
+														'precision',
+														event.target.value
+													)
+												}
+												aria-invalid={
+													componentFieldError(index, 'precision')
+														? true
+														: undefined
+												}
+												aria-describedby={describedByFor(
+													index,
+													'precision',
+													`${componentFieldId(index, 'precision')}-help`
+												)}
+												className={FIELD_CLASS}
+											/>
+											<p
+												id={`${componentFieldId(index, 'precision')}-help`}
+												className="mt-1 text-xs text-muted-foreground"
+											>
+												Whole number from 0 to 6. 2 matches amounts entered to
+												two decimal places.
+											</p>
+											{componentFieldError(index, 'precision') && (
+												<p
+													id={`${componentFieldId(index, 'precision')}-error`}
+													className="mt-1 text-xs font-medium text-red-700"
+												>
+													{componentFieldError(index, 'precision')}
+												</p>
+											)}
+										</div>
+									</div>
+									<fieldset className="mt-3">
+										<legend className="text-xs font-medium text-muted-foreground">
+											Component {index + 1} flags
+										</legend>
+										<div className="mt-1 flex flex-wrap gap-x-4 gap-y-2">
+											{COMPONENT_FLAG_CONTROLS.map((control) => (
+												<span
+													key={control.field}
+													className="inline-flex items-center gap-1.5"
+												>
+													<input
+														id={componentFieldId(index, control.suffix)}
+														name={`component${control.field}${index}`}
+														type="checkbox"
+														disabled={busy}
+														checked={component[control.field]}
+														onChange={(event) =>
+															updateComponentFlag(
+																index,
+																control.field,
+																event.target.checked
+															)
+														}
+														aria-invalid={
+															componentFieldError(index, control.field)
+																? true
+																: undefined
+														}
+														aria-describedby={describedByFor(
+															index,
+															control.suffix
+														)}
+													/>
+													<label
+														htmlFor={componentFieldId(index, control.suffix)}
+														className="text-sm text-foreground"
+													>
+														Component {index + 1} {control.label}
+													</label>
+												</span>
+											))}
+										</div>
+										{COMPONENT_FLAG_CONTROLS.map((control) =>
+											componentFieldError(index, control.field) ? (
+												<p
+													key={`${control.field}-error`}
+													id={`${componentFieldId(index, control.suffix)}-error`}
+													className="mt-1 text-xs font-medium text-red-700"
+												>
+													{componentFieldError(index, control.field)}
+												</p>
+											) : null
+										)}
+									</fieldset>
 									<button
 										type="button"
 										disabled={busy}
@@ -807,13 +1371,29 @@ export function PayrollAgreementsPanel({ employeeId }: { employeeId: number }) {
 						</button>
 					</fieldset>
 
-					{formError && (
-						<p
+					{formErrors.length > 0 && (
+						<div
+							ref={errorSummaryRef}
+							tabIndex={-1}
 							role="alert"
-							className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800"
+							className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800 focus:outline-none focus:ring-2 focus:ring-ring"
 						>
-							{formError}
-						</p>
+							<p className="font-medium">
+								Check the entered terms before saving:
+							</p>
+							<ul className="mt-1 list-disc space-y-1 pl-5">
+								{formErrors.map((error) => (
+									<li key={error.key}>
+										<a
+											href={`#${fieldIdForPath(error.path)}`}
+											className="underline"
+										>
+											{errorLabelForPath(error.path)}: {error.message}
+										</a>
+									</li>
+								))}
+							</ul>
+						</div>
 					)}
 
 					<div className="mt-4 flex flex-wrap gap-2">

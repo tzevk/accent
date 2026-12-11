@@ -518,6 +518,83 @@ function evaluateCondition(
 	return parser.evaluateCondition();
 }
 
+export type PayrollExpressionMode = 'formula' | 'condition';
+
+/**
+ * Review-time validation on the calculator's own restricted grammar (#501).
+ *
+ * Reuses the tokenizer and parser above — there is no second expression
+ * language and no dynamic evaluation. References are checked strictly: an
+ * unknown identifier anywhere (including a branch the runtime parser would
+ * short-circuit for the dummy values below) is rejected, as are unsupported
+ * functions and keywords in formulas. A parse pass with dummy values (every
+ * allowed reference = 1, `leave_without_pay` = 0 as in the full-cycle
+ * context) then proves the expression is well-formed and catches literal
+ * division by zero. Value-dependent failures (for example a divisor that is
+ * zero only for a particular period) can only surface when the component is
+ * priced; this check never prices pay.
+ */
+export function validatePayrollComponentExpression(input: {
+	code: string;
+	expression: string;
+	mode: PayrollExpressionMode;
+	/** Component codes the expression may reference at its evaluation point. */
+	references: readonly string[];
+}): void {
+	const { code, expression, mode } = input;
+	const label = `${mode} for ${code}`;
+	if (typeof expression !== 'string' || !expression.trim()) {
+		throw new Error(`Missing ${mode} for component ${code}`);
+	}
+	const contextReferences = new Set([
+		'payment_days',
+		'total_working_days',
+		'gross_pay',
+		'leave_without_pay',
+		...input.references,
+	]);
+	const tokens = tokenize(expression, label);
+	for (let index = 0; index < tokens.length; index += 1) {
+		const token = tokens[index];
+		if (!token || token.type !== 'ident') continue;
+		const next = tokens[index + 1];
+		if (next?.type === 'lparen') {
+			if (!SUPPORTED_FUNCTIONS.has(token.value)) {
+				throw new Error(
+					`Unsupported function "${token.value}" in ${label}: supported functions are min, max, ceil, floor`
+				);
+			}
+			continue;
+		}
+		if (KEYWORDS.has(token.value)) {
+			if (mode === 'formula') {
+				throw new Error(
+					`Unsupported keyword "${token.value}" in ${label}: conditions support and/or/not, formulas do not`
+				);
+			}
+			continue;
+		}
+		if (!contextReferences.has(token.value)) {
+			throw new Error(`Unknown reference "${token.value}" in ${label}`);
+		}
+	}
+	const context = new Map<string, Amount>();
+	for (const reference of contextReferences) {
+		context.set(reference, reference === 'leave_without_pay' ? R(0) : R(1));
+	}
+	const parser = new ExpressionParser(expression, context, label, mode);
+	if (mode === 'condition') {
+		parser.evaluateCondition();
+		return;
+	}
+	parser.evaluateArithmetic();
+	if (!parser.exhausted) {
+		throw new Error(
+			`Malformed formula for ${code}: unexpected trailing tokens in "${expression}"`
+		);
+	}
+}
+
 // ── Component evaluation ──────────────────────────────────────────────
 
 type SectionName = 'earnings' | 'deductions' | 'employerContributions';
