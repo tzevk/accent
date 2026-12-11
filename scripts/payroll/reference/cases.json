@@ -1,0 +1,120 @@
+{
+	"settings": {
+		"currency": "INR",
+		"currencyPrecision": 2,
+		"roundingMethod": "Commercial Rounding",
+		"payrollBasedOn": "Leave Application",
+		"includeHolidaysInWorkingDays": false,
+		"enableMultiCompanyPayroll": false,
+		"enableLwf": false,
+		"timeZone": "Asia/Kolkata",
+		"fiscalStart": "2026-04-01",
+		"fiscalEnd": "2027-03-31",
+		"holidayDates": ["2026-09-06", "2026-09-13", "2026-09-20", "2026-09-27"]
+	},
+	"cases": [
+		{
+			"id": "monthly-no-project-hours",
+			"kind": "monthly",
+			"month": "2026-09",
+			"projectHours": "0",
+			"base": "26000"
+		},
+		{
+			"id": "partial-with-fixed-prorated-and-lwp",
+			"kind": "monthly",
+			"month": "2026-09",
+			"base": "26000",
+			"joiningDate": "2026-09-08",
+			"relievingDate": "2026-09-24",
+			"unpaidLeaveDate": "2026-09-14",
+			"extraEarnings": [
+				{
+					"component": "Reference Fixed",
+					"amount": "1100.25",
+					"masterDependsOnPaymentDays": false,
+					"structureDependsOnPaymentDays": false
+				},
+				{
+					"component": "Reference Prorated",
+					"amount": "1000.33",
+					"masterDependsOnPaymentDays": true,
+					"structureDependsOnPaymentDays": true
+				},
+				{
+					"component": "Reference Attendance Bonus",
+					"amount": "500",
+					"masterDependsOnPaymentDays": false,
+					"structureDependsOnPaymentDays": false,
+					"condition": "leave_without_pay == 0"
+				}
+			],
+			"deduction": {
+				"component": "Reference Gross Dependency",
+				"formula": "RFB * 0.025"
+			}
+		},
+		{
+			"id": "hourly-zero",
+			"kind": "hourly",
+			"month": "2026-09",
+			"hourRate": "123.45",
+			"submittedPayableHours": "0"
+		},
+		{
+			"id": "hourly-nonzero",
+			"kind": "hourly",
+			"month": "2026-09",
+			"hourRate": "123.45",
+			"submittedPayableHours": "7.5"
+		},
+		{
+			"id": "hourly-missing",
+			"kind": "accent-blocker",
+			"month": "2026-09",
+			"hourRate": "123.45",
+			"submittedPayableHours": null,
+			"expectedBlocker": "missing-submitted-payable-hours"
+		},
+		{
+			"id": "statutory-esi-at-ceiling",
+			"kind": "statutory",
+			"month": "2026-08",
+			"base": "21000",
+			"employmentState": "Karnataka",
+			"epfApplicable": true,
+			"isPersonWithDisability": false,
+			"contributeOnActualPfWage": false
+		},
+		{
+			"id": "statutory-esi-above-ceiling",
+			"kind": "statutory",
+			"month": "2026-09",
+			"base": "21001",
+			"employmentState": "Karnataka",
+			"epfApplicable": true,
+			"isPersonWithDisability": false,
+			"contributeOnActualPfWage": false
+		},
+		{
+			"id": "statutory-epf-revised-pt-at-threshold",
+			"kind": "statutory",
+			"month": "2026-10",
+			"base": "25000",
+			"employmentState": "Karnataka",
+			"epfApplicable": true,
+			"isPersonWithDisability": false,
+			"contributeOnActualPfWage": false
+		},
+		{
+			"id": "midyear-tax-reviewed-opening",
+			"kind": "tax",
+			"month": "2026-10",
+			"assignmentDate": "2026-10-01",
+			"base": "180000",
+			"taxSlab": "New Tax Regime: 2025-2026",
+			"openingTaxableEarnings": "960000",
+			"openingTaxDeducted": "62000"
+		}
+	]
+}
