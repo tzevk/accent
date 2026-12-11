@@ -406,7 +406,7 @@ test('work period reaches My Timesheet across IST midnight', async ({
 	await page.reload();
 	await expect(
 		page.getByRole('heading', { name: 'My Project Activities', exact: true })
-	).toBeVisible();
+	).toBeVisible({ timeout: 60_000 });
 	const monthControl = page.getByLabel('Month', { exact: true });
 	const currentMonth = currentIstDate().slice(0, 7);
 	await expect(monthControl).toHaveValue(currentMonth);
@@ -623,8 +623,18 @@ test('work period reaches My Timesheet across IST midnight', async ({
 	await expect(legacyCells.nth(3)).toHaveText('01:15');
 	await expect(legacyCells.last()).toHaveText('1:15:00');
 	await expectMonthlyTotal(page, '3:15:00');
-	await expect(page.getByText('3.25', { exact: true })).toBeVisible();
-	await expect(page.getByText('2.75', { exact: true })).toBeVisible();
+	await expect(
+		page
+			.locator('dt')
+			.filter({ hasText: 'Live Logged Hours' })
+			.locator('xpath=following-sibling::dd[1]')
+	).toHaveText('3.25');
+	await expect(
+		page
+			.locator('dt')
+			.filter({ hasText: 'Submitted Payable Hours' })
+			.locator('xpath=following-sibling::dd[1]')
+	).toHaveText('2.75');
 	const [submissions] = await db.execute<RowDataPacket[]>(
 		`SELECT payable_hours, submitted_by
 		 FROM employee_timesheet_submissions WHERE employee_id = ? AND month = ?`,

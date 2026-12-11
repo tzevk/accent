@@ -2,6 +2,11 @@ import { test, expect } from '../support/test.ts';
 import type { Dialog } from '@playwright/test';
 import { signInThroughUi } from '../support/auth.ts';
 import {
+	closeDesktopHrMenu,
+	openDesktopHrMenu,
+	openHrDestination,
+} from '../support/hr-navigation.ts';
+import {
 	readPayrollRunState,
 	seedPayrollRunFixture,
 	type PayrollOperationsFixture,
@@ -62,10 +67,27 @@ test('finalizing an eligible draft month locks the saved employee roster', async
 	await page.setViewportSize({ width: 1440, height: 900 });
 
 	await signInThroughUi(page, operator);
-	await page.goto('/admin/payroll');
+	// HR is the one navigation surface for payroll destinations; the
+	// unrelated Admin group is not in it.
+	const hrPopup = await openDesktopHrMenu(page);
+	for (const name of ['Payroll Run', 'Salary Profiles', 'My Payroll Slips']) {
+		await expect(
+			hrPopup.getByRole('link', { name, exact: true })
+		).toBeVisible();
+	}
+	await expect(
+		hrPopup.getByText('Cash & Expenses', { exact: true })
+	).toHaveCount(0);
+	await expect(
+		hrPopup.getByRole('link', { name: 'User Master', exact: true })
+	).toHaveCount(0);
+	await hrPopup.getByRole('link', { name: 'Payroll Run', exact: true }).click();
 	await expect(
 		page.getByRole('heading', { name: /^Payroll Run/ })
 	).toBeVisible();
+	// The hover popup survives the link press; close it so it cannot sit over
+	// the month picker or the finalize control.
+	await closeDesktopHrMenu(page, hrPopup);
 
 	const runRead = page.waitForResponse(
 		(response) =>
@@ -246,7 +268,7 @@ test('marking a finalized month paid records the chosen payment date', async ({
 	expect(before.slips[0]?.paymentDate).toBeNull();
 
 	await signInThroughUi(page, operator);
-	await page.goto('/admin/payroll');
+	await openHrDestination(page, 'Payroll Run');
 	await expect(
 		page.getByRole('heading', { name: /^Payroll Run/ })
 	).toBeVisible();

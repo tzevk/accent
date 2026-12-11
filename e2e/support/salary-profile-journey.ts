@@ -30,6 +30,11 @@ import {
 } from '../fixtures/salary-profiles.ts';
 import { signInThroughUi, type E2ECredentials } from './auth.ts';
 import { guardPayrollWrites } from './payroll-review-journey.ts';
+import {
+	closeDesktopHrMenu,
+	openDesktopHrMenu,
+	primaryNavigation,
+} from './hr-navigation.ts';
 
 export interface SalaryCommandResult {
 	operation: string;
@@ -292,8 +297,8 @@ const UNSAVED_SALARY_CONFIRM =
  * Required" overlay when an assigned activity has no daily entry for today.
  * The fixture's in-progress activity has pending entries, so a fresh sign-in
  * session really sees it. It is a native modal <dialog>, which makes the rest
- * of the page inert and blocks the Admin menu, so it must be dismissed before
- * any workspace interaction.
+ * of the page inert and blocks the primary navigation menus, so it must be
+ * dismissed before any workspace interaction.
  *
  * The prompt is decided by the dashboard's tier-1 activity read and mounts with
  * the dashboard shell, so this waits for that shell and then dismisses through
@@ -368,28 +373,20 @@ function credentials(identity: {
 }
 
 /**
- * A payroll-only, non-admin session must see the Payroll group and reach the
- * workspace without being shown unrelated Admin groups. The menu is the real
- * navigation path, not a direct URL jump.
+ * A payroll-only, non-admin session must reach the workspace through the real
+ * navigation. HR carries the Payroll group, the unrelated Admin trigger is not
+ * rendered for this identity, and the group's real link opens the workspace.
  */
 export async function openSalaryProfilesThroughPayrollMenu(
 	page: Page
 ): Promise<void> {
-	const primaryNav = page.getByRole('navigation', {
-		name: 'Primary',
-		exact: true,
-	});
-	const adminMenu = primaryNav.getByRole('button', {
-		name: 'Admin',
-		exact: true,
-	});
-	await adminMenu.hover();
-	await expect(adminMenu).toHaveAttribute('aria-expanded', 'true');
-	await expect(adminMenu).toHaveAttribute('aria-controls', /\S+/);
-	const popupId = await adminMenu.getAttribute('aria-controls');
-	// The popup renders outside the primary navigation. Follow the trigger's
-	// accessibility relationship so these checks exclude the sidebar.
-	const popup = page.locator(`id=${popupId}`);
+	await expect(
+		primaryNavigation(page).getByRole('button', {
+			name: 'Admin',
+			exact: true,
+		})
+	).toHaveCount(0);
+	const popup = await openDesktopHrMenu(page);
 	await expect(popup.getByText('Payroll', { exact: true })).toBeVisible();
 	const salaryProfiles = popup.getByRole('link', {
 		name: 'Salary Profiles',
@@ -406,6 +403,9 @@ export async function openSalaryProfilesThroughPayrollMenu(
 	await expect(
 		page.getByRole('heading', { name: 'Salary Profiles', exact: true })
 	).toBeVisible();
+	// The hover popup survives the link press; leaving it open would sit over
+	// the workspace's own controls for the next action.
+	await closeDesktopHrMenu(page, popup);
 }
 
 /* ── directory ─────────────────────────────────────────────────────── */

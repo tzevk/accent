@@ -9,6 +9,7 @@
 | [test.ts](../../../../e2e/support/test.ts)                                     | The only supported Playwright entry point. Adds worker `runtime` and `db`, per-test `namespace`, and an opt-in `salaryProfiles` fixture                         |
 | [runtime.ts](../../../../e2e/support/runtime.ts)                               | Parses the orchestrator-published `E2E_*` environment and opens an independent `mysql2` connection with `dateStrings: true`                                     |
 | [auth.ts](../../../../e2e/support/auth.ts)                                     | Fills the real `/signin` form and waits for `/admin/dashboard` or `/user/dashboard`; there is no bypass                                                         |
+| [hr-navigation.ts](../../../../e2e/support/hr-navigation.ts)                   | Opens HR links through the permission-filtered header and waits for the destination.                                                                            |
 | [payroll-review-journey.ts](../../../../e2e/support/payroll-review-journey.ts) | Typed company-sheet projection assertions, column lookup, frozen identity-column layout, slip document text and a payroll-write request guard                   |
 | [salary-profile-journey.ts](../../../../e2e/support/salary-profile-journey.ts) | Salary directory/editor journey mechanics, command settle barrier, stale-editor conflict, generation, dirty-navigation proof and independent state expectations |
 

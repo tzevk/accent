@@ -2,6 +2,11 @@ import { readFile } from 'node:fs/promises';
 import { test, expect } from '../support/test.ts';
 import { signInThroughUi } from '../support/auth.ts';
 import {
+	closeDesktopHrMenu,
+	openDesktopHrMenu,
+	openMobileHrMenu,
+} from '../support/hr-navigation.ts';
+import {
 	readPayrollRunState,
 	seedEmployeePayslipFixture,
 	type EmployeePayslipFixture,
@@ -43,8 +48,8 @@ test.afterEach(async () => {
 
 // Actor: The current Employee, signed in with an ordinary account whose empty custom role grants no payroll permission.
 // Starting state: One finalized Payroll Run month whose only Payroll Slip belongs to that Employee and is already paid on its month-end date.
-// Action: Open My Payroll Slips, download the month's PDF, then reload the page.
-// Proof: The row shows the month, ₹45,000.00, paid and the payment date before and after reload; the downloaded file is named for this Employee and month, is a real PDF containing that same identity and month, and the independent database read keeps the slip paid on that date.
+// Action: Open the HR group on desktop and mobile, open My Payroll Slips, download the month's PDF, then reload the page.
+// Proof: The HR group exposes My Payroll Slips and My Timesheet and no payroll administration destination; the row shows the month, ₹45,000.00, paid and the payment date before and after reload; the downloaded file is named for this Employee and month, is a real PDF containing that same identity and month, and the independent database read keeps the slip paid on that date.
 test('an employee opens a paid Payslip and downloads the matching PDF', async ({
 	page,
 	db,
@@ -64,10 +69,29 @@ test('an employee opens a paid Payslip and downloads the matching PDF', async ({
 	await page.setViewportSize({ width: 1440, height: 900 });
 
 	await signInThroughUi(page, seeded.employeeUser);
-	await page.goto('/user/payslips');
+	const hrPopup = await openDesktopHrMenu(page);
+	await expect(
+		hrPopup.getByRole('link', { name: 'My Payroll Slips', exact: true })
+	).toBeVisible();
+	await expect(
+		hrPopup.getByRole('link', { name: 'My Timesheet', exact: true })
+	).toBeVisible();
+	await expect(
+		hrPopup.getByRole('link', { name: 'Payroll Run', exact: true })
+	).toHaveCount(0);
+	await expect(
+		hrPopup.getByRole('link', { name: 'Salary Profiles', exact: true })
+	).toHaveCount(0);
+	// The HR link is the reachable self-service path, not a direct URL jump.
+	await hrPopup
+		.getByRole('link', { name: 'My Payroll Slips', exact: true })
+		.click();
 	await expect(
 		page.getByRole('heading', { name: 'My Payroll Slips', exact: true })
 	).toBeVisible();
+	// The hover popup survives the link press; close it so it cannot sit over
+	// the payslip row's download control.
+	await closeDesktopHrMenu(page, hrPopup);
 
 	const payslipRow = () =>
 		page
@@ -104,6 +128,17 @@ test('an employee opens a paid Payslip and downloads the matching PDF', async ({
 	await expect(payslipRow()).toHaveCount(1);
 	await expect(payslipRow().getByText('paid', { exact: true })).toBeVisible();
 	await expect(payslipRow()).toContainText(paidOn);
+
+	// The small navigation surface carries the same self-service destination
+	// and still does not reveal payroll administration.
+	await page.setViewportSize({ width: 390, height: 844 });
+	const mobileSheet = await openMobileHrMenu(page);
+	await expect(
+		mobileSheet.getByRole('link', { name: 'My Payroll Slips', exact: true })
+	).toBeVisible();
+	await expect(
+		mobileSheet.getByRole('link', { name: 'Payroll Run', exact: true })
+	).toHaveCount(0);
 
 	const stored = await readPayrollRunState(db, seeded);
 	expect(stored.run?.status).toBe('finalized');

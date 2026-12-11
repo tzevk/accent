@@ -316,8 +316,8 @@ every payroll API additionally checks `RESOURCES.PAYROLL` (generate needs
 
 ## Running the month
 
-1. Open `/admin/payroll`, choose the month, pick the **Payroll** or **Contract**
-   stream.
+1. Open **HR → Payroll Run**, choose the month, and select **Payroll** or
+   **Contract**.
 2. **Generate Payroll Slips** (`POST /api/payroll/generate`) — creates the month's Payroll Run as `draft` on first use.
    It generates slips for eligible Employees in the selected pay stream using the shared monthly employment rule.
    The covering canonical Salary Profile takes precedence over the legacy `salary_structures` fallback (ADR-0001).
