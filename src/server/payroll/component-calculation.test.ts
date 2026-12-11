@@ -118,6 +118,93 @@ describe('Frappe payroll components', () => {
 		expect(result.earnings[0]?.amount.toString()).toBe('975');
 	});
 
+	it('lets the Salary Component master flag overwrite the structure proration flag', () => {
+		// SalaryStructure.set_missing_values in Frappe overwrites each
+		// structure row's depends_on_payment_days from the Salary Component
+		// master, so a conflicting structure flag does not survive.
+		const result = calculatePayrollComponents({
+			...monthly,
+			components: {
+				earnings: [
+					fixed('MASTER_ON', '1000', {
+						dependsOnPaymentDays: false,
+						masterDependsOnPaymentDays: true,
+					}),
+					fixed('MASTER_OFF', '1000', {
+						dependsOnPaymentDays: true,
+						masterDependsOnPaymentDays: false,
+					}),
+					// No master flag supplied: the resolved flag is used as before.
+					fixed('RESOLVED_ON', '1000', { dependsOnPaymentDays: true }),
+				],
+			},
+		});
+
+		expect(result.earnings.map(({ amount }) => amount.toString())).toEqual([
+			'750',
+			'1000',
+			'750',
+		]);
+	});
+
+	it('short-circuits dead condition branches like Python and/or', () => {
+		const result = calculatePayrollComponents({
+			...monthly,
+			components: {
+				earnings: [
+					fixed('BASIC', '1000'),
+					fixed('DEAD_AND', '1', {
+						condition: 'payment_days > 99 and UNKNOWN_REF > 0',
+					}),
+					fixed('DEAD_AND_DIV', '1', {
+						condition: 'payment_days > 99 and 1 / 0 > 0',
+					}),
+					fixed('DEAD_NESTED', '1', {
+						condition: 'payment_days > 99 and (UNKNOWN_REF > 0 or 1 / 0 > 0)',
+					}),
+					fixed('LIVE_OR', '7', {
+						condition: 'payment_days > 0 or UNKNOWN_REF > 0',
+					}),
+					fixed('LIVE_OR_DIV', '8', {
+						condition: 'payment_days > 0 or 1 / 0 > 0',
+					}),
+				],
+			},
+		});
+
+		expect(result.earnings.map(({ code }) => code)).toEqual([
+			'BASIC',
+			'LIVE_OR',
+			'LIVE_OR_DIV',
+		]);
+		expect(() =>
+			calculatePayrollComponents({
+				...monthly,
+				components: {
+					earnings: [
+						fixed('BASIC', '1000'),
+						fixed('LIVE_AND', '1', {
+							condition: 'payment_days > 0 and UNKNOWN_REF > 0',
+						}),
+					],
+				},
+			})
+		).toThrow(/Unknown reference "UNKNOWN_REF"/);
+		expect(() =>
+			calculatePayrollComponents({
+				...monthly,
+				components: {
+					earnings: [
+						fixed('BASIC', '1000'),
+						fixed('LIVE_OR_RHS', '1', {
+							condition: 'payment_days > 99 or UNKNOWN_REF > 0',
+						}),
+					],
+				},
+			})
+		).toThrow(/Unknown reference "UNKNOWN_REF"/);
+	});
+
 	it('omits condition-false rows and keeps statistical rows reference-only', () => {
 		const result = calculatePayrollComponents({
 			...monthly,
@@ -146,6 +233,34 @@ describe('Frappe payroll components', () => {
 		]);
 		expect(result.statisticalComponents[0]?.amount.toString()).toBe('500');
 		expect(result.periodCtc.toString()).toBe('1057');
+	});
+
+	it('resolves condition-omitted components as zero for later formulas', () => {
+		// The omitted row reads 0 in the actual context, while its full-cycle
+		// default (SSA context, leave_without_pay 0) still feeds the default
+		// evaluation of a later payment-day-dependent formula.
+		const result = calculatePayrollComponents({
+			...monthly,
+			leaveWithoutPay: '1',
+			components: {
+				earnings: [
+					fixed('OMITTED', '1000', {
+						condition: 'leave_without_pay == 0',
+					}),
+					formula('ONOMITTED', 'OMITTED + 10'),
+					formula('ONDEFAULT', 'OMITTED * 0.5', {
+						dependsOnPaymentDays: true,
+					}),
+				],
+			},
+		});
+
+		expect(
+			result.earnings.map(({ code, amount }) => [code, amount.toString()])
+		).toEqual([
+			['ONOMITTED', '10'],
+			['ONDEFAULT', '375'],
+		]);
 	});
 
 	it('drops zero rows only when removeIfZero is set, keeping a zero context value', () => {

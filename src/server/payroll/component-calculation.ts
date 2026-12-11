@@ -56,6 +56,13 @@ export type PayrollComponent = Readonly<{
 	code: string;
 	amount: ComponentAmount;
 	dependsOnPaymentDays: boolean;
+	/**
+	 * Salary Component master flag. When present it overwrites
+	 * `dependsOnPaymentDays`, mirroring Frappe
+	 * `SalaryStructure.set_missing_values`, which copies the master flag onto
+	 * every structure row so a conflicting structure flag does not survive.
+	 */
+	masterDependsOnPaymentDays?: boolean;
 	excludeFromTotal: boolean;
 	/** Reference-only row: never a payable line, never in totals or CTC. */
 	statistical: boolean;
@@ -73,6 +80,12 @@ export type PayrollCalculationInput = Readonly<{
 	pay: PayBasis;
 	paymentDays: DecimalInput;
 	totalWorkingDays: DecimalInput;
+	/**
+	 * Frappe slip `leave_without_pay` for this period; formulas and conditions
+	 * may reference it as `leave_without_pay`. Defaults to 0. The full-cycle
+	 * (assignment) context always seeds it at 0, as Frappe SSA evaluation does.
+	 */
+	leaveWithoutPay?: DecimalInput;
 	/** Frappe system rounding method; pass the site setting explicitly. */
 	rounding: PayrollRoundingMode;
 	components: Readonly<{
@@ -124,6 +137,7 @@ const RESERVED_CODES = new Set([
 	'payment_days',
 	'total_working_days',
 	'gross_pay',
+	'leave_without_pay',
 ]);
 const CODE_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const DECIMAL_PATTERN = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
@@ -231,6 +245,10 @@ class ExpressionParser {
 	readonly #label: string;
 	readonly #mode: 'formula' | 'condition';
 	#position = 0;
+	// True while parsing a dead `and`/`or` branch: tokens are consumed so the
+	// expression stays aligned, but references and divisions are not evaluated,
+	// matching Python short-circuit semantics in Frappe `_safe_eval`.
+	#suppressed = false;
 
 	constructor(
 		expression: string,
@@ -300,12 +318,25 @@ class ExpressionParser {
 		return value;
 	}
 
+	#parseSuppressed(parse: () => unknown): void {
+		const previous = this.#suppressed;
+		this.#suppressed = true;
+		try {
+			parse();
+		} finally {
+			this.#suppressed = previous;
+		}
+	}
+
 	#parseOr(): boolean {
 		let value = this.#parseAnd();
 		while (this.#isKeyword('or')) {
 			this.#advance();
-			const right = this.#parseAnd();
-			value = value || right;
+			if (value) {
+				this.#parseSuppressed(() => this.#parseAnd());
+			} else {
+				value = this.#parseAnd();
+			}
 		}
 		return value;
 	}
@@ -314,8 +345,11 @@ class ExpressionParser {
 		let value = this.#parseNot();
 		while (this.#isKeyword('and')) {
 			this.#advance();
-			const right = this.#parseNot();
-			value = value && right;
+			if (!value) {
+				this.#parseSuppressed(() => this.#parseNot());
+			} else {
+				value = this.#parseNot();
+			}
 		}
 		return value;
 	}
@@ -359,6 +393,8 @@ class ExpressionParser {
 			const right = this.#parseFactor();
 			if (op === '*') {
 				value = mul(value, right);
+			} else if (this.#suppressed) {
+				value = R(0);
 			} else {
 				if (isZero(right)) {
 					throw new Error(`Division by zero in ${this.#label}`);
@@ -407,13 +443,14 @@ class ExpressionParser {
 		}
 		const value = this.#context.get(token.value);
 		if (value === undefined) {
+			if (this.#suppressed) return R(0);
 			throw new Error(`Unknown reference "${token.value}" in ${this.#label}`);
 		}
 		return value;
 	}
 
 	#parseCall(name: string): Amount {
-		if (!SUPPORTED_FUNCTIONS.has(name)) {
+		if (!this.#suppressed && !SUPPORTED_FUNCTIONS.has(name)) {
 			throw new Error(
 				`Unsupported function "${name}" in ${this.#label}: supported functions are min, max, ceil, floor`
 			);
@@ -425,6 +462,7 @@ class ExpressionParser {
 			args.push(this.evaluateArithmetic());
 		}
 		this.#expect('rparen');
+		if (this.#suppressed) return R(0);
 		const [first] = args;
 		if (name === 'ceil' || name === 'floor') {
 			if (args.length !== 1 || first === undefined) {
@@ -495,6 +533,13 @@ export function calculatePayrollComponents(
 		input.totalWorkingDays,
 		'total working days'
 	);
+	const leaveWithoutPay =
+		input.leaveWithoutPay === undefined
+			? R(0)
+			: decimal(input.leaveWithoutPay, 'leave without pay');
+	if (leaveWithoutPay.lt(0)) {
+		throw new Error('Invalid leave without pay: must not be negative');
+	}
 	if (
 		paymentDays.lt(0) ||
 		totalWorkingDays.lt(0) ||
@@ -579,11 +624,14 @@ export function calculatePayrollComponents(
 		['payment_days', paymentDays],
 		['total_working_days', totalWorkingDays],
 		['gross_pay', R(0)],
+		['leave_without_pay', leaveWithoutPay],
 	]);
 	const defaultContext = new Map<string, Amount>([
 		['payment_days', totalWorkingDays],
 		['total_working_days', totalWorkingDays],
 		['gross_pay', R(0)],
+		// SSA full-cycle evaluation seeds leave_without_pay at 0.
+		['leave_without_pay', R(0)],
 	]);
 	const seenCodes = new Set<string>();
 	const statisticalComponents: Array<
@@ -626,6 +674,16 @@ export function calculatePayrollComponents(
 					`Component ${code} is variableBasedOnTaxableSalary: taxable-salary tax components belong to the statutory stage`
 				);
 			}
+			if (
+				component.masterDependsOnPaymentDays !== undefined &&
+				typeof component.masterDependsOnPaymentDays !== 'boolean'
+			) {
+				throw new Error(
+					`Invalid masterDependsOnPaymentDays for component ${code}`
+				);
+			}
+			const dependsOnPaymentDays =
+				component.masterDependsOnPaymentDays ?? component.dependsOnPaymentDays;
 
 			const condition = component.condition;
 			if (condition !== undefined && typeof condition !== 'string') {
@@ -636,6 +694,31 @@ export function calculatePayrollComponents(
 				condition.trim() !== '' &&
 				!evaluateCondition(condition, actualContext, code)
 			) {
+				// Frappe seeds every component abbreviation at 0 in slip data,
+				// so later formulas read an omitted row as zero. Its SSA
+				// full-cycle default is still evaluated when the condition
+				// passes in that context (e.g. leave_without_pay is 0 there).
+				actualContext.set(code, R(0));
+				let omittedDefault = R(0);
+				const omittedAmount = component.amount;
+				if (
+					evaluateCondition(condition, defaultContext, code) &&
+					omittedAmount &&
+					typeof omittedAmount === 'object'
+				) {
+					if (omittedAmount.kind === 'fixed') {
+						omittedDefault = decimal(omittedAmount.value, `${code} amount`);
+					} else if (omittedAmount.kind === 'formula') {
+						omittedDefault = roundTo(
+							evaluateFormula(omittedAmount.expression, defaultContext, code),
+							component.precision,
+							mode
+						);
+					}
+					// Hourly rows have no SSA row; their default stays 0 and
+					// submitted hours are not priced for an omitted row.
+				}
+				defaultContext.set(code, omittedDefault);
 				continue;
 			}
 
@@ -682,7 +765,7 @@ export function calculatePayrollComponents(
 							`Hourly component ${code} is unsupported as a statistical component`
 						);
 					}
-					if (component.dependsOnPaymentDays) {
+					if (dependsOnPaymentDays) {
 						throw new Error(
 							`Hourly component ${code} must not depend on payment days: submitted Payable Hours already price the period`
 						);
@@ -700,7 +783,7 @@ export function calculatePayrollComponents(
 			if (component.statistical) {
 				// Frappe statistical rows update reference data only; the
 				// prorated (when dependent) value feeds later formulas.
-				const contextAmount = component.dependsOnPaymentDays
+				const contextAmount = dependsOnPaymentDays
 					? prorate(actualRaw, code, component.precision)
 					: actualRaw;
 				actualContext.set(code, contextAmount);
@@ -709,7 +792,7 @@ export function calculatePayrollComponents(
 				continue;
 			}
 
-			let finalAmount = component.dependsOnPaymentDays
+			let finalAmount = dependsOnPaymentDays
 				? prorate(defaultRaw, code, component.precision)
 				: actualRaw;
 			if (component.roundToInteger) {
