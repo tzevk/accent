@@ -125,6 +125,51 @@ the India Payroll hooks remove and re-append those rows. Working days in
 these cases exclude only listed holidays: no weekly-off configuration is
 assigned, so the later slice still needs a weekly-off case.
 
+## Accent component parity
+
+`src/server/payroll/component-parity.test.ts` translates each captured
+non-statutory case (full monthly, partial with LWP, hourly zero and
+non-zero) into equivalent `calculatePayrollComponents` input the way
+`capture.py` constructs it: component abbreviations, master proration flags
+overwriting structure flags, currency precision 2, and Commercial Rounding.
+Working days, payment days and leave without pay are derived from the case
+dates and `settings.holidayDates`, not from `expected.json`.
+`annualAssignmentCtc` is derived in the adapter by a full-cycle second call
+(assignment month, payment days equal working days, LWP 0) times 12 for the
+Monthly frequency; hourly cases project 0 because the timesheet-based
+structure has no assignment earnings rows and a falsy assignment base zeroes
+the CTC. The `hourly-missing` case asserts the Accent blocker throws.
+To match the pinned source the calculator gained the `leave_without_pay`
+input variable, the master proration-flag override, Python-style `and`/`or`
+short-circuit in conditions, and zero context for condition-omitted rows.
+
+Remaining parity gaps, not captured by these cases and not fixed here:
+
+- The three statutory cases and `midyear-tax-reviewed-opening` are excluded
+  by name in the parity test until the statutory and tax stages land.
+- Component precision timing. Frappe rounds slip rows only in
+  `set_precision_for_component_amounts`, after gross is totalled, and
+  `calculate_net_pay` runs twice on creation (`process_salary_structure`,
+  then `validate`): the timesheet row is skipped on the second pass and
+  stays rounded (captured hourly gross 925.88), while fixed rows are
+  re-evaluated from the structure amount. No captured case has a fixed
+  amount beyond currency precision or a formula downstream of hourly wages,
+  so Accent keeps its precision-rounded context and gross. A new capture
+  must distinguish this before any change; expected values must never be
+  adjusted to fit Accent.
+- Assignment evaluation context. Frappe SSA seeds `payment_days` and
+  `total_working_days` to the calendar days of the `from_date` month and
+  carries assignment and employee fields (`base`, `absent_days`, and so on).
+  Accent seeds its default context with working days and `leave_without_pay`
+  0 only, and the adapter maps the `base` formula to a fixed assignment
+  amount. Formulas reading those variables directly are not captured.
+- Forward references. Frappe seeds every registered abbreviation at 0, so a
+  formula may read a later component as 0. Accent throws an unknown-reference
+  error unless the component was already processed or condition-omitted.
+- Weekly-off calendars remain unmodelled, as noted above; the adapter days
+  derivation mirrors the captured holiday-only rule. Real calendar mapping
+  belongs to the input adapter.
+
 ## Statutory workflow and file handoff
 
 The following paths are relative to the pinned India Payroll checkout. Start
