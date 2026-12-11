@@ -168,6 +168,9 @@ function roundTo(
 	);
 }
 
+/** Shared Frappe rounding for the statutory stage (same modes as above). */
+export const roundPayrollAmount = roundTo;
+
 // ── Restricted expression evaluator ───────────────────────────────────
 // Frappe evaluates admin-authored Python via `_safe_eval`
 // (hrms/payroll/utils.py). This parser accepts only the arithmetic subset
