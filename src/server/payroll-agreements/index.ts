@@ -5,6 +5,7 @@ import { z } from 'zod';
 import {
 	agreementDateSchema,
 	agreementIdSchema,
+	parseStoredPayrollAgreementTerms,
 	payrollAgreementSource,
 	payrollAgreementTermsSchema,
 	selectPayrollAgreement,
@@ -131,10 +132,12 @@ function decodeAgreement({
 			legacySnapshot === null
 				? null
 				: legacySnapshotSchema.parse(parsedJson(legacySnapshot)),
+		// Pre-feature hourly terms decode to the unresolved legacy shape
+		// (missing wage component) instead of failing the whole read.
 		terms:
 			terms === null
 				? null
-				: payrollAgreementTermsSchema.parse(parsedJson(terms)),
+				: parseStoredPayrollAgreementTerms(parsedJson(terms)),
 	};
 }
 

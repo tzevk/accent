@@ -8,6 +8,10 @@ import { add, mul, R, sub } from '@/lib/money';
 import { resolvePayrollAgreement } from '@/server/payroll-agreements';
 import { readSubmittedTimesheet } from '@/server/timesheets/submissions';
 import type { TimesheetSubmission } from '@/server/timesheets/submissions';
+import {
+	readPayrollCalculationSettings,
+	type PayrollCalculationSettingsProvenance,
+} from './calculation-settings';
 import type {
 	PayrollCalculationInput,
 	PayrollComponent,
@@ -35,8 +39,9 @@ import type {
  * evidence shapes below; their sources are preserved in the result evidence.
  * This is a normalization seam for later preview/draft wiring, not a claim of
  * full Frappe parity: the flat Payroll Agreement cannot yet express formulas,
- * conditions, statistical or total-excluded rows, tax-variable components, an
- * hourly wage component, or per-component precision.
+ * conditions, statistical or total-excluded rows, tax-variable components, or
+ * per-component precision. Hourly agreements name their wage component
+ * explicitly; pre-feature hourly terms without that selection stay blocked.
  */
 
 /** Component precision derived from the agreement amount schema (at most two decimal places). */
@@ -47,16 +52,18 @@ const RESERVED_CODES = new Set([
 	'payment_days',
 	'total_working_days',
 	'gross_pay',
+	'leave_without_pay',
 ]);
 const AGREEMENT_AMOUNT_PATTERN = /^[0-9]{1,10}([.][0-9]{1,2})?$/;
 const DECIMAL_PATTERN = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
 const DAY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
 /**
- * Frappe Payroll Settings + system rounding, as explicit evidence. There is
- * no Accent settings table for these values yet, so the read seam requires
- * the caller to supply them; absent or invalid values block instead of
- * falling back to Frappe doctype defaults.
+ * Frappe Payroll Settings + system rounding, as explicit evidence. The
+ * persisted, effective-dated source is `payroll_calculation_settings`
+ * (`calculation-settings.ts`); a caller may still supply values directly for
+ * tests or previews. Absent or invalid values block instead of falling back
+ * to Frappe doctype defaults.
  */
 export type PayrollSettingsEvidence = Readonly<{
 	payrollBasedOn: 'Leave' | 'Attendance';
@@ -132,6 +139,7 @@ export type PayrollCalculationBlocker = Readonly<{
 	message: string;
 	agreementId?: number;
 	agreementIds?: readonly number[];
+	settingsIds?: readonly number[];
 	componentCode?: string;
 	date?: string;
 	field?: string;
@@ -153,6 +161,7 @@ export type PayrollCalculationEvidenceSummary = Readonly<{
 		payBasis: string | null;
 		payStream: string | null;
 		hourlyWage: string | null;
+		hourlyWageComponentCode: string | null;
 		reviewedBy: number | null;
 		reviewedAt: string | null;
 	}>;
@@ -178,6 +187,8 @@ export type PayrollCalculationEvidenceSummary = Readonly<{
 		halfDayHolidays: readonly HolidayEvidenceEntry[];
 	}>;
 	settings: PayrollSettingsEvidence | null;
+	/** Persisted settings row that supplied `settings`, when one was read. */
+	calculationSettings: PayrollCalculationSettingsProvenance | null;
 	paymentDays: string | null;
 	totalWorkingDays: string | null;
 	leaveWithoutPayDays: string | null;
@@ -554,6 +565,7 @@ function leavePaymentDays(
 	);
 	let valid = true;
 	let lwp = R(0);
+	const seenLeaveDates = new Set<string>();
 	for (const record of leave.days) {
 		const where = record.date;
 		// A leave record outside the period is malformed evidence, not a zero:
@@ -573,6 +585,18 @@ function leavePaymentDays(
 			});
 			continue;
 		}
+		// One leave record per day: duplicates would charge the same day twice
+		// (or split it inventively), so fail closed in every skip branch below.
+		if (seenLeaveDates.has(record.date)) {
+			valid = false;
+			reasons.push({
+				code: 'leave_evidence_invalid',
+				message: `Duplicate leave record for ${record.date}.`,
+				date: record.date,
+			});
+			continue;
+		}
+		seenLeaveDates.add(record.date);
 		if (record.date > actualEnd) continue;
 		if (!workingList.has(record.date)) continue;
 		if (typeof record.source !== 'string' || record.source.trim() === '') {
@@ -976,6 +1000,7 @@ function mapAgreement(
 		payBasis: null,
 		payStream: null,
 		hourlyWage: null,
+		hourlyWageComponentCode: null,
 		reviewedBy: null,
 		reviewedAt: null,
 	};
@@ -1014,6 +1039,13 @@ function mapAgreement(
 
 	const row = agreement.agreement;
 	const { terms } = row;
+	// Runtime defense for evidence predating the selection: a reviewed
+	// resolution typed with complete terms should always carry a code, but a
+	// directly supplied legacy object may not. Preserve what was recorded.
+	const storedHourlyWageComponentCode: unknown =
+		terms.payBasis === 'hourly'
+			? (terms as { hourlyWageComponentCode?: unknown }).hourlyWageComponentCode
+			: null;
 	const evidence: PayrollCalculationEvidenceSummary['agreement'] = {
 		kind: 'reviewed',
 		agreementId: row.id,
@@ -1025,6 +1057,11 @@ function mapAgreement(
 		payBasis: terms.payBasis,
 		payStream: terms.payStream,
 		hourlyWage: terms.payBasis === 'hourly' ? terms.hourlyWage : null,
+		hourlyWageComponentCode:
+			typeof storedHourlyWageComponentCode === 'string' &&
+			storedHourlyWageComponentCode !== ''
+				? storedHourlyWageComponentCode
+				: null,
 		reviewedBy: row.reviewedBy,
 		reviewedAt: row.reviewedAt,
 	};
@@ -1106,16 +1143,58 @@ function mapAgreement(
 		};
 	}
 
-	// Hourly: the flat agreement records an Agreed Hourly Wage but has no
-	// field naming which earning component is priced by wage x submitted
-	// Payable Hours. Inventing a component code would invent pay terms, so
-	// hourly pricing blocks until the agreement can express that link. The
-	// wage and submitted-hours evidence are still validated and preserved.
+	// Hourly: the reviewed agreement names the earning component its Agreed
+	// Hourly Wage prices. That selection synthesizes one hourly-kind earning
+	// (fixed, never payment-days prorated: submitted Payable Hours already
+	// price the period) after the stored fixed components, in stored order.
+	// Pre-feature terms without the selection stay blocked as unresolved;
+	// inventing a component code would invent pay terms.
 	if (!AGREEMENT_AMOUNT_PATTERN.test(terms.hourlyWage)) {
 		reasons.push({
 			code: 'hourly_wage_invalid',
 			message: `Agreed Hourly Wage "${terms.hourlyWage}" is not a recorded agreement amount.`,
 			field: 'hourlyWage',
+		});
+	}
+	if (
+		typeof storedHourlyWageComponentCode !== 'string' ||
+		storedHourlyWageComponentCode.trim() === ''
+	) {
+		reasons.push({
+			code: 'hourly_component_unresolved',
+			message:
+				'The reviewed agreement records an Agreed Hourly Wage but does not record which earning component is priced from submitted Payable Hours. Record the hourly wage component before hourly pricing.',
+			field: 'hourlyWageComponentCode',
+		});
+	} else if (
+		!COMPONENT_CODE_PATTERN.test(storedHourlyWageComponentCode) ||
+		RESERVED_CODES.has(storedHourlyWageComponentCode)
+	) {
+		reasons.push({
+			code: 'hourly_component_invalid',
+			message: `Hourly wage component code "${storedHourlyWageComponentCode}" is not a valid earning component code.`,
+			componentCode: storedHourlyWageComponentCode,
+			field: 'hourlyWageComponentCode',
+		});
+	} else if (
+		terms.components.some(({ code }) => code === storedHourlyWageComponentCode)
+	) {
+		reasons.push({
+			code: 'hourly_component_invalid',
+			message: `Hourly wage component code ${storedHourlyWageComponentCode} duplicates a fixed component in the reviewed agreement.`,
+			componentCode: storedHourlyWageComponentCode,
+			field: 'hourlyWageComponentCode',
+		});
+	} else {
+		earnings.push({
+			code: storedHourlyWageComponentCode,
+			amount: { kind: 'hourly' },
+			dependsOnPaymentDays: false,
+			excludeFromTotal: false,
+			statistical: false,
+			removeIfZero: false,
+			roundToInteger: false,
+			precision: PAYROLL_COMPONENT_PRECISION,
 		});
 	}
 	if (submitted.kind === 'missing') {
@@ -1131,12 +1210,15 @@ function mapAgreement(
 				'Hourly pay needs a submitted Timesheet: the submitted Payable Hours read failed or did not verify.',
 		});
 	}
-	reasons.push({
-		code: 'hourly_component_unresolved',
-		message:
-			'The reviewed agreement records an Agreed Hourly Wage but cannot express which earning component is priced from submitted Payable Hours. Record the hourly wage component before hourly pricing.',
-	});
-	return { evidence, pay: null, components: {} };
+	return {
+		evidence,
+		pay: {
+			kind: 'hourly',
+			agreedHourlyWage: terms.hourlyWage,
+			submittedPayableHours: mapSubmittedTimesheet(submitted).hours,
+		},
+		components: { earnings, deductions, employerContributions },
+	};
 }
 
 // ── builder ───────────────────────────────────────────────────────────
@@ -1246,6 +1328,9 @@ export function buildPayrollCalculationInput(
 				input.calendar.state === 'read' ? input.calendar.halfDayHolidays : [],
 		},
 		settings: settings ?? input.settings ?? null,
+		// The pure builder only receives settings values; persisted provenance
+		// is attached by the reader when it read the row.
+		calculationSettings: null,
 		paymentDays,
 		totalWorkingDays,
 		leaveWithoutPayDays,
@@ -1268,6 +1353,12 @@ export function buildPayrollCalculationInput(
 			pay: agreement.pay,
 			paymentDays,
 			totalWorkingDays,
+			// Supply the resolved unpaid-leave amount only when the calendar
+			// calculation actually derived it; never substitute 0 for missing
+			// or ambiguous evidence (a blocked result carries no input).
+			...(leaveWithoutPayDays !== null
+				? { leaveWithoutPay: leaveWithoutPayDays }
+				: {}),
 			rounding: settings.rounding,
 			components: agreement.components,
 		},
@@ -1419,6 +1510,9 @@ async function readCalendarEvidence(
 
 type StoredAttendanceRow = z.infer<typeof attendanceRowsSchema>[number];
 
+// Statuses this reader can map without guessing. Notably absent: `ML` and
+// `L` are leave codes whose paid/unpaid treatment depends on the configured
+// leave type, which this reader does not join, so they fail closed below.
 const KNOWN_ATTENDANCE_STATUSES = new Set([
 	'P',
 	'A',
@@ -1473,9 +1567,14 @@ function mapAttendanceRows(rows: readonly StoredAttendanceRow[]):
 	};
 	const leaveDays: LeaveDayEvidence[] = [];
 	const attendanceDays: AttendanceDayEvidence[] = [];
+	const seenDates = new Set<string>();
 	for (const row of rows) {
 		const date = storedDayText(row.attendance_date);
 		if (date === null || !isValidDay(date)) return unavailable;
+		// One attendance row per Employee per day: duplicates cannot be merged
+		// without guessing which row (or which split) the day represents.
+		if (seenDates.has(date)) return unavailable;
+		seenDates.add(date);
 		const status = row.status.trim().toUpperCase();
 		if (!KNOWN_ATTENDANCE_STATUSES.has(status)) return unavailable;
 		const source = `employee_attendance:${row.id}`;
@@ -1487,6 +1586,25 @@ function mapAttendanceRows(rows: readonly StoredAttendanceRow[]):
 			if (fraction !== null && fraction !== '0.5' && fraction !== '1')
 				return unavailable;
 			if (status === 'HD' && fraction === '1') return unavailable;
+		}
+		// Fail closed on half-day evidence the mapping cannot prove:
+		// - `HD` with null `leave_days`: authored unpaid half days carry an
+		//   explicit 0.5 fraction, while legacy classification charges a null
+		//   `HD` 0.5 somewhere. The row alone does not prove which half was
+		//   worked or whether that half is paid, so never guess it present.
+		// - Paid leave (`PL`/`CL`/`SL`/`EL`) at 0.5: Accent counts that as
+		//   half paid leave plus half present, but the row does not record the
+		//   worked half Frappe attendance requires, including on holidays.
+		//   Mapping it as a full paid day would silently lose the fraction.
+		if (status === 'HD' && fraction === null) return unavailable;
+		if (
+			(status === 'PL' ||
+				status === 'CL' ||
+				status === 'SL' ||
+				status === 'EL') &&
+			fraction === '0.5'
+		) {
+			return unavailable;
 		}
 		if (status === 'LWP' || status === 'UL') {
 			leaveDays.push({
@@ -1582,8 +1700,10 @@ async function readLeaveAndAttendanceEvidence(
  * `buildPayrollCalculationInput`. The agreement anchor is the payroll-period
  * start or a valid employment start inside the period, whichever is later,
  * matching Frappe's `from_date <= actual_start_date` assignment selection.
- * Frappe payroll settings are not stored in Accent yet: the caller must
- * supply them, or the result blocks with `payroll_settings_missing`.
+ * When the caller supplies no settings, the persisted effective-dated row
+ * covering the period start supplies them (`calculation-settings.ts`); a
+ * missing, ambiguous, invalid, or unavailable row blocks with its own named
+ * reason instead of any default.
  */
 export async function readPayrollCalculationInput(
 	connection: PoolConnection,
@@ -1641,15 +1761,85 @@ export async function readPayrollCalculationInput(
 		periodStart,
 		periodEnd
 	);
-	return buildPayrollCalculationInput({
+
+	// Explicit caller settings win and skip the persisted read (the pure
+	// builder still validates them). Otherwise the effective-dated persisted
+	// row covering the period start is the settings evidence, and its
+	// resolution kind names the blocker when it cannot supply values.
+	let settings = input.settings;
+	let settingsProvenance: PayrollCalculationSettingsProvenance | null = null;
+	let settingsBlocker: PayrollCalculationBlocker | null = null;
+	if (settings === undefined) {
+		const resolution = await readPayrollCalculationSettings(connection, {
+			asOf: periodStart,
+		});
+		switch (resolution.kind) {
+			case 'found':
+				settings = resolution.settings;
+				settingsProvenance = resolution.provenance;
+				break;
+			case 'missing':
+				break;
+			case 'ambiguous':
+				settingsBlocker = {
+					code: 'payroll_settings_ambiguous',
+					message: resolution.message,
+					settingsIds: resolution.settingsIds,
+				};
+				break;
+			case 'unavailable':
+				settingsBlocker = {
+					code: 'payroll_settings_unavailable',
+					message: resolution.message,
+				};
+				break;
+			case 'invalid':
+				if (resolution.candidate !== null) {
+					// Let the pure builder name each malformed field.
+					settings = resolution.candidate;
+					settingsProvenance = resolution.provenance;
+				} else {
+					settingsBlocker = {
+						code: 'payroll_settings_invalid',
+						message: resolution.message,
+						field: resolution.fields[0],
+					};
+				}
+				break;
+		}
+	}
+
+	const result = buildPayrollCalculationInput({
 		employeeId: input.employeeId,
 		month: input.month,
 		agreement,
 		submittedTimesheet,
 		employment,
 		calendar,
-		settings: input.settings,
+		settings,
 		leaveDays,
 		attendanceDays,
 	});
+	const evidence = {
+		...result.evidence,
+		calculationSettings: settingsProvenance,
+	};
+	if (result.kind === 'ready') {
+		return { kind: 'ready', input: result.input, evidence };
+	}
+	return {
+		kind: 'blocked',
+		// With no settings supplied, the builder's sole settings reason is
+		// `payroll_settings_missing`; swap in the persisted resolution's own
+		// blocker so missing/ambiguous/unavailable/invalid stay distinct.
+		reasons:
+			settingsBlocker === null
+				? result.reasons
+				: result.reasons.map((reason) =>
+						reason.code === 'payroll_settings_missing'
+							? settingsBlocker
+							: reason
+					),
+		evidence,
+	};
 }

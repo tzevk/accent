@@ -5,6 +5,7 @@ import type { FormEvent } from 'react';
 import { cn } from '@/lib/cn';
 import { formatCurrency } from '@/lib/format';
 import {
+	isCompletePayrollAgreementTerms,
 	payrollAgreementTermsSchema,
 	type PayrollAgreement,
 	type PayrollAgreementComponent,
@@ -43,6 +44,7 @@ interface AgreementDraft {
 	payBasis: 'monthly' | 'hourly';
 	payStream: 'payroll' | 'contract';
 	hourlyWage: string;
+	hourlyWageComponentCode: string;
 	components: ComponentDraft[];
 }
 
@@ -87,6 +89,8 @@ function draftFromAgreement(
 		payBasis: terms?.payBasis ?? 'monthly',
 		payStream: terms?.payStream ?? 'payroll',
 		hourlyWage: terms?.payBasis === 'hourly' ? terms.hourlyWage : '',
+		hourlyWageComponentCode:
+			terms?.payBasis === 'hourly' ? (terms.hourlyWageComponentCode ?? '') : '',
 		components: terms
 			? terms.components.map((component) => ({ ...component }))
 			: [],
@@ -95,7 +99,12 @@ function draftFromAgreement(
 
 function agreementStatus(agreement: PayrollAgreement): string {
 	if (!agreement.isEligible) return 'Ineligible';
-	return agreement.terms && agreement.reviewedAt && agreement.reviewedBy
+	// Pre-feature hourly terms can carry a reviewer yet stay unresolved until
+	// the hourly wage component is recorded.
+	return agreement.terms &&
+		isCompletePayrollAgreementTerms(agreement.terms) &&
+		agreement.reviewedAt &&
+		agreement.reviewedBy
 		? 'Reviewed'
 		: 'Unreviewed';
 }
@@ -210,6 +219,7 @@ export function PayrollAgreementsPanel({ employeeId }: { employeeId: number }) {
 						payBasis: 'hourly',
 						payStream: draft.payStream,
 						hourlyWage: draft.hourlyWage,
+						hourlyWageComponentCode: draft.hourlyWageComponentCode,
 						components: draft.components,
 					}
 				: {
@@ -400,7 +410,7 @@ export function PayrollAgreementsPanel({ employeeId }: { employeeId: number }) {
 													{agreement.terms.payBasis} basis ·{' '}
 													{agreement.terms.payStream} stream
 													{agreement.terms.payBasis === 'hourly' &&
-														` · Agreed Hourly Wage ${formatCurrency(agreement.terms.hourlyWage)}`}
+														` · Agreed Hourly Wage ${formatCurrency(agreement.terms.hourlyWage)} · Hourly wage component ${agreement.terms.hourlyWageComponentCode ?? 'not recorded'}`}
 												</p>
 												{agreement.terms.components.length > 0 && (
 													<ul className="mt-1 list-disc space-y-1 pl-5 text-sm text-foreground">
@@ -589,33 +599,69 @@ export function PayrollAgreementsPanel({ employeeId }: { employeeId: number }) {
 							</div>
 						</div>
 						{draft.payBasis === 'hourly' && (
-							<div className="mt-3 max-w-xs">
-								<label
-									htmlFor={`${prefix}-wage`}
-									className="mb-1 block text-sm font-medium text-foreground"
-								>
-									Agreed Hourly Wage
-								</label>
-								<input
-									id={`${prefix}-wage`}
-									name="hourlyWage"
-									type="text"
-									inputMode="decimal"
-									required
-									disabled={busy}
-									value={draft.hourlyWage}
-									onChange={(event) =>
-										updateDraft({ hourlyWage: event.target.value })
-									}
-									aria-describedby={`${prefix}-wage-help`}
-									className={FIELD_CLASS}
-								/>
-								<p
-									id={`${prefix}-wage-help`}
-									className="mt-1 text-xs text-muted-foreground"
-								>
-									Enter 0.00 only when zero is the agreed wage.
-								</p>
+							<div className="mt-3 grid gap-3 sm:grid-cols-2">
+								<div>
+									<label
+										htmlFor={`${prefix}-wage`}
+										className="mb-1 block text-sm font-medium text-foreground"
+									>
+										Agreed Hourly Wage
+									</label>
+									<input
+										id={`${prefix}-wage`}
+										name="hourlyWage"
+										type="text"
+										inputMode="decimal"
+										required
+										disabled={busy}
+										value={draft.hourlyWage}
+										onChange={(event) =>
+											updateDraft({ hourlyWage: event.target.value })
+										}
+										aria-describedby={`${prefix}-wage-help`}
+										className={FIELD_CLASS}
+									/>
+									<p
+										id={`${prefix}-wage-help`}
+										className="mt-1 text-xs text-muted-foreground"
+									>
+										Enter 0.00 only when zero is the agreed wage.
+									</p>
+								</div>
+								<div>
+									<label
+										htmlFor={`${prefix}-wage-component`}
+										className="mb-1 block text-sm font-medium text-foreground"
+									>
+										Hourly wage component code
+									</label>
+									<input
+										id={`${prefix}-wage-component`}
+										name="hourlyWageComponentCode"
+										type="text"
+										required
+										disabled={busy}
+										value={draft.hourlyWageComponentCode}
+										onChange={(event) =>
+											updateDraft({
+												hourlyWageComponentCode: event.target.value,
+											})
+										}
+										placeholder="basic_wage"
+										autoCapitalize="none"
+										autoCorrect="off"
+										spellCheck={false}
+										aria-describedby={`${prefix}-wage-component-help`}
+										className={FIELD_CLASS}
+									/>
+									<p
+										id={`${prefix}-wage-component-help`}
+										className="mt-1 text-xs text-muted-foreground"
+									>
+										Earning priced by the wage × submitted Payable Hours. Use a
+										code different from every fixed component.
+									</p>
+								</div>
 							</div>
 						)}
 					</fieldset>

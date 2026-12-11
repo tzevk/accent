@@ -23,6 +23,35 @@ function unreviewedCopy(): PayrollAgreement {
 	};
 }
 
+function legacyHourlyAgreement(): PayrollAgreement {
+	return {
+		id: 7,
+		employeeId: 11,
+		legacyProfileId: null,
+		legacySnapshot: null,
+		effectiveFrom: '2026-12-01',
+		effectiveTo: null,
+		isEligible: true,
+		terms: {
+			payBasis: 'hourly',
+			payStream: 'contract',
+			hourlyWage: '250.50',
+			hourlyWageComponentCode: null,
+			components: [
+				{
+					code: 'allowance',
+					kind: 'earning',
+					amount: '10.00',
+					proration: 'fixed',
+				},
+			],
+		},
+		reviewedAt: '2026-11-20 10:00:00',
+		reviewedBy: 9,
+		version: 3,
+	};
+}
+
 function reviewedAgreement(): PayrollAgreement {
 	return {
 		id: 6,
@@ -210,6 +239,88 @@ describe('PayrollAgreementsPanel (#501)', () => {
 			},
 		});
 		expect(await screen.findByText(/Payroll agreement reviewed/)).toBeTruthy();
+	});
+
+	it('reviews an unreviewed copy with explicit hourly wage component terms', async () => {
+		const user = userEvent.setup();
+		api.agreements = [unreviewedCopy()];
+		renderPanel();
+
+		await user.click(
+			await screen.findByRole('button', { name: /Review agreement #5/ })
+		);
+		await user.selectOptions(screen.getByLabelText('Pay basis'), 'hourly');
+		await user.type(screen.getByLabelText(/Agreed Hourly Wage/), '250.50');
+		await user.type(
+			screen.getByLabelText(/Hourly wage component code/),
+			'basic_wage'
+		);
+		await user.click(screen.getByRole('button', { name: /Add component/ }));
+		await user.type(screen.getByLabelText(/Component 1 code/), 'allowance');
+		await user.type(screen.getByLabelText(/Component 1 amount/), '10.00');
+		await user.click(
+			screen.getByRole('button', { name: /Save reviewed terms/ })
+		);
+
+		await waitFor(() => expect(api.posts).toHaveLength(1));
+		expect(api.posts[0]?.terms).toEqual({
+			payBasis: 'hourly',
+			payStream: 'payroll',
+			hourlyWage: '250.50',
+			hourlyWageComponentCode: 'basic_wage',
+			components: [
+				{
+					code: 'allowance',
+					kind: 'earning',
+					amount: '10.00',
+					proration: 'payment_days',
+				},
+			],
+		});
+	});
+
+	it('keeps pre-feature hourly terms unresolved and editable to record the wage component', async () => {
+		const user = userEvent.setup();
+		api.agreements = [legacyHourlyAgreement()];
+		renderPanel();
+
+		expect(await screen.findByText('Unreviewed')).toBeTruthy();
+		expect(screen.getByText(/Hourly wage component not recorded/)).toBeTruthy();
+
+		await user.click(
+			screen.getByRole('button', { name: /Edit terms for agreement #7/ })
+		);
+		const wageComponent = await screen.findByLabelText(
+			/Hourly wage component code/
+		);
+		expect((wageComponent as HTMLInputElement).value).toBe('');
+		expect(
+			(screen.getByLabelText(/Agreed Hourly Wage/) as HTMLInputElement).value
+		).toBe('250.50');
+		await user.type(wageComponent, 'basic_wage');
+		await user.click(
+			screen.getByRole('button', { name: /Save reviewed terms/ })
+		);
+
+		await waitFor(() => expect(api.posts).toHaveLength(1));
+		expect(api.posts[0]).toMatchObject({
+			operation: 'review',
+			target: { id: 7, version: 3 },
+			terms: {
+				payBasis: 'hourly',
+				payStream: 'contract',
+				hourlyWage: '250.50',
+				hourlyWageComponentCode: 'basic_wage',
+				components: [
+					{
+						code: 'allowance',
+						kind: 'earning',
+						amount: '10.00',
+						proration: 'fixed',
+					},
+				],
+			},
+		});
 	});
 
 	it('offers no copy or review actions to a read-only payroll user', async () => {

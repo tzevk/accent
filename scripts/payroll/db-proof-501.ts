@@ -236,6 +236,7 @@ async function main(): Promise<void> {
 		for (const table of [
 			'employee_salary_profile',
 			'payroll_agreements',
+			'payroll_calculation_settings',
 			'employee_timesheet_submissions',
 		]) {
 			const [rows] = await reader.execute(
@@ -256,6 +257,10 @@ async function main(): Promise<void> {
 		const submissions =
 			await import('../../src/server/timesheets/submissions.ts');
 		const evidence = await import('../../src/server/timesheets/evidence.ts');
+		const calcInputs =
+			await import('../../src/server/payroll/calculation-inputs.ts');
+		const componentCalc =
+			await import('../../src/server/payroll/component-calculation.ts');
 		const database = await import('../../src/utils/database.js');
 		poolClose = async () => {
 			await database.closePool();
@@ -454,6 +459,48 @@ async function main(): Promise<void> {
 			preserved.find((row) => row.id === activeCopy.id)?.terms?.components[0]
 				?.amount === '50000.00',
 			'copy retry overwrote reviewed terms'
+		);
+
+		// Persisted calculation settings gate pricing: no row, no ready input.
+		// The migration seeds nothing, so June blocks until a row is recorded.
+		const juneBeforeSettings = await withDb((db: PoolConnection) =>
+			calcInputs.readPayrollCalculationInput(db, {
+				employeeId,
+				month: '2026-06',
+			})
+		);
+		check(
+			juneBeforeSettings.kind === 'blocked' &&
+				juneBeforeSettings.reasons.some(
+					(reason) => reason.code === 'payroll_settings_missing'
+				) &&
+				juneBeforeSettings.evidence.calculationSettings === null,
+			'June must block on missing persisted settings before any row is recorded'
+		);
+		const settingsId = await insertId(
+			reader,
+			`INSERT INTO payroll_calculation_settings
+			   (version, effective_from, effective_to, payroll_based_on,
+			    include_holidays_in_total_working_days,
+			    consider_marked_attendance_on_holidays,
+			    consider_unmarked_attendance_as,
+			    daily_wages_fraction_for_half_day, rounding)
+			 VALUES (1, '2026-01-01', NULL, 'Leave', 0, 0, 'Present', 0.5, 'commercial')`,
+			[]
+		);
+		const juneAfterSettings = await withDb((db: PoolConnection) =>
+			calcInputs.readPayrollCalculationInput(db, {
+				employeeId,
+				month: '2026-06',
+			})
+		);
+		check(
+			juneAfterSettings.kind === 'ready' &&
+				juneAfterSettings.evidence.calculationSettings?.id === settingsId &&
+				componentCalc
+					.calculatePayrollComponents(juneAfterSettings.input)
+					.grossPay.toString() === '50000',
+			'June must price from the recorded settings row with its provenance'
 		);
 
 		let cancelledReviewRefused = false;
@@ -655,6 +702,132 @@ async function main(): Promise<void> {
 		);
 		check(september.kind === 'missing', 'September must stay missing');
 
+		// Hourly pricing: a dated hourly revision naming its wage component
+		// prices from January 2027 submitted Payable Hours (10h), not logs.
+		await reader.execute(
+			'UPDATE user_activity_assignments SET daily_entries = ? WHERE id = ?',
+			[JSON.stringify([{ date: '2027-01-15', hours: 10 }]), activeAssignment]
+		);
+		const january = { employeeId, month: '2027-01' };
+		const januaryPreview = await submissions.previewTimesheet(january);
+		check(
+			januaryPreview.kind === 'ready' &&
+				januaryPreview.payable_hours === '10.000000000',
+			'January 2027 preview must be 10 submitted hours'
+		);
+		const januarySubmit = await submissions.submitTimesheet({
+			...january,
+			actorId,
+			revision: januaryPreview.revision,
+		});
+		check(
+			januarySubmit.kind === 'submitted' &&
+				januarySubmit.submission.payable_hours === '10.000000000',
+			'January 2027 submission was not recorded at 10 hours'
+		);
+		await withTransaction(
+			(db: PoolConnection) =>
+				agreements.runPayrollAgreementCommand(
+					db,
+					{
+						operation: 'review',
+						employeeId,
+						target: null,
+						effectiveFrom: '2027-01-01',
+						effectiveTo: null,
+						terms: {
+							payBasis: 'hourly',
+							payStream: 'payroll',
+							hourlyWage: '100.00',
+							hourlyWageComponentCode: 'basic_wage',
+							components: [
+								{
+									code: 'pf',
+									kind: 'deduction',
+									amount: '50.00',
+									proration: 'fixed',
+								},
+							],
+						},
+					},
+					actorId
+				),
+			{ isolation: 'READ COMMITTED' }
+		);
+		const januaryInput = await withDb((db: PoolConnection) =>
+			calcInputs.readPayrollCalculationInput(db, january)
+		);
+		check(
+			januaryInput.kind === 'ready' &&
+				januaryInput.evidence.agreement.hourlyWageComponentCode ===
+					'basic_wage' &&
+				januaryInput.evidence.calculationSettings?.id === settingsId,
+			'January 2027 hourly input must be ready with wage component and settings provenance'
+		);
+		if (januaryInput.kind === 'ready') {
+			const januaryCalculated = componentCalc.calculatePayrollComponents(
+				januaryInput.input
+			);
+			check(
+				januaryCalculated.grossPay.toString() === '1000' &&
+					januaryCalculated.netPay.toString() === '950',
+				`January 2027 must price 100 wage x 10 hours less pf 50, got gross ${januaryCalculated.grossPay.toString()} net ${januaryCalculated.netPay.toString()}`
+			);
+		}
+
+		// Pre-feature hourly terms stored for another Employee decode as
+		// unresolved (not unavailable, not reviewed) with no guessed component.
+		const legacyEmployeeId = await insertId(
+			reader,
+			`INSERT INTO employees (employee_id, first_name, last_name, email, hire_date, joining_date, isDelete)
+			 VALUES (?, ?, ?, ?, ?, ?, 0)`,
+			[
+				'501PROOF2',
+				'Legacy',
+				'Employee',
+				'legacy501@example.com',
+				'2026-01-01',
+				'2026-01-01',
+			]
+		);
+		const legacyHourlyId = await insertId(
+			reader,
+			`INSERT INTO payroll_agreements
+			   (employee_id, legacy_profile_id, legacy_snapshot, effective_from,
+			    effective_to, is_eligible, terms, reviewed_by, reviewed_at, version)
+			 VALUES (?, NULL, NULL, '2026-01-01', NULL, 1, ?, ?, '2026-02-01 10:00:00', 1)`,
+			[
+				legacyEmployeeId,
+				JSON.stringify({
+					payBasis: 'hourly',
+					payStream: 'contract',
+					hourlyWage: '250.50',
+					components: [],
+				}),
+				actorId,
+			]
+		);
+		const legacyResolution = await withDb((db: PoolConnection) =>
+			agreements.resolvePayrollAgreement(db, {
+				employeeId: legacyEmployeeId,
+				asOf: '2026-06-01',
+			})
+		);
+		check(
+			legacyResolution.kind === 'unreviewed' &&
+				legacyResolution.agreementId === legacyHourlyId,
+			`pre-feature hourly terms must resolve unreviewed, got ${legacyResolution.kind}`
+		);
+		const legacyStored = await withDb((db: PoolConnection) =>
+			agreements.readPayrollAgreements(db, legacyEmployeeId)
+		);
+		const legacyTerms = legacyStored[0]?.terms;
+		check(
+			legacyTerms?.payBasis === 'hourly' &&
+				legacyTerms.hourlyWageComponentCode === null,
+			'pre-feature hourly terms must decode with an explicit null wage component'
+		);
+
 		// Independent reads verify the stored evidence strings and versions.
 		const [submissionRows] = await reader.execute(
 			`SELECT month, version, payable_hours, revision, evidence
@@ -665,13 +838,14 @@ async function main(): Promise<void> {
 		);
 		const rows = submissionRows as Array<Record<string, unknown>>;
 		check(
-			rows.length === 3,
-			`expected 3 stored submissions, got ${rows.length}`
+			rows.length === 4,
+			`expected 4 stored submissions, got ${rows.length}`
 		);
 		check(
 			String(rows[0]?.payable_hours) === '3.500000000' &&
 				String(rows[1]?.payable_hours) === '4.000000000' &&
-				String(rows[2]?.payable_hours) === '0.000000000',
+				String(rows[2]?.payable_hours) === '0.000000000' &&
+				String(rows[3]?.payable_hours) === '10.000000000',
 			'stored payable hours did not roundtrip at nine decimal places'
 		);
 		for (const row of rows) {
@@ -719,6 +893,9 @@ async function main(): Promise<void> {
 						cancelledAssignmentEvidenceExcluded: true,
 						submittedTimesheetRoundtrip: true,
 						explicitZeroSubmission: true,
+						persistedSettingsGateAndPrice: true,
+						legacyHourlyTermsUnresolved: true,
+						hourlyWageComponentPriced: true,
 					},
 					employeeId,
 					legacyProfileIds: [activeProfileId, cancelledProfileId],

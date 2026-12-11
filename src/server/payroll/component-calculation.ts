@@ -73,6 +73,14 @@ export type PayrollCalculationInput = Readonly<{
 	pay: PayBasis;
 	paymentDays: DecimalInput;
 	totalWorkingDays: DecimalInput;
+	/**
+	 * Frappe slip `leave_without_pay` for this period; formulas and conditions
+	 * may reference it as `leave_without_pay`. Defaults to 0. The full-cycle
+	 * (assignment) context always seeds it at 0, as Frappe SSA evaluation does.
+	 * Mirrors integration commit 4d5b9ab1; the adapter only supplies it when
+	 * Accent leave/attendance evidence resolved the amount.
+	 */
+	leaveWithoutPay?: DecimalInput;
 	/** Frappe system rounding method; pass the site setting explicitly. */
 	rounding: PayrollRoundingMode;
 	components: Readonly<{
@@ -124,6 +132,7 @@ const RESERVED_CODES = new Set([
 	'payment_days',
 	'total_working_days',
 	'gross_pay',
+	'leave_without_pay',
 ]);
 const CODE_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const DECIMAL_PATTERN = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
@@ -495,6 +504,13 @@ export function calculatePayrollComponents(
 		input.totalWorkingDays,
 		'total working days'
 	);
+	const leaveWithoutPay =
+		input.leaveWithoutPay === undefined
+			? R(0)
+			: decimal(input.leaveWithoutPay, 'leave without pay');
+	if (leaveWithoutPay.lt(0)) {
+		throw new Error('Invalid leave without pay: must not be negative');
+	}
 	if (
 		paymentDays.lt(0) ||
 		totalWorkingDays.lt(0) ||
@@ -579,11 +595,14 @@ export function calculatePayrollComponents(
 		['payment_days', paymentDays],
 		['total_working_days', totalWorkingDays],
 		['gross_pay', R(0)],
+		['leave_without_pay', leaveWithoutPay],
 	]);
 	const defaultContext = new Map<string, Amount>([
 		['payment_days', totalWorkingDays],
 		['total_working_days', totalWorkingDays],
 		['gross_pay', R(0)],
+		// SSA full-cycle evaluation seeds leave_without_pay at 0.
+		['leave_without_pay', R(0)],
 	]);
 	const seenCodes = new Set<string>();
 	const statisticalComponents: Array<

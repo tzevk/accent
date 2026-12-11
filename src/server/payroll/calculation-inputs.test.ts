@@ -97,6 +97,8 @@ describe('buildPayrollCalculationInput — monthly agreement', () => {
 		if (result.kind !== 'ready') return;
 		expect(result.input.paymentDays).toBe('28');
 		expect(result.input.totalWorkingDays).toBe('28');
+		// Read leave evidence resolved an explicit zero LWP amount.
+		expect(result.input.leaveWithoutPay).toBe('0');
 		expect(result.input.rounding).toBe('commercial');
 		expect(result.input.pay).toEqual({ kind: 'monthly' });
 		expect(result.input.components.earnings).toEqual([
@@ -221,6 +223,7 @@ describe('buildPayrollCalculationInput — monthly agreement', () => {
 		// (half holiday) = 2. Payment days: 16.5.
 		expect(result.input.totalWorkingDays).toBe('26.5');
 		expect(result.input.paymentDays).toBe('16.5');
+		expect(result.input.leaveWithoutPay).toBe('2');
 		expect(result.evidence.leaveWithoutPayDays).toBe('2');
 		expect(result.evidence.employment.actualEndDate).toBe('2026-02-20');
 		expect(result.evidence.calendar.fullDayHolidays).toEqual([
@@ -230,6 +233,59 @@ describe('buildPayrollCalculationInput — monthly agreement', () => {
 		expect(calculatePayrollComponents(result.input).grossPay.toString()).toBe(
 			'734.62'
 		);
+	});
+
+	it('exposes resolved LWP to formulas as leave_without_pay without inventing it when unavailable', () => {
+		const result = buildPayrollCalculationInput(
+			evidence({
+				leaveDays: {
+					state: 'read',
+					days: [
+						{
+							date: '2026-02-03',
+							kind: 'lwp',
+							halfDay: true,
+							includeHoliday: false,
+							source: 'test:leave:half',
+						},
+					],
+				},
+			})
+		);
+		expect(result.kind).toBe('ready');
+		if (result.kind !== 'ready') return;
+		// Half-day LWP at the recorded 0.5 fraction leaves 0.5 LWP.
+		expect(result.input.leaveWithoutPay).toBe('0.5');
+
+		const earnings = result.input.components.earnings?.map((component) =>
+			component.code === 'bonus'
+				? {
+						...component,
+						amount: {
+							kind: 'formula' as const,
+							expression: 'leave_without_pay * 100',
+						},
+					}
+				: component
+		);
+		const calculated = calculatePayrollComponents({
+			...result.input,
+			components: { ...result.input.components, earnings },
+		});
+		// Basic 1000 * 27.5/28 = 982.14, plus 0.5 * 100 from the formula.
+		expect(calculated.grossPay.toString()).toBe('1032.14');
+
+		const unavailable = buildPayrollCalculationInput(
+			evidence({ leaveDays: { state: 'unavailable' } })
+		);
+		expect(unavailable.kind).toBe('blocked');
+		if (unavailable.kind === 'blocked') {
+			expect(unavailable.reasons.map(({ code }) => code)).toContain(
+				'leave_evidence_unavailable'
+			);
+			// No ready input exists to carry an invented zero.
+			expect(unavailable.evidence.leaveWithoutPayDays).toBeNull();
+		}
 	});
 });
 
@@ -451,7 +507,78 @@ describe('buildPayrollCalculationInput — blockers without invented defaults', 
 	});
 });
 
-const reviewedHourly: PayrollAgreementResolution = {
+describe('buildPayrollCalculationInput — duplicate day evidence fails closed', () => {
+	it('blocks duplicate leave dates in Leave-based payment days', () => {
+		const result = buildPayrollCalculationInput(
+			evidence({
+				leaveDays: {
+					state: 'read',
+					days: [
+						{
+							date: '2026-02-03',
+							kind: 'lwp',
+							halfDay: false,
+							includeHoliday: false,
+							source: 'test:leave:1',
+						},
+						{
+							date: '2026-02-03',
+							kind: 'lwp',
+							halfDay: false,
+							includeHoliday: false,
+							source: 'test:leave:2',
+						},
+					],
+				},
+			})
+		);
+
+		expect(result.kind).toBe('blocked');
+		if (result.kind !== 'blocked') return;
+		expect(result.reasons).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					code: 'leave_evidence_invalid',
+					date: '2026-02-03',
+				}),
+			])
+		);
+		expect(result.evidence.paymentDays).toBeNull();
+	});
+
+	it('blocks duplicate attendance dates in Attendance-based payment days', () => {
+		const result = buildPayrollCalculationInput(
+			evidence({
+				settings: { ...leaveSettings, payrollBasedOn: 'Attendance' },
+				attendanceDays: {
+					state: 'read',
+					days: [
+						{ date: '2026-02-03', status: 'Present', source: 'test:att:1' },
+						{ date: '2026-02-03', status: 'Absent', source: 'test:att:2' },
+					],
+				},
+			})
+		);
+
+		expect(result.kind).toBe('blocked');
+		if (result.kind !== 'blocked') return;
+		expect(result.reasons).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					code: 'attendance_evidence_invalid',
+					date: '2026-02-03',
+				}),
+			])
+		);
+	});
+});
+
+/**
+ * Pre-feature hourly evidence: a recorded wage but no wage-component
+ * selection. Cast through unknown because current reviewed terms require the
+ * selection; the adapter must still treat this shape as unresolved.
+ */
+const reviewedHourly = {
 	kind: 'reviewed',
 	source: 'payroll_agreements',
 	agreement: {
@@ -477,7 +604,51 @@ const reviewedHourly: PayrollAgreementResolution = {
 		reviewedBy: 7,
 		version: 1,
 	},
+} as unknown as PayrollAgreementResolution;
+
+const reviewedHourlyPriced: PayrollAgreementResolution = {
+	kind: 'reviewed',
+	source: 'payroll_agreements',
+	agreement: {
+		id: 22,
+		employeeId: 42,
+		legacyProfileId: null,
+		effectiveFrom: '2026-01-01',
+		effectiveTo: null,
+		terms: {
+			payBasis: 'hourly',
+			payStream: 'contract',
+			hourlyWage: '250.50',
+			hourlyWageComponentCode: 'basic_wage',
+			components: [
+				{
+					code: 'allowance',
+					kind: 'earning',
+					amount: '10',
+					proration: 'fixed',
+				},
+				{ code: 'pf', kind: 'deduction', amount: '5', proration: 'fixed' },
+			],
+		},
+		reviewedAt: '2026-01-02 10:00:00',
+		reviewedBy: 7,
+		version: 1,
+	},
 };
+
+function submittedHours(
+	payableHours: string
+): PayrollCalculationEvidenceInput['submittedTimesheet'] {
+	return {
+		kind: 'submitted',
+		submission: {
+			id: '22222222-2222-4222-8222-222222222222',
+			payable_hours: payableHours,
+			revision: 'b'.repeat(64),
+			submitted_at_ms: 1_700_000_000_000,
+		},
+	};
+}
 
 describe('buildPayrollCalculationInput — hourly agreements', () => {
 	it('preserves an explicit submitted zero but blocks the unexpressible wage component', () => {
@@ -513,6 +684,186 @@ describe('buildPayrollCalculationInput — hourly agreements', () => {
 			payableHours: '0.000000000',
 			submittedPayableHours: { state: 'submitted', hours: '0.000000000' },
 		});
+	});
+
+	it('prices a reviewed hourly wage component from submitted Payable Hours', () => {
+		const result = buildPayrollCalculationInput(
+			evidence({
+				agreement: reviewedHourlyPriced,
+				submittedTimesheet: submittedHours('10.000000000'),
+			})
+		);
+
+		expect(result.kind).toBe('ready');
+		if (result.kind !== 'ready') return;
+		expect(result.input.pay).toEqual({
+			kind: 'hourly',
+			agreedHourlyWage: '250.50',
+			submittedPayableHours: { state: 'submitted', hours: '10.000000000' },
+		});
+		expect(result.input.components.earnings).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					code: 'basic_wage',
+					amount: { kind: 'hourly' },
+					dependsOnPaymentDays: false,
+				}),
+			])
+		);
+		expect(result.evidence.agreement).toMatchObject({
+			payBasis: 'hourly',
+			hourlyWage: '250.50',
+			hourlyWageComponentCode: 'basic_wage',
+		});
+		const calculated = calculatePayrollComponents(result.input);
+		// 250.50 x 10 submitted hours, plus the fixed 10 allowance, less pf 5.
+		expect(calculated.grossPay.toString()).toBe('2515');
+		expect(calculated.netPay.toString()).toBe('2510');
+	});
+
+	it('keeps an explicit submitted zero and an explicit zero wage priced at zero', () => {
+		if (reviewedHourlyPriced.kind !== 'reviewed') throw new Error('fixture');
+		const noFixedComponents = {
+			...reviewedHourlyPriced,
+			agreement: {
+				...reviewedHourlyPriced.agreement,
+				terms: { ...reviewedHourlyPriced.agreement.terms, components: [] },
+			},
+		} as PayrollAgreementResolution;
+
+		const zeroHours = buildPayrollCalculationInput(
+			evidence({
+				agreement: noFixedComponents,
+				submittedTimesheet: submittedHours('0.000000000'),
+			})
+		);
+		expect(zeroHours.kind).toBe('ready');
+		if (zeroHours.kind === 'ready') {
+			const calculated = calculatePayrollComponents(zeroHours.input);
+			expect(calculated.earnings).toEqual([
+				expect.objectContaining({ code: 'basic_wage' }),
+			]);
+			expect(calculated.earnings[0]?.amount.toString()).toBe('0');
+			expect(calculated.grossPay.toString()).toBe('0');
+		}
+
+		const zeroWage = buildPayrollCalculationInput(
+			evidence({
+				agreement: {
+					...noFixedComponents,
+					agreement: {
+						...noFixedComponents.agreement,
+						terms:
+							noFixedComponents.agreement.terms.payBasis === 'hourly'
+								? {
+										...noFixedComponents.agreement.terms,
+										hourlyWage: '0.00',
+									}
+								: noFixedComponents.agreement.terms,
+					},
+				} as PayrollAgreementResolution,
+				submittedTimesheet: submittedHours('10.000000000'),
+			})
+		);
+		expect(zeroWage.kind).toBe('ready');
+		if (zeroWage.kind === 'ready') {
+			expect(
+				calculatePayrollComponents(zeroWage.input).grossPay.toString()
+			).toBe('0');
+		}
+	});
+
+	it('blocks only on the submission when the hourly wage component is recorded', () => {
+		const missing = buildPayrollCalculationInput(
+			evidence({
+				agreement: reviewedHourlyPriced,
+				submittedTimesheet: { kind: 'missing' },
+			})
+		);
+		expect(missing.kind).toBe('blocked');
+		if (missing.kind === 'blocked') {
+			expect(missing.reasons.map(({ code }) => code)).toEqual([
+				'submitted_timesheet_missing',
+			]);
+		}
+
+		const unavailable = buildPayrollCalculationInput(
+			evidence({
+				agreement: reviewedHourlyPriced,
+				submittedTimesheet: { kind: 'unavailable' },
+			})
+		);
+		expect(unavailable.kind).toBe('blocked');
+		if (unavailable.kind === 'blocked') {
+			expect(unavailable.reasons.map(({ code }) => code)).toEqual([
+				'submitted_timesheet_unavailable',
+			]);
+		}
+	});
+
+	it('blocks a wage component code that duplicates or reserves a slip field', () => {
+		if (reviewedHourlyPriced.kind !== 'reviewed') throw new Error('fixture');
+		const terms = reviewedHourlyPriced.agreement.terms;
+		if (terms.payBasis !== 'hourly') throw new Error('fixture');
+
+		const duplicate = buildPayrollCalculationInput(
+			evidence({
+				agreement: {
+					...reviewedHourlyPriced,
+					agreement: {
+						...reviewedHourlyPriced.agreement,
+						terms: {
+							...terms,
+							components: [
+								...terms.components,
+								{
+									code: 'basic_wage',
+									kind: 'earning' as const,
+									amount: '1',
+									proration: 'fixed' as const,
+								},
+							],
+						},
+					},
+				} as PayrollAgreementResolution,
+				submittedTimesheet: submittedHours('1.000000000'),
+			})
+		);
+		expect(duplicate.kind).toBe('blocked');
+		if (duplicate.kind === 'blocked') {
+			expect(duplicate.reasons).toEqual(
+				expect.arrayContaining([
+					expect.objectContaining({
+						code: 'hourly_component_invalid',
+						componentCode: 'basic_wage',
+					}),
+				])
+			);
+		}
+
+		const reserved = buildPayrollCalculationInput(
+			evidence({
+				agreement: {
+					...reviewedHourlyPriced,
+					agreement: {
+						...reviewedHourlyPriced.agreement,
+						terms: { ...terms, hourlyWageComponentCode: 'gross_pay' },
+					},
+				} as PayrollAgreementResolution,
+				submittedTimesheet: submittedHours('1.000000000'),
+			})
+		);
+		expect(reserved.kind).toBe('blocked');
+		if (reserved.kind === 'blocked') {
+			expect(reserved.reasons).toEqual(
+				expect.arrayContaining([
+					expect.objectContaining({
+						code: 'hourly_component_invalid',
+						componentCode: 'gross_pay',
+					}),
+				])
+			);
+		}
 	});
 
 	it('blocks hourly pricing distinctly for missing and unavailable submissions', () => {
@@ -790,11 +1141,138 @@ describe('readPayrollCalculationInput — Accent evidence reader', () => {
 		expect(result.evidence.absentDays).toBe('1.5');
 	});
 
-	it('blocks without settings even when every Accent read succeeds', async () => {
+	it('reads persisted effective settings when the caller supplies none', async () => {
 		mocks.execute
 			.mockResolvedValueOnce([
 				[{ joining_date: '2020-01-01', hire_date: null, exit_date: null }],
 			])
+			.mockResolvedValueOnce([[]])
+			.mockResolvedValueOnce([[]])
+			.mockResolvedValueOnce([
+				[
+					{
+						id: 4,
+						version: 2,
+						effective_from: '2026-01-01',
+						effective_to: null,
+						payroll_based_on: 'Leave',
+						include_holidays_in_total_working_days: 0,
+						consider_marked_attendance_on_holidays: 0,
+						consider_unmarked_attendance_as: 'Present',
+						daily_wages_fraction_for_half_day: '0.500000000',
+						rounding: 'commercial',
+					},
+				],
+			]);
+
+		const result = await readPayrollCalculationInput(connection, {
+			employeeId: 42,
+			month: '2026-02',
+		});
+
+		expect(result.kind).toBe('ready');
+		expect(result.evidence.settings).toEqual(leaveSettings);
+		expect(result.evidence.calculationSettings).toEqual({
+			id: 4,
+			version: 2,
+			effectiveFrom: '2026-01-01',
+			effectiveTo: null,
+		});
+	});
+
+	it('names missing, ambiguous, unavailable, and invalid persisted settings distinctly', async () => {
+		const employment = [
+			{ joining_date: '2020-01-01', hire_date: null, exit_date: null },
+		];
+		const settingsRow = (overrides: Record<string, unknown> = {}) => ({
+			id: 4,
+			version: 1,
+			effective_from: '2026-01-01',
+			effective_to: null,
+			payroll_based_on: 'Leave',
+			include_holidays_in_total_working_days: 0,
+			consider_marked_attendance_on_holidays: 0,
+			consider_unmarked_attendance_as: 'Present',
+			daily_wages_fraction_for_half_day: '0.5',
+			rounding: 'commercial',
+			...overrides,
+		});
+		const run = async (settingsRead: () => Promise<[unknown[]]>) => {
+			mocks.execute.mockReset();
+			mocks.resolvePayrollAgreement.mockResolvedValue(reviewedMonthly);
+			mocks.readSubmittedTimesheet.mockResolvedValue({ kind: 'missing' });
+			mocks.execute
+				.mockResolvedValueOnce([employment])
+				.mockResolvedValueOnce([[]])
+				.mockResolvedValueOnce([[]])
+				.mockImplementationOnce(settingsRead);
+			return readPayrollCalculationInput(connection, {
+				employeeId: 42,
+				month: '2026-02',
+			});
+		};
+
+		const missing = await run(async () => [[]]);
+		expect(missing.kind).toBe('blocked');
+		if (missing.kind === 'blocked') {
+			expect(missing.reasons.map(({ code }) => code)).toContain(
+				'payroll_settings_missing'
+			);
+			expect(missing.evidence.calculationSettings).toBeNull();
+		}
+
+		const ambiguous = await run(async () => [
+			[settingsRow(), settingsRow({ id: 5, version: 2 })],
+		]);
+		expect(ambiguous.kind).toBe('blocked');
+		if (ambiguous.kind === 'blocked') {
+			expect(ambiguous.reasons).toEqual(
+				expect.arrayContaining([
+					expect.objectContaining({
+						code: 'payroll_settings_ambiguous',
+						settingsIds: [4, 5],
+					}),
+				])
+			);
+			expect(ambiguous.evidence.calculationSettings).toBeNull();
+		}
+
+		const unavailable = await run(async () => {
+			throw new Error('connection lost');
+		});
+		expect(unavailable.kind).toBe('blocked');
+		if (unavailable.kind === 'blocked') {
+			expect(unavailable.reasons.map(({ code }) => code)).toContain(
+				'payroll_settings_unavailable'
+			);
+		}
+
+		const invalid = await run(async () => [
+			[settingsRow({ rounding: 'nearest' })],
+		]);
+		expect(invalid.kind).toBe('blocked');
+		if (invalid.kind === 'blocked') {
+			expect(invalid.reasons).toEqual(
+				expect.arrayContaining([
+					expect.objectContaining({
+						code: 'payroll_settings_invalid',
+						field: 'rounding',
+					}),
+				])
+			);
+			expect(invalid.evidence.calculationSettings).toMatchObject({
+				id: 4,
+				version: 1,
+			});
+		}
+	});
+
+	it('blocks when no persisted settings cover the period even when every other read succeeds', async () => {
+		mocks.execute
+			.mockResolvedValueOnce([
+				[{ joining_date: '2020-01-01', hire_date: null, exit_date: null }],
+			])
+			.mockResolvedValueOnce([[]])
 			.mockResolvedValueOnce([[]])
 			.mockResolvedValueOnce([[]]);
 
@@ -808,6 +1286,102 @@ describe('readPayrollCalculationInput — Accent evidence reader', () => {
 		expect(result.reasons.map(({ code }) => code)).toContain(
 			'payroll_settings_missing'
 		);
+	});
+
+	it('fails closed on ambiguous HD, paid-half, ML/L, and duplicate day rows from Accent storage', async () => {
+		const employment = [
+			{ joining_date: '2020-01-01', hire_date: null, exit_date: null },
+		];
+		const cases: Array<{
+			name: string;
+			rows: Array<Record<string, unknown>>;
+		}> = [
+			{
+				name: 'HD with null leave_days',
+				rows: [
+					{
+						id: 1,
+						attendance_date: '2026-02-03',
+						status: 'HD',
+						leave_days: null,
+						sandwich_original_status: null,
+					},
+				],
+			},
+			{
+				name: 'paid leave half day',
+				rows: [
+					{
+						id: 1,
+						attendance_date: '2026-02-03',
+						status: 'PL',
+						leave_days: '0.5',
+						sandwich_original_status: null,
+					},
+				],
+			},
+			{
+				name: 'ML leave code without paid mapping',
+				rows: [
+					{
+						id: 1,
+						attendance_date: '2026-02-03',
+						status: 'ML',
+						leave_days: '1',
+						sandwich_original_status: null,
+					},
+				],
+			},
+			{
+				name: 'duplicate day rows',
+				rows: [
+					{
+						id: 1,
+						attendance_date: '2026-02-03',
+						status: 'P',
+						leave_days: null,
+						sandwich_original_status: null,
+					},
+					{
+						id: 2,
+						attendance_date: '2026-02-03',
+						status: 'LWP',
+						leave_days: '1',
+						sandwich_original_status: null,
+					},
+				],
+			},
+		];
+
+		for (const mode of ['Leave', 'Attendance'] as const) {
+			for (const { name, rows } of cases) {
+				mocks.execute.mockReset();
+				mocks.resolvePayrollAgreement.mockResolvedValue(reviewedMonthly);
+				mocks.readSubmittedTimesheet.mockResolvedValue({ kind: 'missing' });
+				mocks.execute
+					.mockResolvedValueOnce([employment])
+					.mockResolvedValueOnce([[]])
+					.mockResolvedValueOnce([rows]);
+
+				const result = await readPayrollCalculationInput(connection, {
+					employeeId: 42,
+					month: '2026-02',
+					settings: { ...leaveSettings, payrollBasedOn: mode },
+				});
+
+				expect(result.kind, `${mode} mode: ${name}`).toBe('blocked');
+				if (result.kind !== 'blocked') continue;
+				expect(
+					result.reasons.map(({ code }) => code),
+					`${mode} mode: ${name}`
+				).toContain(
+					mode === 'Leave'
+						? 'leave_evidence_unavailable'
+						: 'attendance_evidence_unavailable'
+				);
+				expect(result.evidence.paymentDays).toBeNull();
+			}
+		}
 	});
 
 	it('records a failed employment read as unavailable, never as a fallback date', async () => {
