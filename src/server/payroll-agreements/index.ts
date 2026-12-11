@@ -63,11 +63,11 @@ const legacyRowsSchema = z.array(
 );
 
 export class PayrollAgreementError extends Error {
-	constructor(
-		readonly status: 404 | 409 | 422,
-		message: string
-	) {
+	readonly status: 404 | 409 | 422;
+
+	constructor(status: 404 | 409 | 422, message: string) {
 		super(message);
+		this.status = status;
 	}
 }
 
@@ -103,6 +103,20 @@ async function storedAgreements(db: AgreementDb, employeeId: number) {
 		.orderBy(asc(payrollAgreements.effectiveFrom), asc(payrollAgreements.id));
 }
 
+/**
+ * The migration stores these values in MariaDB JSON columns, which mysql2
+ * returns already parsed even though the partial Drizzle mapping declares
+ * `longtext`. Accept either the parsed value or its stored text form.
+ */
+function parsedJson(value: unknown): unknown {
+	return typeof value === 'string' ? JSON.parse(value) : value;
+}
+
+/** Inverse of `parsedJson` for values reused as write parameters. */
+function jsonText(value: unknown): string {
+	return typeof value === 'string' ? value : JSON.stringify(value);
+}
+
 function decodeAgreement({
 	legacySnapshot,
 	terms,
@@ -116,11 +130,11 @@ function decodeAgreement({
 		legacySnapshot:
 			legacySnapshot === null
 				? null
-				: legacySnapshotSchema.parse(JSON.parse(legacySnapshot)),
+				: legacySnapshotSchema.parse(parsedJson(legacySnapshot)),
 		terms:
 			terms === null
 				? null
-				: payrollAgreementTermsSchema.parse(JSON.parse(terms)),
+				: payrollAgreementTermsSchema.parse(parsedJson(terms)),
 	};
 }
 
@@ -198,14 +212,14 @@ async function assertRangeUnused(
 }
 
 function historyWithCurrent(row: StoredAgreement) {
-	const history = z.array(z.unknown()).parse(JSON.parse(row.reviewHistory));
+	const history = z.array(z.unknown()).parse(parsedJson(row.reviewHistory));
 	return JSON.stringify([
 		...history,
 		{
 			version: row.version,
 			effectiveFrom: row.effectiveFrom,
 			effectiveTo: row.effectiveTo,
-			terms: JSON.parse(row.terms ?? 'null'),
+			terms: row.terms === null ? null : parsedJson(row.terms),
 			reviewedAt: row.reviewedAt,
 			reviewedBy: row.reviewedBy,
 		},
@@ -353,7 +367,7 @@ export async function runPayrollAgreementCommand(
 				version: current.version + 1,
 				reviewHistory:
 					current.terms === null
-						? current.reviewHistory
+						? jsonText(current.reviewHistory)
 						: historyWithCurrent(current),
 			})
 			.where(eq(payrollAgreements.id, current.id));

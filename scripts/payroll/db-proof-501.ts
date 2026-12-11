@@ -1,0 +1,763 @@
+/**
+ * Disposable MariaDB proof for the #501 payroll-agreement and submitted
+ * Timesheet slices (ADR-0040).
+ *
+ * This script owns one throwaway database: it refuses an existing target,
+ * creates it on loopback MariaDB 10.11, runs every Accent migration through
+ * the shared Drizzle runner, exercises the real agreement copy/retry/review
+ * and Timesheet submission code against MariaDB, then drops the database.
+ * It keeps the read-only legacy `employee_salary_profile` table untouched:
+ * the table definition and its synthetic rows are snapshotted before and
+ * after every operation and must be identical.
+ *
+ * The target is read from INTEGRATION_DB_HOST, INTEGRATION_DB_PORT,
+ * INTEGRATION_DB_NAME, INTEGRATION_DB_USER and INTEGRATION_DB_PASSWORD in
+ * the shell (never `.env`), resolved through the existing Leads
+ * integration safety resolver. Every app database branch is pinned to the
+ * disposable target before any application module is imported, so the
+ * shared pool used by `submitTimesheet` can only reach that database.
+ * Pass `--keep` to leave the database in place for inspection.
+ *
+ *   node --experimental-strip-types scripts/payroll/db-proof-501.ts
+ *   node --experimental-strip-types scripts/payroll/db-proof-501.ts --keep
+ */
+
+import { createHash, randomUUID } from 'node:crypto';
+import { readdirSync, statSync } from 'node:fs';
+import { registerHooks } from 'node:module';
+import path from 'node:path';
+import process from 'node:process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { drizzle } from 'drizzle-orm/mysql2';
+import mysql, { type Connection, type PoolConnection } from 'mysql2/promise';
+import type { PayrollAgreementTerms } from '../../src/lib/payroll-agreement.ts';
+import {
+	connectServer,
+	resolveSafetyTarget,
+} from '../leads-integration/support.ts';
+import {
+	applyDrizzleMigrations,
+	readDrizzleMigrationStatus,
+} from '../db-migrations.ts';
+
+const PROJECT_ROOT = path.resolve(
+	path.dirname(fileURLToPath(import.meta.url)),
+	'../..'
+);
+const KEEP = process.argv.includes('--keep');
+
+// The safety resolver only falls back to a `.env` file for branch database
+// names that are absent from the env object it is given. Supplying sentinel
+// values here means this proof never reads a configured `.env`, while any
+// real shell-level branch name equal to the disposable target still fails.
+const SENTINEL = '__501_db_proof_sentinel_not_a_database__';
+
+function safetyEnv(): NodeJS.ProcessEnv {
+	for (const key of ['DEV_DB_NAME', 'STAGING_DB_NAME', 'PROD_DB_NAME']) {
+		if (
+			process.env[key] &&
+			process.env[key] === process.env.INTEGRATION_DB_NAME
+		) {
+			throw new Error(
+				`[db-proof-501] refusing target: it matches shell ${key}.`
+			);
+		}
+	}
+	return {
+		NODE_ENV: 'development',
+		INTEGRATION_DB_HOST: process.env.INTEGRATION_DB_HOST,
+		INTEGRATION_DB_PORT: process.env.INTEGRATION_DB_PORT,
+		INTEGRATION_DB_NAME: process.env.INTEGRATION_DB_NAME,
+		INTEGRATION_DB_USER: process.env.INTEGRATION_DB_USER,
+		INTEGRATION_DB_PASSWORD: process.env.INTEGRATION_DB_PASSWORD ?? '',
+		DEV_DB_NAME: SENTINEL,
+		STAGING_DB_NAME: SENTINEL,
+		PROD_DB_NAME: SENTINEL,
+	};
+}
+
+let resolverInstalled = false;
+
+/** Resolve `@/...` and extensionless imports, as the salary backfill does. */
+function installResolver(): void {
+	if (resolverInstalled) return;
+	resolverInstalled = true;
+	const isFile = (candidate: string): boolean => {
+		try {
+			return statSync(candidate).isFile();
+		} catch {
+			return false;
+		}
+	};
+	// Relative application imports omit the extension for TypeScript files.
+	// The `@/` alias may also name the one JavaScript utility module. Never
+	// resolve `.js` for relative specifiers: hooks also see CommonJS
+	// `require` calls inside `node_modules`, which own their resolution.
+	const existingFile = (base: string, extensions: string[]): string | null => {
+		if (isFile(base)) return base;
+		for (const extension of extensions) {
+			if (isFile(base + extension)) return base + extension;
+			const indexed = path.join(base, `index${extension}`);
+			if (isFile(indexed)) return indexed;
+		}
+		return null;
+	};
+	registerHooks({
+		resolve(specifier, context, nextResolve) {
+			if (context.parentURL?.includes('/node_modules/')) {
+				return nextResolve(specifier, context);
+			}
+			if (specifier.startsWith('@/')) {
+				const found = existingFile(
+					path.join(PROJECT_ROOT, 'src', specifier.slice(2)),
+					['.ts', '.tsx', '.js']
+				);
+				if (found !== null)
+					return nextResolve(pathToFileURL(found).href, context);
+			}
+			if (
+				specifier.startsWith('.') &&
+				path.extname(specifier) === '' &&
+				typeof context.parentURL === 'string'
+			) {
+				const base = fileURLToPath(new URL(specifier, context.parentURL));
+				const found = existingFile(base, ['.ts', '.tsx']);
+				if (found !== null)
+					return nextResolve(pathToFileURL(found).href, context);
+			}
+			return nextResolve(specifier, context);
+		},
+	});
+}
+
+function check(condition: unknown, message: string): asserts condition {
+	if (!condition) throw new Error(`[db-proof-501] ${message}`);
+}
+
+function stable(value: unknown): string {
+	return JSON.stringify(value, (_key, entry: unknown) => {
+		if (entry instanceof Date) return entry.toISOString();
+		if (typeof entry === 'bigint') return entry.toString();
+		if (Buffer.isBuffer(entry)) return { buffer: entry.toString('base64') };
+		return entry;
+	});
+}
+
+async function insertId(
+	connection: Connection,
+	sqlText: string,
+	params: Array<string | number | null>
+): Promise<number> {
+	const [result] = await connection.execute(sqlText, params);
+	const header = result as unknown as { insertId: number };
+	check(
+		Number.isInteger(header.insertId) && header.insertId > 0,
+		'fixture insert returned no id'
+	);
+	return header.insertId;
+}
+
+/** Definition plus rows of the legacy table, captured with an independent reader. */
+async function legacySnapshot(connection: Connection): Promise<string> {
+	const [createRows] = await connection.query(
+		'SHOW CREATE TABLE `employee_salary_profile`'
+	);
+	const [columnRows] = await connection.execute(
+		`SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY, EXTRA
+		   FROM INFORMATION_SCHEMA.COLUMNS
+		  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'employee_salary_profile'
+		  ORDER BY ORDINAL_POSITION`
+	);
+	const [rows] = await connection.execute(
+		'SELECT * FROM `employee_salary_profile` ORDER BY id ASC'
+	);
+	return stable({ createRows, columnRows, rows });
+}
+
+async function main(): Promise<void> {
+	const target = resolveSafetyTarget(safetyEnv());
+	for (const [key, value] of Object.entries(target.serverEnv)) {
+		process.env[key] = value;
+	}
+
+	let poolClose: (() => Promise<void>) | null = null;
+	let databaseCreated = false;
+	const server = await connectServer(target);
+	let reader: Connection | null = null;
+	try {
+		const [versionRows] = await server.execute('SELECT VERSION() AS version');
+		const version = String(
+			(versionRows as Array<Record<string, unknown>>)[0]?.version ?? ''
+		);
+		check(
+			version.startsWith('10.11.'),
+			`expected MariaDB 10.11, got ${version}`
+		);
+
+		const [existing] = await server.execute(
+			'SELECT SCHEMA_NAME AS name FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME = ?',
+			[target.name]
+		);
+		check(
+			(existing as unknown[]).length === 0,
+			`refusing to reuse existing database ${target.name}`
+		);
+		await server.execute(
+			`CREATE DATABASE \`${target.name}\` DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`,
+			[]
+		);
+		databaseCreated = true;
+	} finally {
+		await server.end();
+	}
+
+	try {
+		reader = await mysql.createConnection({
+			...target.reader,
+			dateStrings: true,
+		});
+
+		process.stdout.write(
+			`[db-proof-501] migrating ${target.name} (expect up to ~2 minutes)\n`
+		);
+		await applyDrizzleMigrations(reader, PROJECT_ROOT);
+		const status = await readDrizzleMigrationStatus(reader, PROJECT_ROOT);
+		const nativeCount = readdirSync(path.join(PROJECT_ROOT, 'drizzle'), {
+			withFileTypes: true,
+		}).filter(
+			(entry) =>
+				entry.isDirectory() && entry.name !== 'history' && entry.name !== 'meta'
+		).length;
+		check(status.ledgerExists, 'migration ledger missing after apply');
+		check(
+			status.applied === 68 + nativeCount && status.pending === 0,
+			`expected ${68 + nativeCount} applied and 0 pending, got ${status.applied} applied and ${status.pending} pending`
+		);
+		for (const table of [
+			'employee_salary_profile',
+			'payroll_agreements',
+			'employee_timesheet_submissions',
+		]) {
+			const [rows] = await reader.execute(
+				'SELECT TABLE_NAME AS name FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?',
+				[table]
+			);
+			check(
+				(rows as unknown[]).length === 1,
+				`migration did not create ${table}`
+			);
+		}
+
+		// Application modules load only after every branch is pinned above.
+		// Install the alias resolver last, so migration loading is untouched.
+		installResolver();
+		const agreements =
+			await import('../../src/server/payroll-agreements/index.ts');
+		const submissions =
+			await import('../../src/server/timesheets/submissions.ts');
+		const evidence = await import('../../src/server/timesheets/evidence.ts');
+		const database = await import('../../src/utils/database.js');
+		poolClose = async () => {
+			await database.closePool();
+		};
+		const { withDb, withTransaction } = database;
+
+		// Synthetic fixtures, created only in the disposable database.
+		const employeeId = await insertId(
+			reader,
+			`INSERT INTO employees (employee_id, first_name, last_name, email, hire_date, joining_date, isDelete)
+			 VALUES (?, ?, ?, ?, ?, ?, 0)`,
+			[
+				'501PROOF1',
+				'Proof',
+				'Employee',
+				'proof501@example.com',
+				'2026-01-01',
+				'2026-01-01',
+			]
+		);
+		const actorId = await insertId(
+			reader,
+			`INSERT INTO users (username, password_hash, email, full_name, status, is_active, isDelete, employee_id, permissions)
+			 VALUES (?, ?, ?, ?, 'active', 1, 0, ?, ?)`,
+			[
+				'proof501',
+				'not-a-login',
+				'proof501@example.com',
+				'Proof Employee',
+				employeeId,
+				'[]',
+			]
+		);
+		const activeProfileId = await insertId(
+			reader,
+			`INSERT INTO employee_salary_profile
+			   (employee_id, effective_from, effective_to, is_active, cancelled_at,
+			    gross_salary, employer_cost, gross, salary_type)
+			 VALUES (?, '2026-01-01', NULL, 1, NULL, 600000.00, 720000.00, 600000.00, 'monthly')`,
+			[employeeId]
+		);
+		const cancelledProfileId = await insertId(
+			reader,
+			`INSERT INTO employee_salary_profile
+			   (employee_id, effective_from, effective_to, is_active, cancelled_at, cancelled_by, cancelled_reason,
+			    gross_salary, employer_cost, gross, salary_type)
+			 VALUES (?, '2025-01-01', '2025-12-31', 0, '2026-01-02 00:00:00', ?, 'proof cancellation',
+			    500000.00, 600000.00, 500000.00, 'monthly')`,
+			[employeeId, actorId]
+		);
+
+		const legacyBefore = await legacySnapshot(reader);
+
+		// Agreement copy, retry, review, and retry-after-review.
+		const copied = await withTransaction(
+			(db: PoolConnection) =>
+				agreements.runPayrollAgreementCommand(
+					db,
+					{ operation: 'copy', employeeId },
+					actorId
+				),
+			{ isolation: 'READ COMMITTED' }
+		);
+		check(
+			copied.copied === 2,
+			`expected 2 copied agreements, got ${copied.copied}`
+		);
+
+		let decoded = await withDb((db: PoolConnection) =>
+			agreements.readPayrollAgreements(db, employeeId)
+		);
+		check(
+			decoded.length === 2,
+			`expected 2 agreements after copy, got ${decoded.length}`
+		);
+		const activeCopy = decoded.find(
+			(row) => row.legacyProfileId === activeProfileId
+		);
+		const cancelledCopy = decoded.find(
+			(row) => row.legacyProfileId === cancelledProfileId
+		);
+		check(activeCopy !== undefined, 'active legacy profile was not copied');
+		check(
+			cancelledCopy !== undefined,
+			'cancelled legacy profile was not copied'
+		);
+		check(
+			activeCopy.isEligible &&
+				activeCopy.terms === null &&
+				activeCopy.reviewedBy === null,
+			'copied active agreement must start eligible and unreviewed'
+		);
+		check(
+			activeCopy.legacySnapshot?.id === activeProfileId &&
+				activeCopy.legacySnapshot?.effective_from === '2026-01-01',
+			'copied agreement lost its legacy source snapshot'
+		);
+		check(
+			!cancelledCopy.isEligible,
+			'cancelled legacy profile must copy as ineligible'
+		);
+
+		const unresolved = await withDb((db: PoolConnection) =>
+			agreements.resolvePayrollAgreement(db, {
+				employeeId,
+				asOf: '2026-06-01',
+			})
+		);
+		check(
+			unresolved.kind === 'unreviewed' &&
+				unresolved.agreementId === activeCopy.id,
+			`expected unreviewed resolution before review, got ${unresolved.kind}`
+		);
+
+		const reviewedAgain = await withTransaction(
+			(db: PoolConnection) =>
+				agreements.runPayrollAgreementCommand(
+					db,
+					{ operation: 'copy', employeeId },
+					actorId
+				),
+			{ isolation: 'READ COMMITTED' }
+		);
+		check(reviewedAgain.copied === 0, 'copy retry must copy nothing new');
+
+		const terms: PayrollAgreementTerms = {
+			payBasis: 'monthly',
+			payStream: 'payroll',
+			components: [
+				{
+					code: 'basic',
+					kind: 'earning',
+					amount: '50000.00',
+					proration: 'payment_days',
+				},
+			],
+		};
+		await withTransaction(
+			(db: PoolConnection) =>
+				agreements.runPayrollAgreementCommand(
+					db,
+					{
+						operation: 'review',
+						employeeId,
+						target: { id: activeCopy.id, version: activeCopy.version },
+						effectiveFrom: '2026-01-01',
+						effectiveTo: null,
+						terms,
+					},
+					actorId
+				),
+			{ isolation: 'READ COMMITTED' }
+		);
+
+		decoded = await withDb((db: PoolConnection) =>
+			agreements.readPayrollAgreements(db, employeeId)
+		);
+		const reviewed = decoded.find((row) => row.id === activeCopy.id);
+		check(reviewed !== undefined, 'reviewed agreement disappeared');
+		check(
+			reviewed.terms?.payBasis === 'monthly' &&
+				reviewed.terms.components[0]?.amount === '50000.00' &&
+				reviewed.reviewedBy === actorId &&
+				reviewed.reviewedAt !== null &&
+				reviewed.version === activeCopy.version + 1,
+			'review did not persist terms, reviewer, timestamp and version'
+		);
+
+		const resolved = await withDb((db: PoolConnection) =>
+			agreements.resolvePayrollAgreement(db, {
+				employeeId,
+				asOf: '2026-06-01',
+			})
+		);
+		check(
+			resolved.kind === 'reviewed' &&
+				resolved.agreement.legacyProfileId === activeProfileId &&
+				resolved.agreement.terms.components[0]?.code === 'basic',
+			`expected reviewed resolution after review, got ${resolved.kind}`
+		);
+
+		const afterReviewCopy = await withTransaction(
+			(db: PoolConnection) =>
+				agreements.runPayrollAgreementCommand(
+					db,
+					{ operation: 'copy', employeeId },
+					actorId
+				),
+			{ isolation: 'READ COMMITTED' }
+		);
+		check(afterReviewCopy.copied === 0, 'copy after review must copy nothing');
+		const preserved = await withDb((db: PoolConnection) =>
+			agreements.readPayrollAgreements(db, employeeId)
+		);
+		check(
+			preserved.find((row) => row.id === activeCopy.id)?.terms?.components[0]
+				?.amount === '50000.00',
+			'copy retry overwrote reviewed terms'
+		);
+
+		let cancelledReviewRefused = false;
+		try {
+			await withTransaction(
+				(db: PoolConnection) =>
+					agreements.runPayrollAgreementCommand(
+						db,
+						{
+							operation: 'review',
+							employeeId,
+							target: { id: cancelledCopy.id, version: cancelledCopy.version },
+							effectiveFrom: '2026-01-01',
+							effectiveTo: null,
+							terms,
+						},
+						actorId
+					),
+				{ isolation: 'READ COMMITTED' }
+			);
+		} catch (error) {
+			cancelledReviewRefused =
+				error instanceof agreements.PayrollAgreementError &&
+				error.status === 409;
+		}
+		check(
+			cancelledReviewRefused,
+			'reviewing the cancelled copy must refuse with 409'
+		);
+
+		// Submitted Timesheet evidence: active work counts, cancelled work does not.
+		const activeAssignment = randomUUID();
+		const cancelledLegacyAssignment = randomUUID();
+		const cancelledWorkPeriodAssignment = randomUUID();
+		const workPeriodAssignment = randomUUID();
+		const legacyEntries = (hours: string): string =>
+			JSON.stringify([
+				{ date: '2026-06-15', hours: 99 },
+				{ date: '2026-07-02', hours },
+			]);
+		for (const [id, status, entries] of [
+			[activeAssignment, 'In Progress', legacyEntries('1.5')],
+			[
+				cancelledLegacyAssignment,
+				'Cancelled',
+				JSON.stringify([{ date: '2026-07-03', hours: 10 }]),
+			],
+			[cancelledWorkPeriodAssignment, 'Cancelled', null],
+			[workPeriodAssignment, 'In Progress', null],
+		] as const) {
+			await reader.execute(
+				`INSERT INTO user_activity_assignments
+				   (id, user_id, employee_id, activity_name, status, daily_entries)
+				 VALUES (?, ?, ?, 'Proof activity', ?, ?)`,
+				[id, actorId, employeeId, status, entries]
+			);
+		}
+		const julyStart = Date.parse('2026-07-01T09:00:00+05:30');
+		for (const [assignmentId, hours] of [
+			[workPeriodAssignment, 2],
+			[cancelledWorkPeriodAssignment, 4],
+		] as const) {
+			await reader.execute(
+				`INSERT INTO work_periods
+				   (id, assignment_id, employee_id, start_ms, end_ms, date_completed, quantity)
+				 VALUES (?, ?, ?, ?, ?, '2026-07-01', ?)`,
+				[
+					randomUUID(),
+					assignmentId,
+					employeeId,
+					julyStart,
+					julyStart + hours * 3_600_000,
+					hours,
+				]
+			);
+		}
+
+		const july = { employeeId, month: '2026-07' };
+		const beforeSubmit = await withDb((db: PoolConnection) =>
+			submissions.readSubmittedTimesheet(july, db)
+		);
+		check(
+			beforeSubmit.kind === 'missing',
+			'July must be missing before submission'
+		);
+
+		const evidenceRead = await withDb((db: PoolConnection) =>
+			evidence.readTimesheetEvidence(drizzle({ client: db }), july)
+		);
+		const evidencePayload = JSON.parse(evidenceRead.payload) as {
+			legacy_entries: Array<{ assignment_id: string }>;
+			work_periods: Array<{ assignment_id: string }>;
+		};
+		check(
+			evidenceRead.payable_hours === '3.500000000',
+			`expected 2 work-period hours plus 1.5 legacy hours, got ${evidenceRead.payable_hours}`
+		);
+		check(
+			evidencePayload.legacy_entries.every(
+				(entry) => entry.assignment_id === activeAssignment
+			) &&
+				evidencePayload.work_periods.every(
+					(period) => period.assignment_id === workPeriodAssignment
+				),
+			'cancelled assignment evidence entered the July snapshot'
+		);
+
+		const preview = await submissions.previewTimesheet(july);
+		check(preview.kind === 'ready', 'July preview must be ready');
+		const firstSubmit = await submissions.submitTimesheet({
+			...july,
+			actorId,
+			revision: preview.revision,
+		});
+		check(
+			firstSubmit.kind === 'submitted' &&
+				firstSubmit.created &&
+				firstSubmit.submission.payable_hours === '3.500000000',
+			'first July submission was not recorded at 3.5 hours'
+		);
+		const repeatSubmit = await submissions.submitTimesheet({
+			...july,
+			actorId,
+			revision: preview.revision,
+		});
+		check(
+			repeatSubmit.kind === 'submitted' &&
+				!repeatSubmit.created &&
+				repeatSubmit.submission.id === firstSubmit.submission.id,
+			'same-revision resubmission must reuse the recorded version'
+		);
+
+		// Changed evidence appends version 2 instead of rewriting version 1.
+		await reader.execute(
+			'UPDATE user_activity_assignments SET daily_entries = ? WHERE id = ?',
+			[legacyEntries('2'), activeAssignment]
+		);
+		const changedPreview = await submissions.previewTimesheet(july);
+		check(
+			changedPreview.kind === 'ready' &&
+				changedPreview.payable_hours === '4.000000000',
+			'changed July evidence must preview 4 hours'
+		);
+		const secondSubmit = await submissions.submitTimesheet({
+			...july,
+			actorId,
+			revision: changedPreview.revision,
+		});
+		check(
+			secondSubmit.kind === 'submitted' && secondSubmit.created,
+			'changed July evidence must append a new version'
+		);
+
+		const stored = await withDb((db: PoolConnection) =>
+			submissions.readSubmittedTimesheet(july, db)
+		);
+		check(
+			stored.kind === 'submitted' &&
+				stored.submission.payable_hours === '4.000000000' &&
+				stored.submission.id === secondSubmit.submission.id,
+			'latest July submission must roundtrip at 4 hours'
+		);
+
+		// An explicit zero is submitted, unlike a month with no submission.
+		const august = { employeeId, month: '2026-08' };
+		const augustBefore = await withDb((db: PoolConnection) =>
+			submissions.readSubmittedTimesheet(august, db)
+		);
+		check(
+			augustBefore.kind === 'missing',
+			'August must be missing before submission'
+		);
+		const augustPreview = await submissions.previewTimesheet(august);
+		check(
+			augustPreview.kind === 'ready' &&
+				augustPreview.payable_hours === '0.000000000',
+			'August preview must be an explicit zero'
+		);
+		const augustSubmit = await submissions.submitTimesheet({
+			...august,
+			actorId,
+			revision: augustPreview.revision,
+		});
+		check(
+			augustSubmit.kind === 'submitted' &&
+				augustSubmit.submission.payable_hours === '0.000000000',
+			'August zero submission was not recorded'
+		);
+		const augustAfter = await withDb((db: PoolConnection) =>
+			submissions.readSubmittedTimesheet(august, db)
+		);
+		check(
+			augustAfter.kind === 'submitted' &&
+				augustAfter.submission.payable_hours === '0.000000000',
+			'August explicit zero must read back as submitted, not missing'
+		);
+		const september = await withDb((db: PoolConnection) =>
+			submissions.readSubmittedTimesheet({ employeeId, month: '2026-09' }, db)
+		);
+		check(september.kind === 'missing', 'September must stay missing');
+
+		// Independent reads verify the stored evidence strings and versions.
+		const [submissionRows] = await reader.execute(
+			`SELECT month, version, payable_hours, revision, evidence
+			   FROM employee_timesheet_submissions
+			  WHERE employee_id = ?
+			  ORDER BY month ASC, version ASC`,
+			[employeeId]
+		);
+		const rows = submissionRows as Array<Record<string, unknown>>;
+		check(
+			rows.length === 3,
+			`expected 3 stored submissions, got ${rows.length}`
+		);
+		check(
+			String(rows[0]?.payable_hours) === '3.500000000' &&
+				String(rows[1]?.payable_hours) === '4.000000000' &&
+				String(rows[2]?.payable_hours) === '0.000000000',
+			'stored payable hours did not roundtrip at nine decimal places'
+		);
+		for (const row of rows) {
+			const payload = String(row.evidence);
+			const parsed = JSON.parse(payload) as {
+				employee_id: unknown;
+				month: unknown;
+			};
+			check(
+				parsed.employee_id === employeeId,
+				'stored evidence lost its employee'
+			);
+			check(
+				createHash('sha256').update(payload).digest('hex') ===
+					String(row.revision),
+				'stored evidence does not hash to its stored revision'
+			);
+		}
+
+		const [versionRows] = await reader.execute(
+			`SELECT version FROM employee_timesheet_submissions
+			  WHERE employee_id = ? AND month = '2026-07' ORDER BY version ASC`,
+			[employeeId]
+		);
+		check(
+			stable(versionRows) === stable([{ version: 1 }, { version: 2 }]),
+			'July versions must be stored as versions 1 and 2'
+		);
+
+		check(
+			(await legacySnapshot(reader)) === legacyBefore,
+			'legacy Salary Profiles schema or rows changed during the proof'
+		);
+
+		process.stdout.write(
+			`${JSON.stringify(
+				{
+					command: 'db-proof-501',
+					target: { database: target.name, loopback: true },
+					migrations: { applied: status.applied, pending: status.pending },
+					checks: {
+						legacyTableUntouched: true,
+						agreementCopyRetryReview: true,
+						cancelledAgreementReviewRefused: true,
+						cancelledAssignmentEvidenceExcluded: true,
+						submittedTimesheetRoundtrip: true,
+						explicitZeroSubmission: true,
+					},
+					employeeId,
+					legacyProfileIds: [activeProfileId, cancelledProfileId],
+				},
+				null,
+				2
+			)}\n`
+		);
+	} finally {
+		if (poolClose !== null) await poolClose();
+		if (reader !== null) await reader.end();
+		if (databaseCreated && !KEEP) {
+			const drop = await connectServer(target);
+			try {
+				await drop.execute(`DROP DATABASE IF EXISTS \`${target.name}\``, []);
+				process.stdout.write(
+					`[db-proof-501] dropped disposable database ${target.name}\n`
+				);
+			} finally {
+				await drop.end();
+			}
+		} else if (databaseCreated) {
+			process.stdout.write(
+				`[db-proof-501] kept disposable database ${target.name}\n`
+			);
+		}
+	}
+}
+
+main().catch((error: unknown) => {
+	const detail =
+		error instanceof Error ? (error.stack ?? error.message) : String(error);
+	process.stderr.write(`${detail}\n`);
+	let cause: unknown = error instanceof Error ? error.cause : undefined;
+	while (cause !== undefined) {
+		process.stderr.write(
+			`[db-proof-501] cause: ${cause instanceof Error ? cause.message : String(cause)}\n`
+		);
+		cause = cause instanceof Error ? cause.cause : undefined;
+	}
+	process.exitCode = 1;
+});

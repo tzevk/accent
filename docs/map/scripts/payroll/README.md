@@ -1,15 +1,16 @@
 # scripts/payroll
 
-**Scope:** the tracked salary-use rollout audit and backfill for issue #452.
+**Scope:** the tracked salary-use rollout audit and backfill for issue #452, plus the disposable MariaDB proof for issue #501.
 
 This is an operational CLI plus pure policy. Dry-run is the default. Only `--apply` records durable use evidence, and it records through the shared store helpers rather than copying their SQL.
 
 ## Files
 
-| File                                                                                   | Responsibility                                                              |
-| -------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| [salary-use-backfill.ts](../../../../scripts/payroll/salary-use-backfill.ts)           | Audit plan, evidence classification, recorder contract, CLI, store adapter. |
-| [salary-use-backfill.test.ts](../../../../scripts/payroll/salary-use-backfill.test.ts) | Pure policy and honest in-memory recorder tests.                            |
+| File                                                                                   | Responsibility                                                                                                      |
+| -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| [salary-use-backfill.ts](../../../../scripts/payroll/salary-use-backfill.ts)           | Audit plan, evidence classification, recorder contract, CLI, store adapter.                                         |
+| [salary-use-backfill.test.ts](../../../../scripts/payroll/salary-use-backfill.test.ts) | Pure policy and honest in-memory recorder tests.                                                                    |
+| [db-proof-501.ts](../../../../scripts/payroll/db-proof-501.ts)                         | Disposable MariaDB proof for Payroll Agreement copy/retry/review and submitted Timesheet evidence (#501, ADR-0040). |
 
 ## Target
 
@@ -67,6 +68,16 @@ The test file uses a real in-memory recorder that models the unique Employee/mon
 - Canonical and legacy agreements with the same id stay distinct.
 
 The tests do not run the store or a database. Live apply proof remains a disposable-database exercise.
+
+## Disposable MariaDB proof (#501)
+
+`db-proof-501.ts` owns one throwaway loopback database (name must contain `integration`, resolved through the Leads safety resolver with sentinel branch names so no `.env` is read; every app database branch is pinned to it before application modules load). It refuses an existing database, runs all migrations through the shared runner, then exercises the real code: agreement copy, copy retry, review, copy-after-review, cancelled-copy refusal, and Timesheet preview/submit/resubmit/version-2, cancelled-assignment exclusion, explicit-zero versus missing months, and independent stored-row reads. The legacy `employee_salary_profile` definition and synthetic rows are snapshotted before and after and must be identical. The database is dropped afterwards unless `--keep` is passed.
+
+```text
+node --experimental-strip-types scripts/payroll/db-proof-501.ts
+```
+
+It found that mysql2 returns the JSON columns of `payroll_agreements` already parsed, so the agreement reads and the first-review `review_history` reuse must accept parsed values as well as stored text.
 
 ## Related context
 
