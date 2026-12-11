@@ -116,6 +116,10 @@ _Avoid_: Salary overwrite, Salary Structure, Salary Correction
 A fix to mistaken values in a newly saved, unused Salary Revision, not a change to the Employee's agreed salary and not a hike. It keeps the same agreement identity and records before/after terms; ordinary editing stops once payroll uses the agreement or its month.
 _Avoid_: Salary hike, New salary agreement, Salary Revision
 
+**Payroll Agreement**:
+A reviewed agreement in the separate `payroll_agreements` table that can price future payroll under ADR-0040: explicit monthly component amounts or an Agreed Hourly Wage, with its effective dates and reviewer recorded. A copy of a Salary Profile starts unreviewed; its preserved source values are references, never pay terms, and legacy CTC never supplies a missing wage. The previous Salary Profile table stays read-only and unchanged. A missing, unreviewed, or ambiguous agreement for a date blocks that Employee's new Payroll Slip pricing; recorded slips keep their figures.
+_Avoid_: Salary Profile (for the new reviewed table), Copied Salary Profile, Legacy CTC agreement
+
 **Salary Use Protection**:
 Durable Employee/month/source-qualified-agreement evidence that committed payroll generation or finalization has priced the agreed terms, so that month cannot be silently repriced. It survives deleting a draft Payroll Slip, reopening a run and cancelling another agreement. Unknown-month evidence blocks every salary timeline write for that Employee; conflicting or ambiguous evidence blocks writes in the affected range, rather than being treated as unused.
 _Avoid_: Payroll Run lock, Audit log, Salary snapshot

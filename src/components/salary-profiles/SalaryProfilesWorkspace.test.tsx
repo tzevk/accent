@@ -300,6 +300,16 @@ const fetchMock = vi.fn(
 				: jsonResponse({ success: true, ...api.directory });
 		}
 
+		if (
+			method === 'GET' &&
+			url.startsWith('/api/payroll/salary-profile/agreements')
+		) {
+			return jsonResponse({
+				success: true,
+				data: { agreements: [], canUpdate: true },
+			});
+		}
+
 		if (method === 'GET' && url.startsWith('/api/payroll/salary-profile')) {
 			api.timelineCalls += 1;
 			return jsonResponse({ success: true, data: api.timeline });
@@ -810,7 +820,9 @@ describe('SalaryProfileEditor', () => {
 		await userEvent.click(apply);
 		await screen.findByRole('region', { name: 'Salary history' });
 		expect(api.timelineCalls).toBe(initialReads + 1);
-		expect(fetchMock.mock.calls.at(-1)?.[0]).toBe(
+		// The Payroll Agreements panel also fetches on mount, so assert the
+		// applied-date timeline request happened rather than call order.
+		expect(fetchMock.mock.calls.map(([url]) => String(url))).toContain(
 			'/api/payroll/salary-profile?employee_id=7&date=2026-08-15'
 		);
 	});
