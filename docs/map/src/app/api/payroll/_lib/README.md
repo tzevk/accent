@@ -34,7 +34,7 @@ These are not HTTP routes. Their callers are the payroll handlers and tests.
 - Default behavior is best effort: a missing performer or a failed insert is logged/skipped, and the mutation survives. This matches `logActivity`.
 - `required: true` is the exception used by salary commands: an unattributable entry or a failed insert throws, so the caller's transaction rolls back.
 - `auditSnapshot` drops `undefined`, `created_at`, and `updated_at`; an empty result becomes `NULL`, not `{}`.
-- `entity_type` / `action` values are constrained by migrations; the constants in this file are the source for callers.
+- `entity_type` / `action` values are constrained by migrations; the constants in this file are the source for callers. `payroll_calculation_settings` was widened in by the native migration `20261211070522_payroll_calculation_settings_audit_entity`; the calculation-settings command writes it with `required: true`.
 - `performed_at` is not inserted; the column's database default stamps it.
 
 ## Company-sheet projection

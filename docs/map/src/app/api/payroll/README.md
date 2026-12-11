@@ -15,6 +15,7 @@ Read [ADR-0008](../../../../../../docs/adr/0008-payroll-run-lock-and-route-tree.
 | Component-rate CRUD and current values               | [schedules/](schedules/README.md)                                                                                                          |
 | DA schedule facade and current DA                    | [da-schedule/](da-schedule/README.md)                                                                                                      |
 | Salary agreement commands and directory reads        | [salary-profile/](salary-profile/README.md)                                                                                                |
+| Calculation settings list/record                     | [calculation-settings/](calculation-settings/README.md)                                                                                    |
 | Generate/preview a month                             | [generate/route.js](../../../../../../src/app/api/payroll/generate/route.js)                                                               |
 | Bulk slip PDF                                        | [bulk-pdf/route.js](../../../../../../src/app/api/payroll/bulk-pdf/route.js)                                                               |
 | Excel pay sheet                                      | [export-sheet/route.js](../../../../../../src/app/api/payroll/export-sheet/route.js)                                                       |
@@ -29,6 +30,7 @@ There is no `employees:*` fallback; the tests repeatedly deny an employees-only 
 
 - Reads: `payroll:read`.
 - Generate, finalize, mark paid, slip payment edits, schedules, salary writes: `payroll:create` / `update`.
+- Calculation-settings record: `payroll:update` (list is `payroll:read`).
 - Deletes: `payroll:delete`.
 - Reopen: `payroll:update` **and** a session `is_super_admin` check.
 - Salary cancellation specifically needs `payroll:delete`; the other salary operations need `payroll:update`.
