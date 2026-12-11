@@ -1,6 +1,6 @@
 # drizzle/<timestamp>_<name>/
 
-**Scope:** the eleven current forward migrations that use Drizzle v1 Kit v3 folder layout.
+**Scope:** the twelve current forward migrations that use Drizzle v1 Kit v3 folder layout.
 
 Each folder is one migration. It contains `migration.sql` and `snapshot.json`. The folder name, including its UTC timestamp, is permanent identity.
 
@@ -22,13 +22,15 @@ Each folder is one migration. It contains `migration.sql` and `snapshot.json`. T
 
 | [20261211065256_statutory_payroll_evidence](../../../drizzle/20261211065256_statutory_payroll_evidence/migration.sql) | Dated reviewed India statutory evidence: company settings by caller-supplied company key, employee eligibility, and fiscal-year opening figures (issue #501). | Review-pair check constraints on the dated tables; opening rows require reviewer/timestamp and a 1-April fiscal-year start. No foreign keys, mirroring `payroll_agreements`. `employee_salary_profile` and recorded slips are untouched. |
 
+| [20261211070522_payroll_calculation_settings_audit_entity](../../../drizzle/20261211070522_payroll_calculation_settings_audit_entity/migration.sql) | Widens `payroll_audit_logs.entity_type` with `payroll_calculation_settings` (#501). | One enum widening; settings table unchanged. The record command's required audit row needs this applied first. |
+
 ## Boundaries and decisions
 
 - **Work Periods:** [src/server/work-periods/commands.ts](../../../src/server/work-periods/commands.ts) owns period writes and projection refresh. [deleted-entries.ts](../../../src/server/work-periods/deleted-entries.ts) owns the retention table. [ADR-0038](../../../docs/adr/0038-timesheets-use-recorded-work-periods.md) is the decision record.
 - **Leave lifecycle:** [src/server/leaves/manual-sandwich.ts](../../../src/server/leaves/manual-sandwich.ts) and the leave routes consume the ownership and half-day fields. [ADR-0005](../../../docs/adr/0005-sandwich-leave-warn-then-deduct.md) owns the warning/deduction rule.
 - **Proposal quotation:** [src/server/proposals/quotation.ts](../../../src/server/proposals/quotation.ts) writes drafts and revisions. [src/server/proposals/db-schema.ts](../../../src/server/proposals/db-schema.ts) is a partial mapping, not a generation source.
 - **Payroll agreements:** [src/server/payroll-agreements/index.ts](../../../src/server/payroll-agreements/index.ts) copies previous Salary Profiles into `payroll_agreements` as unreviewed records. The legacy table stays read-only (ADR-0040).
-- **Payroll calculation settings:** [src/server/payroll/calculation-settings.ts](../../../src/server/payroll/calculation-settings.ts) resolves the one settings row covering a period start. Overlapping or malformed rows block instead of defaulting, and no write surface seeds values yet.
+- **Payroll calculation settings:** [src/server/payroll/calculation-settings.ts](../../../src/server/payroll/calculation-settings.ts) resolves the one settings row covering a period start. Overlapping or malformed rows block instead of defaulting. The authorized record/list route writes explicit decisions only (named lock, overlap/locked/recorded refusals, required audit) and seeds nothing.
 - **Submitted Timesheet evidence:** [src/server/timesheets/submissions.ts](../../../src/server/timesheets/submissions.ts) records versioned `employee_timesheet_submissions` rows from Work Period plus legacy-entry evidence. Rows are never rewritten; a changed revision submits a new version.
 - **Statutory payroll evidence:** [src/server/payroll-statutory-evidence/index.ts](../../../src/server/payroll-statutory-evidence/index.ts) owns the dated company/employee reviews and opening-figure writes. The raw Salary Profiles table stays read-only (ADR-0040).
 - **Idempotence is local, not runner-owned.** The runner executes each migration once by ledger, but `repair_leave_lifecycle` also guards its data claims against NULLs. Do not rely on re-running a folder after a partial manual edit.

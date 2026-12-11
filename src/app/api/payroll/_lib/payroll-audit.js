@@ -33,6 +33,7 @@ export const PAYROLL_AUDIT_ENTITY = {
 	PAYROLL_SLIP: 'payroll_slip',
 	SALARY_PROFILE: 'salary_profile',
 	COMPONENT_RATE: 'component_rate',
+	PAYROLL_CALCULATION_SETTINGS: 'payroll_calculation_settings',
 };
 
 /** action values written here. The column's enum is widened by

@@ -4,8 +4,9 @@
  *
  * This script owns one throwaway database: it refuses an existing target,
  * creates it on loopback MariaDB 10.11, runs every Accent migration through
- * the shared Drizzle runner, exercises the real agreement copy/retry/review
- * and Timesheet submission code against MariaDB, then drops the database.
+ * the shared Drizzle runner, exercises the real agreement copy/retry/review,
+ * Timesheet submission, and calculation-settings record/list code against
+ * MariaDB, then drops the database.
  * It keeps the read-only legacy `employee_salary_profile` table untouched:
  * the table definition and its synthetic rows are snapshotted before and
  * after every operation and must be identical.
@@ -259,6 +260,8 @@ async function main(): Promise<void> {
 		const evidence = await import('../../src/server/timesheets/evidence.ts');
 		const calcInputs =
 			await import('../../src/server/payroll/calculation-inputs.ts');
+		const calcSettings =
+			await import('../../src/server/payroll/calculation-settings.ts');
 		const componentCalc =
 			await import('../../src/server/payroll/component-calculation.ts');
 		const database = await import('../../src/utils/database.js');
@@ -477,16 +480,212 @@ async function main(): Promise<void> {
 				juneBeforeSettings.evidence.calculationSettings === null,
 			'June must block on missing persisted settings before any row is recorded'
 		);
-		const settingsId = await insertId(
+		// Record through the real command: named lock, transaction, overlap and
+		// recorded-period checks, insert, and a required audit row naming the
+		// settings entity (the extended audit enum migration must have applied).
+		const settingsCommand = {
+			effectiveFrom: '2026-01-01',
+			effectiveTo: null,
+			payrollBasedOn: 'Leave' as const,
+			includeHolidaysInTotalWorkingDays: false,
+			considerMarkedAttendanceOnHolidays: false,
+			considerUnmarkedAttendanceAs: 'Present' as const,
+			dailyWagesFractionForHalfDay: '0.5',
+			rounding: 'commercial' as const,
+			reason: 'db-proof-501: explicit settings recorded through the command',
+		};
+		const recordedSettings = await withDb((db: PoolConnection) =>
+			calcSettings.recordPayrollCalculationSettings(
+				db,
+				settingsCommand,
+				actorId
+			)
+		);
+		const settingsId = recordedSettings.id;
+		check(
+			recordedSettings.recordedBy === actorId &&
+				recordedSettings.reason === settingsCommand.reason,
+			'settings command must attribute the row to the session actor with its reason'
+		);
+		const [settingsAuditRows] = await reader.execute(
+			`SELECT performed_by, new_values FROM payroll_audit_logs
+			  WHERE entity_type = 'payroll_calculation_settings'
+			    AND entity_id = ? AND action = 'create'`,
+			[settingsId]
+		);
+		const settingsAudit = (
+			settingsAuditRows as Array<Record<string, unknown>>
+		)[0];
+		check(
+			settingsAudit !== undefined &&
+				settingsAudit.performed_by === actorId &&
+				JSON.stringify(settingsAudit.new_values).includes('db-proof-501'),
+			'required audit row must name the settings entity, actor, and reason'
+		);
+		const settingsCount = async (connection: Connection): Promise<number> => {
+			const [rows] = await connection.execute(
+				'SELECT COUNT(*) AS n FROM payroll_calculation_settings'
+			);
+			return Number((rows as Array<Record<string, unknown>>)[0]?.n ?? -1);
+		};
+
+		// An overlapping retry refuses and writes nothing.
+		let overlapRefused = false;
+		try {
+			await withDb((db: PoolConnection) =>
+				calcSettings.recordPayrollCalculationSettings(
+					db,
+					settingsCommand,
+					actorId
+				)
+			);
+		} catch (error) {
+			overlapRefused =
+				error instanceof calcSettings.PayrollCalculationSettingsError &&
+				error.status === 409 &&
+				error.code === 'payroll_calculation_settings_overlap';
+		}
+		check(
+			overlapRefused && (await settingsCount(reader)) === 1,
+			'overlapping settings retry must refuse with one row stored'
+		);
+
+		// A locked Payroll Run period refuses, even with no settings overlap.
+		const lockedRunId = await insertId(
 			reader,
-			`INSERT INTO payroll_calculation_settings
-			   (version, effective_from, effective_to, payroll_based_on,
-			    include_holidays_in_total_working_days,
-			    consider_marked_attendance_on_holidays,
-			    consider_unmarked_attendance_as,
-			    daily_wages_fraction_for_half_day, rounding)
-			 VALUES (1, '2026-01-01', NULL, 'Leave', 0, 0, 'Present', 0.5, 'commercial')`,
+			`INSERT INTO payroll_runs (month, year, run_number, status)
+			 VALUES (3, 2025, 1, 'finalized')`,
 			[]
+		);
+		let lockedRefused = false;
+		try {
+			await withDb((db: PoolConnection) =>
+				calcSettings.recordPayrollCalculationSettings(
+					db,
+					{
+						...settingsCommand,
+						effectiveFrom: '2025-01-01',
+						effectiveTo: '2025-12-31',
+					},
+					actorId
+				)
+			);
+		} catch (error) {
+			lockedRefused =
+				error instanceof calcSettings.PayrollCalculationSettingsError &&
+				error.code === 'payroll_calculation_settings_locked_period';
+		}
+		await reader.execute('DELETE FROM payroll_runs WHERE id = ?', [
+			lockedRunId,
+		]);
+		check(lockedRefused, 'locked Payroll Run period must refuse settings');
+
+		// A recorded Payroll Slip period refuses the same way.
+		const recordedSlipId = await insertId(
+			reader,
+			`INSERT INTO payroll_slips
+			   (month, employee_id, gross, da_used, basic, hra, conveyance,
+			    call_allowance, other_allowances, total_earnings, pf_employee,
+			    esic_employee, pt, lwf, tds, other_deductions, total_deductions,
+			    net_pay, pf_employer, esic_employer, gratuity, pf_admin, edli,
+			    total_employer_contributions, employer_cost)
+			 VALUES ('2025-06-01', ?, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+			         0, 0, 0, 0, 0, 0, 0, 0)`,
+			[employeeId]
+		);
+		let slipRefused = false;
+		try {
+			await withDb((db: PoolConnection) =>
+				calcSettings.recordPayrollCalculationSettings(
+					db,
+					{
+						...settingsCommand,
+						effectiveFrom: '2025-06-01',
+						effectiveTo: '2025-06-30',
+					},
+					actorId
+				)
+			);
+		} catch (error) {
+			slipRefused =
+				error instanceof calcSettings.PayrollCalculationSettingsError &&
+				error.code === 'payroll_calculation_settings_recorded_period';
+		}
+		await reader.execute('DELETE FROM payroll_slips WHERE id = ?', [
+			recordedSlipId,
+		]);
+		check(slipRefused, 'recorded Payroll Slip period must refuse settings');
+
+		// Concurrent records for one unused window: the named lock admits one
+		// writer; the other then sees the committed row and refuses overlap.
+		const concurrentWindow = {
+			...settingsCommand,
+			effectiveFrom: '2024-01-01',
+			effectiveTo: '2024-12-31',
+			reason: 'db-proof-501: concurrent window attempt',
+		};
+		const attempts = await Promise.allSettled([
+			withDb((db: PoolConnection) =>
+				calcSettings.recordPayrollCalculationSettings(
+					db,
+					concurrentWindow,
+					actorId
+				)
+			),
+			withDb((db: PoolConnection) =>
+				calcSettings.recordPayrollCalculationSettings(
+					db,
+					concurrentWindow,
+					actorId
+				)
+			),
+		]);
+		check(
+			attempts.filter((attempt) => attempt.status === 'fulfilled').length ===
+				1 &&
+				attempts.some(
+					(attempt) =>
+						attempt.status === 'rejected' &&
+						attempt.reason instanceof
+							calcSettings.PayrollCalculationSettingsError &&
+						attempt.reason.status === 409
+				),
+			'concurrent settings records must admit exactly one writer'
+		);
+
+		// A successor closes the sole open-ended predecessor at the day before
+		// its window; earlier months keep the predecessor's provenance. The
+		// successor starts in 2028 so the January 2027 sections below still
+		// resolve the original row.
+		const successor = await withDb((db: PoolConnection) =>
+			calcSettings.recordPayrollCalculationSettings(
+				db,
+				{
+					...settingsCommand,
+					effectiveFrom: '2028-01-01',
+					rounding: 'bankers',
+					reason: 'db-proof-501: successor settings decision',
+				},
+				actorId
+			)
+		);
+		const listedSettings = await withDb((db: PoolConnection) =>
+			calcSettings.listPayrollCalculationSettings(db)
+		);
+		const listedPredecessor = listedSettings.find(
+			(row) => row.id === settingsId
+		);
+		const listedSuccessor = listedSettings.find(
+			(row) => row.id === successor.id
+		);
+		check(
+			listedPredecessor?.effectiveTo === '2027-12-31' &&
+				listedPredecessor.version === 2 &&
+				listedPredecessor.reason ===
+					'db-proof-501: explicit settings recorded through the command' &&
+				listedSuccessor?.effectiveFrom === '2028-01-01' &&
+				listedSuccessor.recordedBy === actorId,
+			'successor must close the predecessor and list both decisions with audit attribution'
 		);
 		const juneAfterSettings = await withDb((db: PoolConnection) =>
 			calcInputs.readPayrollCalculationInput(db, {
