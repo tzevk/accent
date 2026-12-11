@@ -6,16 +6,16 @@ Payroll money is a snapshot. The slip figures stored for the month are the payro
 
 ## Entry points
 
-| Path                                                                                                                               | Responsibility                                                                                                 |
-| ---------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| [page.jsx](../../../../../../src/app/admin/payroll/page.jsx)                                                                       | Payroll Run. Month + stream picker, completeness, slips, generate/finalize/mark-paid/reopen, Excel/PDF export. |
-| [rates/page.jsx](../../../../../../src/app/admin/payroll/rates/page.jsx)                                                           | Component Rates from `/api/payroll/schedules`: PF, ESIC, PT, MLWF, TDS, allowances, insurance, bonus.          |
-| [rates/da/page.jsx](../../../../../../src/app/admin/payroll/rates/da/page.jsx)                                                     | DA rate schedule from `/api/payroll/da-schedule`.                                                              |
-| [salary-profiles/page.tsx](../../../../../../src/app/admin/payroll/salary-profiles/page.tsx)                                       | Salary Profiles directory; URL holds date, stream, and inactive opt-in.                                        |
-| [salary-profiles/[employeeId]/page.tsx](../../../../../../src/app/admin/payroll/salary-profiles/%5BemployeeId%5D/page.tsx)         | Employee profile editor; digit-only id validation and remount key.                                             |
-| [salary-profiles/layout.tsx](../../../../../../src/app/admin/payroll/salary-profiles/layout.tsx)                                   | Shared `Navbar` + `SalaryProfileAccess` gate for list and editor.                                              |
-| [slips/[id]/page.jsx](../../../../../../src/app/admin/payroll/slips/%5Bid%5D/page.jsx)                                             | Single slip inspect/print/download via `PayrollSlipDocument`.                                                  |
-| [salary-profiles/admin-shell-access.test.tsx](../../../../../../src/app/admin/payroll/salary-profiles/admin-shell-access.test.tsx) | Proves the admin shell admits `payroll:read` and still denies employee-only access.                            |
+| Path                                                                                                                               | Responsibility                                                                                                                                                       |
+| ---------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [page.jsx](../../../../../../src/app/admin/payroll/page.jsx)                                                                       | Payroll Run. Month + stream picker, completeness, slips, generate/finalize/mark-paid/reopen, Excel/PDF export.                                                       |
+| [rates/page.jsx](../../../../../../src/app/admin/payroll/rates/page.jsx)                                                           | Component Rates from `/api/payroll/schedules`: PF, ESIC, PT, MLWF, TDS, allowances, insurance, bonus. Below the list, the payroll calculation-settings panel (#501). |
+| [rates/da/page.jsx](../../../../../../src/app/admin/payroll/rates/da/page.jsx)                                                     | DA rate schedule from `/api/payroll/da-schedule`.                                                                                                                    |
+| [salary-profiles/page.tsx](../../../../../../src/app/admin/payroll/salary-profiles/page.tsx)                                       | Salary Profiles directory; URL holds date, stream, and inactive opt-in.                                                                                              |
+| [salary-profiles/[employeeId]/page.tsx](../../../../../../src/app/admin/payroll/salary-profiles/%5BemployeeId%5D/page.tsx)         | Employee profile editor; digit-only id validation and remount key.                                                                                                   |
+| [salary-profiles/layout.tsx](../../../../../../src/app/admin/payroll/salary-profiles/layout.tsx)                                   | Shared `Navbar` + `SalaryProfileAccess` gate for list and editor.                                                                                                    |
+| [slips/[id]/page.jsx](../../../../../../src/app/admin/payroll/slips/%5Bid%5D/page.jsx)                                             | Single slip inspect/print/download via `PayrollSlipDocument`.                                                                                                        |
+| [salary-profiles/admin-shell-access.test.tsx](../../../../../../src/app/admin/payroll/salary-profiles/admin-shell-access.test.tsx) | Proves the admin shell admits `payroll:read` and still denies employee-only access.                                                                                  |
 
 ## Payroll Run
 
@@ -37,6 +37,7 @@ Queries: `GET /api/payroll/runs?month=` returns run, summary, and readiness; `GE
 `rates/page.jsx` groups components into Allowances, Statutory, Insurance, and Others.
 PT has salary slabs (`min_salary`, `max_salary`). The form picks the value type from the component and posts to `/api/payroll/schedules`; delete uses `?id=`.
 `rates/da/page.jsx` posts DA amount, effective dates, and active flag to `/api/payroll/da-schedule`; delete uses `?id=`.
+Below the Component Rates list, `rates/page.jsx` mounts `PayrollCalculationSettingsPanel` from `src/components/payroll/`: recorded effective-dated calculation settings from `GET /api/payroll/calculation-settings`, with the record form shown only when the response reports `canUpdate`. It is a maintenance surface for reviewed settings, not a cutover panel, and recording a row does not enable Payroll Runs.
 Neither page has a role gate; the APIs own authorization.
 
 ## Salary Profiles

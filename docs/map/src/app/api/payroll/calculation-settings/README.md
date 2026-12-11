@@ -1,6 +1,6 @@
 # src/app/api/payroll/calculation-settings/
 
-**Scope:** the authorized HTTP surface for recording and listing effective-dated Frappe payroll calculation settings (#501, ADR-0040). No UI, activation, or Payroll Run creation lives here.
+**Scope:** the authorized HTTP surface for recording and listing effective-dated Frappe payroll calculation settings (#501, ADR-0040). The operator UI is `PayrollCalculationSettingsPanel` on the Component Rates page; no activation or Payroll Run creation lives here.
 
 ## Entry points
 
@@ -13,7 +13,7 @@ The server command is `recordPayrollCalculationSettings` / `listPayrollCalculati
 
 ## Authorization and input
 
-- `GET` requires `payroll:read` and reports `canUpdate` from `payroll:update` for the future panel.
+- `GET` requires `payroll:read` and reports `canUpdate` from `payroll:update` for the panel's record form.
 - `POST` requires `payroll:update` and a positive session actor id (`401` otherwise).
 - The body is the strict `payrollCalculationSettingsCommandSchema`: every field explicit, no defaults, no client-supplied id/version/performer. Values reuse the stored reader's semantics (enums, real booleans, half-day fraction in `[0, 1]`, `effectiveTo` null or on/after `effectiveFrom`), plus a required trimmed `reason` of at most 500 characters.
 - Domain refusals return `{ success: false, error, code }` with their own status; unexpected failures return a generic `500`.
