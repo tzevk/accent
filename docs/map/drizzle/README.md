@@ -1,6 +1,6 @@
 # drizzle/
 
-**Scope:** the migration catalog: one historical callback ledger and twelve forward SQL migrations.
+**Scope:** the migration catalog: one historical callback ledger and thirteen forward SQL migrations.
 
 `drizzle/` stores schema history, not a generated mirror of the database. Read it before changing a table, reviewing a migration, or explaining how an environment reached its current schema.
 
@@ -11,7 +11,7 @@
 | [drizzle.config.ts](../../../drizzle.config.ts)                 | Kit configuration. Dialect `mysql`, schema glob `./src/server/**/db-schema.ts`, output `./drizzle`. Root ownership is [configuration](../configuration.md). |
 | [history/manifest.json](../../../drizzle/history/manifest.json) | Fixes the order and stable IDs of 68 translated historical callbacks.                                                                                       |
 | [history/](history/README.md)                                   | Historical Knex callbacks translated to Drizzle, plus the manifest.                                                                                         |
-| [native](native.md)                                             | Twelve v3 folders named `<UTC timestamp>_<name>/`, each with `migration.sql` and `snapshot.json`.                                                           |
+| [native](native.md)                                             | Thirteen v3 folders named `<UTC timestamp>_<name>/`, each with `migration.sql` and `snapshot.json`.                                                         |
 | [scripts/db-migrations.ts](../../../scripts/db-migrations.ts)   | Catalog reader, ledger adoption, locking, execution, and post-apply verification.                                                                           |
 | [scripts/migrate.ts](../../../scripts/migrate.ts)               | `apply` and `status` CLI. `package.json` exposes them as `migrate` and `migrate:status`.                                                                    |
 
@@ -29,7 +29,7 @@ The config sets no migrations-table override, so Kit's default `__drizzle_migrat
 
 ## What the snapshots mean
 
-The twelve snapshots contain an `id`, `prevIds`, `version: 6`, `dialect: "mysql"`, empty `ddl`, and empty `renames`. They record Kit's migration identity chain, not a schema diff. The first snapshot points at the zero UUID; each later one points at its predecessor.
+The thirteen snapshots contain an `id`, `prevIds`, `version: 6`, `dialect: "mysql"`, empty `ddl`, and empty `renames`. They record Kit's migration identity chain, not a schema diff. The first snapshot points at the zero UUID; each later one points at its predecessor.
 
 This is expected because the SQL is authored by hand. Kit is not asked to compare `src/server/**/db-schema.ts` with the database.
 
