@@ -1,6 +1,6 @@
 # drizzle/<timestamp>_<name>/
 
-**Scope:** the nine current forward migrations that use Drizzle v1 Kit v3 folder layout.
+**Scope:** the ten current forward migrations that use Drizzle v1 Kit v3 folder layout.
 
 Each folder is one migration. It contains `migration.sql` and `snapshot.json`. The folder name, including its UTC timestamp, is permanent identity.
 
@@ -17,6 +17,8 @@ Each folder is one migration. It contains `migration.sql` and `snapshot.json`. T
 | [20261211045725_payroll_agreements](../../../drizzle/20261211045725_payroll_agreements/migration.sql)                             | Separate `payroll_agreements` table for reviewed Payroll Agreements (issue #501).                                                                                    | `legacy_profile_id` unique, so a previous profile copies once. Check constraints pair source ID with snapshot and require terms/reviewer/dates together. `employee_salary_profile` is untouched.                                |
 | [20261211045936_submitted_timesheet_evidence](../../../drizzle/20261211045936_submitted_timesheet_evidence/migration.sql)         | Versioned recorded Timesheet submissions per Employee and month, with evidence JSON and Payable Hours.                                                               | Unique `(employee_id, month, version)`. Evidence must be valid JSON and hours are `DECIMAL(16,9)`. Employee and submitting-user foreign keys restrict deletion of recorded evidence.                                            |
 | [20261211062704_payroll_calculation_settings](../../../drizzle/20261211062704_payroll_calculation_settings/migration.sql)         | Separate effective-dated `payroll_calculation_settings` rows for the Frappe calculation settings (#501).                                                             | Starts empty: no seeded/default settings. Unique `(effective_from, version)`; checks constrain basis, unmarked handling, half-day fraction range, and rounding. `employee_salary_profile` is untouched.                         |
+
+| [20261211064635_payroll_slip_provenance](../../../drizzle/20261211064635_payroll_slip_provenance/migration.sql) | One versioned `payroll_slip_provenance` evidence row per newly calculated Payroll Slip (#501): component amounts, calculator/baseline/settings evidence, Payroll Agreement id/version, and submitted Timesheet id/revision in `payload`. | Unique `slip_id`. No foreign key to `payroll_slips` by design, so deleting a draft slip cannot erase provenance or payroll-use evidence. No historical backfill; `employee_salary_profile` is untouched. |
 
 ## Boundaries and decisions
 
