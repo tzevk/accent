@@ -6,16 +6,18 @@ These routes are the HTTP boundary over `src/lib/salary-profile-commands/` and `
 
 ## Entry points
 
-| File                                                                                                         | Contract                                                                |
-| ------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------- |
-| [route.ts](../../../../../../../src/app/api/payroll/salary-profile/route.ts)                                 | `POST` refuses legacy writes; `GET` one employee's read-only timeline.  |
-| [agreements/route.ts](../../../../../../../src/app/api/payroll/salary-profile/agreements/route.ts)           | `GET` Payroll Agreements; `POST` copy/review commands (#501).           |
-| [agreements/route.test.ts](../../../../../../../src/app/api/payroll/salary-profile/agreements/route.test.ts) | Payroll read/update gates, session actor, validation, refusal mapping.  |
-| [route.test.ts](../../../../../../../src/app/api/payroll/salary-profile/route.test.ts)                       | Permission mapping, actor, DTOs, conflict status, timeline permissions. |
-| [batch/route.js](../../../../../../../src/app/api/payroll/salary-profile/batch/route.js)                     | Requested-period batch read.                                            |
-| [batch/route.test.ts](../../../../../../../src/app/api/payroll/salary-profile/batch/route.test.ts)           | Payroll-only access and query rejection before DB.                      |
-| [resolve/route.ts](../../../../../../../src/app/api/payroll/salary-profile/resolve/route.ts)                 | One employee's period resolution.                                       |
-| [resolve/route.test.ts](../../../../../../../src/app/api/payroll/salary-profile/resolve/route.test.ts)       | Payroll-only access, required id, 404, date/month conflict.             |
+| File                                                                                                                         | Contract                                                                                                                                               |
+| ---------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [route.ts](../../../../../../../src/app/api/payroll/salary-profile/route.ts)                                                 | `POST` refuses legacy writes; `GET` one employee's read-only timeline.                                                                                 |
+| [agreements/route.ts](../../../../../../../src/app/api/payroll/salary-profile/agreements/route.ts)                           | `GET` Payroll Agreements; `POST` copy/review commands (#501).                                                                                          |
+| [statutory-evidence/route.ts](../../../../../../../src/app/api/payroll/salary-profile/statutory-evidence/route.ts)           | `GET` statutory company/eligibility/opening records plus a no-income-tax-stage readiness check; `POST` one reviewed statutory-evidence command (#501). |
+| [statutory-evidence/route.test.ts](../../../../../../../src/app/api/payroll/salary-profile/statutory-evidence/route.test.ts) | Payroll read/update gates, session actor, strict command, query validation, refusal mapping.                                                           |
+| [agreements/route.test.ts](../../../../../../../src/app/api/payroll/salary-profile/agreements/route.test.ts)                 | Payroll read/update gates, session actor, validation, refusal mapping.                                                                                 |
+| [route.test.ts](../../../../../../../src/app/api/payroll/salary-profile/route.test.ts)                                       | Permission mapping, actor, DTOs, conflict status, timeline permissions.                                                                                |
+| [batch/route.js](../../../../../../../src/app/api/payroll/salary-profile/batch/route.js)                                     | Requested-period batch read.                                                                                                                           |
+| [batch/route.test.ts](../../../../../../../src/app/api/payroll/salary-profile/batch/route.test.ts)                           | Payroll-only access and query rejection before DB.                                                                                                     |
+| [resolve/route.ts](../../../../../../../src/app/api/payroll/salary-profile/resolve/route.ts)                                 | One employee's period resolution.                                                                                                                      |
+| [resolve/route.test.ts](../../../../../../../src/app/api/payroll/salary-profile/resolve/route.test.ts)                       | Payroll-only access, required id, 404, date/month conflict.                                                                                            |
 
 The workspace pages live under `src/app/admin/payroll/salary-profiles/`.
 
@@ -32,6 +34,13 @@ Issue #501 makes `employee_salary_profile` read-only. Authorized legacy operatio
 - `GET` requires `payroll:read`, returns the Employee's agreements and `canUpdate` for the panel. An unknown Employee maps the domain `404`.
 - `POST` requires `payroll:update` and a valid session actor id, then runs `runPayrollAgreementCommand` in `withTransaction(..., { isolation: SALARY_WRITE_ISOLATION })`.
 - Body is the strict command schema from `src/server/payroll-agreements`: `copy` (repeatable, copies only missing previous profiles as unreviewed) or `review` (explicit terms, target version, dates). Domain refusals map their own status and message; unexpected failures return a generic `500`.
+
+## Statutory payroll evidence (`/salary-profile/statutory-evidence`)
+
+- `GET` requires `payroll:read`. Query: required positive `employee_id`; optional `company_key` (the caller's explicit company identity, never resolved), optional `fiscal_year_start` (1 April) for opening records, and optional `month` (`YYYY-MM`) for a readiness check. A month without a company key is `400`.
+- Readiness calls `readStatutoryPayrollInputs` with `incomeTax: { kind: 'none' }`, so company/eligibility resolutions and periodic Professional Tax opening gaps surface as builder blockers; taxable-earnings and tax-deducted gaps for a configured tax stage are not evaluated here. The route also returns the dated records themselves, plus `canUpdate`.
+- `POST` requires `payroll:update` and a valid session actor id, then runs `runStatutoryPayrollEvidenceCommand` in `withTransaction(..., { isolation: SALARY_WRITE_ISOLATION })`. The body is the strict `statutoryPayrollEvidenceCommandSchema` (`reviewCompanySettings` / `reviewEmployeeEligibility` / `reviewOpeningFigures`): a client-supplied actor field is rejected, and the session actor—not the body—stamps `reviewed_by`. Writer refusals (overlap, locked dates, fiscal-year/coverage rules) map their own status and message; unexpected failures return a generic `500`.
+- The `companyKey` contract remains caller-owned: any payroll-authorized caller who supplies a key can read or review that key's settings. No server-side company resolution exists in this slice.
 
 ## Timeline (`GET /salary-profile`)
 

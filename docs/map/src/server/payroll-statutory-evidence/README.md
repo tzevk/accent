@@ -18,6 +18,6 @@
 
 ## Boundaries and decisions
 
-- Writers lock the Employee row first inside the caller's transaction (company commands lock the company's evidence rows). Routes own authorization; no route is wired yet.
+- Writers lock the Employee row first inside the caller's transaction (company commands lock the company's evidence rows). The authorized route is [statutory-evidence](../../app/api/payroll/salary-profile/README.md) under Salary Profiles; it owns the transaction (`SALARY_WRITE_ISOLATION`) and passes only the session actor.
 - There is no copy flow: Accent records no dated statutory toggles or elections today, so every row this module writes is reviewed at insert. Unreviewed rows remain representable (review-pair check constraints, mirroring `payroll_agreements`) for a future copy source.
 - Legacy `employees.stat_*` flags and `employees.state` (a postal address) are never treated as dated statutory evidence.

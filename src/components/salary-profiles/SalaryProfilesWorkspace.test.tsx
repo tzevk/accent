@@ -310,6 +310,25 @@ const fetchMock = vi.fn(
 			});
 		}
 
+		if (
+			method === 'GET' &&
+			url.startsWith('/api/payroll/salary-profile/statutory-evidence')
+		) {
+			return jsonResponse({
+				success: true,
+				data: {
+					employeeEligibility: [],
+					companySettings: [],
+					openings: [],
+					openingsFiscalYearStart: null,
+					companyKey: null,
+					readinessMonth: null,
+					readiness: null,
+					canUpdate: true,
+				},
+			});
+		}
+
 		if (method === 'GET' && url.startsWith('/api/payroll/salary-profile')) {
 			api.timelineCalls += 1;
 			return jsonResponse({ success: true, data: api.timeline });

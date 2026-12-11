@@ -50,6 +50,10 @@ const fiscalYearStartSchema = statutoryDateSchema.refine(
 	'Enter the fiscal year start as 1 April (YYYY-04-01)'
 );
 
+/** Query-side reuse of the writer's company-key and fiscal-year contracts. */
+export const statutoryCompanyKeySchema = companyKeySchema;
+export const statutoryFiscalYearStartSchema = fiscalYearStartSchema;
+
 export const statutoryPayrollEvidenceCommandSchema = z.discriminatedUnion(
 	'operation',
 	[

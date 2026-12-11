@@ -20,6 +20,7 @@ import {
 import { SalaryProfileFields } from '@/components/salary-profiles/SalaryProfileFields';
 import { SalaryProfileHistory } from '@/components/salary-profiles/SalaryProfileHistory';
 import { PayrollAgreementsPanel } from '@/components/salary-profiles/PayrollAgreementsPanel';
+import { StatutoryPayrollEvidencePanel } from '@/components/salary-profiles/StatutoryPayrollEvidencePanel';
 import { useUnsavedNavigationGuard } from '@/components/salary-profiles/useUnsavedNavigationGuard';
 import {
 	UNSAVED_SALARY_MESSAGE,
@@ -1041,6 +1042,8 @@ export function SalaryProfileEditor({
 				/>
 
 				<PayrollAgreementsPanel employeeId={employeeId} />
+
+				<StatutoryPayrollEvidencePanel employeeId={employeeId} />
 
 				{timeline.agreements.length === 0 && (
 					<section className="rounded-xl border border-amber-200 bg-amber-50 p-4">
