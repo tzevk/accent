@@ -1,8 +1,20 @@
 # scripts/payroll
 
-**Scope:** the tracked salary-use rollout audit and backfill for issue #452.
+**Scope:** the salary-use rollout audit and backfill for #452 and the synthetic Frappe payroll reference for #501.
 
 This is an operational CLI plus pure policy. Dry-run is the default. Only `--apply` records durable use evidence, and it records through the shared store helpers rather than copying their SQL.
+
+## Frappe reference
+
+The [reference guide](../../../../scripts/payroll/reference/README.md) owns
+reproduction, evidence status, and the pinned statutory outputs.
+
+| File                                                                                                                                                 | Responsibility                                                       |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| [cases.json](../../../../scripts/payroll/reference/cases.json)                                                                                       | Synthetic inputs and an Accent-only blocker case.                    |
+| [expected.json](../../../../scripts/payroll/reference/expected.json)                                                                                 | Captured upstream outcomes for the cases, with provenance.           |
+| [capture.sh](../../../../scripts/payroll/reference/capture.sh), [capture.py](../../../../scripts/payroll/reference/capture.py)                       | Start a disposable WSL site and extract calculated slips and files.  |
+| [comparison.ts](../../../../scripts/payroll/reference/comparison.ts), [comparison.test.ts](../../../../scripts/payroll/reference/comparison.test.ts) | Validate the common output shape and report field-level differences. |
 
 ## Files
 
