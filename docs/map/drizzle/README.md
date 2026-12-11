@@ -1,6 +1,6 @@
 # drizzle/
 
-**Scope:** the migration catalog: one historical callback ledger and eight forward SQL migrations.
+**Scope:** the migration catalog: one historical callback ledger and nine forward SQL migrations.
 
 `drizzle/` stores schema history, not a generated mirror of the database. Read it before changing a table, reviewing a migration, or explaining how an environment reached its current schema.
 
@@ -11,7 +11,7 @@
 | [drizzle.config.ts](../../../drizzle.config.ts)                 | Kit configuration. Dialect `mysql`, schema glob `./src/server/**/db-schema.ts`, output `./drizzle`. Root ownership is [configuration](../configuration.md). |
 | [history/manifest.json](../../../drizzle/history/manifest.json) | Fixes the order and stable IDs of 68 translated historical callbacks.                                                                                       |
 | [history/](history/README.md)                                   | Historical Knex callbacks translated to Drizzle, plus the manifest.                                                                                         |
-| [native](native.md)                                             | Eight v3 folders named `<UTC timestamp>_<name>/`, each with `migration.sql` and `snapshot.json`.                                                            |
+| [native](native.md)                                             | Nine v3 folders named `<UTC timestamp>_<name>/`, each with `migration.sql` and `snapshot.json`.                                                             |
 | [scripts/db-migrations.ts](../../../scripts/db-migrations.ts)   | Catalog reader, ledger adoption, locking, execution, and post-apply verification.                                                                           |
 | [scripts/migrate.ts](../../../scripts/migrate.ts)               | `apply` and `status` CLI. `package.json` exposes them as `migrate` and `migrate:status`.                                                                    |
 
