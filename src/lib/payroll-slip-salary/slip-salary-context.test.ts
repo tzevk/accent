@@ -18,12 +18,18 @@ type Row = SalaryProfileRow;
 function fakeDb(
 	canonical: readonly Row[],
 	legacy: readonly Row[] = []
-): SalaryStoreDb & { queries: string[] } {
+): SalaryStoreDb & { queries: string[]; paramsList: unknown[][] } {
 	const queries: string[] = [];
+	const paramsList: unknown[][] = [];
 	return {
 		queries,
-		execute: async (sql: string): Promise<[unknown, unknown]> => {
+		paramsList,
+		execute: async (
+			sql: string,
+			params: unknown[] = []
+		): Promise<[unknown, unknown]> => {
 			queries.push(sql);
+			paramsList.push(params);
 			if (sql.includes('FROM employee_salary_profile')) {
 				return [canonical, undefined];
 			}
@@ -192,6 +198,73 @@ describe('recorded/confirmed slip salary context (#441)', () => {
 		expect(mismatch.disclosures).toContain(
 			'recorded_agreement_employee_mismatch'
 		);
+	});
+
+	it('recognizes a recorded payroll_agreements source without resolving its id against legacy tables (#501)', async () => {
+		const canonical99 = profile({ id: 99, basic: '99000.00' });
+		const legacy99 = legacyStructure({ id: 99, basic_salary: '99000.00' });
+		const db = fakeDb([canonical99], [legacy99]);
+
+		const [payrollSlip, legacySlip] = await readSlipSalaryContexts(db, [
+			slip({
+				id: 12,
+				salary_profile_id: 99,
+				salary_profile_source: 'payroll_agreements',
+				salary_type: 'monthly',
+			}),
+			slip({ id: 13 }),
+		]);
+
+		expect(payrollSlip).toMatchObject({
+			state: 'unavailable',
+			salary_profile_id: 99,
+			salary_profile_source: 'payroll_agreements',
+			agreement_id: null,
+			agreement_source: null,
+			profile: null,
+			figure_basic: null,
+			salary_type: 'monthly',
+			stream: 'payroll',
+		});
+		expect(payrollSlip.disclosures).toContain(
+			'recorded_agreement_unsupported_source'
+		);
+		expect(payrollSlip.disclosures).not.toContain(
+			'incomplete_recorded_provenance'
+		);
+		// The payroll id is never queried against either legacy table.
+		for (const params of db.paramsList) {
+			expect(params).not.toContain(99);
+		}
+
+		// A pre-#501 slip in the same month still confirms its legacy agreement.
+		expect(legacySlip).toMatchObject({
+			state: 'confirmed',
+			agreement_id: 99,
+			agreement_source: 'employee_salary_profile',
+			figure_basic: 99000,
+		});
+	});
+
+	it('fails closed on an unknown recorded source instead of falling back to a covering agreement', async () => {
+		const [context] = await readSlipSalaryContexts(
+			fakeDb([profile({ id: 4, basic: '40000.00' })]),
+			[
+				slip({
+					salary_profile_id: 4,
+					salary_profile_source: 'garbage_source',
+				}),
+			]
+		);
+
+		expect(context).toMatchObject({
+			state: 'unavailable',
+			salary_profile_source: null,
+			agreement_id: null,
+			profile: null,
+			figure_basic: null,
+		});
+		expect(context.disclosures).toContain('incomplete_recorded_provenance');
 	});
 
 	it('uses the unique covering agreement at the slip month for legacy NULL provenance', async () => {

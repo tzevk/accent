@@ -23,6 +23,7 @@ import {
 	type SalaryCtcSource,
 } from './salary-ctc';
 import {
+	isSalaryAgreementSource,
 	normalizeSalaryDate,
 	normalizeSalaryMonth,
 	resolveSalaryAgreementAt,
@@ -323,7 +324,7 @@ function rowsOf(value: unknown): Array<Record<string, unknown>> {
 }
 
 function isAgreementSource(value: unknown): value is SalaryAgreementSource {
-	return value === 'employee_salary_profile' || value === 'salary_structures';
+	return isSalaryAgreementSource(value);
 }
 
 function isUseSource(value: unknown): value is SalaryUseSource {

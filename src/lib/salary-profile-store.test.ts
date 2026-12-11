@@ -203,7 +203,7 @@ class FakeSalaryDb implements SalaryStoreDb {
 					row.employee_id === employeeId &&
 					(month === null ||
 						monthKey(row.month) === month ||
-						(row.month === null && row.is_ambiguous === 1)) &&
+						row.month === null) &&
 					(row.agreement_id === null || row.is_ambiguous === 1)
 			);
 			return [match ? [{ '1': 1 }] : [], []];
@@ -256,10 +256,7 @@ class FakeSalaryDb implements SalaryStoreDb {
 					)
 						return false;
 					if (month === null) return true;
-					return (
-						monthKey(row.month) === month ||
-						(row.month === null && row.is_ambiguous === 1)
-					);
+					return monthKey(row.month) === month || row.month === null;
 				})
 				.sort(
 					(a, b) =>
@@ -942,5 +939,181 @@ describe('durable payroll use', () => {
 		expect(JSON.parse(String(db.uses[0].evidence_context))).toEqual({
 			note: 'month unprovable',
 		});
+	});
+});
+
+describe('payroll_agreements payroll use (#501 legacy compat)', () => {
+	const payrollUse = (overrides: Partial<FakeUse> = {}): FakeUse => ({
+		id: 1,
+		employee_id: 1,
+		month: '2026-10-01',
+		agreement_id: 7,
+		agreement_source: 'payroll_agreements',
+		evidence: 'payroll_generation',
+		is_ambiguous: 0,
+		evidence_context: null,
+		first_used_by: 9,
+		first_used_at: '2026-10-31 00:00:00',
+		...overrides,
+	});
+
+	it('recognizes a dated payroll_agreements row as its own source-qualified agreement', async () => {
+		const db = new FakeSalaryDb({
+			profiles: [profile({ id: 7 })],
+			uses: [payrollUse()],
+		});
+
+		const evidence = await readSalaryUseEvidence(db, 1, {
+			month: '2026-10',
+			agreementId: 7,
+			agreementSource: 'payroll_agreements',
+		});
+		expect(evidence).toHaveLength(1);
+		expect(evidence[0]).toMatchObject({
+			agreement_id: 7,
+			agreement_source: 'payroll_agreements',
+			month: '2026-10-01',
+			is_ambiguous: false,
+		});
+
+		// The same numeric id in the canonical namespace is a different agreement.
+		const canonical = await readSalaryUseEvidence(db, 1, {
+			month: '2026-10',
+			agreementId: 7,
+			agreementSource: 'employee_salary_profile',
+		});
+		expect(canonical).toEqual([]);
+
+		const status = summarizeSalaryUseEvidence(evidence);
+		expect(status).toMatchObject({
+			used: true,
+			ambiguous: false,
+			unknown_history: false,
+			months: ['2026-10-01'],
+			agreements: [{ agreement_id: 7, agreement_source: 'payroll_agreements' }],
+		});
+	});
+
+	it('treats an unknown-month payroll_agreements row as use for any month', async () => {
+		const db = new FakeSalaryDb({
+			uses: [
+				payrollUse({ month: null, is_ambiguous: 1, evidence: 'legacy_audit' }),
+			],
+		});
+
+		const status = await readSalaryUseStatus(db, 1, { month: '2030-04' });
+		expect(status).toMatchObject({
+			used: true,
+			ambiguous: true,
+			unknown_history: true,
+			months: [],
+		});
+		expect(status.evidence).toHaveLength(1);
+		expect(status.evidence[0].agreement_source).toBe('payroll_agreements');
+	});
+
+	it('keeps unknown-month history visible even when the row is not flagged ambiguous', async () => {
+		const db = new FakeSalaryDb({ uses: [payrollUse({ month: null })] });
+
+		const status = await readSalaryUseStatus(db, 1, { month: '2027-01' });
+		expect(status.evidence).toHaveLength(1);
+		expect(status).toMatchObject({ used: true, unknown_history: true });
+	});
+
+	it('keeps mixed legacy and payroll_agreements rows distinct in one summary', async () => {
+		const db = new FakeSalaryDb({
+			uses: [
+				payrollUse({ id: 1 }),
+				payrollUse({
+					id: 2,
+					agreement_source: 'employee_salary_profile',
+					evidence: 'payroll_finalization',
+				}),
+				payrollUse({
+					id: 3,
+					agreement_source: 'salary_structures',
+					month: '2026-11-01',
+					evidence: 'legacy_slip',
+				}),
+			],
+		});
+
+		const status = await readSalaryUseStatus(db, 1);
+		expect(status.agreements).toEqual([
+			{ agreement_id: 7, agreement_source: 'employee_salary_profile' },
+			{ agreement_id: 7, agreement_source: 'payroll_agreements' },
+			{ agreement_id: 7, agreement_source: 'salary_structures' },
+		]);
+		expect(status.months).toEqual(['2026-10-01', '2026-11-01']);
+		expect(status.ambiguous).toBe(false);
+	});
+
+	it('fails closed on a malformed agreement source without attributing it to a legacy agreement', async () => {
+		const db = new FakeSalaryDb({
+			uses: [payrollUse({ agreement_source: 'bogus_source' })],
+		});
+
+		const evidence = await readSalaryUseEvidence(db, 1, { month: '2026-10' });
+		expect(evidence).toHaveLength(1);
+		expect(evidence[0].agreement_source).toBeNull();
+		expect(evidence[0].agreement_id).toBeNull();
+
+		const status = summarizeSalaryUseEvidence(evidence);
+		expect(status).toMatchObject({
+			used: true,
+			ambiguous: true,
+			months: ['2026-10-01'],
+			agreements: [],
+		});
+	});
+
+	it('records payroll_agreements use as a distinct row and advances the timeline version once per new row', async () => {
+		const db = new FakeSalaryDb({
+			employees: [{ id: 1, joining_date: null, hire_date: null, isDelete: 0 }],
+		});
+
+		const canonical = await recordSalaryAgreementUse(db, {
+			employeeId: 1,
+			agreementId: 7,
+			agreementSource: 'employee_salary_profile',
+			month: '2026-10',
+			evidence: 'payroll_generation',
+		});
+		const payroll = await recordSalaryAgreementUse(db, {
+			employeeId: 1,
+			agreementId: 7,
+			agreementSource: 'payroll_agreements',
+			month: '2026-10',
+			evidence: 'payroll_generation',
+			evidenceContext: { slip_id: 501 },
+			actorId: 9,
+		});
+		const duplicate = await recordSalaryAgreementUse(db, {
+			employeeId: 1,
+			agreementId: 7,
+			agreementSource: 'payroll_agreements',
+			month: '2026-10',
+			evidence: 'payroll_generation',
+		});
+
+		expect(canonical).toMatchObject({ recorded: true, timeline_version: 1 });
+		expect(payroll).toMatchObject({ recorded: true, timeline_version: 2 });
+		expect(duplicate).toMatchObject({ recorded: false, timeline_version: 2 });
+		expect(db.uses).toHaveLength(2);
+		expect(db.uses[1]).toMatchObject({
+			agreement_source: 'payroll_agreements',
+			agreement_id: 7,
+			first_used_by: 9,
+		});
+	});
+
+	it('refuses to read legacy agreement tables for the payroll_agreements source', async () => {
+		const db = new FakeSalaryDb({ profiles: [profile({ id: 7 })] });
+		const callsBefore = db.calls.length;
+
+		await expect(
+			readSalaryAgreements(db, 1, { source: 'payroll_agreements' })
+		).rejects.toThrow(RangeError);
+		expect(db.calls).toHaveLength(callsBefore);
 	});
 });
