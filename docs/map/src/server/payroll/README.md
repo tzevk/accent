@@ -1,6 +1,6 @@
 # src/server/payroll
 
-**Scope:** Pure Frappe-style salary component evaluation, India Payroll statutory contributions and income tax/TDS, and the server-side input adapter that maps stored Accent evidence into them for Accent data (#501). No route, activation, or UI wiring yet; the existing Payroll Run path is unchanged.
+**Scope:** Pure Frappe-style salary component evaluation, India Payroll statutory contributions, income tax/TDS, and statutory file formatting, plus the server-side input adapter that maps stored Accent evidence into them for Accent data (#501). No route, activation, or UI wiring yet; the existing Payroll Run path is unchanged.
 
 ## Entry points
 
@@ -14,6 +14,8 @@
 | [india-income-tax.test.ts](../../../../../src/server/payroll/india-income-tax.test.ts)                           | Captured midyear case (tax 200720, paid 62000, 6 periods, TDS 23120), relief/surcharge thresholds, payment-days sharing, and missing-evidence blockers                                                                                                    |
 | [calculation-inputs.ts](../../../../../src/server/payroll/calculation-inputs.ts)                                 | `buildPayrollCalculationInput` (pure normalization) and `readPayrollCalculationInput` (Accent evidence reader): reviewed-agreement, submitted-hours, employment, calendar, and leave evidence in; a ready `PayrollCalculationInput` or named blockers out |
 | [calculation-inputs.test.ts](../../../../../src/server/payroll/calculation-inputs.test.ts)                       | Focused proof for monthly mapping, Frappe payment-day settings, employment clipping, hourly blockers, and the mocked-connection reader                                                                                                                    |
+| [statutory-files.ts](../../../../../src/server/payroll/statutory-files.ts)                                       | Pure EPF register/ECR, ESIC register/CSV, and LWF register/CSV formatting from recorded slip evidence                                                                                                                                                     |
+| [statutory-files.test.ts](../../../../../src/server/payroll/statutory-files.test.ts)                             | Captured ECR bytes, pinned-source ESIC/LWF CSV literals, threshold barriers, rounding, and missing-data refusals                                                                                                                                          |
 
 ## India Payroll contributions
 
@@ -38,6 +40,7 @@
 - The `statutory` input is the seam for the India Payroll stage: its deductions run after structure deductions and its employer contributions after structure employer contributions. No statutory rule is calculated in `component-calculation.ts`, and taxable-salary variable components are rejected until that stage owns them. `india-statutory-contributions.ts` is that stage's pure calculator; wiring it into the seam is a later slice.
 - Money arithmetic uses `src/lib/money.ts`. The caller passes the Frappe rounding system setting explicitly: `bankers-legacy` (Frappe default), `bankers`, or `commercial`.
 - Income tax is pure and unregistered: no PF/ESI/PT/LWF code, filing reports, DB reads, or route wiring. The caller supplies the dated slab, payroll period start, reviewed opening figures (submitted-slip aggregates plus reviewed openings, de-duplicated), current and full-cycle taxable earnings, and remaining sub-periods. Missing or unavailable evidence returns `blocked` blockers instead of defaulting to zero; an explicit zero calculates. Malformed slabs, slab-row conditions (unported), and slabs effective after the period start throw. Results list `INDIA_INCOME_TAX_UNPORTED_RULES` (exemption declarations/proofs, exempted deductions, full-tax and recurring additional earnings, unclaimed benefits, additional-salary and multiple tax components, payroll-period-factor derivation, opening aggregation, and breakup/filing reports).
+- `statutory-files.ts` formats only. The caller supplies recorded slip/contribution evidence, selects submitted/in-scope slips, and applies company/date/status filters; missing identity or wage evidence blocks the ECR instead of being invented. ECR output matches the captured bytes in `scripts/payroll/reference/expected.json`. No ESIC/LWF CSV bytes were captured there, so those literals are hand-derived from the pinned India Payroll register sources and remain unverified against a WSL capture. File generation never submits or remits.
 
 ## Related context
 
