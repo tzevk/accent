@@ -6,38 +6,39 @@ These routes are the HTTP boundary over `src/lib/salary-profile-commands/` and `
 
 ## Entry points
 
-| File                                                                                                   | Contract                                                                |
-| ------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------- |
-| [route.ts](../../../../../../../src/app/api/payroll/salary-profile/route.ts)                           | `POST` explicit salary commands; `GET` one employee's timeline.         |
-| [route.test.ts](../../../../../../../src/app/api/payroll/salary-profile/route.test.ts)                 | Permission mapping, actor, DTOs, conflict status, timeline permissions. |
-| [batch/route.js](../../../../../../../src/app/api/payroll/salary-profile/batch/route.js)               | Requested-period batch read.                                            |
-| [batch/route.test.ts](../../../../../../../src/app/api/payroll/salary-profile/batch/route.test.ts)     | Payroll-only access and query rejection before DB.                      |
-| [resolve/route.ts](../../../../../../../src/app/api/payroll/salary-profile/resolve/route.ts)           | One employee's period resolution.                                       |
-| [resolve/route.test.ts](../../../../../../../src/app/api/payroll/salary-profile/resolve/route.test.ts) | Payroll-only access, required id, 404, date/month conflict.             |
+| File                                                                                                         | Contract                                                                |
+| ------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------- |
+| [route.ts](../../../../../../../src/app/api/payroll/salary-profile/route.ts)                                 | `POST` refuses legacy writes; `GET` one employee's read-only timeline.  |
+| [agreements/route.ts](../../../../../../../src/app/api/payroll/salary-profile/agreements/route.ts)           | `GET` Payroll Agreements; `POST` copy/review commands (#501).           |
+| [agreements/route.test.ts](../../../../../../../src/app/api/payroll/salary-profile/agreements/route.test.ts) | Payroll read/update gates, session actor, validation, refusal mapping.  |
+| [route.test.ts](../../../../../../../src/app/api/payroll/salary-profile/route.test.ts)                       | Permission mapping, actor, DTOs, conflict status, timeline permissions. |
+| [batch/route.js](../../../../../../../src/app/api/payroll/salary-profile/batch/route.js)                     | Requested-period batch read.                                            |
+| [batch/route.test.ts](../../../../../../../src/app/api/payroll/salary-profile/batch/route.test.ts)           | Payroll-only access and query rejection before DB.                      |
+| [resolve/route.ts](../../../../../../../src/app/api/payroll/salary-profile/resolve/route.ts)                 | One employee's period resolution.                                       |
+| [resolve/route.test.ts](../../../../../../../src/app/api/payroll/salary-profile/resolve/route.test.ts)       | Payroll-only access, required id, 404, date/month conflict.             |
 
 The workspace pages live under `src/app/admin/payroll/salary-profiles/`.
 
-## Commands (`POST /salary-profile`)
+## Commands (`POST /salary-profile`) — previous profiles are read-only
 
-Body: `operation` is one of `create-initial`, `correct`, `revise`, `cancel`.
+Issue #501 makes `employee_salary_profile` read-only. Authorized legacy operations now return `409` with code `legacy_salary_profile_read_only` and open no transaction; new terms go through the agreements route below.
 
-- Malformed JSON or an unknown operation returns `400` before any transaction.
-- The operation is validated before authorization, so an invalid command never becomes a permission decision.
-- `cancel` requires `payroll:delete`; the other operations require `payroll:update`.
-- A missing or invalid session user id returns `401`; the route will not run a write without a real performer.
-- The command runs in `withTransaction(..., { isolation: SALARY_WRITE_ISOLATION })`.
-- `runSalaryCommand` applies the dated revision, version, overlap, use-protection, and cancellation rules.
-- The response carries `operation`, `agreement_id`, `timeline_version`, `classification`, `effective_from`, and `effective_to`.
-- A domain refusal maps its own status, error message, code, and details. A stale version is a `409`.
+- Malformed JSON or an unknown operation returns `400` before authorization.
+- `cancel` requires `payroll:delete`; the other operations require `payroll:update`. A missing or invalid session user id returns `401`.
+- The `runSalaryCommand` core and its dated-revision rules stay in place for other callers; this HTTP write path no longer reaches them.
 
-There is no legacy `id` upsert and no hard delete. A same-date overwrite is deliberately absent ([ADR-0036](../../../../../../../docs/adr/0036-effective-dated-salary-revisions.md)).
+## Payroll Agreements (`/salary-profile/agreements`)
+
+- `GET` requires `payroll:read`, returns the Employee's agreements and `canUpdate` for the panel. An unknown Employee maps the domain `404`.
+- `POST` requires `payroll:update` and a valid session actor id, then runs `runPayrollAgreementCommand` in `withTransaction(..., { isolation: SALARY_WRITE_ISOLATION })`.
+- Body is the strict command schema from `src/server/payroll-agreements`: `copy` (repeatable, copies only missing previous profiles as unreviewed) or `review` (explicit terms, target version, dates). Domain refusals map their own status and message; unexpected failures return a generic `500`.
 
 ## Timeline (`GET /salary-profile`)
 
 Query: required positive `employee_id`; optional `date` and `month`.
 
 - `payroll:read` is the only gate.
-- `getPermissionsFor(user, payroll)` is used only to tell the reader whether update/delete actions are available. It does not widen access.
+- The route passes `{ update: false, delete: false }` to the reader, so the timeline is read-only even for a caller who could otherwise update. Payroll Agreement write availability comes from the agreements route.
 - `withDb` supplies the connection; `readSalaryTimeline` returns the employee identity, server date, as-of date, month, timeline version, permissions, use state, basis, leave usage, agreement list, current selection, and legacy current state.
 - A missing employee returns `404`.
 - A date and month conflict is rejected by the reader.
@@ -64,9 +65,9 @@ Both require `payroll:read` only. An employees-only caller is denied.
 
 ## Existing proof
 
-The three route suites mock the directory/command modules and permission gate.
-They pin permission selection, actor identity, response DTOs, `409` mapping, malformed input, session performer rejection, session-derived timeline permissions, batch/date conflicts, and 404s.
-They do not prove the salary timeline SQL or a real payroll-use lock.
+The route suites mock the directory/command modules and permission gate.
+They pin permission selection, actor identity, read-only legacy refusal, agreements copy/review mapping, malformed input, session performer rejection, timeline permissions, batch/date conflicts, and 404s.
+They do not prove the salary timeline SQL, a real payroll-use lock, or the Payroll Agreements copy/review SQL.
 
 ## Related context
 

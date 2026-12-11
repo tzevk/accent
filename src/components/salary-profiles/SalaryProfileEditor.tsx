@@ -19,6 +19,7 @@ import {
 } from '@/hooks/useSalaryProfiles';
 import { SalaryProfileFields } from '@/components/salary-profiles/SalaryProfileFields';
 import { SalaryProfileHistory } from '@/components/salary-profiles/SalaryProfileHistory';
+import { PayrollAgreementsPanel } from '@/components/salary-profiles/PayrollAgreementsPanel';
 import { useUnsavedNavigationGuard } from '@/components/salary-profiles/useUnsavedNavigationGuard';
 import {
 	UNSAVED_SALARY_MESSAGE,
@@ -1038,6 +1039,8 @@ export function SalaryProfileEditor({
 					onRevise={(agreement) => requestBegin('revise', agreement)}
 					onCancel={requestCancel}
 				/>
+
+				<PayrollAgreementsPanel employeeId={employeeId} />
 
 				{timeline.agreements.length === 0 && (
 					<section className="rounded-xl border border-amber-200 bg-amber-50 p-4">

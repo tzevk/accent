@@ -6,15 +6,16 @@ The server layer holds domain rules, SQL, and transaction boundaries. Routes aut
 
 ## Entry points and callers
 
-| Folder                                 | Responsibility                                                                     | Main callers                                      |
-| -------------------------------------- | ---------------------------------------------------------------------------------- | ------------------------------------------------- |
-| [leads](leads/README.md)               | Lead CRUD, queues, activity log, lifecycle, corrections, conversion, legacy review | `src/app/api/leads/**`, Lead pages                |
-| [leaves](leaves/README.md)             | Attendance summary, leave balances, manual Sandwich reconciliation                 | `src/app/api/attendance`, `src/app/api/leaves/**` |
-| [payroll](payroll/README.md)           | Pure Frappe-style component calculation; statutory seam, not yet wired to routes   | none yet (focused unit tests only)                |
-| [proposals](proposals/README.md)       | Proposal Quotation draft and revision persistence                                  | `src/app/api/proposals/**`                        |
-| [reports](reports/README.md)           | Lead Audit report sections, evidence, and workbook                                 | `src/app/api/reports/lead-audit/**`, report page  |
-| [users](users/README.md)               | Permission-editor write and audit                                                  | `src/app/api/users/**`                            |
-| [work-periods](work-periods/README.md) | Work Period commands, persistence, and delete archive                              | `src/app/api/work-periods`                        |
+| Folder                                             | Responsibility                                                                                                     | Main callers                                      |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------- |
+| [leads](leads/README.md)                           | Lead CRUD, queues, activity log, lifecycle, corrections, conversion, legacy review                                 | `src/app/api/leads/**`, Lead pages                |
+| [leaves](leaves/README.md)                         | Attendance summary, leave balances, manual Sandwich reconciliation                                                 | `src/app/api/attendance`, `src/app/api/leaves/**` |
+| [payroll](payroll/README.md)                       | Pure Frappe-style component calculation; statutory seam, not yet wired to routes                                   | none yet (focused unit tests only)                |
+| [proposals](proposals/README.md)                   | Proposal Quotation draft and revision persistence                                                                  | `src/app/api/proposals/**`                        |
+| [reports](reports/README.md)                       | Lead Audit report sections, evidence, and workbook                                                                 | `src/app/api/reports/lead-audit/**`, report page  |
+| [users](users/README.md)                           | Permission-editor write and audit                                                                                  | `src/app/api/users/**`                            |
+| [work-periods](work-periods/README.md)             | Work Period commands, persistence, and delete archive                                                              | `src/app/api/work-periods`                        |
+| [payroll-agreements](payroll-agreements/README.md) | Copy previous Salary Profiles as unreviewed agreements, review terms, and resolve the effective reviewed agreement | `src/app/api/payroll/salary-profile/agreements`   |
 
 ## Boundaries and ownership
 
@@ -29,10 +30,11 @@ The server layer holds domain rules, SQL, and transaction boundaries. Routes aut
 
 Most modules issue hand-written SQL. The Drizzle files are partial mappings for specific queries, not schema sources.
 
-| File                                | What it maps                                       |
-| ----------------------------------- | -------------------------------------------------- |
-| `src/server/leads/db-schema.ts`     | `leads` and `lead_activities` only                 |
-| `src/server/proposals/db-schema.ts` | `proposals`, quotation drafts, quotation revisions |
+| File                                         | What it maps                                       |
+| -------------------------------------------- | -------------------------------------------------- |
+| `src/server/leads/db-schema.ts`              | `leads` and `lead_activities` only                 |
+| `src/server/proposals/db-schema.ts`          | `proposals`, quotation drafts, quotation revisions |
+| `src/server/payroll-agreements/db-schema.ts` | `payroll_agreements` only                          |
 
 The Proposal comment says forward migrations author the database. The Lead comment says the file is not a full description. Neither file is a schema source. Follow [CODING_STANDARDS.md](../../../../CODING_STANDARDS.md) and [local database operations](../../../../docs/agents/local-database.md#database-authoring-and-migrations).
 

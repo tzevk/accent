@@ -2,21 +2,23 @@
 
 **Scope:** the Salary Profiles directory, the employee agreement editor, timeline history, unsaved-navigation guard, URL helper, and the pure form model.
 
-Route files under `src/app/admin/payroll/salary-profiles/` mount these components. This folder does not query salary data directly except through `useSalaryProfiles` inside the editor and list.
+Route files under `src/app/admin/payroll/salary-profiles/` mount these components. This folder does not query salary data directly except through `useSalaryProfiles` inside the editor and list, and `usePayrollAgreements` inside the Payroll Agreements panel.
 
 ## Entry points
 
-| File                                                                                                               | Role                                                                                                                                            |
-| ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| [SalaryProfileAccess.tsx](../../../../../src/components/salary-profiles/SalaryProfileAccess.tsx)                   | Page gate: requires `payroll:read` or super admin. Loading and denied states stay inline because the route layout owns the shell.               |
-| [SalaryProfileList.tsx](../../../../../src/components/salary-profiles/SalaryProfileList.tsx)                       | Directory with as-of date, search, pay-stream tabs, inactive opt-in, pagination, and agreed/Missing/Ambiguous states.                           |
-| [SalaryProfileEditor.tsx](../../../../../src/components/salary-profiles/SalaryProfileEditor.tsx)                   | Per-employee timeline, read-only agreement terms, create/correct/revise/cancel flows, review step, conflict reload, and unsaved-leave handling. |
-| [SalaryProfileHistory.tsx](../../../../../src/components/salary-profiles/SalaryProfileHistory.tsx)                 | Current/Scheduled/Previous/Cancelled groups, CTC provenance, blockers, and server-permitted actions.                                            |
-| [SalaryProfileFields.tsx](../../../../../src/components/salary-profiles/SalaryProfileFields.tsx)                   | Controlled agreement field set: type, effective date/month, CTC, hours, times, overrides, leave/loan/advance, Contract terms, remarks.          |
-| [salary-profile-form.ts](../../../../../src/components/salary-profiles/salary-profile-form.ts)                     | Pure draft mapping, validation, command payloads, review rows, and display labels.                                                              |
-| [salary-workspace-url.ts](../../../../../src/components/salary-profiles/salary-workspace-url.ts)                   | Parses and builds `/admin/payroll/salary-profiles[/:employeeId]` URLs with date, stream, and inactive filters.                                  |
-| [useUnsavedNavigationGuard.ts](../../../../../src/components/salary-profiles/useUnsavedNavigationGuard.ts)         | Browser Back sentinel with Stay/Discard handling for a dirty draft.                                                                             |
-| [SalaryProfilesWorkspace.test.tsx](../../../../../src/components/salary-profiles/SalaryProfilesWorkspace.test.tsx) | Integration-style tests for the list and editor over a mocked HTTP boundary. There is no `SalaryProfilesWorkspace.tsx` in this folder.          |
+| File                                                                                                               | Role                                                                                                                                                          |
+| ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [SalaryProfileAccess.tsx](../../../../../src/components/salary-profiles/SalaryProfileAccess.tsx)                   | Page gate: requires `payroll:read` or super admin. Loading and denied states stay inline because the route layout owns the shell.                             |
+| [SalaryProfileList.tsx](../../../../../src/components/salary-profiles/SalaryProfileList.tsx)                       | Directory with as-of date, search, pay-stream tabs, inactive opt-in, pagination, and agreed/Missing/Ambiguous states.                                         |
+| [SalaryProfileEditor.tsx](../../../../../src/components/salary-profiles/SalaryProfileEditor.tsx)                   | Per-employee timeline, read-only agreement terms, create/correct/revise/cancel flows, review step, conflict reload, and unsaved-leave handling.               |
+| [SalaryProfileHistory.tsx](../../../../../src/components/salary-profiles/SalaryProfileHistory.tsx)                 | Current/Scheduled/Previous/Cancelled groups, CTC provenance, blockers, and server-permitted actions.                                                          |
+| [SalaryProfileFields.tsx](../../../../../src/components/salary-profiles/SalaryProfileFields.tsx)                   | Controlled agreement field set: type, effective date/month, CTC, hours, times, overrides, leave/loan/advance, Contract terms, remarks.                        |
+| [salary-profile-form.ts](../../../../../src/components/salary-profiles/salary-profile-form.ts)                     | Pure draft mapping, validation, command payloads, review rows, and display labels.                                                                            |
+| [salary-workspace-url.ts](../../../../../src/components/salary-profiles/salary-workspace-url.ts)                   | Parses and builds `/admin/payroll/salary-profiles[/:employeeId]` URLs with date, stream, and inactive filters.                                                |
+| [useUnsavedNavigationGuard.ts](../../../../../src/components/salary-profiles/useUnsavedNavigationGuard.ts)         | Browser Back sentinel with Stay/Discard handling for a dirty draft.                                                                                           |
+| [SalaryProfilesWorkspace.test.tsx](../../../../../src/components/salary-profiles/SalaryProfilesWorkspace.test.tsx) | Integration-style tests for the list and editor over a mocked HTTP boundary. There is no `SalaryProfilesWorkspace.tsx` in this folder.                        |
+| [PayrollAgreementsPanel.tsx](../../../../../src/components/salary-profiles/PayrollAgreementsPanel.tsx)             | Reviewed Payroll Agreements for the open Employee: copy previous profiles as unreviewed, show recorded references, review/edit terms, record dated revisions. |
+| [PayrollAgreementsPanel.test.tsx](../../../../../src/components/salary-profiles/PayrollAgreementsPanel.test.tsx)   | Panel list, copy, review-payload, and read-only behavior over a mocked HTTP boundary.                                                                         |
 
 ## Boundaries and decisions
 
@@ -32,6 +34,7 @@ Route files under `src/app/admin/payroll/salary-profiles/` mount these component
 - Cancel is a soft cancellation: it retains the scheduled agreement as Cancelled, requires a reason, and restores predecessor coverage.
 - `useUnsavedNavigationGuard` tracks the sentinel by position, not by its state payload. Discard traverses past the sentinel and editor in one step; a deep link with no history falls back to the directory.
 - `SalaryProfileHistory` trusts the server's `actions` array and additionally checks `permissions.can_update` / `can_delete`. Used agreements can block correction while still allowing revision; the blocker text says why.
+- `PayrollAgreementsPanel` is the only write surface for pay terms (#501): previous Salary Profiles arrive as unreviewed copies with recorded references, and the form validates the shared terms schema before posting. Reviewed dates stay locked in the edit form; a dated revision starts a new agreement.
 
 ## Workarounds and traps
 
@@ -56,6 +59,6 @@ The suite mocks `next/navigation` and `fetch`; it does not prove server authoriz
 ## Related context
 
 - Route files: [salary-profiles list](../../../../../src/app/admin/payroll/salary-profiles/page.tsx), [editor](../../../../../src/app/admin/payroll/salary-profiles/[employeeId]/page.tsx), [layout](../../../../../src/app/admin/payroll/salary-profiles/layout.tsx).
-- Data hooks: [src/hooks/useSalaryProfiles.ts](../../../../../src/hooks/useSalaryProfiles.ts); command types: [src/lib/salary-profile-commands/index.ts](../../../../../src/lib/salary-profile-commands/index.ts); directory read model: [src/lib/salary-profile-directory.ts](../../../../../src/lib/salary-profile-directory.ts).
+- Data hooks: [src/hooks/useSalaryProfiles.ts](../../../../../src/hooks/useSalaryProfiles.ts) and [src/hooks/usePayrollAgreements.ts](../../../../../src/hooks/usePayrollAgreements.ts); command types: [src/lib/salary-profile-commands/index.ts](../../../../../src/lib/salary-profile-commands/index.ts); directory read model: [src/lib/salary-profile-directory.ts](../../../../../src/lib/salary-profile-directory.ts); agreement terms: [src/lib/payroll-agreement.ts](../../../../../src/lib/payroll-agreement.ts).
 - Decisions: [ADR-0001](../../../../adr/0001-payroll-salary-profile-canonical.md) and [ADR-0036](../../../../adr/0036-effective-dated-salary-revisions.md).
 - [Components root](../README.md).
