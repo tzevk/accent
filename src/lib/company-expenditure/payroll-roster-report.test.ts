@@ -1,6 +1,20 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { freezeMonthAllocations, loadPayrollMonth } from './payroll';
 import type { SqlConnection } from './records';
+
+const mocks = vi.hoisted(() => ({
+	mockResolveActivation: vi.fn(),
+	mockDiscoverCandidates: vi.fn(),
+}));
+
+vi.mock('@/server/payroll/generation-wiring', () => ({
+	resolvePayrollGenerationActivation: mocks.mockResolveActivation,
+	discoverPayrollGenerationCandidates: mocks.mockDiscoverCandidates,
+}));
+
+// Legacy by default: activation is consulted only for draft months.
+mocks.mockResolveActivation.mockResolvedValue({ kind: 'missing' });
+mocks.mockDiscoverCandidates.mockResolvedValue([]);
 
 const MONTH = '2026-10';
 const MONTH_DAY = `${MONTH}-01`;
@@ -20,6 +34,7 @@ const MATCHERS: Array<[string, string]> = [
 	['FROM logged_activity_assignments', 'assignments'],
 	['FROM payroll_schedules', 'schedules'],
 	['FROM holiday_master', 'holidays'],
+	['FROM payroll_cutover', 'cutover'],
 ];
 
 interface Insert {
@@ -27,7 +42,18 @@ interface Insert {
 	params: unknown[];
 }
 
-function fixtureDb(tables: Tables, inserts: Insert[] = []): SqlConnection {
+function fixtureDb(partial: Tables, inserts: Insert[] = []): SqlConnection {
+	const tables: Record<string, Table> = {
+		cutover: [
+			{
+				cutover_month: null,
+				reviewed_by: null,
+				reviewed_at: null,
+				reason: null,
+			},
+		],
+		...partial,
+	};
 	return {
 		execute: async (
 			sql: string,
@@ -437,5 +463,120 @@ describe('finalized payroll roster in the reported month', () => {
 		expect(allocationInsert?.params[4]).toBe('EMP-1');
 		expect(allocationInsert?.params[5]).toBe('Frozen Employee');
 		expect(allocationInsert?.params[6]).toBe('contract');
+	});
+});
+
+describe('activated draft payroll reporting (#501)', () => {
+	it('includes agreement-only candidates without substituting legacy CTC', async () => {
+		mocks.mockResolveActivation.mockResolvedValue({
+			kind: 'found',
+			startMonth: '2026-10',
+		});
+		mocks.mockDiscoverCandidates.mockResolvedValue([
+			{
+				employeeId: 1,
+				employeeCode: 'EMP-1',
+				name: 'Employee 1',
+				employmentIssue: null,
+				salaryType: 'monthly',
+			},
+			{
+				employeeId: 2,
+				employeeCode: 'EMP-2',
+				name: 'Employee 2',
+				employmentIssue: null,
+				salaryType: 'contract',
+			},
+		]);
+		const tables: Tables = {
+			employees: [employee(1), { ...employee(2), employee_type: 'Intern' }],
+			// Employee 1 has a legacy profile with CTC; employee 2 has none.
+			canonical: [canonical(1)],
+			runs: [{ id: 91, status: 'draft', month: 10, year: 2026 }],
+			assignments: [],
+		};
+
+		const interpretation = await loadPayrollMonth(fixtureDb(tables), MONTH);
+
+		expect(mocks.mockDiscoverCandidates).toHaveBeenCalledWith(
+			expect.anything(),
+			{
+				month: MONTH_DAY,
+				start: MONTH_DAY,
+				end: '2026-10-31',
+				scopeIds: null,
+				lock: false,
+			}
+		);
+		expect(interpretation.employees.map((row) => row.employee_id)).toEqual([
+			1, 2,
+		]);
+		const [legacyPriced, agreementOnly] = interpretation.employees;
+		// An activated month never estimates from a legacy Salary Profile.
+		expect(legacyPriced.estimated_amount).toBeNull();
+		expect(legacyPriced.status).toBe('unknown');
+		expect(legacyPriced.salary).toMatchObject({
+			availability: 'unavailable',
+			profile_source: 'payroll_agreements',
+			salary_type: 'monthly',
+		});
+		expect(agreementOnly.employee_code).toBe('EMP-2');
+		expect(agreementOnly.employee_name).toBe('Employee 2');
+		expect(agreementOnly.pay_stream).toBe('contract');
+		expect(agreementOnly.status).toBe('unknown');
+		expect(agreementOnly.estimated_amount).toBeNull();
+		expect(agreementOnly.recorded_amount).toBeNull();
+		expect(agreementOnly.slip_amount).toBeNull();
+		expect(agreementOnly.missing_slip).toBe(true);
+		expect(agreementOnly.salary).toEqual({
+			availability: 'unavailable',
+			issue: null,
+			profile_id: null,
+			profile_source: 'payroll_agreements',
+			salary_type: 'contract',
+			ctc_source: 'none',
+			conflict_ids: [],
+			legacy_fallback: false,
+		});
+		expect(interpretation.salary.unavailable_count).toBe(2);
+	});
+
+	it('fails closed when activation is blocked for a draft month', async () => {
+		mocks.mockResolveActivation.mockResolvedValue({
+			kind: 'blocked',
+			code: 'payroll_settings_missing',
+			message: 'No payroll calculation settings cover 2026-10-01.',
+		});
+
+		await expect(
+			loadPayrollMonth(
+				fixtureDb({
+					runs: [{ id: 91, status: 'draft', month: 10, year: 2026 }],
+				}),
+				MONTH
+			)
+		).rejects.toThrow('No payroll calculation settings cover 2026-10-01.');
+	});
+
+	it('does not consult activation for a locked saved month', async () => {
+		mocks.mockResolveActivation.mockClear();
+		mocks.mockDiscoverCandidates.mockClear();
+		const tables: Tables = {
+			employees: [employee(1)],
+			canonical: [canonical(1)],
+			runs: [{ id: 77, status: 'finalized', month: 10, year: 2026 }],
+			rosters: [snapshot([1])],
+			slips: [slip(1, 25000)],
+			allocations: [allocation(1)],
+			shares: [allocationShare(1, 25000)],
+			assignments: [],
+		};
+
+		const interpretation = await loadPayrollMonth(fixtureDb(tables), MONTH);
+
+		expect(interpretation.roster.basis).toBe('saved');
+		expect(interpretation.employees.map((row) => row.employee_id)).toEqual([1]);
+		expect(mocks.mockResolveActivation).not.toHaveBeenCalled();
+		expect(mocks.mockDiscoverCandidates).not.toHaveBeenCalled();
 	});
 });

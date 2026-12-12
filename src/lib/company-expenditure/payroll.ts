@@ -39,6 +39,12 @@ import {
 import type { SalaryCtcSource } from '@/lib/salary-ctc';
 import { calculatePayroll } from '@/utils/payroll-calculation';
 import {
+	discoverPayrollGenerationCandidates,
+	resolvePayrollGenerationActivation,
+	type PayrollGenerationCandidate,
+} from '@/server/payroll/generation-wiring';
+import type { PoolConnection } from 'mysql2/promise';
+import {
 	getEffectivePayrollSchedule,
 	getWorkingDaysForMonth,
 	type EffectivePayrollSchedule,
@@ -651,7 +657,9 @@ function draftSalaryEvidence(
 					? 'ctc_missing'
 					: member.salary_issue === 'salary_ctc_invalid'
 						? 'ctc_invalid'
-						: 'available';
+						: member.salary_issue === 'salary_agreed_amount_missing'
+							? 'unavailable'
+							: 'available';
 	// A roster row that claims availability without selected terms is not
 	// priceable; disclose the gap instead of deriving an estimate from null.
 	const availability: PayrollSalaryAvailability =
@@ -669,6 +677,27 @@ function draftSalaryEvidence(
 		legacy_fallback:
 			member.salary_ctc_source === 'gross_salary' ||
 			member.salary_ctc_source === 'gross',
+	};
+}
+
+/**
+ * Salary evidence for an activated (#501) draft candidate: priced by a
+ * reviewed Payroll Agreement, never by a legacy Salary Profile, so no legacy
+ * CTC is substituted and the draft estimate stays unknown until a Payroll
+ * Slip is recorded for the month.
+ */
+function agreementSalaryEvidence(
+	candidate: PayrollGenerationCandidate
+): PayrollSalaryEvidence {
+	return {
+		availability: 'unavailable',
+		issue: null,
+		profile_id: null,
+		profile_source: 'payroll_agreements',
+		salary_type: candidate.salaryType,
+		ctc_source: 'none',
+		conflict_ids: [],
+		legacy_fallback: false,
 	};
 }
 
@@ -786,6 +815,48 @@ export async function loadPayrollMonth(
 		]);
 	}
 
+	// Activated (#501) draft months report the generation candidate population
+	// (legacy roster plus reviewed-agreement-only employees), read without
+	// locks — the same population Finalize gates on. Locked months never
+	// consult activation: the saved/legacy evidence above stands untouched.
+	// Blocked activation fails closed instead of silently reporting the legacy
+	// population for an activated period.
+	const agreementCandidates = new Map<number, PayrollGenerationCandidate>();
+	let activatedDraft = false;
+	if (basis === 'draft') {
+		const generationDb = db as unknown as PoolConnection;
+		const activation = await resolvePayrollGenerationActivation(
+			generationDb,
+			monthDay
+		);
+		if (activation.kind === 'blocked') {
+			throw Object.assign(new Error(activation.message), {
+				code: activation.code,
+				status: 409,
+			});
+		}
+		if (activation.kind === 'found') {
+			activatedDraft = true;
+			const [yearText, monthText] = monthDay.split('-');
+			const lastDay = new Date(
+				Date.UTC(Number(yearText), Number(monthText), 0)
+			).getUTCDate();
+			const candidates = await discoverPayrollGenerationCandidates(
+				generationDb,
+				{
+					month: monthDay,
+					start: monthDay,
+					end: `${monthDay.slice(0, 7)}-${String(lastDay).padStart(2, '0')}`,
+					scopeIds: null,
+					lock: false,
+				}
+			);
+			for (const candidate of candidates) {
+				agreementCandidates.set(candidate.employeeId, candidate);
+			}
+		}
+	}
+
 	const slipByEmployee = new Map(slips.map((slip) => [slip.employeeId, slip]));
 	const allocationBySlip = new Map(
 		allocations.map((allocation) => [allocation.slipId, allocation])
@@ -810,6 +881,12 @@ export async function loadPayrollMonth(
 			// belongs to the readiness gate, not to the cost rows.
 			if (hasEvidence) population.add(member.employee_id);
 		}
+		// Agreement-only candidates (#501) belong to the draft rows even before
+		// a slip or Logged Hours exists: generation would price them, so the
+		// report must not drop them for lacking a legacy Salary Profile.
+		for (const candidate of agreementCandidates.values()) {
+			population.add(candidate.employeeId);
+		}
 	} else {
 		// Locked membership is the saved set (when it exists) plus the actual
 		// slips and allocations. A legacy run without a snapshot keeps only
@@ -828,11 +905,16 @@ export async function loadPayrollMonth(
 		const savedMember =
 			basis === 'saved' ? (savedById.get(employeeId) ?? null) : null;
 		const liveMember = liveById.get(employeeId) ?? null;
+		const agreementCandidate = agreementCandidates.get(employeeId) ?? null;
 		const inSaved = basis === 'saved' ? savedMember !== null : null;
 		// A saved member's dates were validated at Finalize. Everyone else is
 		// described by the roster evidence available now, for review disclosure.
 		const employmentIssue: PayrollEmploymentIssue | null =
-			savedMember === null ? (liveMember?.issue ?? null) : null;
+			savedMember === null
+				? (liveMember?.issue ??
+					(agreementCandidate?.employmentIssue as PayrollEmploymentIssue | null) ??
+					null)
+				: null;
 		const destinations = hours.byEmployee.get(employeeId) ?? [];
 		const hourLines = destinations.map((line) => ({ ...line }));
 		const loggedHours = round2(
@@ -854,13 +936,16 @@ export async function loadPayrollMonth(
 			recorded !== null
 				? emptySalaryEvidence('recorded')
 				: basis === 'draft'
-					? draftSalaryEvidence(liveMember)
+					? agreementCandidate !== null
+						? agreementSalaryEvidence(agreementCandidate)
+						: draftSalaryEvidence(liveMember)
 					: emptySalaryEvidence('not_consulted');
 		// An employment-date issue blocks pricing until it is reviewed; the
 		// row stays visible with its evidence instead of disappearing. A salary
 		// gap or invalid CTC is already unavailable and never priced.
 		const profile =
 			basis === 'draft' &&
+			!activatedDraft &&
 			employmentIssue === null &&
 			salary.availability === 'available'
 				? (liveMember?.salary_profile ?? null)
@@ -869,9 +954,11 @@ export async function loadPayrollMonth(
 			? recorded.payStream
 			: savedMember
 				? payStreamOf(savedMember.salary_type)
-				: basis === 'draft' && liveMember?.salary_type
-					? payStreamOf(liveMember.salary_type)
-					: 'unknown';
+				: agreementCandidate?.salaryType
+					? payStreamOf(agreementCandidate.salaryType)
+					: basis === 'draft' && liveMember?.salary_type
+						? payStreamOf(liveMember.salary_type)
+						: 'unknown';
 
 		let estimatedAmount: number | null = null;
 		if (!recorded && profile !== null && workingDays && schedule) {
@@ -901,7 +988,9 @@ export async function loadPayrollMonth(
 			runStatus !== null &&
 			(basis === 'saved'
 				? savedMember !== null
-				: basis === 'draft' && salary.availability === 'available');
+				: basis === 'draft' &&
+					(salary.availability === 'available' ||
+						(agreementCandidate !== null && employmentIssue === null)));
 		// Salary-unavailable pricing is a draft statement: a locked row is never
 		// priced from a live profile, so it is unknown for its own stated reason
 		// (outside roster, missing allocation, or legacy roster). Missing,
@@ -918,7 +1007,15 @@ export async function loadPayrollMonth(
 			slip === null &&
 			allocation === null &&
 			loggedHours > 0;
-		const identityMember = savedMember ?? liveMember;
+		const identityMember =
+			savedMember ??
+			liveMember ??
+			(agreementCandidate
+				? {
+						employee_code: agreementCandidate.employeeCode,
+						name: agreementCandidate.name,
+					}
+				: null);
 		const employeeCode =
 			recorded?.employeeCode ??
 			identityMember?.employee_code ??
@@ -1430,20 +1527,214 @@ export async function loadPayrollAllocationMonths(
 		.filter((month): month is string => !!month);
 }
 
-/* ── freeze at Payroll Finalize ────────────────────────────────────── */
+/* ── freeze at Payroll submission ──────────────────────────────────── */
 
 export interface FreezeSummary {
 	allocations: number;
 	total: number;
 }
 
+/** One Payroll Slip's recorded employer cost, before its allocation is frozen. */
+export interface AllocatableSlip {
+	id: number;
+	employeeId: number;
+	employerCost: number;
+}
+
+/** One frozen allocation, as written for a single Payroll Slip. */
+export interface SlipFreezeResult {
+	allocation_uid: string;
+	version: number;
+	recorded_employer_cost: number;
+	rounding_adjustment: number;
+	shares: PayrollProjectShare[];
+}
+
+/**
+ * The month sources a per-slip freeze reads: the live and frozen rosters and
+ * every Logged Hour of the month.
+ *
+ * Loading them once is what lets per-slip submission freeze each Payroll Slip
+ * in its own savepoint without re-reading the month for every slip. The month
+ * wrapper and the per-slip caller therefore share one evaluation.
+ */
+export type AllocationFreezeMember = Pick<
+	PayrollRunMember,
+	'employee_id' | 'employee_code' | 'name' | 'salary_type'
+>;
+
+export interface AllocationFreezeSources {
+	monthDay: string;
+	actorId: number | null;
+	liveById: Map<number, AllocationFreezeMember>;
+	frozenById: Map<number, AllocationFreezeMember>;
+	hours: MonthHours;
+}
+
+/** Read the rostered identity, stream, and Logged Hours a freeze needs. */
+export async function loadAllocationFreezeSources(
+	db: SqlConnection,
+	monthDay: string,
+	actorId: number | null,
+	options: { liveRoster?: { members: readonly PayrollRunMember[] } } = {}
+): Promise<AllocationFreezeSources> {
+	const [liveRoster, frozenRoster, hours] = await Promise.all([
+		options.liveRoster ?? loadPayrollRunRoster(db, monthDay),
+		loadFrozenPayrollRunRoster(db, monthDay),
+		loadMonthHours(db, monthDay),
+	]);
+	return {
+		monthDay,
+		actorId,
+		liveById: new Map<number, AllocationFreezeMember>(
+			liveRoster.members.map(
+				(member): [number, AllocationFreezeMember] => [
+					member.employee_id,
+					member,
+				]
+			)
+		),
+		frozenById: new Map<number, AllocationFreezeMember>(
+			(frozenRoster?.members ?? []).map(
+				(member): [number, AllocationFreezeMember] => [
+					member.employee_id,
+					member,
+				]
+			)
+		),
+		hours,
+	};
+}
+
+/**
+ * Freeze one Payroll Slip's recorded employer cost, in the caller's
+ * transaction or savepoint (#494).
+ *
+ * The version is per slip: a re-submission after an authorized reopen appends
+ * the next version and the unique key refuses duplicates. A per-slip caller
+ * uses the sources loaded once, so a failed slip's savepoint rollback leaves
+ * the other slips' allocations untouched.
+ */
+export async function freezeSlipAllocation(
+	db: SqlConnection,
+	slip: AllocatableSlip,
+	sources: AllocationFreezeSources
+): Promise<SlipFreezeResult> {
+	const { monthDay, actorId, liveById, frozenById, hours } = sources;
+	const [existing] = await db.execute(
+		`SELECT COALESCE(MAX(version), 0) AS version
+       FROM payroll_employee_allocations
+      WHERE payroll_slip_id = ?`,
+		[slip.id]
+	);
+	const version =
+		Number(num((existing as DbRow[])[0] ?? {}, 'version') ?? 0) + 1;
+	// The saved snapshot is the immutable submission-time identity and stream;
+	// the live roster is only the same-transaction fallback when the caller
+	// freezes before (or without) saving a snapshot.
+	const frozenMember = frozenById.get(slip.employeeId) ?? null;
+	const liveMember = liveById.get(slip.employeeId) ?? null;
+	const member = frozenMember ?? liveMember;
+	const payStream = frozenMember
+		? payStreamOf(frozenMember.salary_type)
+		: liveMember
+			? payStreamOf(liveMember.salary_type)
+			: 'payroll';
+	const employeeCode = member?.employee_code ?? `#${slip.employeeId}`;
+	const employeeName = member?.name ?? `Employee #${slip.employeeId}`;
+	const outcome = allocateEmployerCost(
+		slip.employerCost,
+		hours.byEmployee.get(slip.employeeId) ?? []
+	);
+	const projectHours = outcome.shares
+		.filter((share) => share.basis === 'project')
+		.reduce((sum, share) => add(sum, share.hours), R(0));
+	const noProjectHours = outcome.shares
+		.filter((share) => share.basis === 'no_project')
+		.reduce((sum, share) => add(sum, share.hours), R(0));
+	const allocationUid = `payroll-alloc-${slip.id}-v${version}`;
+
+	const [inserted] = await db.execute(
+		`INSERT INTO payroll_employee_allocations
+       (allocation_uid, payroll_slip_id, month, employee_id, employee_code,
+        employee_name, pay_stream, version, kind, recorded_employer_cost,
+        currency, total_logged_hours, project_hours, no_project_hours,
+        rounding_adjustment, frozen_by)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'finalization', ?, ?, ?, ?, ?, ?, ?)`,
+		[
+			allocationUid,
+			slip.id,
+			monthDay,
+			slip.employeeId,
+			employeeCode,
+			employeeName,
+			payStream,
+			version,
+			round2(slip.employerCost),
+			PAYROLL_CURRENCY,
+			outcome.shares
+				.reduce((sum, share) => add(sum, share.hours), R(0))
+				.toNumber(),
+			projectHours.toNumber(),
+			noProjectHours.toNumber(),
+			outcome.roundingAdjustment,
+			actorId,
+		]
+	);
+	// mysql2's INSERT result carries the new id; this connection type erases it.
+	const insertResult = inserted as { insertId?: number };
+	const allocationId = Number(insertResult.insertId ?? 0);
+	for (const share of outcome.shares) {
+		await db.execute(
+			`INSERT INTO payroll_employee_allocation_shares
+         (allocation_id, project_id, project_code, project_name, client_name,
+          hours, amount, rounding_adjustment, basis)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			[
+				allocationId,
+				share.project_id,
+				share.project_code,
+				share.project_name,
+				share.client_name,
+				share.hours,
+				share.amount,
+				share.rounding_adjustment,
+				share.basis,
+			]
+		);
+	}
+	await db.execute(
+		`INSERT INTO payroll_allocation_events
+       (allocation_uid, source_table, source_id, version, command, actor_user_id, snapshot)
+     VALUES (?, 'payroll_slips', ?, ?, 'frozen', ?, ?)`,
+		[
+			allocationUid,
+			slip.id,
+			version,
+			actorId,
+			JSON.stringify({
+				payroll_slip_id: slip.id,
+				month: monthDay,
+				employee_id: slip.employeeId,
+				recorded_employer_cost: round2(slip.employerCost),
+				rounding_adjustment: outcome.roundingAdjustment,
+				shares: outcome.shares,
+			}),
+		]
+	);
+	return {
+		allocation_uid: allocationUid,
+		version,
+		recorded_employer_cost: round2(slip.employerCost),
+		rounding_adjustment: outcome.roundingAdjustment,
+		shares: outcome.shares,
+	};
+}
+
 /**
  * Freeze the month's recorded employer cost for every Payroll Slip, in the
- * caller's transaction. Called by Payroll Finalize after the run's
- * `draft → finalized` transition has matched its row, so the allocation and
- * the lock commit or roll back together. The version is per slip: a
- * re-finalization after an authorized reopen appends the next version and the
- * unique key refuses duplicates.
+ * caller's transaction. The month wrapper keeps the pre-#494 contract: every
+ * slip gets the next allocation version and one `frozen` event.
  */
 export async function freezeMonthAllocations(
 	db: SqlConnection,
@@ -1454,121 +1745,10 @@ export async function freezeMonthAllocations(
 	if (slips.length === 0) {
 		return { allocations: 0, total: 0 };
 	}
-	const [liveRoster, frozenRoster, hours] = await Promise.all([
-		loadPayrollRunRoster(db, monthDay),
-		loadFrozenPayrollRunRoster(db, monthDay),
-		loadMonthHours(db, monthDay),
-	]);
-	const liveById = new Map(
-		liveRoster.members.map((member) => [member.employee_id, member])
-	);
-	const frozenById = new Map(
-		(frozenRoster?.members ?? []).map((member) => [member.employee_id, member])
-	);
-
+	const sources = await loadAllocationFreezeSources(db, monthDay, actorId);
 	let total = R(0);
 	for (const slip of slips) {
-		const [existing] = await db.execute(
-			`SELECT COALESCE(MAX(version), 0) AS version
-         FROM payroll_employee_allocations
-        WHERE payroll_slip_id = ?`,
-			[slip.id]
-		);
-		const version =
-			Number(num((existing as DbRow[])[0] ?? {}, 'version') ?? 0) + 1;
-		// The saved snapshot is the immutable Finalize-time identity and stream;
-		// the live roster is only the same-transaction fallback when the caller
-		// freezes before (or without) saving a snapshot.
-		const frozenMember = frozenById.get(slip.employeeId) ?? null;
-		const liveMember = liveById.get(slip.employeeId) ?? null;
-		const member = frozenMember ?? liveMember;
-		const payStream = frozenMember
-			? payStreamOf(frozenMember.salary_type)
-			: liveMember
-				? payStreamOf(liveMember.salary_type)
-				: 'payroll';
-		const employeeCode = member?.employee_code ?? `#${slip.employeeId}`;
-		const employeeName = member?.name ?? `Employee #${slip.employeeId}`;
-		const outcome = allocateEmployerCost(
-			slip.employerCost,
-			hours.byEmployee.get(slip.employeeId) ?? []
-		);
-		const projectHours = outcome.shares
-			.filter((share) => share.basis === 'project')
-			.reduce((sum, share) => add(sum, share.hours), R(0));
-		const noProjectHours = outcome.shares
-			.filter((share) => share.basis === 'no_project')
-			.reduce((sum, share) => add(sum, share.hours), R(0));
-		const allocationUid = `payroll-alloc-${slip.id}-v${version}`;
-
-		const [inserted] = await db.execute(
-			`INSERT INTO payroll_employee_allocations
-         (allocation_uid, payroll_slip_id, month, employee_id, employee_code,
-          employee_name, pay_stream, version, kind, recorded_employer_cost,
-          currency, total_logged_hours, project_hours, no_project_hours,
-          rounding_adjustment, frozen_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'finalization', ?, ?, ?, ?, ?, ?, ?)`,
-			[
-				allocationUid,
-				slip.id,
-				monthDay,
-				slip.employeeId,
-				employeeCode,
-				employeeName,
-				payStream,
-				version,
-				round2(slip.employerCost),
-				PAYROLL_CURRENCY,
-				outcome.shares
-					.reduce((sum, share) => add(sum, share.hours), R(0))
-					.toNumber(),
-				projectHours.toNumber(),
-				noProjectHours.toNumber(),
-				outcome.roundingAdjustment,
-				actorId,
-			]
-		);
-		const allocationId = Number(
-			(inserted as { insertId?: number }).insertId ?? 0
-		);
-		for (const share of outcome.shares) {
-			await db.execute(
-				`INSERT INTO payroll_employee_allocation_shares
-           (allocation_id, project_id, project_code, project_name, client_name,
-            hours, amount, rounding_adjustment, basis)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-				[
-					allocationId,
-					share.project_id,
-					share.project_code,
-					share.project_name,
-					share.client_name,
-					share.hours,
-					share.amount,
-					share.rounding_adjustment,
-					share.basis,
-				]
-			);
-		}
-		await db.execute(
-			`INSERT INTO payroll_allocation_events
-         (allocation_uid, source_table, source_id, version, command, actor_user_id, snapshot)
-       VALUES (?, 'payroll_slips', ?, ?, 'frozen', ?, ?)`,
-			[
-				allocationUid,
-				slip.id,
-				version,
-				actorId,
-				JSON.stringify({
-					payroll_slip_id: slip.id,
-					month: monthDay,
-					employee_id: slip.employeeId,
-					recorded_employer_cost: round2(slip.employerCost),
-					rounding_adjustment: outcome.roundingAdjustment,
-					shares: outcome.shares,
-				}),
-			]
-		);
+		await freezeSlipAllocation(db, slip, sources);
 		total = add(total, slip.employerCost);
 	}
 	return { allocations: slips.length, total: round2(total) };

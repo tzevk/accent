@@ -71,6 +71,8 @@ test('reporting user selects the employee and month and sees the matching seeded
 
 	await selectMonth(page, seeded.target.label);
 	await expect(gridRegion).toBeVisible();
+	await expect(page.getByText('Not submitted', { exact: true })).toBeVisible();
+	await expect(page.getByText('6.50', { exact: true })).toBeVisible();
 	await expect(
 		page.getByText(seeded.employee.code, { exact: true })
 	).toBeVisible();

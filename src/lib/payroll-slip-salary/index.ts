@@ -18,6 +18,7 @@
  */
 
 import {
+	isSalaryAgreementSource,
 	normalizeSalaryDate,
 	normalizeSalaryMonth,
 	resolveSalaryAgreementAt,
@@ -53,6 +54,7 @@ export type SlipSalaryDisclosure =
 	| 'invalid_joining_date'
 	| 'joining_after_slip_month'
 	| 'incomplete_recorded_provenance'
+	| 'recorded_agreement_unsupported_source'
 	| 'recorded_agreement_missing'
 	| 'recorded_agreement_employee_mismatch'
 	| 'no_covering_agreement'
@@ -99,11 +101,6 @@ interface AgreementFigure {
 	source: SlipSalaryFigureSource;
 }
 
-const AGREEMENT_SOURCES: readonly SalaryAgreementSource[] = [
-	'employee_salary_profile',
-	'salary_structures',
-];
-
 function rowsOf(result: unknown): SalaryProfileRow[] {
 	return Array.isArray(result) ? (result as SalaryProfileRow[]) : [];
 }
@@ -121,10 +118,7 @@ function textValue(value: unknown): string | null {
 
 function agreementSource(value: unknown): SalaryAgreementSource | null {
 	const text = textValue(value);
-	return text !== null &&
-		AGREEMENT_SOURCES.includes(text as SalaryAgreementSource)
-		? (text as SalaryAgreementSource)
-		: null;
+	return text !== null && isSalaryAgreementSource(text) ? text : null;
 }
 
 function nonZeroNumber(value: unknown): number | null {
@@ -302,7 +296,14 @@ function buildContext(
 		return resolution.state === 'selected' ? resolution.profile : null;
 	};
 
-	if (recordedId !== null && recordedSource !== null) {
+	if (recordedId !== null && recordedSource === 'payroll_agreements') {
+		// #501 provenance lives in the separate Payroll Agreements table and
+		// its slip-provenance rows. This legacy reader must not resolve that id
+		// against the canonical/legacy tables, and must not invent a Basic or
+		// Salary Type from them. The recorded identity stays visible; the
+		// slip's stored figures remain the snapshot (ADR-0009).
+		disclosures.push('recorded_agreement_unsupported_source');
+	} else if (recordedId !== null && recordedSource !== null) {
 		const recordedRow =
 			recordedSource === 'employee_salary_profile'
 				? canonicalById.get(recordedId)
@@ -420,6 +421,8 @@ export async function readSlipSalaryContexts(
 		if (employeeId !== null) employeeIds.add(employeeId);
 		const recordedId = positiveInteger(slip.salary_profile_id);
 		const recordedSource = agreementSource(slip.salary_profile_source);
+		// payroll_agreements ids are deliberately added to neither set: they
+		// are never queried against the legacy tables.
 		if (recordedId !== null && recordedSource === 'employee_salary_profile') {
 			recordedCanonicalIds.add(recordedId);
 		}

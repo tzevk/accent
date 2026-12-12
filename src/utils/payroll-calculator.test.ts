@@ -9,14 +9,47 @@ vi.mock('@/lib/payroll-run-roster', () => ({
 	loadPayrollRunRoster: vi.fn(),
 	loadFrozenPayrollRunRoster: vi.fn(),
 }));
+vi.mock('@/lib/payroll-cutover', () => ({
+	lockPayrollCutover: vi.fn().mockResolvedValue({
+		configured: false,
+		month: null,
+		reviewed_by: null,
+		reviewed_at: null,
+		reason: null,
+	}),
+}));
 vi.mock('@/lib/salary-profile-store', () => ({
 	lockSalaryEmployees: vi.fn(),
 	recordSalaryAgreementUse: vi.fn(),
 }));
+vi.mock('@/server/payroll/generation-wiring', () => ({
+	resolvePayrollGenerationActivation: vi.fn(),
+	payrollGenerationPeriodStart: (month: unknown) => {
+		const text = String(month).slice(0, 10);
+		return /^\d{4}-\d{2}$/.test(text) ? `${text}-01` : text;
+	},
+	generateActivatedMonthlyPayroll: vi.fn(),
+	generateActivatedPayrollBatch: vi.fn(),
+	generateActivatedPayrollSlip: vi.fn(),
+}));
+vi.mock('@/server/timesheet-submission/store', () => ({
+	loadLatestTimesheetSubmission: vi.fn(),
+	loadMonthTimesheetSubmissions: vi.fn(),
+}));
 
 // Static imports after mock
 import { dbConnect, withTransaction } from '@/utils/database';
+import {
+	generateActivatedMonthlyPayroll,
+	generateActivatedPayrollBatch,
+	generateActivatedPayrollSlip,
+	resolvePayrollGenerationActivation,
+} from '@/server/payroll/generation-wiring';
 import { loadPayrollRunRoster } from '@/lib/payroll-run-roster';
+import {
+	loadLatestTimesheetSubmission,
+	loadMonthTimesheetSubmissions,
+} from '@/server/timesheet-submission/store';
 import {
 	lockSalaryEmployees,
 	recordSalaryAgreementUse,
@@ -62,6 +95,20 @@ const stubRecordedUse = () => {
 };
 stubEmployeeLocks();
 stubRecordedUse();
+// Every pre-existing generation test exercises the legacy path: the
+// activation gate defaults to missing (PAYROLL_FRAPPE_START_MONTH unset).
+vi.mocked(resolvePayrollGenerationActivation).mockResolvedValue({
+	kind: 'missing',
+} as never);
+
+// A month with no hourly members never reads the submission store; these
+// defaults keep that true for the legacy/monthly suites.
+beforeEach(() => {
+	vi.mocked(loadLatestTimesheetSubmission).mockReset();
+	vi.mocked(loadMonthTimesheetSubmissions).mockReset();
+	vi.mocked(loadLatestTimesheetSubmission).mockResolvedValue(null);
+	vi.mocked(loadMonthTimesheetSubmissions).mockResolvedValue([]);
+});
 
 /** Default attendance record matching the expected shape. */
 function defaultAttendance(overrides = {}) {
@@ -597,9 +644,16 @@ describe('payroll generation — the shared roster is the only population', () =
 				}
 				return [[], undefined];
 			}),
-			query: vi.fn(async (_sql: string, params: unknown[]) => {
-				inserted.push(params);
-				return [{ affectedRows: 1 }, undefined];
+			query: vi.fn(async (sql: unknown, params: unknown[]) => {
+				const text =
+					typeof sql === 'string'
+						? sql
+						: String((sql as { sql?: unknown })?.sql ?? '');
+				if (text.includes('INSERT INTO payroll_slips')) {
+					inserted.push(params);
+					return [{ insertId: inserted.length, affectedRows: 1 }, undefined];
+				}
+				return [[], undefined];
 			}),
 			release: vi.fn(),
 		};
@@ -646,6 +700,50 @@ describe('payroll generation — the shared roster is the only population', () =
 		expect(inserted).toHaveLength(1);
 		// SLIP_INSERT_COLUMNS: month first, employee_id second.
 		expect(inserted[0][1]).toBe(12);
+	});
+
+	it('records the priced agreement, employment and attendance evidence on the draft', async () => {
+		const { db, inserted } = generationDb();
+		vi.mocked(loadPayrollRunRoster).mockResolvedValue({
+			month: '2026-08-01',
+			members: [
+				member(7, {
+					salary_profile: makeProfile(30_000, {
+						effective_from: '2026-01-01',
+						pay_basis: 'monthly',
+						agreed_monthly_gross: 30_000,
+					}),
+				}),
+			],
+			excluded: [],
+		} as never);
+
+		await generatePayrollSlip(7, '2026-08-01', { db: db as never });
+
+		expect(inserted).toHaveLength(1);
+		// `priced_from` is the last SLIP_INSERT_COLUMNS binding.
+		const priced = JSON.parse(String(inserted[0][inserted[0].length - 1]));
+		expect(priced).toMatchObject({
+			version: 1,
+			pay_basis: 'monthly',
+			salary: {
+				agreement_id: 7,
+				agreement_source: 'employee_salary_profile',
+				effective_from: '2026-01-01',
+				pay_basis: 'monthly',
+				agreed_monthly_gross: '30000.00',
+			},
+			employment: { start: '2026-01-01', end: null },
+			timesheet: null,
+			attendance: {
+				unpaid_leave: [],
+				holiday_dates: [],
+			},
+		});
+		expect(priced.proration).toMatchObject({
+			month_working_days: expect.any(String),
+			paid_working_days: expect.any(String),
+		});
 	});
 
 	it('refuses a directly requested employee the roster does not cover', async () => {
@@ -698,6 +796,65 @@ describe('payroll generation — the shared roster is the only population', () =
 			status: 422,
 		});
 		expect(inserted).toHaveLength(0);
+	});
+
+	it('allows a processing run to generate only missing drafts when called without a caller transaction', async () => {
+		const inserted: unknown[][] = [];
+		const db = {
+			execute: vi.fn(async (sql: string, params: unknown[] = []) => {
+				const text = String(sql);
+				if (text.includes('FROM payroll_runs')) {
+					return [
+						[
+							{
+								id: 7,
+								month: 8,
+								year: 2026,
+								run_number: 1,
+								status: 'processing',
+							},
+						],
+						undefined,
+					];
+				}
+				if (text.includes('INSERT INTO payroll_slips')) {
+					inserted.push(params);
+					return [{ insertId: 1, affectedRows: 1 }, undefined];
+				}
+				return [[], undefined];
+			}),
+			query: vi.fn(async (sql: unknown, params: unknown[] = []) => {
+				const text =
+					typeof sql === 'string'
+						? sql
+						: String((sql as { sql?: unknown })?.sql ?? '');
+				if (text.includes('INSERT INTO payroll_slips')) {
+					inserted.push(params);
+					return [{ insertId: inserted.length, affectedRows: 1 }, undefined];
+				}
+				return [[], undefined];
+			}),
+			release: vi.fn(),
+		};
+		vi.mocked(withTransaction).mockImplementation(async (fn) =>
+			fn(db as never)
+		);
+		vi.mocked(loadPayrollRunRoster).mockResolvedValue({
+			month: '2026-08-01',
+			members: [member(11)],
+			excluded: [],
+		} as never);
+
+		const results = await generateMonthlyPayroll('2026-08-01');
+
+		expect(results).toMatchObject({ success: 1, skipped: 0 });
+		expect(inserted).toHaveLength(1);
+		// The run row was locked before the generator read the roster.
+		const statements = db.execute.mock.calls.map(([sql]) => String(sql));
+		expect(statements[0]).toContain('FOR UPDATE');
+		expect(
+			statements.some((sql) => sql.includes('INSERT INTO payroll_runs'))
+		).toBe(false);
 	});
 
 	it('takes the run row lock when called without a caller transaction', async () => {
@@ -794,9 +951,16 @@ describe('payroll generation — locked terms, recorded provenance and durable u
 				if (text.includes('FROM payroll_schedules')) return [[], undefined];
 				return [[], undefined];
 			}),
-			query: vi.fn(async (sql: string, params: unknown[] = []) => {
-				inserted.push({ sql: String(sql), params });
-				return [{ affectedRows: 1 }, undefined];
+			query: vi.fn(async (sql: unknown, params: unknown[] = []) => {
+				const text =
+					typeof sql === 'string'
+						? sql
+						: String((sql as { sql?: unknown })?.sql ?? '');
+				if (text.includes('INSERT INTO payroll_slips')) {
+					inserted.push({ sql: text, params });
+					return [{ insertId: inserted.length, affectedRows: 1 }, undefined];
+				}
+				return [[], undefined];
 			}),
 			release: vi.fn(),
 		};
@@ -861,6 +1025,293 @@ describe('payroll generation — locked terms, recorded provenance and durable u
 				actorId: 9,
 			})
 		);
+	});
+
+	it('prices an agreed monthly agreement from its gross and records the proration evidence', async () => {
+		const { db, inserted } = generationDb(
+			[],
+			[
+				// August 2026 has 24 HR working days (five Sundays and the 2nd/4th
+				// Saturdays); from the 17th the employee has 12. This confirmed
+				// unpaid half day leaves 11.5.
+				{
+					employee_id: 7,
+					status: 'UL',
+					leave_days: '0.50',
+					attendance_date: '2026-08-19',
+				},
+				{
+					employee_id: 7,
+					status: 'P',
+					leave_days: null,
+					attendance_date: '2026-08-20',
+				},
+			]
+		);
+		vi.mocked(loadPayrollRunRoster).mockResolvedValue({
+			month: '2026-08-01',
+			members: [
+				member(7, {
+					employment_start: '2026-08-17',
+					salary_profile: {
+						...makeProfile(0),
+						pay_basis: 'monthly',
+						agreed_monthly_gross: 40_000,
+					},
+				}),
+			],
+			excluded: [],
+		} as never);
+
+		await generatePayrollSlip(7, '2026-08-01', { db: db as never });
+
+		expect(inserted).toHaveLength(1);
+		expect(slipValues(inserted[0])).toMatchObject({
+			pay_basis: 'monthly',
+			agreed_monthly_gross: 40_000,
+			month_working_days: 24,
+			employment_working_days: 12,
+			unpaid_leave_days: 0.5,
+			paid_working_days: 11.5,
+			gross: 19_166.67,
+			// No Project hours are needed for a monthly agreement.
+			ctc_used: 0,
+			basis_hours: 0,
+			hourly_rate: 0,
+			logged_hours: 0,
+		});
+	});
+
+	it('prorates the batch and all-employee paths through the same monthly calculation', async () => {
+		const { db, inserted } = generationDb(
+			[],
+			[
+				{
+					employee_id: 8,
+					status: 'HD',
+					leave_days: '0.50',
+					attendance_date: '2026-08-24',
+				},
+			]
+		);
+		vi.mocked(loadPayrollRunRoster).mockResolvedValue({
+			month: '2026-08-01',
+			members: [
+				member(8, {
+					employment_start: '2026-08-01',
+					employment_end: '2026-08-31',
+					salary_profile: {
+						...makeProfile(0),
+						pay_basis: 'monthly',
+						agreed_monthly_gross: 26_000,
+					},
+				}),
+			],
+			excluded: [],
+		} as never);
+
+		await generatePayrollSlipsBatch([8], '2026-08-01', false, null, {
+			db: db as never,
+		});
+
+		expect(inserted).toHaveLength(1);
+		expect(slipValues(inserted[0])).toMatchObject({
+			pay_basis: 'monthly',
+			agreed_monthly_gross: 26_000,
+			month_working_days: 24,
+			employment_working_days: 24,
+			unpaid_leave_days: 0.5,
+			paid_working_days: 23.5,
+			gross: 25_458.33,
+		});
+	});
+
+	it('prices an hourly agreement from the submitted Timesheet and records its version on the draft', async () => {
+		const { db, inserted } = generationDb();
+		vi.mocked(loadPayrollRunRoster).mockResolvedValue({
+			month: '2026-08-01',
+			members: [
+				member(7, {
+					salary_profile: {
+						...makeProfile(0),
+						// CTC and live logged hours are never the hourly price.
+						employer_cost: 26_000,
+						pay_basis: 'hourly',
+						agreed_hourly_wage: 300,
+					},
+				}),
+			],
+			excluded: [],
+		} as never);
+		vi.mocked(loadLatestTimesheetSubmission).mockResolvedValue({
+			id: 51,
+			employee_id: 7,
+			month: '2026-08-01',
+			version: 2,
+			status: 'submitted',
+			payable_hours: '104.3333',
+			evidence: null,
+			submitted_by: 3,
+			submitted_at: '2026-09-01 04:00:00',
+			payroll_slip_id: null,
+			payrolled_at: null,
+		});
+
+		await generatePayrollSlip(7, '2026-08-01', { db: db as never });
+
+		expect(loadLatestTimesheetSubmission).toHaveBeenCalledWith(7, '2026-08', {
+			db,
+		});
+		expect(inserted).toHaveLength(1);
+		expect(slipValues(inserted[0])).toMatchObject({
+			pay_basis: 'hourly',
+			agreed_hourly_wage: 300,
+			payable_hours: '104.3333',
+			timesheet_submission_id: 51,
+			timesheet_submission_version: 2,
+			gross: 31_299.99,
+			total_earnings: 31_299.99,
+			ctc_used: 0,
+			basis_hours: 0,
+			hourly_rate: 0,
+			logged_hours: 0,
+		});
+	});
+
+	it('creates a zero-wage hourly draft without a submitted Timesheet and consumes none', async () => {
+		const { db, inserted } = generationDb();
+		vi.mocked(loadPayrollRunRoster).mockResolvedValue({
+			month: '2026-08-01',
+			members: [
+				member(7, {
+					salary_profile: {
+						...makeProfile(0),
+						employer_cost: 26_000,
+						pay_basis: 'hourly',
+						agreed_hourly_wage: 300,
+					},
+				}),
+			],
+			excluded: [],
+		} as never);
+		vi.mocked(loadLatestTimesheetSubmission).mockResolvedValue(null);
+
+		await generatePayrollSlip(7, '2026-08-01', { db: db as never });
+
+		expect(inserted).toHaveLength(1);
+		expect(slipValues(inserted[0])).toMatchObject({
+			pay_basis: 'hourly',
+			agreed_hourly_wage: 300,
+			gross: 0,
+			payable_hours: '0.0000',
+			timesheet_submission_id: null,
+			timesheet_submission_version: null,
+		});
+	});
+
+	it('prices the batch path from the same submitted Timesheet the single path reads', async () => {
+		const { db, inserted } = generationDb();
+		vi.mocked(loadPayrollRunRoster).mockResolvedValue({
+			month: '2026-08-01',
+			members: [
+				member(8, {
+					salary_profile: {
+						...makeProfile(0),
+						pay_basis: 'hourly',
+						agreed_hourly_wage: 275.5,
+					},
+				}),
+			],
+			excluded: [],
+		} as never);
+		vi.mocked(loadMonthTimesheetSubmissions).mockResolvedValue([
+			{
+				id: 61,
+				employee_id: 8,
+				month: '2026-08-01',
+				version: 1,
+				status: 'submitted',
+				payable_hours: '12.7500',
+				evidence: null,
+				submitted_by: 3,
+				submitted_at: '2026-09-01 04:00:00',
+				payroll_slip_id: null,
+				payrolled_at: null,
+			},
+		] as never);
+
+		await generatePayrollSlipsBatch([8], '2026-08-01', false, null, {
+			db: db as never,
+		});
+
+		expect(loadMonthTimesheetSubmissions).toHaveBeenCalledWith('2026-08', {
+			db,
+		});
+		expect(inserted).toHaveLength(1);
+		expect(slipValues(inserted[0])).toMatchObject({
+			pay_basis: 'hourly',
+			agreed_hourly_wage: 275.5,
+			payable_hours: '12.7500',
+			timesheet_submission_id: 61,
+			timesheet_submission_version: 1,
+			gross: 3_512.63,
+		});
+	});
+
+	it('refuses an hourly Employee whose current Timesheet is already payrolled', async () => {
+		const { db, inserted } = generationDb();
+		vi.mocked(loadPayrollRunRoster).mockResolvedValue({
+			month: '2026-08-01',
+			members: [
+				member(7, {
+					salary_profile: {
+						...makeProfile(0),
+						pay_basis: 'hourly',
+						agreed_hourly_wage: 300,
+					},
+				}),
+			],
+			excluded: [],
+		} as never);
+		const payrolled = {
+			id: 51,
+			employee_id: 7,
+			month: '2026-08-01',
+			version: 2,
+			status: 'payrolled' as const,
+			payable_hours: '104.3333',
+			evidence: null,
+			submitted_by: 3,
+			submitted_at: '2026-09-01 04:00:00',
+			payroll_slip_id: 88,
+			payrolled_at: '2026-09-02 04:00:00',
+		};
+		vi.mocked(loadLatestTimesheetSubmission).mockResolvedValue(payrolled);
+		vi.mocked(loadMonthTimesheetSubmissions).mockResolvedValue([payrolled]);
+
+		await expect(
+			generatePayrollSlip(7, '2026-08-01', { db: db as never })
+		).rejects.toMatchObject({
+			code: 'payroll_timesheet_payrolled',
+			status: 422,
+		});
+		expect(inserted).toHaveLength(0);
+
+		const results = await generatePayrollSlipsBatch(
+			[7],
+			'2026-08-01',
+			false,
+			null,
+			{
+				db: db as never,
+			}
+		);
+		expect(results.failed).toBe(1);
+		expect(results.errors[0]).toMatchObject({
+			employee_id: 7,
+			reason: 'payroll_timesheet_payrolled',
+		});
+		expect(inserted).toHaveLength(0);
 	});
 
 	it('records application leave fractions on the slip without double-counting an unpaid HD half', async () => {
@@ -1170,5 +1621,225 @@ describe('payroll generation — locked terms, recorded provenance and durable u
 			})
 		).rejects.toThrow('use evidence write failed');
 		expect(inserted).toHaveLength(1);
+	});
+});
+
+describe('payroll generation — #501 activation gate delegates on the same connection', () => {
+	const gateDb = () =>
+		({
+			execute: vi.fn(async () => [[], undefined]),
+			query: vi.fn(async () => [{ affectedRows: 1 }, undefined]),
+			release: vi.fn(),
+		}) as never;
+
+	beforeEach(() => {
+		vi.mocked(resolvePayrollGenerationActivation).mockResolvedValue({
+			kind: 'missing',
+		} as never);
+		vi.mocked(loadPayrollRunRoster).mockClear();
+	});
+
+	it('hands a monthly run to the activated wiring on the same connection when activation resolves found', async () => {
+		const db = gateDb();
+		vi.mocked(resolvePayrollGenerationActivation).mockResolvedValueOnce({
+			kind: 'found',
+			startMonth: '2026-08',
+		} as never);
+		vi.mocked(generateActivatedMonthlyPayroll).mockResolvedValue({
+			month: '2026-08-01',
+			total: 2,
+			success: 1,
+			failed: 1,
+			skipped: 0,
+			errors: [],
+			blocked: [
+				{
+					employee_id: 8,
+					stage: 'statutory-selection',
+					code: 'selection_missing',
+					message: 'No statutory selection covers 2026-08-01.',
+				},
+			],
+		} as never);
+
+		const results = await generateMonthlyPayroll(
+			'2026-08-01',
+			'contract',
+			true,
+			[7],
+			{ db, actorId: 9, payrollRunId: 42, companyKey: 'Accent Co' }
+		);
+
+		expect(results).toMatchObject({ total: 2, success: 1, failed: 1 });
+		expect(results.blocked).toHaveLength(1);
+		// Exact options object: no caller companyKey/payrollPeriod is
+		// forwarded to the activated wiring (stored evidence only), even
+		// though the legacy options above still carry a companyKey.
+		expect(generateActivatedMonthlyPayroll).toHaveBeenCalledWith(
+			db,
+			'2026-08-01',
+			'contract',
+			{
+				activation: { kind: 'found', startMonth: '2026-08' },
+				actorId: 9,
+			}
+		);
+		expect(vi.mocked(loadPayrollRunRoster)).not.toHaveBeenCalled();
+	});
+
+	it('delegates a blocked activation to the wiring instead of falling back to legacy pricing', async () => {
+		const db = gateDb();
+		vi.mocked(resolvePayrollGenerationActivation).mockResolvedValueOnce({
+			kind: 'blocked',
+			code: 'payroll_activation_invalid',
+			message:
+				'PAYROLL_FRAPPE_START_MONTH "2026-8" is not a valid YYYY-MM start month.',
+		} as never);
+		vi.mocked(generateActivatedMonthlyPayroll).mockResolvedValue({
+			month: '2026-08-01',
+			total: 1,
+			success: 0,
+			failed: 1,
+			skipped: 0,
+			errors: [],
+			blocked: [
+				{
+					employee_id: 7,
+					stage: 'calculation-settings',
+					code: 'payroll_activation_invalid',
+					message:
+						'PAYROLL_FRAPPE_START_MONTH "2026-8" is not a valid YYYY-MM start month.',
+				},
+			],
+		} as never);
+
+		const results = await generateMonthlyPayroll(
+			'2026-08-01',
+			null,
+			false,
+			null,
+			{
+				db,
+				actorId: 9,
+			}
+		);
+
+		expect(results).toMatchObject({ total: 1, success: 0, failed: 1 });
+		expect(results.blocked).toEqual([
+			expect.objectContaining({ code: 'payroll_activation_invalid' }),
+		]);
+		expect(vi.mocked(loadPayrollRunRoster)).not.toHaveBeenCalled();
+	});
+
+	it('hands a batch to the activated wiring on the same connection', async () => {
+		const db = gateDb();
+		vi.mocked(resolvePayrollGenerationActivation).mockResolvedValueOnce({
+			kind: 'found',
+			startMonth: '2026-08',
+		} as never);
+		vi.mocked(generateActivatedPayrollBatch).mockResolvedValue({
+			success: 1,
+			failed: 1,
+			skipped: 0,
+			errors: [],
+			blocked: [
+				{
+					employee_id: 8,
+					stage: 'calculation-inputs',
+					code: 'agreement_missing',
+					message: 'No payroll agreement covers 2026-08-01.',
+				},
+			],
+		} as never);
+
+		const results = await generatePayrollSlipsBatch(
+			[7, 8],
+			'2026-08-01',
+			false,
+			null,
+			{
+				db,
+				actorId: 9,
+			}
+		);
+
+		expect(results).toMatchObject({ success: 1, failed: 1 });
+		expect(results.blocked).toHaveLength(1);
+		expect(generateActivatedPayrollBatch).toHaveBeenCalledWith(
+			db,
+			[7, 8],
+			'2026-08-01',
+			expect.objectContaining({
+				activation: { kind: 'found', startMonth: '2026-08' },
+				actorId: 9,
+			})
+		);
+	});
+
+	it('returns the created slip identity for an activated single generation', async () => {
+		const db = gateDb();
+		vi.mocked(resolvePayrollGenerationActivation).mockResolvedValueOnce({
+			kind: 'found',
+			startMonth: '2026-08',
+		} as never);
+		vi.mocked(generateActivatedPayrollSlip).mockResolvedValue({
+			kind: 'created',
+			slipId: 55,
+			employeeId: 7,
+			month: '2026-08-01',
+		} as never);
+
+		const slip = await generatePayrollSlip(7, '2026-08-01', { db, actorId: 9 });
+
+		expect(slip).toMatchObject({
+			id: 55,
+			employee_id: 7,
+			month: '2026-08-01',
+		});
+	});
+
+	it('refuses an activated single generation with the first named blocker', async () => {
+		const db = gateDb();
+		vi.mocked(resolvePayrollGenerationActivation).mockResolvedValueOnce({
+			kind: 'found',
+			startMonth: '2026-08',
+		} as never);
+		vi.mocked(generateActivatedPayrollSlip).mockResolvedValue({
+			kind: 'blocked',
+			employeeId: 7,
+			blocked: [
+				{
+					employee_id: 7,
+					stage: 'statutory-selection',
+					code: 'selection_missing',
+					message: 'No statutory selection covers 2026-08-01.',
+				},
+			],
+		} as never);
+
+		await expect(
+			generatePayrollSlip(7, '2026-08-01', { db, actorId: 9 })
+		).rejects.toMatchObject({
+			status: 422,
+			code: 'selection_missing',
+			reviewReason: 'statutory-selection',
+		});
+	});
+
+	it('keeps the legacy already-exists refusal for an activated single duplicate', async () => {
+		const db = gateDb();
+		vi.mocked(resolvePayrollGenerationActivation).mockResolvedValueOnce({
+			kind: 'found',
+			startMonth: '2026-08',
+		} as never);
+		vi.mocked(generateActivatedPayrollSlip).mockResolvedValue({
+			kind: 'already_exists',
+			employeeId: 7,
+			month: '2026-08-01',
+		} as never);
+
+		await expect(
+			generatePayrollSlip(7, '2026-08-01', { db, actorId: 9 })
+		).rejects.toThrow(/already exists/i);
 	});
 });

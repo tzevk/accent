@@ -11,6 +11,7 @@ import {
 	readSlipSalaryContexts,
 	slipMatchesSalaryTypeFilter,
 } from '@/lib/payroll-slip-salary';
+import { loadAdditionalSalaryLinesForSlips } from '@/server/payroll-corrections/apply';
 
 /**
  * GET /api/payroll/bulk-pdf?month=YYYY-MM-01&salary_type=payroll&employee_id=123
@@ -85,6 +86,12 @@ export async function GET(request) {
 			.filter((slip) =>
 				slipMatchesSalaryTypeFilter(slip.salary_context, streamFilter)
 			);
+		const additionalSalariesBySlip =
+			await loadAdditionalSalaryLinesForSlips(db, slips);
+		for (const slip of slips) {
+			slip.additional_salaries =
+				additionalSalariesBySlip.get(Number(slip.id)) ?? [];
+		}
 
 		if (slips.length === 0) {
 			return NextResponse.json(

@@ -1,14 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextResponse } from 'next/server';
-import { SALARY_WRITE_ISOLATION } from '@/lib/salary-write-isolation';
 
 const mocks = vi.hoisted(() => ({
 	mockEnsurePermission: vi.fn(),
 	mockWithDb: vi.fn(),
 	mockWithTransaction: vi.fn(),
-	mockRunSalaryCommand: vi.fn(),
 	mockReadSalaryTimeline: vi.fn(),
-	mockGetPermissionsFor: vi.fn(),
 }));
 
 vi.mock('@/utils/database', () => ({
@@ -25,11 +22,7 @@ vi.mock('@/utils/api-permissions', () => ({
 		DELETE: 'delete',
 	},
 }));
-vi.mock('@/utils/permissions', () => ({
-	getPermissionsFor: mocks.mockGetPermissionsFor,
-}));
 vi.mock('@/lib/salary-profile-commands', () => ({
-	runSalaryCommand: mocks.mockRunSalaryCommand,
 	readSalaryTimeline: mocks.mockReadSalaryTimeline,
 }));
 
@@ -45,7 +38,7 @@ const TIMELINE = {
 	as_of: '2026-11-15',
 	month: '2026-11-01',
 	timeline_version: 5,
-	permissions: { can_read: true, can_update: true, can_delete: false },
+	permissions: { can_read: true, can_update: false, can_delete: false },
 	use: {
 		used: true,
 		ambiguous: false,
@@ -100,7 +93,7 @@ const jsonRequest = (body: unknown) =>
 		body: JSON.stringify(body),
 	});
 
-describe('salary-profile route — command mapping (issue #437)', () => {
+describe('salary-profile route — previous profiles are read-only (#501)', () => {
 	beforeEach(() => {
 		vi.resetAllMocks();
 		mocks.mockWithDb.mockImplementation(async (fn: (db: unknown) => unknown) =>
@@ -110,16 +103,6 @@ describe('salary-profile route — command mapping (issue #437)', () => {
 			async (fn: (db: unknown) => unknown) => fn(connection)
 		);
 		signedInAs();
-		mocks.mockGetPermissionsFor.mockReturnValue(['read', 'update', 'delete']);
-		mocks.mockRunSalaryCommand.mockResolvedValue({
-			ok: true,
-			operation: 'correct',
-			agreement_id: 71,
-			timeline_version: 5,
-			classification: 'current',
-			effective_from: '2026-11-01',
-			effective_to: null,
-		});
 		mocks.mockReadSalaryTimeline.mockResolvedValue({
 			ok: true,
 			timeline: TIMELINE,
@@ -145,22 +128,13 @@ describe('salary-profile route — command mapping (issue #437)', () => {
 	it('requires payroll:delete for cancellation', async () => {
 		mocks.mockEnsurePermission.mockImplementation(
 			async (_request: Request, _resource: string, permission: string) =>
-				permission === 'update'
+				permission === 'delete'
 					? NextResponse.json(
 							{ success: false, error: 'Forbidden' },
 							{ status: 403 }
 						)
 					: { authorized: true, user: { id: 9 } }
 		);
-		mocks.mockRunSalaryCommand.mockResolvedValue({
-			ok: true,
-			operation: 'cancel',
-			agreement_id: 72,
-			timeline_version: 6,
-			classification: 'cancelled',
-			effective_from: '2026-12-01',
-			effective_to: null,
-		});
 
 		const response = await POST(
 			jsonRequest({
@@ -171,7 +145,7 @@ describe('salary-profile route — command mapping (issue #437)', () => {
 			})
 		);
 
-		expect(response.status).toBe(200);
+		expect(response.status).toBe(403);
 		expect(mocks.mockEnsurePermission).toHaveBeenCalledWith(
 			expect.any(Request),
 			'payroll',
@@ -179,7 +153,7 @@ describe('salary-profile route — command mapping (issue #437)', () => {
 		);
 	});
 
-	it('uses the authenticated actor, never request actor fields, and returns the command DTO', async () => {
+	it('refuses every authorized legacy write and opens no transaction', async () => {
 		const response = await POST(
 			jsonRequest({
 				operation: 'correct',
@@ -194,70 +168,29 @@ describe('salary-profile route — command mapping (issue #437)', () => {
 			})
 		);
 
-		expect(response.status).toBe(200);
-		expect(mocks.mockWithTransaction).toHaveBeenCalledWith(
-			expect.any(Function),
-			{ isolation: SALARY_WRITE_ISOLATION }
-		);
+		expect(response.status).toBe(409);
 		expect(mocks.mockEnsurePermission).toHaveBeenCalledWith(
 			expect.any(Request),
 			'payroll',
 			'update'
 		);
-		expect(mocks.mockRunSalaryCommand).toHaveBeenCalledWith(
-			connection,
-			expect.objectContaining({
-				operation: 'correct',
-				employee_id: 11,
-				agreement_id: 71,
-			}),
-			{ actorId: 9 }
-		);
-		const body = await response.json();
-		expect(body).toEqual({
-			success: true,
-			data: {
-				operation: 'correct',
-				agreement_id: 71,
-				timeline_version: 5,
-				classification: 'current',
-				effective_from: '2026-11-01',
-				effective_to: null,
-			},
-		});
-	});
-
-	it('maps core conflicts to their HTTP status, code and details', async () => {
-		mocks.mockRunSalaryCommand.mockResolvedValue({
-			ok: false,
-			code: 'date_conflict',
-			status: 409,
-			message: 'Another agreement already starts on this date',
-			details: { effective_from: '2026-12-01' },
-		});
-
-		const response = await POST(
-			jsonRequest({
-				operation: 'revise',
-				employee_id: 11,
-				agreement_id: 71,
-				expected_timeline_version: 4,
-				effective_from: '2026-12-01',
-				employer_cost: 30000,
-				std_hours_per_day: 8,
-			})
-		);
-
-		expect(response.status).toBe(409);
+		expect(mocks.mockWithTransaction).not.toHaveBeenCalled();
+		expect(mocks.mockReadSalaryTimeline).not.toHaveBeenCalled();
 		await expect(response.json()).resolves.toEqual({
 			success: false,
-			error: 'Another agreement already starts on this date',
-			code: 'date_conflict',
-			details: { effective_from: '2026-12-01' },
+			error:
+				'Previous Salary Profiles are read-only. Open Payroll Agreements to record terms.',
+			code: 'legacy_salary_profile_read_only',
 		});
+
+		const cancel = await POST(
+			jsonRequest({ operation: 'cancel', employee_id: 11, agreement_id: 71 })
+		);
+		expect(cancel.status).toBe(409);
+		expect(mocks.mockWithTransaction).not.toHaveBeenCalled();
 	});
 
-	it('rejects an unknown operation and malformed JSON before opening a transaction', async () => {
+	it('rejects an unknown operation and malformed JSON before authorization', async () => {
 		const unknown = await POST(jsonRequest({ operation: 'delete' }));
 		expect(unknown.status).toBe(400);
 
@@ -269,6 +202,7 @@ describe('salary-profile route — command mapping (issue #437)', () => {
 			})
 		);
 		expect(malformed.status).toBe(400);
+		expect(mocks.mockEnsurePermission).not.toHaveBeenCalled();
 		expect(mocks.mockWithTransaction).not.toHaveBeenCalled();
 	});
 
@@ -293,11 +227,7 @@ describe('salary-profile route — payroll-authorized timeline read (issue #437)
 		mocks.mockWithDb.mockImplementation(async (fn: (db: unknown) => unknown) =>
 			fn(connection)
 		);
-		mocks.mockWithTransaction.mockImplementation(
-			async (fn: (db: unknown) => unknown) => fn(connection)
-		);
 		signedInAs();
-		mocks.mockGetPermissionsFor.mockReturnValue(['read', 'update']);
 		mocks.mockReadSalaryTimeline.mockResolvedValue({
 			ok: true,
 			timeline: TIMELINE,
@@ -307,7 +237,7 @@ describe('salary-profile route — payroll-authorized timeline read (issue #437)
 	const getRequest = (query: string) =>
 		new Request(`http://localhost/api/payroll/salary-profile?${query}`);
 
-	it('returns the timeline and passes session-derived permissions to the reader', async () => {
+	it('returns the timeline read-only, whatever the caller could otherwise update', async () => {
 		const response = await GET(
 			getRequest('employee_id=11&date=2026-11-15&month=2026-11')
 		);
@@ -321,7 +251,7 @@ describe('salary-profile route — payroll-authorized timeline read (issue #437)
 		expect(mocks.mockReadSalaryTimeline).toHaveBeenCalledWith(connection, 11, {
 			asOf: '2026-11-15',
 			month: '2026-11',
-			permissions: { update: true, delete: false },
+			permissions: { update: false, delete: false },
 		});
 		await expect(response.json()).resolves.toEqual({
 			success: true,

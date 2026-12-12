@@ -1,15 +1,15 @@
-import { test } from '../support/test.ts';
+import { test, expect } from '../support/test.ts';
 import {
 	readSalaryProfilesState,
 	type SalaryProfilesFixture,
 } from '../fixtures/salary-profiles.ts';
 import {
-	expectDirtyNavigationGuard,
 	expectNoSalaryWrites,
+	expectExplicitZeroAgreement,
 	expectReadOnlySalaryHistory,
 	expectSeededUsedAgreementState,
 	expectZeroAgreementState,
-	expectExplicitZeroAgreement,
+	openSalaryProfileEditor,
 	signInAsEditor,
 	signInAsReader,
 } from '../support/salary-profile-journey.ts';
@@ -66,10 +66,17 @@ test('a stored zero CTC reads as a recorded amount, not missing terms', async ({
 });
 
 // Actor: Payroll editor with payroll read/create/update/delete.
-// Starting state: Fixture Employee with a current agreement already used by payroll and no saved draft.
-// Action: Open New Salary Revision, change the CTC, press Browser Back then Stay, then leave through the Payroll menu and accept the discard confirm.
-// Proof: Back raises the in-app prompt and Stay keeps the draft, the in-app link asks the exact confirm once, and leaving persists no agreement, audit, use, slip or timeline change.
-test('an unsaved salary draft is guarded on Back and in-app navigation without writes', async ({
+// Starting state: Fixture Employee with a current agreement already used by payroll.
+// Action: Sign in through /signin, open the salary editor by deep link, and
+// submit the previous editor's correct command through the real route.
+// Proof: The legacy editor is read-only for every caller — no create, edit,
+// revision or cancel control exists, the route answers 409
+// legacy_salary_profile_read_only for the editor identity, and no agreement,
+// audit, use, slip or timeline row changes. (The unsaved-draft guard belonged
+// to the writable legacy editor; with legacy writes refused by construction
+// there is no draft left to guard, so this test pins the read-only outcome
+// instead of driving a revision form that no longer exists.)
+test('a payroll editor sees the previous salary profile as read-only and the route refuses writes', async ({
 	page,
 	db,
 	salaryProfiles,
@@ -82,7 +89,52 @@ test('an unsaved salary draft is guarded on Back and in-app navigation without w
 	expectSeededUsedAgreementState(before, fixture);
 
 	await signInAsEditor(page, fixture);
-	await expectDirtyNavigationGuard(page, fixture);
+	await openSalaryProfileEditor(
+		page,
+		fixture,
+		fixture.employees.used,
+		fixture.asOfDate
+	);
+	await expect(
+		page.getByText(
+			'Your role can read salary profiles but cannot change them.',
+			{ exact: true }
+		)
+	).toBeVisible();
+	for (const label of [
+		'Create Salary Profile',
+		'Edit agreement',
+		'New Salary Revision',
+		'Cancel scheduled agreement',
+	]) {
+		await expect(
+			page.getByRole('button', { name: label, exact: true })
+		).toHaveCount(0);
+	}
+
+	// The previous editor's command surface is refused by the real handler
+	// in this signed-in session, with the named read-only code.
+	const refused = await page.evaluate(async () => {
+		const response = await fetch('/api/payroll/salary-profile', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ operation: 'correct' }),
+		});
+		return {
+			status: response.status,
+			body: (await response.json()) as {
+				success?: boolean;
+				error?: string;
+				code?: string;
+			},
+		};
+	});
+	expect(refused.status).toBe(409);
+	expect(refused.body.success).toBe(false);
+	expect(refused.body.code).toBe('legacy_salary_profile_read_only');
+	expect(refused.body.error).toContain(
+		'Previous Salary Profiles are read-only'
+	);
 
 	const after = await readSalaryProfilesState(db, fixture);
 	expectNoSalaryWrites(before, after);

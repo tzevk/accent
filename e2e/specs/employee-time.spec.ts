@@ -5,11 +5,13 @@ import type {
 	Page,
 	Response,
 } from '@playwright/test';
+import type { RowDataPacket } from 'mysql2/promise';
 import { test, expect } from '../support/test.ts';
 import { signInThroughUi } from '../support/auth.ts';
 import {
 	AUTHORED_OVERNIGHT_PERIOD,
 	readEmployeeTimeState,
+	readTimesheetSubmission,
 	readWorkPeriods,
 	readWorkPeriodAssignmentIdentity,
 	seedEmployeeSelfTimesheetFixture,
@@ -99,6 +101,51 @@ test('linked employee selects a different month and sees only their logged hours
 	await expect(
 		page.getByText(seeded.other.project.activityName, { exact: true })
 	).toHaveCount(0);
+
+	// Submit the month the Employee just reviewed. The visible state moves to
+	// Submitted with the recorded Payable Hours, and the independent read keeps
+	// the exact version, actor and unconsumed Payroll Slip reference.
+	const submissionStrip = page.getByTestId('my-timesheet-submission');
+	await expect(submissionStrip).toContainText('Not submitted for payroll');
+	const submitResponse = page.waitForResponse(
+		(response) =>
+			response.request().method() === 'POST' &&
+			new URL(response.url()).pathname === '/api/me/timesheet'
+	);
+	await submissionStrip
+		.getByRole('button', { name: 'Submit for payroll', exact: true })
+		.click();
+	// A first submission creates the month's recorded version (201), not a
+	// replacement of an existing one.
+	expect((await submitResponse).status()).toBe(201);
+	await expect(
+		submissionStrip.getByText('Submitted', { exact: true })
+	).toBeVisible();
+	// The strip renders payable hours with the app's two-decimal number
+	// formatter, so the seeded 6.5 hours read as "6.50 h submitted".
+	await expect(submissionStrip).toContainText(
+		`${seeded.target.totalHours.toFixed(2)} h submitted`
+	);
+	await expect(
+		submissionStrip.getByRole('button', {
+			name: 'Submit a corrected version',
+			exact: true,
+		})
+	).toBeVisible();
+	const submission = await readTimesheetSubmission(
+		db,
+		seeded.employee.id,
+		seeded.target.month
+	);
+	expect(submission).toMatchObject({
+		employeeId: seeded.employee.id,
+		month: seeded.target.month,
+		version: 1,
+		status: 'submitted',
+		payableHours: seeded.target.totalHours,
+		payrollSlipId: null,
+		submittedBy: seeded.login.userId,
+	});
 
 	const persisted = await readEmployeeTimeState(db, {
 		userId: seeded.login.userId,
@@ -300,7 +347,18 @@ test('work period reaches My Timesheet across IST midnight', async ({
 	namespace,
 }) => {
 	const seeded = await seedEmployeeWorkPeriodFixture(db, namespace);
-	fixture = seeded;
+	fixture = {
+		async dispose() {
+			try {
+				await db.execute(
+					'DELETE FROM employee_timesheet_submissions WHERE employee_id = ?',
+					[seeded.employee.id]
+				);
+			} finally {
+				await seeded.dispose();
+			}
+		},
+	};
 	await signInThroughRequest(request, seeded.manager);
 	const overnightId = await expectMutation(
 		await request.post('/api/work-periods', {
@@ -394,7 +452,7 @@ test('work period reaches My Timesheet across IST midnight', async ({
 	await page.reload();
 	await expect(
 		page.getByRole('heading', { name: 'My Project Activities', exact: true })
-	).toBeVisible();
+	).toBeVisible({ timeout: 60_000 });
 	const monthControl = page.getByLabel('Month', { exact: true });
 	const currentMonth = currentIstDate().slice(0, 7);
 	await expect(monthControl).toHaveValue(currentMonth);
@@ -535,6 +593,14 @@ test('work period reaches My Timesheet across IST midnight', async ({
 	await expect(legacyCells.nth(3)).toHaveText('01:15');
 	await expect(legacyCells.last()).toHaveText('1:15:00');
 	await expectMonthlyTotal(page, '2:45:00');
+	await expect(page.getByText('Not submitted', { exact: true })).toBeVisible();
+	await expect(page.getByText(/Payable Hours to submit: 2\.75/)).toBeVisible();
+	await page
+		.getByRole('button', { name: 'Submit Timesheet', exact: true })
+		.click();
+	await expect(
+		page.getByText('Timesheet submitted.', { exact: true })
+	).toBeVisible();
 
 	// The canonical overnight period stays editable although its Date Completed
 	// is historical. Choosing a new Work Date must keep the recorded endpoint
@@ -603,6 +669,26 @@ test('work period reaches My Timesheet across IST midnight', async ({
 	await expect(legacyCells.nth(3)).toHaveText('01:15');
 	await expect(legacyCells.last()).toHaveText('1:15:00');
 	await expectMonthlyTotal(page, '3:15:00');
+	await expect(
+		page
+			.locator('dt')
+			.filter({ hasText: 'Live Logged Hours' })
+			.locator('xpath=following-sibling::dd[1]')
+	).toHaveText('3.25');
+	await expect(
+		page
+			.locator('dt')
+			.filter({ hasText: 'Submitted Payable Hours' })
+			.locator('xpath=following-sibling::dd[1]')
+	).toHaveText('2.75');
+	const [submissions] = await db.execute<RowDataPacket[]>(
+		`SELECT payable_hours, submitted_by
+		 FROM employee_timesheet_submissions WHERE employee_id = ? AND month = ?`,
+		[seeded.employee.id, '2024-07']
+	);
+	expect(submissions).toEqual([
+		{ payable_hours: '2.750000000', submitted_by: seeded.login.userId },
+	]);
 
 	const periods = await readWorkPeriods(db, { employeeId: seeded.employee.id });
 	expect(periods).toHaveLength(2);

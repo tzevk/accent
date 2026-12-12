@@ -29,7 +29,7 @@ These files hold development entry points, the migration orchestrator, operation
 | Browser harness   | [E2E harness](e2e/README.md)                     | Run guards, grouped runtimes, safety checks, cleanup.                                               |
 | CI helpers        | [testing helpers](testing/README.md)             | Scope selection, safe app logs, route-auth lint, migration contract tests.                          |
 | Leads integration | [Leads integration](leads-integration/README.md) | Disposable target, migration cutovers, fixtures, scenario index.                                    |
-| Payroll rollout   | [payroll](payroll/README.md)                     | Salary-use audit and backfill.                                                                      |
+| Payroll           | [payroll](payroll/README.md)                     | Salary-use audit and backfill, and the isolated Frappe comparison.                                  |
 | Attendance bridge | [smartoffice-sync](smartoffice-sync/README.md)   | SQL Server poller, state, Windows task setup.                                                       |
 
 Every tracked file directly in `scripts/` is named by one of these guides. The harness subfolders own their own README files.

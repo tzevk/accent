@@ -4,13 +4,14 @@ import { payrollAuditRows } from '../audit-rows';
 
 const mocks = vi.hoisted(() => ({
 	mockDbConnect: vi.fn(),
+	mockWithTransaction: vi.fn(),
 	mockEnsurePermission: vi.fn(),
 	mockExecute: vi.fn(),
 }));
 
 vi.mock('@/utils/database', () => ({
 	dbConnect: mocks.mockDbConnect,
-	withTransaction: vi.fn(),
+	withTransaction: mocks.mockWithTransaction,
 }));
 vi.mock('@/utils/api-permissions', () => ({
 	ensurePermission: mocks.mockEnsurePermission,
@@ -27,9 +28,13 @@ const { GET, PUT, DELETE } = await import('@/app/api/payroll/slips/route');
 
 const grant = grantFor(mocks.mockEnsurePermission);
 
+/** SQL text a raw call or Drizzle's `{ sql }` query object carried. */
+const sqlText = (sql: unknown) =>
+	typeof sql === 'string' ? sql : String((sql as { sql?: unknown })?.sql ?? '');
+
 /** SQL strings the route handed to the mocked connection, in call order. */
 const statements = () =>
-	mocks.mockExecute.mock.calls.map(([sql]) => String(sql));
+	mocks.mockExecute.mock.calls.map(([sql]) => sqlText(sql));
 
 const slipped = (rows: unknown[]) => [rows, undefined];
 
@@ -44,6 +49,7 @@ describe('payroll slips API — single-slip read (issue #240)', () => {
 		vi.resetAllMocks();
 		mocks.mockDbConnect.mockResolvedValue({
 			execute: mocks.mockExecute,
+			query: mocks.mockExecute,
 			release: vi.fn(),
 		});
 		mocks.mockExecute.mockResolvedValue([[], undefined]);
@@ -96,8 +102,8 @@ describe('payroll slips API — single-slip read (issue #240)', () => {
 			basic: 50000,
 			da_used: 0,
 		};
-		mocks.mockExecute.mockImplementation(async (sql: string) => {
-			const text = String(sql);
+		mocks.mockExecute.mockImplementation(async (sql: unknown) => {
+			const text = sqlText(sql);
 			if (text.includes('FROM payroll_slips ps')) return [[slip], undefined];
 			if (text.includes('FROM employee_salary_profile')) return [[], undefined];
 			if (text.includes('FROM salary_structures')) return [[], undefined];
@@ -152,8 +158,16 @@ describe('payroll slips API — deletion cannot strip a locked month (issue #242
 		vi.resetAllMocks();
 		mocks.mockDbConnect.mockResolvedValue({
 			execute: mocks.mockExecute,
+			query: mocks.mockExecute,
 			release: vi.fn(),
 		});
+		mocks.mockWithTransaction.mockImplementation(async (fn) =>
+			fn({
+				execute: mocks.mockExecute,
+				query: mocks.mockExecute,
+				release: vi.fn(),
+			})
+		);
 		mocks.mockExecute.mockResolvedValue([[], undefined]);
 	});
 
@@ -184,6 +198,8 @@ describe('payroll slips API — deletion cannot strip a locked month (issue #242
 		mocks.mockExecute
 			.mockResolvedValueOnce(slipped([{ month: '2026-08-01' }])) // the slip
 			.mockResolvedValueOnce(slipped([])) // month was never generated
+			.mockResolvedValueOnce(slipped([])) // no corrections link it
+			.mockResolvedValueOnce(slipped([])) // no reserved Additional Salary
 			.mockResolvedValueOnce(affected(1));
 
 		const res = await DELETE(deleteRequest('?id=5'));
@@ -201,6 +217,8 @@ describe('payroll slips API — deletion cannot strip a locked month (issue #242
 		mocks.mockExecute
 			.mockResolvedValueOnce(slipped([{ month: '2026-08-01' }]))
 			.mockResolvedValueOnce(slipped([DRAFT_RUN]))
+			.mockResolvedValueOnce(slipped([]))
+			.mockResolvedValueOnce(slipped([]))
 			.mockResolvedValueOnce(affected(1));
 
 		const res = await DELETE(deleteRequest('?id=5'));
@@ -279,6 +297,8 @@ describe('payroll slips API — deletion cannot strip a locked month (issue #242
 					},
 				])
 			)
+			.mockResolvedValueOnce(slipped([])) // no correction links a doomed slip
+			.mockResolvedValueOnce(slipped([])) // no reserved Additional Salary
 			.mockResolvedValueOnce(affected(2));
 
 		const res = await DELETE(deleteRequest('?all=true'));
@@ -297,6 +317,91 @@ describe('payroll slips API — deletion cannot strip a locked month (issue #242
 		expect(audits.map(([, params]) => params[1])).toEqual([1, 2]);
 		expect(audits.map(([, params]) => params[3])).toEqual(['delete', 'delete']);
 		expect(audits[0][1][9]).toBe(9);
+	});
+
+	it('releases Additional Salary reservations before deleting the slip', async () => {
+		mocks.mockEnsurePermission.mockResolvedValue({
+			authorized: true,
+			user: { id: 9 },
+		});
+		mocks.mockExecute.mockImplementation(async (sql: unknown) => {
+			const text = sqlText(sql);
+			if (
+				text.includes('FROM payroll_slips') &&
+				text.includes('WHERE id = ?')
+			) {
+				return slipped([{ id: 42, employee_id: 7, month: '2026-08-01' }]);
+			}
+			if (text.includes('FROM payroll_runs')) return slipped([DRAFT_RUN]);
+			if (text.includes('FROM payroll_corrections')) return slipped([]);
+			if (text.includes('FROM payroll_additional_salaries')) {
+				return slipped([{ id: 88, payroll_correction_id: 501 }]);
+			}
+			if (text.includes('UPDATE payroll_additional_salaries')) {
+				return affected(1);
+			}
+			if (text.includes('DELETE FROM payroll_slips')) return affected(1);
+			return slipped([]);
+		});
+
+		const res = await DELETE(deleteRequest('?id=42'));
+
+		expect(res.status).toBe(200);
+		const texts = statements();
+		const release = texts.findIndex(
+			(sql) =>
+				sql.includes('payroll_additional_salaries') &&
+				sql.includes("SET status = 'pending'")
+		);
+		const remove = texts.findIndex((sql) =>
+			sql.includes('DELETE FROM payroll_slips')
+		);
+		expect(release).toBeGreaterThanOrEqual(0);
+		expect(remove).toBeGreaterThan(release);
+	});
+
+	it('refuses to delete the paid source of a Payroll Correction', async () => {
+		mocks.mockEnsurePermission.mockResolvedValue({
+			authorized: true,
+			user: { id: 9 },
+		});
+		mocks.mockExecute
+			.mockResolvedValueOnce(
+				slipped([{ id: 42, employee_id: 7, month: '2026-08-01' }])
+			)
+			.mockResolvedValueOnce(slipped([DRAFT_RUN]))
+			.mockResolvedValueOnce(slipped([{ id: 501 }]));
+
+		const res = await DELETE(deleteRequest('?id=42'));
+
+		expect(res.status).toBe(409);
+		const body = await res.json();
+		expect(body.error).toMatch(/source of a Payroll Correction/i);
+		expect(
+			statements().some((sql) => sql.includes('DELETE FROM payroll_slips'))
+		).toBe(false);
+	});
+
+	it('refuses a bulk wipe that would erase a correction source', async () => {
+		mocks.mockEnsurePermission.mockResolvedValue({
+			authorized: true,
+			user: { id: 9 },
+		});
+		mocks.mockExecute
+			.mockResolvedValueOnce(slipped([])) // no locked run anywhere
+			.mockResolvedValueOnce(
+				slipped([{ id: 1, employee_id: 11, month: '2026-08-01' }])
+			)
+			.mockResolvedValueOnce(slipped([{ payroll_slip_id: 1 }]));
+
+		const res = await DELETE(deleteRequest('?all=true'));
+
+		expect(res.status).toBe(409);
+		const body = await res.json();
+		expect(body.error).toMatch(/source of a Payroll Correction/i);
+		expect(
+			statements().some((sql) => sql.includes('DELETE FROM payroll_slips'))
+		).toBe(false);
 	});
 
 	it('audits the slip it deleted, with the row it displaced', async () => {
@@ -318,6 +423,8 @@ describe('payroll slips API — deletion cannot strip a locked month (issue #242
 				])
 			)
 			.mockResolvedValueOnce(slipped([DRAFT_RUN]))
+			.mockResolvedValueOnce(slipped([]))
+			.mockResolvedValueOnce(slipped([]))
 			.mockResolvedValueOnce(affected(1));
 
 		const res = await DELETE(deleteRequest('?id=42'));
@@ -347,6 +454,8 @@ describe('payroll slips API — deletion cannot strip a locked month (issue #242
 				slipped([{ id: 42, employee_id: 7, month: '2026-08-01' }])
 			)
 			.mockResolvedValueOnce(slipped([DRAFT_RUN]))
+			.mockResolvedValueOnce(slipped([]))
+			.mockResolvedValueOnce(slipped([]))
 			.mockResolvedValueOnce(affected(0));
 
 		const res = await DELETE(deleteRequest('?id=42'));
@@ -371,6 +480,7 @@ describe('payroll slips API — payment changes are audited (issue #243)', () =>
 		vi.resetAllMocks();
 		mocks.mockDbConnect.mockResolvedValue({
 			execute: mocks.mockExecute,
+			query: mocks.mockExecute,
 			release: vi.fn(),
 		});
 		mocks.mockExecute.mockResolvedValue([[], undefined]);
@@ -383,6 +493,15 @@ describe('payroll slips API — payment changes are audited (issue #243)', () =>
 			body: JSON.stringify(body),
 		});
 
+	/** The complete run a paid slip must belong to (#494). */
+	const FINALIZED_RUN = {
+		id: 7,
+		month: 8,
+		year: 2026,
+		run_number: 1,
+		status: 'finalized',
+	};
+
 	/** The slip as it stood before the payment change. */
 	const PENDING_SLIP = {
 		id: 42,
@@ -392,6 +511,8 @@ describe('payroll slips API — payment changes are audited (issue #243)', () =>
 		payment_date: null,
 		payment_reference: null,
 		remarks: null,
+		submitted_at: '2026-09-01 10:00:00',
+		submitted_by: 12,
 		created_at: '2026-08-02 10:00:00',
 		updated_at: '2026-08-02 10:00:00',
 	};
@@ -401,6 +522,7 @@ describe('payroll slips API — payment changes are audited (issue #243)', () =>
 		signedInAs(12);
 		mocks.mockExecute
 			.mockResolvedValueOnce(slipped([PENDING_SLIP]))
+			.mockResolvedValueOnce(slipped([FINALIZED_RUN]))
 			.mockResolvedValueOnce(affected(1));
 
 		const res = await PUT(
@@ -433,6 +555,8 @@ describe('payroll slips API — payment changes are audited (issue #243)', () =>
 			payment_date: null,
 			payment_reference: null,
 			remarks: null,
+			submitted_at: '2026-09-01 10:00:00',
+			submitted_by: 12,
 		});
 		expect(audit.newValues).toEqual({
 			payment_status: 'paid',
@@ -457,18 +581,86 @@ describe('payroll slips API — payment changes are audited (issue #243)', () =>
 		expect(auditRows()).toHaveLength(0);
 	});
 
-	it('still updates the slip when the audit write fails', async () => {
+	it('refuses to change payment state on a draft that was not submitted', async () => {
+		grant('payroll:update');
+		signedInAs(12);
+		mocks.mockExecute
+			.mockResolvedValueOnce(
+				slipped([{ ...PENDING_SLIP, submitted_at: null, submitted_by: null }])
+			)
+			.mockResolvedValueOnce(slipped([{ ...FINALIZED_RUN, status: 'draft' }]));
+
+		const res = await PUT(putRequest({ id: 42, payment_status: 'paid' }));
+
+		expect(res.status).toBe(409);
+		const body = await res.json();
+		expect(body.error).toMatch(/has not been submitted/i);
+		// No UPDATE and no audit entry: a draft is not a payable slip.
+		expect(
+			statements().filter((sql) => sql.includes('UPDATE payroll_slips'))
+		).toHaveLength(0);
+		expect(auditRows()).toHaveLength(0);
+	});
+
+	it('records payment on a historical finalized slip with no submission timestamp', async () => {
+		grant('payroll:update');
+		signedInAs(12);
+		mocks.mockExecute
+			.mockResolvedValueOnce(
+				slipped([{ ...PENDING_SLIP, submitted_at: null, submitted_by: null }])
+			)
+			.mockResolvedValueOnce(slipped([FINALIZED_RUN]))
+			.mockResolvedValueOnce(affected(1));
+
+		const res = await PUT(
+			putRequest({
+				id: 42,
+				payment_status: 'paid',
+				payment_date: '2026-09-05',
+			})
+		);
+
+		expect(res.status).toBe(200);
+		// The recorded publication is the finalized run, not invented evidence:
+		// the row keeps its NULL submission columns and only the payment changes.
+		const [audit] = auditRows();
+		expect(audit.oldValues.submitted_at).toBeNull();
+		expect(audit.newValues).toMatchObject({ payment_status: 'paid' });
+	});
+
+	it('refuses to mark a submitted slip paid before the run is complete', async () => {
 		grant('payroll:update');
 		signedInAs(12);
 		mocks.mockExecute
 			.mockResolvedValueOnce(slipped([PENDING_SLIP]))
-			.mockResolvedValueOnce(affected(1));
+			.mockResolvedValueOnce(
+				slipped([{ ...FINALIZED_RUN, status: 'processing' }])
+			);
+
+		const res = await PUT(putRequest({ id: 42, payment_status: 'paid' }));
+
+		expect(res.status).toBe(409);
+		const body = await res.json();
+		expect(body.error).toMatch(/is not complete/i);
+		expect(
+			statements().filter((sql) => sql.includes('UPDATE payroll_slips'))
+		).toHaveLength(0);
+	});
+
+	it('still updates the slip when the audit write fails', async () => {
+		grant('payroll:update');
+		signedInAs(12);
 		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		mocks.mockExecute.mockImplementation(async (sql: string) =>
-			String(sql).includes('INSERT INTO payroll_audit_logs')
-				? Promise.reject(new Error('payroll_audit_logs is missing'))
-				: [[], undefined]
-		);
+		mocks.mockExecute.mockImplementation(async (sql: unknown) => {
+			const text = sqlText(sql);
+			if (text.includes('INSERT INTO payroll_audit_logs')) {
+				throw new Error('payroll_audit_logs is missing');
+			}
+			if (text.includes('UPDATE payroll_slips')) return affected(1);
+			if (text.includes('FROM payroll_slips')) return slipped([PENDING_SLIP]);
+			if (text.includes('FROM payroll_runs')) return slipped([FINALIZED_RUN]);
+			return [[], undefined];
+		});
 
 		const res = await PUT(putRequest({ id: 42, payment_status: 'paid' }));
 
@@ -494,6 +686,7 @@ describe('payroll slips API — payment changes are audited (issue #243)', () =>
 		signedInAs(12);
 		mocks.mockExecute
 			.mockResolvedValueOnce(slipped([PENDING_SLIP]))
+			.mockResolvedValueOnce(slipped([FINALIZED_RUN]))
 			.mockResolvedValueOnce(affected(1));
 
 		const res = await PUT(
@@ -514,9 +707,11 @@ describe('payroll slips API — payment changes are audited (issue #243)', () =>
 		).toEqual([]);
 		// An omitted field must mean "leave it alone". Binding NULL without the
 		// COALESCE would wipe a recorded payment_date on a status-only edit.
-		expect(String(sql)).toContain('payment_date = COALESCE(?, payment_date)');
 		expect(String(sql)).toContain(
-			'payment_reference = COALESCE(?, payment_reference)'
+			'ps.payment_date = COALESCE(?, ps.payment_date)'
+		);
+		expect(String(sql)).toContain(
+			'ps.payment_reference = COALESCE(?, ps.payment_reference)'
 		);
 		expect((params as unknown[])[1]).toBeNull();
 		expect((params as unknown[])[2]).toBeNull();
@@ -660,8 +855,8 @@ describe('payroll slips API — company-sheet projection (issue #428)', () => {
 		const holidays = overrides.holidays ?? FEBRUARY_HOLIDAYS;
 		const scheduledDA = overrides.scheduledDA ?? [];
 
-		mocks.mockExecute.mockImplementation(async (sql: string) => {
-			const text = String(sql);
+		mocks.mockExecute.mockImplementation(async (sql: unknown) => {
+			const text = sqlText(sql);
 			if (text.includes('FROM payroll_slips ps')) return [slips, undefined];
 			if (text.includes('FROM payroll_schedules'))
 				return [scheduledDA, undefined];
@@ -691,6 +886,7 @@ describe('payroll slips API — company-sheet projection (issue #428)', () => {
 		vi.resetAllMocks();
 		mocks.mockDbConnect.mockResolvedValue({
 			execute: mocks.mockExecute,
+			query: mocks.mockExecute,
 			release: vi.fn(),
 		});
 		mocks.mockExecute.mockResolvedValue([[], undefined]);

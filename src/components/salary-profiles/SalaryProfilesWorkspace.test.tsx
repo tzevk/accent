@@ -23,6 +23,7 @@ import type {
 	SalaryTimelineAgreementDto,
 	SalaryTimelineDto,
 } from '@/lib/salary-profile-commands';
+import type { SalaryPayTerms } from '@/lib/salary-pay-terms';
 
 import { SalaryProfileEditor } from './SalaryProfileEditor';
 import { SalaryProfileList } from './SalaryProfileList';
@@ -75,7 +76,18 @@ function directoryAgreement(
 		effective_to: null,
 		classification: 'current',
 		used: false,
+		pay_terms: payTerms(),
 		ctc: ctc(50000),
+		...overrides,
+	};
+}
+
+function payTerms(overrides: Partial<SalaryPayTerms> = {}): SalaryPayTerms {
+	return {
+		pay_basis: null,
+		agreed_monthly_gross: null,
+		agreed_hourly_wage: null,
+		legacy: true,
 		...overrides,
 	};
 }
@@ -156,6 +168,7 @@ function agreement(
 		editable: true,
 		actions: ['correct', 'revise'],
 		action_blockers: [],
+		pay_terms: payTerms(),
 		ctc: {
 			status: 'resolved',
 			amount: 50000,
@@ -298,6 +311,35 @@ const fetchMock = vi.fn(
 						api.directoryStatus
 					)
 				: jsonResponse({ success: true, ...api.directory });
+		}
+
+		if (
+			method === 'GET' &&
+			url.startsWith('/api/payroll/salary-profile/agreements')
+		) {
+			return jsonResponse({
+				success: true,
+				data: { agreements: [], canUpdate: true },
+			});
+		}
+
+		if (
+			method === 'GET' &&
+			url.startsWith('/api/payroll/salary-profile/statutory-evidence')
+		) {
+			return jsonResponse({
+				success: true,
+				data: {
+					employeeEligibility: [],
+					companySettings: [],
+					openings: [],
+					openingsFiscalYearStart: null,
+					companyKey: null,
+					readinessMonth: null,
+					readiness: null,
+					canUpdate: true,
+				},
+			});
 		}
 
 		if (method === 'GET' && url.startsWith('/api/payroll/salary-profile')) {
@@ -560,6 +602,62 @@ describe('SalaryProfileList', () => {
 		expect(within(chitraRow).getByText('Intern')).toBeInTheDocument();
 	});
 
+	it('shows the agreed Pay Basis and amount, and marks a legacy agreement', async () => {
+		api.directory = directoryResponse({
+			total: 2,
+			counts: {
+				total: 2,
+				payroll: 2,
+				contract: 0,
+				missing: 0,
+				ambiguous: 0,
+			},
+			data: [
+				directoryRow({
+					agreement: directoryAgreement({
+						pay_terms: payTerms({
+							pay_basis: 'monthly',
+							agreed_monthly_gross: 52000,
+							legacy: false,
+						}),
+					}),
+				}),
+				directoryRow({
+					id: 8,
+					employee_id: 'EMP-008',
+					full_name: 'Bilal Khan',
+					agreement: directoryAgreement({
+						agreement_id: 12,
+						salary_type: 'hourly',
+						pay_terms: payTerms({
+							pay_basis: 'hourly',
+							agreed_hourly_wage: 275.5,
+							legacy: false,
+						}),
+					}),
+				}),
+			],
+		});
+
+		renderList({ date: '2026-11-15' });
+
+		const asha = await screen.findByRole('link', {
+			name: 'Open salary profile for Asha Rao (EMP-007)',
+		});
+		const ashaRow = asha.closest('li') as HTMLElement;
+		expect(within(ashaRow).getByText('Monthly salary')).toBeInTheDocument();
+		expect(within(ashaRow).getByText('Agreed monthly gross')).toBeInTheDocument();
+		expect(within(ashaRow).getByText(/₹52,000\.00/)).toBeInTheDocument();
+
+		const bilal = screen.getByRole('link', {
+			name: 'Open salary profile for Bilal Khan (EMP-008)',
+		});
+		const bilalRow = bilal.closest('li') as HTMLElement;
+		expect(within(bilalRow).getByText('Hourly wage')).toBeInTheDocument();
+		expect(within(bilalRow).getByText('Agreed hourly wage')).toBeInTheDocument();
+		expect(within(bilalRow).getByText(/₹275\.50/)).toBeInTheDocument();
+	});
+
 	it('requests the selected date and stream and shows the tab counts', async () => {
 		api.directory = directoryResponse({
 			total: 3,
@@ -810,7 +908,9 @@ describe('SalaryProfileEditor', () => {
 		await userEvent.click(apply);
 		await screen.findByRole('region', { name: 'Salary history' });
 		expect(api.timelineCalls).toBe(initialReads + 1);
-		expect(fetchMock.mock.calls.at(-1)?.[0]).toBe(
+		// The Payroll Agreements panel also fetches on mount, so assert the
+		// applied-date timeline request happened rather than call order.
+		expect(fetchMock.mock.calls.map(([url]) => String(url))).toContain(
 			'/api/payroll/salary-profile?employee_id=7&date=2026-08-15'
 		);
 	});
@@ -1689,6 +1789,172 @@ describe('SalaryProfileEditor', () => {
 				'Stored Contract amounts are reference only.'
 			)
 		).toBeInTheDocument();
+	});
+
+	it('shows a monthly Pay Basis and records its agreed amount', async () => {
+		api.timeline = timeline({
+			agreements: [
+				agreement({
+					pay_terms: payTerms({
+						pay_basis: 'monthly',
+						agreed_monthly_gross: 42000,
+						legacy: false,
+					}),
+					settings: {
+						...agreement().settings,
+						pay_basis: 'monthly',
+						agreed_monthly_gross: 42000,
+					},
+				}),
+			],
+		});
+
+		await openEditor();
+
+		expect(fieldValue('Monthly CTC')).toBe('50000');
+		expect(fieldValue('Agreed Monthly Gross')).toBe('42000');
+		expect(screen.getByLabelText('Agreed Hourly Wage')).toBeDisabled();
+		expect(
+			screen.getByText('Not applicable to a monthly agreement.')
+		).toBeInTheDocument();
+		expect(screen.getByText('Agreed monthly gross')).toBeInTheDocument();
+
+		await userEvent.click(
+			screen.getByRole('button', { name: 'Edit agreement' })
+		);
+		fireEvent.change(screen.getByLabelText('Agreed Monthly Gross'), {
+			target: { value: '44000' },
+		});
+		await userEvent.click(
+			screen.getByRole('button', { name: 'Review correction' })
+		);
+
+		const review = reviewRegion();
+		expect(within(review).getByText('Agreed Monthly Gross')).toBeInTheDocument();
+		expect(within(review).getByText(/₹42,000\.00/)).toBeInTheDocument();
+		expect(within(review).getByText(/₹44,000\.00/)).toBeInTheDocument();
+		await userEvent.click(
+			screen.getByRole('button', { name: 'Save correction' })
+		);
+
+		await waitFor(() => expect(api.postCalls).toHaveLength(1));
+		const body = api.postCalls[0];
+		expect(body.agreed_monthly_gross).toBe('44000');
+		expect(body).not.toHaveProperty('agreed_hourly_wage');
+	});
+
+	it('switches to an hourly basis and marks the monthly amount not applicable', async () => {
+		api.timeline = timeline({
+			agreements: [
+				agreement({
+					pay_terms: payTerms({
+						pay_basis: 'monthly',
+						agreed_monthly_gross: 42000,
+						legacy: false,
+					}),
+				}),
+			],
+		});
+
+		await beginCorrection();
+
+		fireEvent.change(screen.getByLabelText('Pay Basis'), {
+			target: { value: 'hourly' },
+		});
+		expect(fieldValue('Agreed Monthly Gross')).toBe('');
+		expect(screen.getByLabelText('Agreed Monthly Gross')).toBeDisabled();
+		expect(
+			screen.getByText('Not applicable to an hourly agreement.')
+		).toBeInTheDocument();
+
+		fireEvent.change(screen.getByLabelText('Agreed Hourly Wage'), {
+			target: { value: '275.5' },
+		});
+		await userEvent.click(
+			screen.getByRole('button', { name: 'Review correction' })
+		);
+
+		const review = reviewRegion();
+		expect(within(review).getByText('Hourly wage')).toBeInTheDocument();
+		expect(within(review).getByText('Agreed Hourly Wage')).toBeInTheDocument();
+		expect(within(review).getByText(/₹275\.50/)).toBeInTheDocument();
+		expect(within(review).getAllByText('Not applicable').length).toBeGreaterThan(
+			0
+		);
+
+		await userEvent.click(
+			screen.getByRole('button', { name: 'Save correction' })
+		);
+		await waitFor(() => expect(api.postCalls).toHaveLength(1));
+		const body = api.postCalls[0];
+		expect(body.pay_basis).toBe('hourly');
+		expect(body.agreed_hourly_wage).toBe('275.5');
+		expect(body.agreed_monthly_gross).toBeNull();
+	});
+
+	it('requires the matching amount, accepts a deliberate zero and keeps a legacy agreement legacy', async () => {
+		await openEditor();
+
+		expect(fieldValue('Pay Basis')).toBe('');
+		expect(fieldValue('Agreed Monthly Gross')).toBe('');
+		expect(screen.getByLabelText('Agreed Monthly Gross')).toBeDisabled();
+		expect(screen.getByText('Legacy pay terms')).toBeInTheDocument();
+
+		await userEvent.click(
+			screen.getByRole('button', { name: 'Edit agreement' })
+		);
+		fireEvent.change(screen.getByLabelText('Pay Basis'), {
+			target: { value: 'monthly' },
+		});
+		await userEvent.click(
+			screen.getByRole('button', { name: 'Review correction' })
+		);
+		expect(
+			await screen.findByText('Enter the Agreed Monthly Gross')
+		).toBeInTheDocument();
+		expect(api.postCalls).toHaveLength(0);
+
+		fireEvent.change(screen.getByLabelText('Agreed Monthly Gross'), {
+			target: { value: '-5' },
+		});
+		await userEvent.click(
+			screen.getByRole('button', { name: 'Review correction' })
+		);
+		expect(
+			await screen.findByText(
+				'Enter a valid non-negative amount with at most 2 decimals'
+			)
+		).toBeInTheDocument();
+		expect(api.postCalls).toHaveLength(0);
+
+		fireEvent.change(screen.getByLabelText('Agreed Monthly Gross'), {
+			target: { value: '10.005' },
+		});
+		await userEvent.click(
+			screen.getByRole('button', { name: 'Review correction' })
+		);
+		expect(
+			await screen.findByText(
+				'Enter a valid non-negative amount with at most 2 decimals'
+			)
+		).toBeInTheDocument();
+		expect(api.postCalls).toHaveLength(0);
+
+		fireEvent.change(screen.getByLabelText('Agreed Monthly Gross'), {
+			target: { value: '0' },
+		});
+		await userEvent.click(
+			screen.getByRole('button', { name: 'Review correction' })
+		);
+		expect(within(reviewRegion()).getByText(/₹0\.00/)).toBeInTheDocument();
+		await userEvent.click(
+			screen.getByRole('button', { name: 'Save correction' })
+		);
+
+		await waitFor(() => expect(api.postCalls).toHaveLength(1));
+		const body = api.postCalls[0];
+		expect(body.pay_basis).toBe('monthly');
+		expect(body.agreed_monthly_gross).toBe('0');
 	});
 
 	it('warns before leaving with unsaved changes and then honours the confirmation', async () => {

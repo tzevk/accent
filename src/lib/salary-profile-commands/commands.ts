@@ -41,6 +41,7 @@ import {
 	parseProvidedSettings,
 	positiveInteger,
 	readCommandState,
+	resolveProvidedPayTerms,
 	selectingIds,
 	serverPayrollDate,
 	sortAgreements,
@@ -583,6 +584,40 @@ function exactUseFailure(
 			);
 		}
 		const anchor = salaryMonthAnchor(row.month, state.employeeStart);
+		if (row.agreement_source === 'payroll_agreements') {
+			// A legacy command can never select a payroll agreement, but it can
+			// change which legacy agreement covers the payroll-used month. Fail
+			// closed only when the post-change legacy coverage of that month
+			// differs; an out-of-range change leaves the month untouched. The
+			// payroll id itself is never matched against a legacy row.
+			const before = coverageSignature(
+				state.canonical,
+				anchor,
+				'employee_salary_profile',
+				employeeId,
+				now
+			);
+			const after = coverageSignature(
+				postCanonical,
+				anchor,
+				'employee_salary_profile',
+				employeeId,
+				now
+			);
+			if (before !== after) {
+				return sqlFailure(
+					'protected',
+					409,
+					'This change would alter legacy coverage of a month used by a payroll agreement',
+					{
+						month: row.month,
+						agreement_id: row.agreement_id,
+						agreement_source: row.agreement_source,
+					}
+				);
+			}
+			continue;
+		}
 		if (row.agreement_source === 'employee_salary_profile') {
 			const resolution = resolveSalaryAgreementAt(postCanonical, anchor, {
 				source: 'employee_salary_profile',
@@ -975,6 +1010,9 @@ async function createInitial(
 	if (settings.da_year === undefined) {
 		settings.da_year = Number(now.slice(0, 4));
 	}
+	const payTerms = resolveProvidedPayTerms(settings, null);
+	if (!payTerms.ok) return payTerms.failure;
+	Object.assign(settings, payTerms.values);
 	const newRow: SalaryProfileRow = {
 		id: tempId,
 		employee_id: employeeId,
@@ -1097,6 +1135,10 @@ async function correctUnused(
 	const ambiguousFailure = ambiguousCandidateFailure(state, agreementId);
 	if (ambiguousFailure !== null) return ambiguousFailure;
 
+	const payTerms = resolveProvidedPayTerms(command.settings, target);
+	if (!payTerms.ok) return payTerms.failure;
+	const settings: Values = { ...command.settings, ...payTerms.values };
+
 	const parsed = parseEffectiveFrom(command.effectiveFrom ?? targetStart, true);
 	if (parsed === null) {
 		return sqlFailure(
@@ -1184,7 +1226,7 @@ async function correctUnused(
 			: planRange(state.canonical, agreementId, start, agreementId);
 	const updatedRow: SalaryProfileRow = {
 		...target,
-		...command.settings,
+		...settings,
 		employer_cost: command.ctc,
 		std_hours_per_day: command.hours,
 		effective_from: start,
@@ -1208,7 +1250,7 @@ async function correctUnused(
 	if (periodFailure !== null) return periodFailure;
 
 	const values: Values = {
-		...command.settings,
+		...settings,
 		employer_cost: command.ctcText,
 		std_hours_per_day: command.hours,
 		effective_from: start,
@@ -1342,6 +1384,9 @@ async function createRevision(
 	}
 
 	const settings = copiedSettings(target, command.settings);
+	const payTerms = resolveProvidedPayTerms(settings, null);
+	if (!payTerms.ok) return payTerms.failure;
+	Object.assign(settings, payTerms.values);
 	const tempId = maxAgreementId(state.canonical) + 1;
 	const salaryType =
 		command.salaryType ?? textValue(target.salary_type) ?? 'monthly';

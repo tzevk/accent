@@ -5,6 +5,7 @@ import type { ReactNode } from 'react';
 import Link from 'next/link';
 import { cn } from '@/lib/cn';
 import { formatCurrency } from '@/lib/format';
+import type { SalaryPayTerms } from '@/lib/salary-pay-terms';
 import type {
 	SalaryCtcProjection,
 	SalaryDirectoryCounts,
@@ -13,6 +14,8 @@ import type {
 import { useSalaryProfileDirectory } from '@/hooks/useSalaryProfiles';
 import {
 	displayDate,
+	payBasisLabel,
+	payTermAmountLabel,
 	statusLabel,
 } from '@/components/salary-profiles/salary-profile-form';
 import {
@@ -89,6 +92,27 @@ function CtcText({ ctc }: { ctc: SalaryCtcProjection | null | undefined }) {
 	);
 }
 
+function PayTermsText({ terms }: { terms: SalaryPayTerms }) {
+	if (!terms || terms.pay_basis === null) {
+		return (
+			<span className="text-xs text-muted-foreground">Legacy pay terms</span>
+		);
+	}
+	const amount =
+		terms.pay_basis === 'monthly'
+			? terms.agreed_monthly_gross
+			: terms.agreed_hourly_wage;
+	return (
+		<span className="text-xs text-muted-foreground">
+			<span>{payBasisLabel(terms.pay_basis)}</span> ·{' '}
+			<span>{payTermAmountLabel(terms.pay_basis)}</span>{' '}
+			<span className="font-semibold tabular-nums text-foreground">
+				{amount === null ? 'Not recorded' : formatCurrency(amount)}
+			</span>
+		</span>
+	);
+}
+
 function AgreementCell({ row }: { row: SalaryDirectoryRow }) {
 	if (row.state === 'ambiguous') {
 		return (
@@ -153,6 +177,7 @@ function AgreementCell({ row }: { row: SalaryDirectoryRow }) {
 				{agreement.salary_type}
 			</p>
 			<CtcText ctc={agreement.ctc} />
+			<PayTermsText terms={agreement.pay_terms} />
 		</div>
 	);
 }

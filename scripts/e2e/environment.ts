@@ -245,15 +245,25 @@ async function waitForHealth(
 	fail(`server at ${baseUrl} never became healthy: ${lastError}`);
 }
 
-function appChildEnv(target: ResolvedSafety, port: number): NodeJS.ProcessEnv {
+function appChildEnv(
+	target: ResolvedSafety,
+	port: number,
+	serverEnv?: Readonly<Record<string, string>>
+): NodeJS.ProcessEnv {
 	const env: NodeJS.ProcessEnv = { ...process.env };
 	// Inherited URLs and CA paths must not redirect the pool regardless of the
 	// pinned branch variables. `next dev` loads .env without overriding these.
 	delete env.DATABASE_URL;
 	delete env.DB_SSL_CA_PATH;
+	// Activation is isolated per harness: an inherited PAYROLL_FRAPPE_START_MONTH
+	// must never activate a server that did not declare it. Only the caller's
+	// explicit serverEnv (the full-suite group pin) may set it, after the
+	// inherited copy is removed.
+	delete env.PAYROLL_FRAPPE_START_MONTH;
 	return {
 		...env,
 		...target.serverEnv,
+		...(serverEnv ?? {}),
 		PORT: String(port),
 		HOSTNAME: '127.0.0.1',
 		NEXT_TELEMETRY_DISABLED: '1',
@@ -264,7 +274,8 @@ function startAppServer(
 	target: ResolvedSafety,
 	projectRoot: string,
 	port: number,
-	appLogFile: string | undefined
+	appLogFile: string | undefined,
+	serverEnv?: Readonly<Record<string, string>>
 ): ChildProcess {
 	const nextBin = path.join(
 		projectRoot,
@@ -281,7 +292,7 @@ function startAppServer(
 		process.execPath,
 		[nextBin, 'dev', '--port', String(port), '--hostname', '127.0.0.1'],
 		{
-			env: appChildEnv(target, port),
+			env: appChildEnv(target, port, serverEnv),
 			cwd: projectRoot,
 		},
 		appLogFile
@@ -396,6 +407,13 @@ export interface StartE2EHarnessOptions {
 	/** E2E_PORT; when omitted the OS supplies a free loopback port. */
 	port?: string;
 	appLogFile?: string;
+	/**
+	 * Extra env pinned on this harness's owned server (and Playwright child)
+	 * only, e.g. a full-suite group's PAYROLL_FRAPPE_START_MONTH. Omitted
+	 * means the inherited activation variable is stripped: legacy stays
+	 * legacy. Callers must not use this for secrets or connection config.
+	 */
+	serverEnv?: Readonly<Record<string, string>>;
 }
 
 export interface E2EHarness {
@@ -526,7 +544,13 @@ export async function startE2EHarness(
 			await loadedHooks.hooks.seed(hookContext());
 		}
 
-		server = startAppServer(target, projectRoot, port, options.appLogFile);
+		server = startAppServer(
+			target,
+			projectRoot,
+			port,
+			options.appLogFile,
+			options.serverEnv
+		);
 		serverPid = server.pid;
 		log(`waiting for the owned app at http://127.0.0.1:${port}`);
 		await waitForHealth(`http://127.0.0.1:${port}`, server, HEALTH_TIMEOUT_MS);
@@ -544,7 +568,7 @@ export async function startE2EHarness(
 
 	const runtime = hookContext().runtime;
 	const playwrightEnv: NodeJS.ProcessEnv = {
-		...appChildEnv(target, port),
+		...appChildEnv(target, port, options.serverEnv),
 		E2E_BASE_URL: runtime.baseUrl,
 		E2E_RUN_TAG: runtime.runTag,
 		E2E_ISSUE: String(runtime.issue),

@@ -26,9 +26,19 @@ import { withContentionConnections } from '../database.ts';
 import type { ContentionScenarioInput } from './context.ts';
 
 /**
+ * The cleanup's Employee-profile DELETE, whatever line breaks its template
+ * carries: a literal prefix check silently missed the multi-row statement and
+ * left the finalizer parked while the teardown timed out on its record lock.
+ */
+const PROFILE_DELETE = /^\s*DELETE\s+FROM\s+employee_salary_profile\b/i;
+
+/**
  * Wrap the fixture's own connection verbatim and resolve when its cleanup
  * issues the Employee-profile DELETE. The earlier empty roster DELETE has
- * returned by then, so its REPEATABLE READ gap is already held.
+ * returned by then, so a REPEATABLE READ teardown already holds the roster gap
+ * the finalizer's INSERT would need, while a READ COMMITTED teardown holds no
+ * gap. Both consumers are therefore deterministic: one ordering deadlocks and
+ * the other commits.
  */
 function gateTeardown(connection: Connection) {
 	const originalExecute = connection.execute.bind(connection);
@@ -38,7 +48,7 @@ function gateTeardown(connection: Connection) {
 		get(target, property) {
 			if (property === 'execute') {
 				return ((sql: string, values?: unknown) => {
-					if (armed && sql.startsWith('DELETE FROM employee_salary_profile ')) {
+					if (armed && PROFILE_DELETE.test(sql)) {
 						armed = false;
 						issued.resolve();
 					}

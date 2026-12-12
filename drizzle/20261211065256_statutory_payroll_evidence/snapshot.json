@@ -1,0 +1,8 @@
+{
+	"id": "40cdf707-1387-4a9e-be8e-878263e33c11",
+	"prevIds": ["e12d8b44-f0c2-4e9f-861d-ff9a1d753818"],
+	"version": "6",
+	"dialect": "mysql",
+	"ddl": [],
+	"renames": []
+}

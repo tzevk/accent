@@ -1,6 +1,6 @@
 # Apply Frappe payroll rules to Accent data
 
-**Status: accepted. No implementation or rollout.**
+**Status: accepted. No rollout.**
 
 Accent uses Frappe HR as the reference for payroll calculation. It maps Accent's
 pay agreements and time records into those rules and stores the results in
@@ -55,3 +55,5 @@ This decision replaces the calculation design in
 activation. It takes a narrower approach than
 [ADR-0039](0039-payroll-uses-agreed-pay-bases.md): it changes calculation and
 inputs without adding a Payroll Run workflow or cutover panel.
+[Issue #501](https://github.com/tzevk/accent/issues/501) defines the
+implementation scope and test coverage.

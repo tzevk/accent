@@ -1,17 +1,11 @@
 import { NextResponse } from 'next/server';
-import { withDb, withTransaction } from '@/utils/database';
+import { withDb } from '@/utils/database';
 import {
 	ensurePermission,
 	RESOURCES,
 	PERMISSIONS,
 } from '@/utils/api-permissions';
-import { getPermissionsFor } from '@/utils/permissions';
-import {
-	readSalaryTimeline,
-	runSalaryCommand,
-	type SalaryCommandInput,
-} from '@/lib/salary-profile-commands';
-import { SALARY_WRITE_ISOLATION } from '@/lib/salary-write-isolation';
+import { readSalaryTimeline } from '@/lib/salary-profile-commands';
 
 const OPERATIONS: Record<string, true> = {
 	'create-initial': true,
@@ -37,9 +31,7 @@ function failure(
 /**
  * POST /api/payroll/salary-profile
  *
- * Explicit salary lifecycle operations. The legacy request `id` upsert and
- * same-date overwrite are deliberately absent; `cancel` is an operation, not a
- * hard DELETE.
+ * Refuse commands from clients that still have the previous editor open.
  */
 export async function POST(request: Request) {
 	let body: unknown;
@@ -71,41 +63,11 @@ export async function POST(request: Request) {
 		return failure(401, 'Unauthorized', 'unauthorized');
 	}
 
-	try {
-		const outcome = await withTransaction(
-			(db) =>
-				runSalaryCommand(db, body as unknown as SalaryCommandInput, {
-					actorId,
-				}),
-			{ isolation: SALARY_WRITE_ISOLATION }
-		);
-		if (!outcome.ok) {
-			return failure(
-				outcome.status,
-				outcome.message,
-				outcome.code,
-				outcome.details
-			);
-		}
-		return NextResponse.json({
-			success: true,
-			data: {
-				operation: outcome.operation,
-				agreement_id: outcome.agreement_id,
-				timeline_version: outcome.timeline_version,
-				classification: outcome.classification,
-				effective_from: outcome.effective_from,
-				effective_to: outcome.effective_to,
-			},
-		});
-	} catch (error) {
-		console.error('Error saving salary profile:', error);
-		return failure(
-			500,
-			error instanceof Error ? error.message : 'Internal server error',
-			'internal_error'
-		);
-	}
+	return failure(
+		409,
+		'Previous Salary Profiles are read-only. Open Payroll Agreements to record terms.',
+		'legacy_salary_profile_read_only'
+	);
 }
 
 /**
@@ -131,16 +93,12 @@ export async function GET(request: Request) {
 			'invalid_input'
 		);
 	}
-	const permissions = getPermissionsFor(authResult.user, RESOURCES.PAYROLL);
-	const update = permissions.includes(PERMISSIONS.UPDATE);
-	const remove = permissions.includes(PERMISSIONS.DELETE);
-
 	try {
 		const result = await withDb((db) =>
 			readSalaryTimeline(db, employeeId, {
 				asOf: searchParams.get('date') ?? undefined,
 				month: searchParams.get('month') ?? undefined,
-				permissions: { update, delete: remove },
+				permissions: { update: false, delete: false },
 			})
 		);
 		if (!result.ok) {

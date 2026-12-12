@@ -1,0 +1,293 @@
+{
+	"provenance": "captured-frappe",
+	"settings": {
+		"currency": "INR",
+		"currencyPrecision": 2,
+		"roundingMethod": "Commercial Rounding",
+		"payrollBasedOn": "Leave Application",
+		"includeHolidaysInWorkingDays": false,
+		"enableMultiCompanyPayroll": false,
+		"enableLwf": false,
+		"timeZone": "Asia/Kolkata",
+		"fiscalStart": "2026-04-01",
+		"fiscalEnd": "2027-03-31",
+		"holidayDates": ["2026-09-06", "2026-09-13", "2026-09-20", "2026-09-27"]
+	},
+	"outcomes": {
+		"monthly-no-project-hours": {
+			"slip": {
+				"earnings": [
+					{
+						"component": "Reference Basic Pay",
+						"amount": "26000.0"
+					}
+				],
+				"deductions": [],
+				"employerContributions": [],
+				"workingDays": "26.0",
+				"paymentDays": "26.0",
+				"leaveWithoutPay": "0.0",
+				"workingHours": "0.0",
+				"gross": "26000.0",
+				"totalDeductions": "0.0",
+				"net": "26000.0",
+				"roundedNet": "26000.0",
+				"annualAssignmentCtc": "312000.0"
+			}
+		},
+		"partial-with-fixed-prorated-and-lwp": {
+			"slip": {
+				"earnings": [
+					{
+						"component": "Reference Basic Pay",
+						"amount": "14000.0"
+					},
+					{
+						"component": "Reference Fixed",
+						"amount": "1100.25"
+					},
+					{
+						"component": "Reference Prorated",
+						"amount": "538.64"
+					}
+				],
+				"deductions": [
+					{
+						"component": "Reference Gross Dependency",
+						"amount": "350.0"
+					}
+				],
+				"employerContributions": [],
+				"workingDays": "26.0",
+				"paymentDays": "14.0",
+				"leaveWithoutPay": "1.0",
+				"workingHours": "0.0",
+				"gross": "15638.89",
+				"totalDeductions": "350.0",
+				"net": "15288.89",
+				"roundedNet": "15289.0",
+				"annualAssignmentCtc": "343206.96"
+			}
+		},
+		"hourly-zero": {
+			"slip": {
+				"earnings": [
+					{
+						"component": "Reference Hourly Wages",
+						"amount": "0.0"
+					}
+				],
+				"deductions": [],
+				"employerContributions": [],
+				"workingDays": "26.0",
+				"paymentDays": "26.0",
+				"leaveWithoutPay": "0.0",
+				"workingHours": "0.0",
+				"gross": "0.0",
+				"totalDeductions": "0.0",
+				"net": "0.0",
+				"roundedNet": "0.0",
+				"annualAssignmentCtc": "0.0"
+			}
+		},
+		"hourly-nonzero": {
+			"slip": {
+				"earnings": [
+					{
+						"component": "Reference Hourly Wages",
+						"amount": "925.88"
+					}
+				],
+				"deductions": [],
+				"employerContributions": [],
+				"workingDays": "26.0",
+				"paymentDays": "26.0",
+				"leaveWithoutPay": "0.0",
+				"workingHours": "7.5",
+				"gross": "925.88",
+				"totalDeductions": "0.0",
+				"net": "925.88",
+				"roundedNet": "926.0",
+				"annualAssignmentCtc": "0.0"
+			}
+		},
+		"statutory-esi-at-ceiling": {
+			"slip": {
+				"earnings": [
+					{
+						"component": "Reference Basic Pay",
+						"amount": "21000.0"
+					}
+				],
+				"deductions": [
+					{
+						"component": "Employee State Insurance",
+						"amount": "157.5"
+					},
+					{
+						"component": "Provident Fund",
+						"amount": "1800.0"
+					}
+				],
+				"employerContributions": [
+					{
+						"component": "EPF Admin Charges",
+						"amount": "75.0"
+					},
+					{
+						"component": "Employees Deposit Linked Insurance",
+						"amount": "75.0"
+					},
+					{
+						"component": "Employer Provident Fund",
+						"amount": "1800.0"
+					},
+					{
+						"component": "Employer State Insurance",
+						"amount": "682.5"
+					}
+				],
+				"workingDays": "31.0",
+				"paymentDays": "31.0",
+				"leaveWithoutPay": "0.0",
+				"workingHours": "0.0",
+				"gross": "21000.0",
+				"totalDeductions": "1957.5",
+				"net": "19042.5",
+				"roundedNet": "19043.0",
+				"annualAssignmentCtc": "283590.0"
+			},
+			"ecr": {
+				"filename": "ECR_Reference_501_Payroll_August_2026.txt",
+				"content": "000000000006#~#REFERENCE CASE 06#~#21000#~#15000#~#0#~#15000#~#1800#~#0#~#1800#~#0#~#0",
+				"row_count": 1
+			}
+		},
+		"statutory-esi-above-ceiling": {
+			"slip": {
+				"earnings": [
+					{
+						"component": "Reference Basic Pay",
+						"amount": "21001.0"
+					}
+				],
+				"deductions": [
+					{
+						"component": "Provident Fund",
+						"amount": "2136.0"
+					}
+				],
+				"employerContributions": [
+					{
+						"component": "EPF Admin Charges",
+						"amount": "89.0"
+					},
+					{
+						"component": "Employees Deposit Linked Insurance",
+						"amount": "89.0"
+					},
+					{
+						"component": "Employer Pension Scheme",
+						"amount": "816.0"
+					},
+					{
+						"component": "Employer Provident Fund",
+						"amount": "1320.0"
+					}
+				],
+				"workingDays": "26.0",
+				"paymentDays": "26.0",
+				"leaveWithoutPay": "0.0",
+				"workingHours": "0.0",
+				"gross": "21001.0",
+				"totalDeductions": "2136.0",
+				"net": "18865.0",
+				"roundedNet": "18865.0",
+				"annualAssignmentCtc": "275412.0"
+			},
+			"ecr": {
+				"filename": "ECR_Reference_501_Payroll_September_2026.txt",
+				"content": "000000000007#~#REFERENCE CASE 07#~#21001#~#17800#~#9800#~#17800#~#2136#~#816#~#1320#~#0#~#0",
+				"row_count": 1
+			}
+		},
+		"statutory-epf-revised-pt-at-threshold": {
+			"slip": {
+				"earnings": [
+					{
+						"component": "Reference Basic Pay",
+						"amount": "25000.0"
+					}
+				],
+				"deductions": [
+					{
+						"component": "Professional Tax",
+						"amount": "200.0"
+					},
+					{
+						"component": "Provident Fund",
+						"amount": "3000.0"
+					}
+				],
+				"employerContributions": [
+					{
+						"component": "EPF Admin Charges",
+						"amount": "125.0"
+					},
+					{
+						"component": "Employees Deposit Linked Insurance",
+						"amount": "125.0"
+					},
+					{
+						"component": "Employer Pension Scheme",
+						"amount": "2083.0"
+					},
+					{
+						"component": "Employer Provident Fund",
+						"amount": "917.0"
+					}
+				],
+				"workingDays": "31.0",
+				"paymentDays": "31.0",
+				"leaveWithoutPay": "0.0",
+				"workingHours": "0.0",
+				"gross": "25000.0",
+				"totalDeductions": "3200.0",
+				"net": "21800.0",
+				"roundedNet": "21800.0",
+				"annualAssignmentCtc": "323400.0"
+			},
+			"ecr": {
+				"filename": "ECR_Reference_501_Payroll_October_2026.txt",
+				"content": "000000000008#~#REFERENCE CASE 08#~#25000#~#25000#~#25000#~#25000#~#3000#~#2083#~#917#~#0#~#0",
+				"row_count": 1
+			}
+		},
+		"midyear-tax-reviewed-opening": {
+			"slip": {
+				"earnings": [
+					{
+						"component": "Reference Taxable Earnings",
+						"amount": "180000.0"
+					}
+				],
+				"deductions": [
+					{
+						"component": "Reference Income Tax",
+						"amount": "23120.0"
+					}
+				],
+				"employerContributions": [],
+				"workingDays": "31.0",
+				"paymentDays": "31.0",
+				"leaveWithoutPay": "0.0",
+				"workingHours": "0.0",
+				"gross": "180000.0",
+				"totalDeductions": "23120.0",
+				"net": "156880.0",
+				"roundedNet": "156880.0",
+				"annualAssignmentCtc": "2160000.0"
+			}
+		}
+	}
+}

@@ -16,9 +16,32 @@
  * America/Los_Angeles.
  */
 
+/**
+ * Source-qualified agreement identities. `payroll_agreements` rows are
+ * recorded by the #501 slip-provenance writer in the shared payroll-use
+ * ledger; legacy agreement readers recognise the source for use evidence
+ * but must never resolve its id against the two legacy tables below.
+ */
 export type SalaryAgreementSource =
 	| 'employee_salary_profile'
-	| 'salary_structures';
+	| 'salary_structures'
+	| 'payroll_agreements';
+
+export const SALARY_AGREEMENT_SOURCES: readonly SalaryAgreementSource[] = [
+	'employee_salary_profile',
+	'salary_structures',
+	'payroll_agreements',
+];
+
+/** Whether a stored value names a recognised agreement source. */
+export function isSalaryAgreementSource(
+	value: unknown
+): value is SalaryAgreementSource {
+	return (
+		typeof value === 'string' &&
+		SALARY_AGREEMENT_SOURCES.includes(value as SalaryAgreementSource)
+	);
+}
 
 export type SalaryAgreementState = 'selected' | 'unavailable' | 'ambiguous';
 

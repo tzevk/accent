@@ -44,6 +44,17 @@ export interface E2EGroupDefinition {
 	/** Stable, filesystem-safe name used below the suite artifact root. */
 	name: string;
 	specs: readonly E2ESpecGroupEntry[];
+	/**
+	 * Extra environment pinned on this group's owned Next server only (the
+	 * orchestrator merges it into the server child env; every other group
+	 * starts with the key unset). Only `PAYROLL_FRAPPE_START_MONTH` (strict
+	 * `YYYY-MM`) may be declared here: it is the one deployment value the
+	 * payroll activation gate reads, and allowlisting it keeps this seam
+	 * from becoming a general env-injection hole. Wiring is coordinated in
+	 * scripts/e2e/cli.ts + environment.ts; declaring it here alone must
+	 * never leak into production or another group's server.
+	 */
+	serverEnv?: Readonly<Record<string, string>>;
 }
 
 /**
@@ -59,9 +70,15 @@ export interface E2EGroupDefinition {
 export const FULL_SUITE_GROUPS: readonly E2EGroupDefinition[] = [
 	// Keep the salary lifecycle and access specs in separate groups: their
 	// combined planned logins would exceed the per-group budget.
+	// This group's server is the one activated server: the start month
+	// (2040-01) is after every legacy fixture month (2032-2035), so the
+	// legacy read-only phases keep their exact behaviour while the
+	// 2040-01 phase prices through Payroll Agreements. The spec fails
+	// closed if this pin does not reach the server.
 	{
 		name: 'salary-profiles',
-		specs: [{ file: 'e2e/specs/salary-profiles.spec.ts', plannedLogins: 3 }],
+		specs: [{ file: 'e2e/specs/salary-profiles.spec.ts', plannedLogins: 2 }],
+		serverEnv: { PAYROLL_FRAPPE_START_MONTH: '2040-01' },
 	},
 	{
 		name: 'salary-profile-access',
@@ -347,6 +364,33 @@ export function shouldGroupFullSuite(
 	return true;
 }
 
+/**
+ * Reuse group settings for an explicit spec selection, including local UI mode.
+ * A pattern, grep-only run, or selection spanning groups gets no group settings.
+ */
+export function focusedGroupServerEnv(
+	playwrightArgs: readonly string[]
+): E2EGroupDefinition['serverEnv'] {
+	const specs: string[] = [];
+	let positionalOnly = false;
+	for (let index = 0; index < playwrightArgs.length; index++) {
+		const arg = playwrightArgs[index];
+		if (!positionalOnly && arg === '--') {
+			positionalOnly = true;
+		} else if (!positionalOnly && arg.startsWith('-')) {
+			if (VALUE_TAKING_FLAGS[arg] === true) index++;
+		} else {
+			specs.push(arg.replace(/\\/g, '/').replace(/^\.\//, ''));
+		}
+	}
+	if (specs.length === 0) return undefined;
+	return FULL_SUITE_GROUPS.find(
+		(group) =>
+			group.serverEnv &&
+			specs.every((file) => group.specs.some((spec) => spec.file === file))
+	)?.serverEnv;
+}
+
 function discoverFilesRecursively(directory: string): string[] {
 	const files: string[] = [];
 	for (const entry of readdirSync(directory, { withFileTypes: true })) {
@@ -406,6 +450,21 @@ export function assertGroupPlan(groups: readonly E2EGroupDefinition[]): void {
 			fail(`duplicate full-suite group name ${JSON.stringify(group.name)}.`);
 		}
 		groupNames.add(group.name);
+		// The group server-env seam is allowlisted: only the payroll
+		// activation pin, only as strict YYYY-MM. Anything else would let a
+		// group silently change server behaviour outside the declared pin.
+		for (const [key, value] of Object.entries(group.serverEnv ?? {})) {
+			if (key !== 'PAYROLL_FRAPPE_START_MONTH') {
+				fail(
+					`group ${JSON.stringify(group.name)} serverEnv key ${JSON.stringify(key)} is not allowed; only PAYROLL_FRAPPE_START_MONTH may be pinned per group.`
+				);
+			}
+			if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(value)) {
+				fail(
+					`group ${JSON.stringify(group.name)} serverEnv ${key} must be strict YYYY-MM, got ${JSON.stringify(value)}.`
+				);
+			}
+		}
 		if (group.specs.length === 0) {
 			fail(`full-suite group ${JSON.stringify(group.name)} has no specs.`);
 		}

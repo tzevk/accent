@@ -78,6 +78,7 @@ describe('my Payroll Slip PDF API — session identity and the publish rule (iss
 		vi.resetAllMocks();
 		mocks.mockDbConnect.mockResolvedValue({
 			execute: mocks.mockExecute,
+			query: mocks.mockExecute,
 			release: vi.fn(),
 		});
 		mocks.mockGetCurrentUser.mockResolvedValue(SESSION_USER);
@@ -122,12 +123,14 @@ describe('my Payroll Slip PDF API — session identity and the publish rule (iss
 		expect(slipParams[0]).toBe(41);
 		// 'YYYY-MM' normalises to the stored first-of-month date.
 		expect(slipParams[1]).toBe('2026-07-01');
-		// And the month must be published: no run row, or a finalized/paid run.
+		// And the slip must be published: its own submission, or the
+		// grandfathered no-run branch. A draft stays private.
 		expect(slipSql).toContain('LEFT JOIN payroll_runs pr');
 		expect(slipSql).toContain('pr.id IS NULL');
-		expect(slipParams).toContain('finalized');
-		expect(slipParams).toContain('paid');
-		expect(slipParams).not.toContain('draft');
+		expect(slipSql).toContain('ps.submitted_at IS NOT NULL');
+		// Historical finalized/paid runs keep their linked slips published even
+		// though #494 left their submission timestamps NULL.
+		expect(slipSql).toContain("pr.status IN ('finalized', 'paid')");
 	});
 
 	it('ignores an employee_id in the query string and never renders another employee’s slip', async () => {
@@ -149,8 +152,8 @@ describe('my Payroll Slip PDF API — session identity and the publish rule (iss
 	});
 
 	it('404s a month whose slip the publish rule hides', async () => {
-		// A draft run makes the slip query return nothing, exactly as the SQL
-		// predicate would.
+		// An unsubmitted draft slip makes the slip query return nothing, exactly
+		// as the per-slip predicate would.
 		mocks.mockExecute
 			.mockResolvedValueOnce(slipped([{ employee_id: 41 }]))
 			.mockResolvedValueOnce(slipped([]));

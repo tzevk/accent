@@ -42,6 +42,8 @@ const slip = (overrides: Record<string, unknown>) => ({
 	payment_status: 'pending',
 	payment_date: null,
 	payment_reference: null,
+	submitted_at: '2026-09-01 10:00:00',
+	submitted_by: 12,
 	...overrides,
 });
 
@@ -159,6 +161,33 @@ describe('payroll mark-paid API — bulk payment for a finalized month (issue #2
 		expect(body.error).toMatch(/not finalized/i);
 		expect(updates()).toHaveLength(0);
 		expect(auditRows()).toHaveLength(0);
+	});
+
+	it('pays a historical finalized run whose slips predate per-slip submission', async () => {
+		// #494's migration leaves historical submission timestamps NULL. The
+		// finalized run status is their recorded publication, so the batch stays
+		// payable without inventing a submission actor or time. A new finalized
+		// run cannot contain an unsubmitted slip (completion requires every
+		// eligible slip to be submitted).
+		monthOf(FINALIZED_RUN, [
+			slip({ id: 1, employee_id: 11 }),
+			slip({ id: 2, employee_id: 12, submitted_at: null, submitted_by: null }),
+		]);
+
+		const res = await POST(
+			jsonRequest({ month: '2026-08-01', payment_date: '2026-08-31' })
+		);
+
+		expect(res.status).toBe(200);
+		const body = await res.json();
+		expect(body.data).toEqual({
+			updated: 2,
+			already_paid: 0,
+			total_slips: 2,
+			is_paid: true,
+		});
+		expect(updates()).toHaveLength(1);
+		expect(auditRows()).toHaveLength(2);
 	});
 
 	it('marks every slip of the month paid in one action, auditing each one', async () => {

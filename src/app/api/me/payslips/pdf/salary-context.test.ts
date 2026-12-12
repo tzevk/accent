@@ -121,13 +121,18 @@ function mockDb(options: {
 	slips?: Row[];
 	profiles?: Row[];
 	structures?: Row[];
+	additionalSalaries?: Row[];
 }): void {
 	const slips = options.slips ?? [SLIP];
 	const profiles = options.profiles ?? [];
 	const structures = options.structures ?? [];
+	const additionalSalaries = options.additionalSalaries ?? [];
 
-	mocks.mockExecute.mockImplementation(async (sql: string) => {
-		const text = String(sql);
+	mocks.mockExecute.mockImplementation(async (sql: unknown) => {
+		const text =
+			typeof sql === 'string'
+				? sql
+				: String((sql as { sql?: unknown })?.sql ?? '');
 		if (text.includes('FROM users')) return [[{ employee_id: 41 }], undefined];
 		if (text.includes('FROM payroll_slips ps')) {
 			if (
@@ -141,6 +146,8 @@ function mockDb(options: {
 		if (text.includes('FROM employee_salary_profile'))
 			return [profiles, undefined];
 		if (text.includes('FROM salary_structures')) return [structures, undefined];
+		if (text.includes('FROM payroll_additional_salaries a'))
+			return [additionalSalaries, undefined];
 		return [[], undefined];
 	});
 }
@@ -155,6 +162,7 @@ describe('my Payroll Slip PDF — recorded salary context (#442)', () => {
 		vi.clearAllMocks();
 		mocks.mockDbConnect.mockResolvedValue({
 			execute: mocks.mockExecute,
+			query: mocks.mockExecute,
 			release: vi.fn(),
 		});
 		mocks.mockGetCurrentUser.mockResolvedValue(SESSION_USER);
@@ -264,5 +272,66 @@ describe('my Payroll Slip PDF — recorded salary context (#442)', () => {
 		expect(slips[0].salary_context.disclosures).toContain(
 			'no_covering_agreement'
 		);
+	});
+});
+
+describe('my Payroll Slip PDF — Additional Salary application (#496)', () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+		mocks.mockDbConnect.mockResolvedValue({
+			execute: mocks.mockExecute,
+			query: mocks.mockExecute,
+			release: vi.fn(),
+		});
+		mocks.mockGetCurrentUser.mockResolvedValue(SESSION_USER);
+		mocks.mockExecute.mockResolvedValue([[], undefined]);
+	});
+
+	it('hands the recorded line and its source month to the shared document', async () => {
+		mockDb({
+			slips: [
+				{
+					...SLIP,
+					salary_profile_id: 4,
+					salary_profile_source: 'employee_salary_profile',
+					salary_type: 'monthly',
+				},
+			],
+			additionalSalaries: [
+				{
+					id: 77,
+					payroll_correction_id: 12,
+					employee_id: 41,
+					employee_name: 'Asha Rao',
+					employee_code: 'EMP-041',
+					destination_month: MONTH,
+					source_month: '2026-05-01',
+					component: 'basic',
+					component_kind: 'earning',
+					amount: '500.00',
+					currency: 'INR',
+					status: 'applied',
+					settlement_state: 'payroll',
+					settlement_reason: null,
+					reserved_slip_id: null,
+					applied_slip_id: 42,
+					reason: 'Verified correction',
+				},
+			],
+		});
+
+		const res = await get('?month=2026-07');
+
+		expect(res.status).toBe(200);
+		const slips = rendered();
+		expect(slips).toHaveLength(1);
+		expect(slips[0].additional_salaries).toEqual([
+			expect.objectContaining({
+				id: 77,
+				source_month: '2026-05-01',
+				component: 'basic',
+				amount: '500.00',
+			}),
+		]);
 	});
 });

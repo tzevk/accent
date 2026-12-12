@@ -11,13 +11,19 @@ import { drizzle } from 'drizzle-orm/mysql2';
 import {
 	FEBRUARY_PT,
 	isFebruaryMonth,
+	isFrappePayrollSlip,
 	resolveScheduledDA,
 	slipFigures,
+	slipPayBasis,
 } from '@/lib/payroll';
 import {
 	readSlipSalaryContexts,
 	slipMatchesSalaryTypeFilter,
 } from '@/lib/payroll-slip-salary';
+import {
+	additionalSalarySummary,
+	loadAdditionalSalaryLinesForSlips,
+} from '@/server/payroll-corrections/apply';
 
 /** Convert any value to a finite number; returns 0 for NaN/Infinity/null/undefined/strings */
 const safeNum = (v) => {
@@ -26,6 +32,15 @@ const safeNum = (v) => {
 };
 /** Safely convert to string, stripping null/undefined */
 const safeStr = (v) => (v == null ? '' : String(v));
+
+/** The slip's recorded Pay Basis label, or blank for a legacy slip. */
+const payBasisLabel = (slip) => slipPayBasis(slip)?.label ?? '';
+
+/** The agreed amount behind the recorded Pay Basis, or blank when legacy. */
+const payBasisAmount = (slip) => {
+	const basis = slipPayBasis(slip);
+	return basis ? basis.amount : '';
+};
 
 /** Normalize a Drizzle/mysql2 SELECT result, refusing unexpected shapes. */
 function rowsOf(result) {
@@ -112,6 +127,19 @@ export async function GET(request) {
 				slipMatchesSalaryTypeFilter(slip.salary_context, streamFilter)
 			);
 
+		const additionalSalariesBySlip = await loadAdditionalSalaryLinesForSlips(
+			db,
+			slips
+		);
+		const adjustmentBySlip = new Map(
+			slips.map((slip) => [
+				Number(slip.id),
+				additionalSalarySummary(
+					additionalSalariesBySlip.get(Number(slip.id)) ?? []
+				),
+			])
+		);
+
 		if (slips.length === 0) {
 			return NextResponse.json(
 				{
@@ -142,7 +170,13 @@ export async function GET(request) {
 		// HD row whose leave_days = 0.5. The derived summary table is never
 		// consulted here — a stale month must not override the slip's own
 		// classification when live daily rows exist.
-		const employeeIds = slips.map((s) => s.employee_id);
+		//
+		// A Frappe-priced slip (#501) is the exception: its recorded
+		// `lop_days` is the LWP evidence the calculation was priced from,
+		// so live attendance is never consulted for it — not even fetched.
+		const employeeIds = slips
+			.filter((s) => !isFrappePayrollSlip(s))
+			.map((s) => s.employee_id);
 		const liveLwp = new Map();
 		if (employeeIds.length > 0) {
 			const monthStart = `${yearNum}-${String(monthNum).padStart(2, '0')}-01`;
@@ -187,23 +221,32 @@ export async function GET(request) {
 			}
 		}
 
-		// Fetch DA using the same active schedule logic as the Manage Schedule flow
+		// Fetch DA using the same active schedule logic as the Manage Schedule flow.
+		// Legacy slips only: `slipFigures` ignores the scheduled rate for a
+		// Frappe-priced slip (#501), whose stored Basic/DA split stands, so an
+		// all-Frappe export never searches the legacy schedule at all.
 		let scheduledDA = 0;
-		try {
-			scheduledDA = await resolveScheduledDA(db, `${yr}-${mn}-01`);
-		} catch (daErr) {
-			console.log('DA schedule fetch for export skipped:', daErr.message);
+		if (slips.some((s) => !isFrappePayrollSlip(s))) {
+			try {
+				scheduledDA = await resolveScheduledDA(db, `${yr}-${mn}-01`);
+			} catch (daErr) {
+				console.log('DA schedule fetch for export skipped:', daErr.message);
+			}
 		}
 
 		// Loan and advance instructions come from the same recorded/confirmed
 		// period-effective canonical agreement as the slip's salary context. A
 		// later/current profile never supplies an earlier month's deduction; when
 		// the context cannot establish them, the slip's stored columns stand.
+		// A Frappe-priced slip (#501) never takes either amount from the legacy
+		// context: its stored `loan`/`advance` columns are the snapshot.
 		const loanAdvanceBySlip = new Map();
 		for (const slip of slips) {
 			const context = slip.salary_context;
 			const profile =
-				context && context.agreement_source === 'employee_salary_profile'
+				!isFrappePayrollSlip(slip) &&
+				context &&
+				context.agreement_source === 'employee_salary_profile'
 					? context.profile
 					: null;
 			loanAdvanceBySlip.set(slip.id, {
@@ -226,7 +269,7 @@ export async function GET(request) {
 		const isContractExport = salaryType === 'contract';
 
 		// Total columns: contract is simple, payroll has full breakdown
-		const totalCols = isContractExport ? 5 : 36;
+		const totalCols = isContractExport ? 5 : 44;
 		// For columns > 26, use AA, AB, etc.
 		const getColLetter = (n) => {
 			let s = '';
@@ -404,7 +447,12 @@ export async function GET(request) {
 			slips.forEach((slip, index) => {
 				const contractAmount = safeNum(slip.gross || slip.total_earnings);
 				const tds = safeNum(slip.tds);
-				const inHandCTC = contractAmount - tds;
+				// A Frappe-priced Contract slip (#501) reports its stored net
+				// pay as the in-hand amount; subtracting only TDS from the
+				// amount would invent a figure its other deductions contradict.
+				const inHandCTC = isFrappePayrollSlip(slip)
+					? safeNum(slip.net_pay)
+					: contractAmount - tds;
 				sumContract += contractAmount;
 				sumTds += tds;
 				sumInHand += inHandCTC;
@@ -488,6 +536,17 @@ export async function GET(request) {
 				'TOTAL DEDUCTION',
 				// Net (36)
 				'NET PAY',
+				// Recorded Pay Basis, agreed amount and the hours/proration
+				// evidence that priced the slip (#490, #492)
+				'PAY BASIS',
+				'AGREED AMOUNT',
+				'PAYABLE HOURS',
+				'MONTH WORKING DAYS',
+				'PAID WORKING DAYS',
+				'UNPAID LEAVE DAYS',
+				// Additional Salary applied by a later run (#496)
+				'ADDITIONAL SALARY (NET EFFECT)',
+				'CORRECTION SOURCE MONTHS',
 			];
 
 			// Row 6: Headers
@@ -531,14 +590,20 @@ export async function GET(request) {
 			// Data rows - batch write
 			for (let idx = 0; idx < slips.length; idx++) {
 				const slip = slips[idx];
+				const isFrappe = isFrappePayrollSlip(slip);
 				// All numeric values use safeNum() to guarantee finite numbers (never NaN/Infinity/strings)
 				const tds = safeNum(slip.tds);
 				const totalDays = daysInMonth;
 				const live = liveLwp.get(Number(slip.employee_id));
-				// Live daily rows win; an employee with no attendance rows this
-				// month keeps the slip's recorded classification.
+				// Live daily rows win for a legacy slip; an employee with no
+				// attendance rows this month keeps the slip's recorded
+				// classification. A Frappe slip (#501) always keeps its
+				// recorded `lop_days`: that is the LWP evidence it was
+				// priced from, and live rows fetched later must not move it.
 				const lopDays =
-					live && live.hasRows ? live.days : safeNum(slip.lop_days);
+					!isFrappe && live && live.hasRows
+						? live.days
+						: safeNum(slip.lop_days);
 				const absentDays = Math.max(lopDays, safeNum(slip.days_absent));
 				const daysLeave = safeNum(slip.days_leave);
 				const weeklyOff = weeklyOffDaysInMonth;
@@ -552,6 +617,8 @@ export async function GET(request) {
 				// the same numbers the Payroll Slip document and both PDFs print, so
 				// this sheet cannot split one slip two ways. The rest of the money
 				// rows are the slip's own stored columns for that same reason.
+				const agreedPay =
+					slip.pay_basis === 'monthly' || slip.pay_basis === 'hourly';
 				const slipMoney = slipFigures(slip, { scheduledDA });
 				const basicFull = slipMoney.basic;
 				const daFull = slipMoney.da;
@@ -575,8 +642,12 @@ export async function GET(request) {
 				const bonus = bonusFull;
 				const otRate = otRateFull;
 				// Gross = the slip's own earnings: Basic+DA plus the allowance
-				// columns, exactly as the Payroll Slip stores them.
-				const gross =
+				// columns, exactly as the Payroll Slip stores them. A Frappe
+				// slip (#501) or an agreed-pay slip (#486) instead reports its
+				// recorded earnings total through the shared figures, never a
+				// column re-sum; the legacy component computation is kept for
+				// pre-cutover rows only.
+				const computedGross =
 					basicPlusDa +
 					hra +
 					conveyance +
@@ -586,27 +657,61 @@ export async function GET(request) {
 					bonus +
 					otRate +
 					incentive;
+				const recordedSlip = isFrappe || agreedPay;
+				const gross = recordedSlip ? slipMoney.gross : computedGross;
 
 				// Deductions read the slip's snapshot for the same reason.
 				const pfEmployee = safeNum(slip.pf_employee);
 				const esicEmployee = safeNum(slip.esic_employee);
-				// PT is a flat FEBRUARY_PT in February (src/lib/payroll.js).
+				// PT is a flat FEBRUARY_PT in February for a legacy slip
+				// (src/lib/payroll.js). A Frappe slip's stored PT is the
+				// calculated statutory amount, and an agreed slip keeps the PT
+				// it stored; both stand in every month.
 				const isFebruary = isFebruaryMonth(month);
-				const pt = isFebruary ? FEBRUARY_PT : safeNum(slip.pt);
+				const pt = recordedSlip
+					? safeNum(slip.pt)
+					: isFebruary
+						? FEBRUARY_PT
+						: safeNum(slip.pt);
 				const empLoanAdvance = loanAdvanceBySlip.get(slip.id) || {
 					loan: 0,
 					advance: 0,
 				};
-				const loan = empLoanAdvance.loan || safeNum(slip.loan);
-				const advance = empLoanAdvance.advance || safeNum(slip.advance);
+				const loan = isFrappe
+					? safeNum(slip.loan)
+					: empLoanAdvance.loan || safeNum(slip.loan);
+				const advance = isFrappe
+					? safeNum(slip.advance)
+					: empLoanAdvance.advance || safeNum(slip.advance);
 				const retention = safeNum(slip.retention);
-				// MLWF: deduct only in June and December, but keep configured value in profile.
-				const mlwf = monthNum === 6 || monthNum === 12 ? safeNum(slip.mlwf) : 0;
-				// Recalculate total_deductions from pro-rated components
+				// MLWF: a legacy slip deducts only in June and December, but
+				// keeps the configured value in its profile. A Frappe slip
+				// reports its stored MLWF exactly as calculated, in any month.
+				const mlwf =
+					isFrappe || monthNum === 6 || monthNum === 12
+						? safeNum(slip.mlwf)
+						: 0;
+				// Recalculate total_deductions from pro-rated components for a
+				// legacy slip. A Frappe slip's stored totals stand: they
+				// already include every calculated deduction (TDS, LWF and
+				// other deductions included), which this re-sum would drop.
 				const baseDeductions =
 					pfEmployee + esicEmployee + pt + mlwf + retention;
-				const totalDeductions = baseDeductions + loan + advance;
-				const netPay = gross - totalDeductions;
+				const computedDeductions = baseDeductions + loan + advance;
+				const totalDeductions = recordedSlip
+					? slipMoney.deductions
+					: computedDeductions;
+				const adjustment = adjustmentBySlip.get(Number(slip.id)) ?? {
+					net_effect: 0,
+					source_months: [],
+				};
+				const additionalNet = safeNum(adjustment.net_effect);
+				const sourceMonths = adjustment.source_months
+					.map((value) => String(value).slice(0, 7))
+					.join(', ');
+				const netPay = recordedSlip
+					? slipMoney.net
+					: gross - totalDeductions + additionalNet;
 				const otHours = safeNum(slip.overtime_hours);
 
 				const row = sheet.getRow(7 + idx);
@@ -648,6 +753,15 @@ export async function GET(request) {
 					mlwf,
 					totalDeductions,
 					netPay,
+					payBasisLabel(slip),
+					payBasisAmount(slip),
+					// Blank for legacy/monthly slips; a genuine hourly zero stays 0.
+					slip.payable_hours == null ? '' : safeNum(slip.payable_hours),
+					safeNum(slip.month_working_days),
+					safeNum(slip.paid_working_days),
+					safeNum(slip.unpaid_leave_days),
+					additionalNet,
+					sourceMonths,
 				];
 
 				// Accumulate totals for numeric columns (8..36 = index 7..35)
@@ -679,6 +793,7 @@ export async function GET(request) {
 				totals[33] += mlwf;
 				totals[34] += totalDeductions;
 				totals[35] += netPay;
+				totals[42] += additionalNet;
 
 				// Apply styles per cell
 				for (let c = 1; c <= colCount; c++) {
@@ -686,7 +801,7 @@ export async function GET(request) {
 					cell.border = borderAll;
 					if (c <= 2) {
 						cell.alignment = alignCenterVertMiddle;
-					} else if (c >= 8) {
+					} else if ((c >= 8 && c <= 36) || c === 43) {
 						cell.numFmt = numFmt;
 						cell.alignment = alignRightMiddle;
 					} else {
@@ -700,14 +815,14 @@ export async function GET(request) {
 			const totalsRow = sheet.getRow(totalsRowNum);
 			const totalsValues = ['', '', 'TOTAL'];
 			for (let c = 4; c <= colCount; c++) {
-				totalsValues.push(c >= 8 ? totals[c - 1] : '');
+				totalsValues.push((c >= 8 && c <= 36) || c === 43 ? totals[c - 1] : '');
 			}
 			totalsRow.values = totalsValues;
 			totalsRow.getCell(3).font = { bold: true, size: 10 };
 			for (let c = 1; c <= colCount; c++) {
 				const cell = totalsRow.getCell(c);
 				cell.border = borderTotals;
-				if (c >= 8) {
+				if (c >= 8 && c <= 36) {
 					cell.numFmt = numFmt;
 					cell.font = boldFont;
 					cell.alignment = alignRightMiddle;
@@ -717,7 +832,8 @@ export async function GET(request) {
 			// Column widths
 			[
 				6, 12, 22, 16, 15, 20, 15, 10, 10, 10, 10, 8, 8, 10, 8, 12, 10, 10, 16,
-				14, 14, 14, 10, 8, 10, 14, 14, 10, 14, 10, 10, 10, 12, 10, 14, 14,
+				14, 14, 14, 10, 8, 10, 14, 14, 10, 14, 10, 10, 10, 12, 10, 14, 14, 12,
+				14, 10, 10, 10, 20, 22,
 			].forEach((w, i) => {
 				sheet.getColumn(i + 1).width = w;
 			});

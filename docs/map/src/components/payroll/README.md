@@ -1,16 +1,25 @@
 # src/components/payroll
 
-**Scope:** the company payroll grid and the printable Payroll Slip document.
+**Scope:** the company payroll grid, the printable Payroll Slip document, and the payroll calculation-settings panel.
 
-Both components render server-produced payroll facts. Neither calculates pay, and neither writes payroll state.
+The grid and the slip render server-produced payroll facts: neither calculates pay, and neither writes payroll state. The settings panel is the exception in this folder: it lists recorded calculation settings and records one explicit row through its hook; it never prices pay or touches a Payroll Run.
 
 ## Entry points
 
-| File                                                                                                       | Role                                                                                                                                                  |
-| ---------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [PayrollCompanySheetGrid.tsx](../../../../../src/components/payroll/PayrollCompanySheetGrid.tsx)           | The Payroll stream's 51-column company sheet, with frozen identity columns, expandable current-attendance and deduction details, and monetary totals. |
-| [PayrollSlipDocument.jsx](../../../../../src/components/payroll/PayrollSlipDocument.jsx)                   | The single printable rendering of one month's Payroll Slip: company banner, employee facts, earnings/deductions, totals, and net pay.                 |
-| [PayrollCompanySheetGrid.test.tsx](../../../../../src/components/payroll/PayrollCompanySheetGrid.test.tsx) | Proves column set, slip link, keyboard expansion, attendance-unavailable behavior, and footer totals.                                                 |
+| File                                                                                                                       | Role                                                                                                                                                                                                                     |
+| -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [PayrollCompanySheetGrid.tsx](../../../../../src/components/payroll/PayrollCompanySheetGrid.tsx)                           | The Payroll stream's 51-column company sheet, with frozen identity columns, expandable current-attendance and deduction details, and monetary totals.                                                                    |
+| [PayrollSlipDocument.jsx](../../../../../src/components/payroll/PayrollSlipDocument.jsx)                                   | The single printable rendering of one month's Payroll Slip: company banner, employee facts, earnings/deductions, totals, and net pay.                                                                                    |
+| [PayrollDraftReview.tsx](../../../../../src/components/payroll/PayrollDraftReview.tsx)                     | Draft review on the Payroll Run: Pay Basis, Payable Hours, recorded work, priced lines, stale state, line edit and recalculation with a reason (#493).  |
+| [PayrollCutoverPanel.tsx](../../../../../src/components/payroll/PayrollCutoverPanel.tsx)                   | Selects, moves, or clears the agreed-pay cutover month with a required reason; shows the next unused month, server blockers, and review history (#486). |
+| [PayrollCompleteness.tsx](../../../../../src/components/payroll/PayrollCompleteness.tsx)                   | The run's expected-roster panel: ready and excluded Employees, named reasons and fix links, and outside-roster slips (#486).                            |
+| [PayrollSubmissionStatus.tsx](../../../../../src/components/payroll/PayrollSubmissionStatus.tsx)           | Submitted and unsubmitted lists with named reasons, the partial-run badge, and the submit/remaining actions (#486/#494).                                |
+| [PayrollCorrections.tsx](../../../../../src/components/payroll/PayrollCorrections.tsx)                     | On a published, paid slip: recorded corrections and the record form; otherwise finance's pending queue (#495).                                          |
+| [PayrollStatutoryExports.tsx](../../../../../src/components/payroll/PayrollStatutoryExports.tsx)           | Statutory reconciliation and filing-file downloads for a finalized month (#501); generating a file submits and remits nothing.                              |
+| [PayrollStatutorySelectionPanel.tsx](../../../../../src/components/payroll/PayrollStatutorySelectionPanel.tsx) | Reviewed statutory selection for the activated calculation (#501).                                                                                  |
+| [PayrollCompanySheetGrid.test.tsx](../../../../../src/components/payroll/PayrollCompanySheetGrid.test.tsx)                 | Proves column set, slip link, keyboard expansion, attendance-unavailable behavior, and footer totals.                                                                                                                    |
+| [PayrollCalculationSettingsPanel.tsx](../../../../../src/components/payroll/PayrollCalculationSettingsPanel.tsx)           | Lists recorded effective-dated calculation settings and records one explicit row (#501): every field required, no defaults, server refusals shown without losing entered values. Mounted below the Component Rates list. |
+| [PayrollCalculationSettingsPanel.test.tsx](../../../../../src/components/payroll/PayrollCalculationSettingsPanel.test.tsx) | List/read-only, successful-record payload, overlap refusal with values preserved, blocked empty state, and linked field-error summary over a mocked HTTP boundary.                                                       |
 
 ## Boundaries and decisions
 
@@ -22,6 +31,7 @@ Both components render server-produced payroll facts. Neither calculates pay, an
 - A missing or ambiguous salary context adds a notice above the slip figures. The figures stay the recorded snapshot; the document does not offer a repair.
 - The slip page at [src/app/admin/payroll/slips/[id]/page.jsx](../../../../../src/app/admin/payroll/slips/[id]/page.jsx) is the only renderer, so one slip has one presentation.
 - [ADR-0009](../../../../adr/0009-payroll-slip-figures-are-the-snapshot.md) owns the snapshot rule; [ADR-0010](../../../../adr/0010-hours-logged-pay-basis.md) owns the logged-hours basis visible in the slip header.
+- `PayrollCalculationSettingsPanel` only lays out the recorded rows and the record form; [usePayrollCalculationSettings.ts](../../../../src/hooks/usePayrollCalculationSettings.ts) owns the HTTP calls and invalidation, and the calculation-settings route owns authorization and refusal codes. The panel seeds no default values, is not a cutover/activation surface, and does not enable Payroll Runs. An empty list states that pricing stays blocked.
 
 ## Workarounds and traps
 

@@ -22,6 +22,10 @@ Root files connect application runtime, tooling, deployment, and documentation. 
 | [.env.example](../../.env.example)                                                                                     | Variable names grouped by consumer, with example or optional settings. It is not operational configuration.                        |
 | [opencode.json](../../opencode.json), [.mcp.json](../../.mcp.json)                                                     | Agent tool connections, including database tooling. Tool availability does not authorize an operational write.                     |
 
+`PAYROLL_FRAPPE_START_MONTH` is an optional, server-only rollout setting. Leave
+it unset until the first open Payroll Run and its database target are verified.
+See the [payroll operator guide](../app/payroll/operator-guide.md#frappe-calculation-rollout).
+
 ## Runtime workarounds
 
 The reasons below are recorded directly in [next.config.ts](../../next.config.ts).

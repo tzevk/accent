@@ -8,11 +8,11 @@ import { LogOut, Menu } from 'lucide-react';
 import toast from 'react-hot-toast';
 import {
 	BanknotesIcon,
-	CalendarDaysIcon,
 	ChartBarIcon,
 	ClipboardDocumentListIcon,
 	ShieldCheckIcon,
 	TicketIcon,
+	UserGroupIcon,
 } from '@heroicons/react/24/outline';
 import accentMark from '@/../public/accent-mark.png';
 import { logout } from '@/lib/logout';
@@ -49,7 +49,7 @@ type NavItem = {
 	icon: IconComponent;
 };
 
-type AdminGroup = {
+type NavGroup = {
 	key: string;
 	name: string;
 	icon: IconComponent;
@@ -60,7 +60,9 @@ type Navigation2Props = {
 	navigation: NavItem[];
 	reportsMenuItems: NavItem[];
 	showReportsMenu: boolean;
-	adminMenuGroups: AdminGroup[];
+	hrMenuGroups: NavGroup[];
+	showHrMenu: boolean;
+	adminMenuGroups: NavGroup[];
 	showAdminMenu: boolean;
 	mobilePageItems: NavItem[];
 	showBroadAdminControls: boolean;
@@ -115,6 +117,8 @@ export function Navigation2({
 	navigation,
 	reportsMenuItems,
 	showReportsMenu,
+	hrMenuGroups,
+	showHrMenu,
 	adminMenuGroups,
 	showAdminMenu,
 	mobilePageItems,
@@ -124,8 +128,13 @@ export function Navigation2({
 	const [mobileOpenPath, setMobileOpenPath] = useState<string | null>(null);
 	const mobileOpen = mobileOpenPath === pathname;
 	const [mobileTasksOpen, setMobileTasksOpen] = useState(false);
-	const reportsActive = pathname.startsWith('/reports');
-	const adminActive = pathname.startsWith('/admin');
+	// An HR destination marks the HR group active; the Reports and Admin
+	// triggers stay inactive while one of their former entries is shown there.
+	const hrActive = hrMenuGroups.some((group) =>
+		group.items.some((item) => pathMatches(pathname, item.href))
+	);
+	const reportsActive = !hrActive && pathname.startsWith('/reports');
+	const adminActive = !hrActive && pathname.startsWith('/admin');
 
 	useEffect(() => {
 		try {
@@ -212,6 +221,68 @@ export function Navigation2({
 										</NavigationMenuItem>
 									);
 								})}
+
+								{showHrMenu && (
+									<NavigationMenuItem value="hr">
+										<NavigationMenuTrigger
+											aria-current={hrActive ? 'true' : undefined}
+											className={desktopTriggerClass(hrActive)}
+										>
+											HR
+										</NavigationMenuTrigger>
+										<NavigationMenuContent className="w-[620px] max-w-[calc(100vw-2rem)] p-0">
+											<div className="max-h-[calc(100dvh-6rem)] overflow-y-auto p-6">
+												<p className="pb-4 text-xs font-semibold uppercase tracking-[0.08em] text-primary/80">
+													HR
+												</p>
+												<div className="grid grid-cols-2 gap-x-8 gap-y-5">
+													{hrMenuGroups.map((group) => {
+														const GroupIcon = group.icon;
+														return (
+															<div key={group.key} className="min-w-0">
+																<div className="mb-1 flex items-center gap-1.5 px-2 text-xs font-semibold uppercase tracking-[0.08em] text-primary/80">
+																	<GroupIcon
+																		className="size-3.5 shrink-0"
+																		aria-hidden="true"
+																	/>
+																	<span className="truncate">{group.name}</span>
+																</div>
+																<div className="flex flex-col">
+																	{group.items.map((item) => {
+																		const active = pathMatches(
+																			pathname,
+																			item.href
+																		);
+																		const ItemIcon = item.icon;
+																		return (
+																			<NavigationMenuLink
+																				key={`${group.key}-${item.href}`}
+																				render={<Link href={item.href} />}
+																				aria-current={
+																					active ? 'page' : undefined
+																				}
+																				className={cn(
+																					submenuLinkClass(active),
+																					'-mx-2 px-2'
+																				)}
+																			>
+																				<ItemIcon
+																					className="mt-0.5 size-4 shrink-0 text-primary/60"
+																					aria-hidden="true"
+																				/>
+																				{item.name}
+																			</NavigationMenuLink>
+																		);
+																	})}
+																</div>
+															</div>
+														);
+													})}
+												</div>
+											</div>
+										</NavigationMenuContent>
+									</NavigationMenuItem>
+								)}
 
 								{showReportsMenu && (
 									<NavigationMenuItem value="reports">
@@ -386,6 +457,65 @@ export function Navigation2({
 								})}
 							</nav>
 
+							{showHrMenu && (
+								<Accordion
+									className="w-full"
+									defaultValue={hrActive ? ['hr'] : []}
+								>
+									<AccordionItem value="hr" className="border-none">
+										<AccordionTrigger
+											aria-current={hrActive ? 'true' : undefined}
+											className={mobileAccordionTriggerClass(hrActive)}
+										>
+											<span className="flex items-center gap-3">
+												<UserGroupIcon
+													className="size-5 shrink-0 text-primary/70"
+													aria-hidden="true"
+												/>
+												HR
+											</span>
+										</AccordionTrigger>
+										<AccordionContent className="[&_a]:no-underline">
+											{hrMenuGroups.map((group) => {
+												const GroupIcon = group.icon;
+												return (
+													<div key={group.key} className="mt-3 first:mt-0">
+														<p className="flex items-center gap-1.5 px-2 pb-1 text-xs font-semibold uppercase tracking-[0.08em] text-primary/80">
+															<GroupIcon
+																className="size-3.5 shrink-0"
+																aria-hidden="true"
+															/>
+															{group.name}
+														</p>
+														<div className="flex flex-col gap-0.5">
+															{group.items.map((item) => {
+																const active = pathMatches(pathname, item.href);
+																const ItemIcon = item.icon;
+																return (
+																	<Link
+																		key={`${group.key}-${item.href}`}
+																		href={item.href}
+																		onClick={closeMobile}
+																		aria-current={active ? 'page' : undefined}
+																		className={mobileSubmenuLinkClass(active)}
+																	>
+																		<ItemIcon
+																			className="size-4 shrink-0 text-primary/60"
+																			aria-hidden="true"
+																		/>
+																		{item.name}
+																	</Link>
+																);
+															})}
+														</div>
+													</div>
+												);
+											})}
+										</AccordionContent>
+									</AccordionItem>
+								</Accordion>
+							)}
+
 							{showReportsMenu && (
 								<Accordion
 									className="w-full"
@@ -532,24 +662,6 @@ export function Navigation2({
 								</button>
 								{showBroadAdminControls && (
 									<>
-										<Link
-											href="/masters/holidays"
-											onClick={closeMobile}
-											aria-current={
-												pathname.startsWith('/masters/holidays')
-													? 'page'
-													: undefined
-											}
-											className={mobileLinkClass(
-												pathname.startsWith('/masters/holidays')
-											)}
-										>
-											<CalendarDaysIcon
-												className="size-5 shrink-0 text-primary/70"
-												aria-hidden="true"
-											/>
-											Holiday Master
-										</Link>
 										<Link
 											href="/masters/accounts/account-heads"
 											onClick={closeMobile}
