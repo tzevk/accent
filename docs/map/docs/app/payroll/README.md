@@ -16,9 +16,9 @@ The [operator guide](../../../../../docs/app/payroll/operator-guide.md) is the c
 
 ## Current behavior
 
-- Gross is `Hourly Rate × Logged Hours`; the rate is `CTC ÷ Basis Hours` ([ADR-0010](../../../../../docs/adr/0010-hours-logged-pay-basis.md)). Attendance does not add a premium or subtract absence a second time.
+- A month from the selected agreed-pay cutover uses reviewed agreed terms: monthly pay is Agreed Monthly Gross prorated for the employment window and confirmed unpaid leave; hourly pay is Agreed Hourly Wage × submitted Payable Hours. Earlier months keep `Hourly Rate × Logged Hours` with `CTC ÷ Basis Hours` ([ADR-0010](../../../../../docs/adr/0010-hours-logged-pay-basis.md), [ADR-0039](../../../../../docs/adr/0039-payroll-uses-agreed-pay-bases.md)).
 - A Payroll Slip is its recorded snapshot. Salary edits never regenerate or reprice it ([ADR-0009](../../../../../docs/adr/0009-payroll-slip-figures-are-the-snapshot.md)).
-- One run covers the month across both streams; finalization locks the month and freezes the validated roster and project allocations ([ADR-0008](../../../../../docs/adr/0008-payroll-run-lock-and-route-tree.md)). Reopen is super-admin-only and blocked while any slip is paid.
+- One run covers the month across both streams. Submission is per slip with named unsubmitted failures; a complete run saves the validated roster and freezes each submitted slip's allocation. Reopen is super-admin-only, blocked while any slip is paid, and releases Additional Salary reservations before removing slips. A paid slip is corrected only through a later month's Additional Salary line.
 - `employee_salary_profile` is canonical; `salary_structures` is a read-only period fallback ([ADR-0001](../../../../../docs/adr/0001-payroll-salary-profile-canonical.md)).
 - Salary changes use dated revisions and pre-use corrections under a permanent payroll-use ledger ([ADR-0036](../../../../../docs/adr/0036-effective-dated-salary-revisions.md)).
 - The operator guide's status banner is historical: it predates the Salary Profiles workspace now present in source (`src/components/salary-profiles/`, the salary commands, the admin routes, and `drizzle/history/20261115140000_salary_profile_revisions.ts`). Production deployment remains unverified.

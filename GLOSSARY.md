@@ -89,12 +89,24 @@ The pay-agreement category: monthly, hourly, daily, contract, lumpsum, or custom
 _Avoid_: Employee Type, Employment status, Pay type
 
 **Pay Basis**:
-The agreed method for earning pay, such as monthly salary or pay per payable hour. It is independent of Employment Term and Client Deployment.
+The agreed method for earning base pay: a monthly salary or a wage per Payable Hour. It is independent of Employment Term and Client Deployment.
 _Avoid_: Employee Type, Contract (when meaning a pay formula)
+
+**Agreed Monthly Gross**:
+The Employee's agreed earnings for a full payable month, including recurring allowances and before employee deductions. It excludes employer contributions and is not take-home pay.
+_Avoid_: CTC, Net Pay, Basic
+
+**Agreed Hourly Wage**:
+The amount the Employee earns per Payable Hour under the Salary Profile. It is not derived from CTC or the rate billed to a client.
+_Avoid_: Client billing rate, CTC-based Hourly Rate
 
 **Payable Hours**:
 Hours on a submitted Timesheet that earn pay under the Employee's agreement after the required review. A submitted zero is valid; a missing submission has no Payable Hours to read.
 _Avoid_: Logged Hours (when meaning hours approved for pay), Billable hours
+
+**Timesheet Approval**:
+A payroll reviewer's sign-off on one Employee's Payable Hours for one month. It distinguishes a confirmed zero from missing or unavailable hours.
+_Avoid_: Attendance approval, Logged Hours, Payroll Run finalization
 
 **Employment Term**:
 Whether employment is ongoing or limited to an agreed period. A fixed term does not determine the Pay Basis.
@@ -149,10 +161,14 @@ The inflation-linked component of Basic+DA, read from `payroll_schedules` (compo
 \_Avoid*: Allowance without qualifier
 
 **Gross**:
-The month's earnings before deductions — Hourly Rate × Logged Hours, from which
-basic+da+hra+conveyance+call*allowance+other_allowances+bonus+incentive are
-derived. Never the Salary Profile's agreed `gross_salary`, and never CTC itself.
-\_Avoid*: CTC, Basic, Salary (ambiguous)
+The month's earnings before deductions. A monthly Pay Basis agreement's base is
+its **Agreed Monthly Gross** prorated for the employment window and confirmed
+unpaid leave; a legacy agreement's is Hourly Rate × Logged Hours. The slip's
+basic+da+hra+conveyance+call*allowance+other_allowances+bonus+incentive split
+comes out of that base. Never the Salary Profile's agreed `gross_salary`, and
+never CTC itself.
+\_Avoid*: CTC, Basic, Salary (ambiguous), Agreed Monthly Gross (when meaning the
+month's prorated figure)
 
 **CTC**:
 Cost to company — the agreement's explicit monthly
@@ -439,6 +455,16 @@ when no Project hours are logged. Worked-hours overtime counts every minute past
 Punches feed Time Present and the Attendance Record's times instead.
 _Avoid_: Attendance Record (the daily cell), Logged Hours (the Project effort it
 includes), Payable OT (the paid variant)
+
+**Timesheet Submission**:
+An Employee's explicit monthly record that their Payable Hours and the
+Project-logged evidence behind them are ready for payroll. It freezes the
+recorded hours, evidence, actor, and time for one Employee and month. A genuine
+zero needs the same submit action; a failed or ambiguous work read blocks it. A
+later correction appends a new version and never changes a version already
+recorded on a Payroll Slip.
+_Avoid_: Timesheet Approval (a payroll reviewer's sign-off), Saved Timesheet,
+Payroll Run finalization
 
 **Project Team Member**:
 A person explicitly included in a Project's team. Assignment to a Project Activity alone does not establish team membership.

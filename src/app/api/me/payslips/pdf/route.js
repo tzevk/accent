@@ -9,6 +9,7 @@ import { linkedEmployeeId } from '@/app/api/me/_lib/session-employee';
 import { normalizeSlips, renderSlipsPdf } from '@/lib/slip-pdf';
 import { slipPdfFilename } from '@/lib/payroll';
 import { readSlipSalaryContexts } from '@/lib/payroll-slip-salary';
+import { loadAdditionalSalaryLinesForSlips } from '@/server/payroll-corrections/apply';
 
 /**
  * GET /api/me/payslips/pdf?month=YYYY-MM — the signed-in employee's own Payroll
@@ -89,6 +90,12 @@ export async function GET(request) {
 			...slip,
 			salary_context: contexts[index],
 		}));
+		const additionalSalariesBySlip =
+			await loadAdditionalSalaryLinesForSlips(db, contextualSlips);
+		for (const slip of contextualSlips) {
+			slip.additional_salaries =
+				additionalSalariesBySlip.get(Number(slip.id)) ?? [];
+		}
 
 		const normalizedSlips = await normalizeSlips(
 			db,

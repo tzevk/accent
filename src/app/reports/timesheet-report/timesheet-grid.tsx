@@ -6,6 +6,8 @@ import {
 	hasApplicationLeave,
 	leaveDaysForStatus,
 } from '@/lib/leave-classification';
+import type { TimesheetSubmissionSummary } from '@/lib/timesheet-submission';
+import type { ProjectWorkReviewSummary } from '@/lib/project-work-reviews';
 
 /**
  * The Timesheet grid's own row and cell rendering, shared by both readers of
@@ -99,6 +101,19 @@ export interface TimesheetGridData {
 	summary: TsSummary;
 	hours: TsMonthlyHours;
 	settings: { standard_working_hours: number; half_day_hours: number };
+	/**
+	 * The current submitted version for payroll, if any. The grid itself does
+	 * not render it; My Timesheet and the admin report show it beside the
+	 * Employee so live hours and submitted hours stay distinguishable.
+	 */
+	submission?: TimesheetSubmissionSummary | null;
+	/**
+	 * Current Project Lead review per Project for the month. It is optional
+	 * evidence: absence means not reviewed, and payroll never requires it.
+	 */
+	project_work_reviews?: ProjectWorkReviewSummary[] | null;
+	/** True when the optional review read failed; do not read it as not reviewed. */
+	project_work_reviews_unavailable?: boolean;
 }
 
 export interface TimesheetGridProps {

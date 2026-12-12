@@ -11,6 +11,7 @@
 | [auth.ts](../../../../e2e/support/auth.ts)                                     | Fills the real `/signin` form and waits for `/admin/dashboard` or `/user/dashboard`; there is no bypass                                                         |
 | [hr-navigation.ts](../../../../e2e/support/hr-navigation.ts)                   | Opens HR links through the permission-filtered header and waits for the destination.                                                                            |
 | [payroll-review-journey.ts](../../../../e2e/support/payroll-review-journey.ts) | Typed company-sheet projection assertions, column lookup, frozen identity-column layout, slip document text and a payroll-write request guard                   |
+| [hr-navigation.ts](../../../../e2e/support/hr-navigation.ts)                   | Opens the permission-scoped HR group on desktop and mobile and chooses a destination through its visible link                                                   |
 | [salary-profile-journey.ts](../../../../e2e/support/salary-profile-journey.ts) | Salary directory/editor journey mechanics, command settle barrier, stale-editor conflict, generation, dirty-navigation proof and independent state expectations |
 
 ## Base test and runtime

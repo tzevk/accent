@@ -34,6 +34,11 @@ export const PAYROLL_AUDIT_ENTITY = {
 	SALARY_PROFILE: 'salary_profile',
 	COMPONENT_RATE: 'component_rate',
 	PAYROLL_CALCULATION_SETTINGS: 'payroll_calculation_settings',
+	// Vocabulary shared by the #486 payroll lifecycle tickets. #493 owns the
+	// single enum-widening migration so #494–#497 add no competing ALTERs.
+	PAYROLL_CORRECTION: 'payroll_correction',
+	ADDITIONAL_SALARY: 'additional_salary',
+	PROJECT_WORK_REVIEW: 'project_work_review',
 };
 
 /** action values written here. The column's enum is widened by
@@ -49,6 +54,12 @@ export const PAYROLL_AUDIT_ACTION = {
 	CORRECT: 'correct',
 	REVISE: 'revise',
 	CANCEL: 'cancel',
+	// Draft review (#493) and the per-slip lifecycle that follows it.
+	EDIT_COMPONENT: 'edit_component',
+	RECALCULATE: 'recalculate',
+	SUBMIT: 'submit',
+	APPLY_ADDITIONAL_SALARY: 'apply_additional_salary',
+	WITHDRAW_REVIEW: 'withdraw_review',
 };
 
 /** Row bookkeeping nobody disputes — never worth storing in a snapshot. */

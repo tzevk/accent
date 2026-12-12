@@ -11,6 +11,7 @@ import {
 	PERMISSIONS,
 } from '@/utils/api-permissions';
 import { formatMonth } from '@/lib/format';
+import { istDate } from '@/lib/work-periods';
 import {
 	PayrollGenerationError,
 	calculateEmployeePayroll,
@@ -21,11 +22,14 @@ import {
 } from '@/utils/payroll-calculator';
 import { loadPayrollRunRoster } from '@/lib/payroll-run-roster';
 import { SALARY_WRITE_ISOLATION } from '@/lib/salary-write-isolation';
+import { lockPayrollCutover } from '@/lib/payroll-cutover';
 import {
 	payrollPeriod,
 	findPayrollRun,
 	createDraftPayrollRun,
-	isRunLocked,
+	findMonthSlips,
+	isRunClosed,
+	reviewPayrollRoster,
 } from '@/app/api/payroll/_lib/payroll-run';
 
 const refusalResponse = (error) =>
@@ -119,8 +123,10 @@ const activatedPreviewResponse = (result, { calculator, month }) => {
  * must resolve from stored evidence alone.
  *
  * Generating creates the month's Payroll Run as `draft` on first use and
- * reuses it afterwards; a finalized run locks the month and refuses to
- * regenerate its Payroll Slips (issue #242).
+ * reuses it afterwards. A finalized/paid run is closed and refuses generation.
+ * A `processing` run — a partial submission — still accepts generation, but
+ * only for missing drafts: every writer refuses or skips an existing slip, so
+ * a submitted Payroll Slip is never replaced (#486).
  *
  * Every mode — single, batch, all and the legacy preview — takes its membership and
  * Salary Profile from `loadPayrollRunRoster`, except an activated
@@ -243,6 +249,103 @@ export async function POST(request) {
 		// rows and the completeness gate all compare the same DATE.
 		const periodMonth = period.month;
 
+		// Month-wide preview - price every ready member of the month and report
+		// the roster partition, without creating a run or writing a slip.
+		if (preview && !employee_id) {
+			let db;
+			try {
+				db = await dbConnect();
+				const roster = await loadPayrollRunRoster(db, periodMonth);
+				const monthSlips = await findMonthSlips(db, periodMonth);
+				const review = reviewPayrollRoster(roster, monthSlips);
+				const summarizeExcluded = (person) => ({
+					employee_id: person.employee_id,
+					employee_code: person.employee_code,
+					name: person.name,
+					reason: person.reason,
+					reason_label: person.reason_label,
+					detail: person.detail,
+					fix: person.fix,
+				});
+				const alreadyExisting = review.people
+					.filter((person) => person.has_slip)
+					.map(summarizeExcluded);
+				const excluded = review.people
+					.filter(
+						(person) =>
+							!person.has_slip &&
+							person.state === 'excluded' &&
+							person.reason !== 'missing_slip'
+					)
+					.map(summarizeExcluded);
+				const payrolls = [];
+				const failed = [];
+				for (const member of review.eligible) {
+					if (member.has_slip) continue;
+					try {
+						const payroll = await calculateEmployeePayroll(
+							member.employee_id,
+							periodMonth,
+							{
+								db,
+								roster,
+								member,
+								salaryProfile: member.salary_profile,
+							}
+						);
+						if (payroll) {
+							payrolls.push({
+								employee_id: payroll.employee_id,
+								employee_code: member.employee_code,
+								name: member.name,
+								pay_basis: payroll.pay_basis,
+								agreed_monthly_gross: payroll.agreed_monthly_gross,
+								agreed_hourly_wage: payroll.agreed_hourly_wage,
+								proration: payroll.proration,
+								payable_hours: payroll.payable_hours,
+								timesheet_submission_id: payroll.timesheet_submission_id,
+								timesheet_submission_version:
+									payroll.timesheet_submission_version,
+								gross: payroll.gross,
+								total_earnings: payroll.total_earnings,
+								total_deductions: payroll.total_deductions,
+								net_pay: payroll.net_pay,
+								ctc_used: payroll.ctc_used,
+								basis_hours: payroll.basis_hours,
+								hourly_rate: payroll.hourly_rate,
+								logged_hours: payroll.logged_hours,
+							});
+						}
+					} catch (error) {
+						failed.push({
+							employee_id: member.employee_id,
+							employee_code: member.employee_code,
+							name: member.name,
+							error: error.message,
+						});
+					}
+				}
+				return NextResponse.json({
+					success: true,
+					preview: true,
+					month: periodMonth,
+					payrolls,
+					created: [],
+					already_existing: alreadyExisting,
+					excluded,
+					failed,
+				});
+			} finally {
+				if (db) {
+					try {
+						db.release();
+					} catch {
+						// Ignore release errors
+					}
+				}
+			}
+		}
+
 		// Preview mode - calculate without saving
 		if (preview && employee_id) {
 			let db;
@@ -320,6 +423,22 @@ export async function POST(request) {
 			}
 		}
 
+		// ADR-0039: slips are created only after the payroll month has ended in
+		// IST. Preview above is deliberately allowed for any month.
+		const currentIstMonth = istDate(Date.now()).slice(0, 7);
+		if (periodMonth.slice(0, 7) >= currentIstMonth) {
+			return NextResponse.json(
+				{
+					success: false,
+					error: `The Payroll Run for ${formatMonth(
+						periodMonth
+					)} can only be created after the month ends in IST.`,
+					code: 'payroll_month_not_ended',
+				},
+				{ status: 422 }
+			);
+		}
+
 		const generates =
 			!!all ||
 			(Array.isArray(employee_ids) && employee_ids.length > 0) ||
@@ -341,15 +460,19 @@ export async function POST(request) {
 		// taken here is what serialises this insert batch against Finalize.
 		const outcome = await withTransaction(
 			async (db) => {
+				// Settings before the run row: a cutover selection takes the exclusive
+				// lock and validates the unused month under SERIALIZABLE, so pricing
+				// either reads the committed boundary or waits for the selection.
+				await lockPayrollCutover(db, { shared: true });
 				let run = await findPayrollRun(db, period, { forUpdate: true });
-				if (isRunLocked(run)) {
+				if (isRunClosed(run)) {
 					return {
 						status: 409,
 						body: {
 							success: false,
 							error: `The Payroll Run for ${formatMonth(
 								periodMonth
-							)} is finalized — the month is locked, so Payroll Slips cannot be regenerated.`,
+							)} is ${run.status} and locked — its Payroll Slips are recorded and cannot be generated again.`,
 						},
 					};
 				}
@@ -359,14 +482,14 @@ export async function POST(request) {
 					// Re-read with the lock: a concurrent first Generate may have created
 					// (and then finalized) the row between the insert and this lookup.
 					run = await findPayrollRun(db, period, { forUpdate: true });
-					if (isRunLocked(run)) {
+					if (isRunClosed(run)) {
 						return {
 							status: 409,
 							body: {
 								success: false,
 								error: `The Payroll Run for ${formatMonth(
 									periodMonth
-								)} is finalized — the month is locked, so Payroll Slips cannot be regenerated.`,
+								)} is ${run.status} and locked — its Payroll Slips are recorded and cannot be generated again.`,
 							},
 						};
 					}
@@ -451,6 +574,16 @@ export async function POST(request) {
 						success: true,
 						message: 'Payroll slip generated successfully',
 						data: slip,
+						created: [
+							{
+								employee_id: slip.employee_id,
+								gross: slip.gross,
+								net_pay: slip.net_pay,
+							},
+						],
+						already_existing: [],
+						excluded: [],
+						failed: [],
 						run,
 					},
 				};

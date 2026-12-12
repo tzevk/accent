@@ -90,7 +90,12 @@ const profile = (
 });
 
 const canonical: SalaryProfileRow[] = [
-	profile(100, 1, '2024-01-01', { employer_cost: 50000 }),
+	profile(100, 1, '2024-01-01', {
+		employer_cost: 50000,
+		pay_basis: 'monthly',
+		agreed_monthly_gross: 52000,
+		agreed_hourly_wage: null,
+	}),
 	// Future-only: must never price 2026-11.
 	profile(101, 2, '2026-12-01', { employer_cost: 60000 }),
 	// Overlapping covering agreements are ambiguous, never newest-wins.
@@ -249,6 +254,23 @@ const rowFor = (result: SalaryProfileDirectoryResult, id: number) => {
 };
 
 describe('salary profile directory — requested period, not newest history', () => {
+	it('exposes the agreed Pay Basis and marks an agreement without terms as legacy', () => {
+		const result = build(datePeriod('2026-11-15'));
+
+		expect(rowFor(result, 1).agreement?.pay_terms).toEqual({
+			pay_basis: 'monthly',
+			agreed_monthly_gross: 52000,
+			agreed_hourly_wage: null,
+			legacy: false,
+		});
+		expect(rowFor(result, 7).agreement?.pay_terms).toEqual({
+			pay_basis: null,
+			agreed_monthly_gross: null,
+			agreed_hourly_wage: null,
+			legacy: true,
+		});
+	});
+
 	it('keeps a future-only Employee in the missing filter instead of pricing the past', () => {
 		const result = build(datePeriod('2026-11-15'), { stream: 'missing' });
 		const ids = result.data.map((row) => row.id);

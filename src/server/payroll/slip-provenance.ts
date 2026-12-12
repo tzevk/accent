@@ -232,8 +232,11 @@ const DECIMAL_PATTERN = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
 const MONTH_PATTERN = /^[1-9]\d{3}-(?:0[1-9]|1[0-2])$/;
 const CALCULATOR_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const BASELINE_REVISION_PATTERN = /^[a-f0-9]{40}$/;
+// Submission ids are the stored Timesheet submission row ids (decimal
+// strings on the combined #486+#501 table); UUIDs from pre-combination
+// provenance rows stay readable.
 const UUID_PATTERN =
-	/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+	/^(?:\d+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 const REVISION_PATTERN = /^[a-f0-9]{64}$/;
 const PAYABLE_HOURS_PATTERN = /^\d{1,7}\.\d{9}$/;
 
@@ -410,7 +413,7 @@ function normalizeTimesheet(
 		typeof input.submissionId !== 'string' ||
 		!UUID_PATTERN.test(input.submissionId)
 	) {
-		fail('invalid_input', 'Submitted Timesheet id must be a UUID.');
+		fail('invalid_input', 'Submitted Timesheet id is invalid.');
 	}
 	if (
 		typeof input.revision !== 'string' ||

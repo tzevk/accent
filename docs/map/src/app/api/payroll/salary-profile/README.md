@@ -48,6 +48,7 @@ Query: required positive `employee_id`; optional `date` and `month`.
 
 - `payroll:read` is the only gate.
 - The route passes `{ update: false, delete: false }` to the reader, so the timeline is read-only even for a caller who could otherwise update. Payroll Agreement write availability comes from the agreements route.
+- Each agreement in the timeline carries `pay_terms`; an agreement without a Pay Basis reads `pay_terms.legacy: true` — the API never infers a basis or amount from CTC or a legacy gross. The `runSalaryCommand` core keeps the dated-revision rules (including agreed Pay Basis validation) for library callers; this HTTP path writes nothing and answers `409 legacy_salary_profile_read_only` after authorization.
 - `withDb` supplies the connection; `readSalaryTimeline` returns the employee identity, server date, as-of date, month, timeline version, permissions, use state, basis, leave usage, agreement list, current selection, and legacy current state.
 - A missing employee returns `404`.
 - A date and month conflict is rejected by the reader.

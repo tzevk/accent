@@ -41,6 +41,7 @@ import {
 	parseProvidedSettings,
 	positiveInteger,
 	readCommandState,
+	resolveProvidedPayTerms,
 	selectingIds,
 	serverPayrollDate,
 	sortAgreements,
@@ -1009,6 +1010,9 @@ async function createInitial(
 	if (settings.da_year === undefined) {
 		settings.da_year = Number(now.slice(0, 4));
 	}
+	const payTerms = resolveProvidedPayTerms(settings, null);
+	if (!payTerms.ok) return payTerms.failure;
+	Object.assign(settings, payTerms.values);
 	const newRow: SalaryProfileRow = {
 		id: tempId,
 		employee_id: employeeId,
@@ -1131,6 +1135,10 @@ async function correctUnused(
 	const ambiguousFailure = ambiguousCandidateFailure(state, agreementId);
 	if (ambiguousFailure !== null) return ambiguousFailure;
 
+	const payTerms = resolveProvidedPayTerms(command.settings, target);
+	if (!payTerms.ok) return payTerms.failure;
+	const settings: Values = { ...command.settings, ...payTerms.values };
+
 	const parsed = parseEffectiveFrom(command.effectiveFrom ?? targetStart, true);
 	if (parsed === null) {
 		return sqlFailure(
@@ -1218,7 +1226,7 @@ async function correctUnused(
 			: planRange(state.canonical, agreementId, start, agreementId);
 	const updatedRow: SalaryProfileRow = {
 		...target,
-		...command.settings,
+		...settings,
 		employer_cost: command.ctc,
 		std_hours_per_day: command.hours,
 		effective_from: start,
@@ -1242,7 +1250,7 @@ async function correctUnused(
 	if (periodFailure !== null) return periodFailure;
 
 	const values: Values = {
-		...command.settings,
+		...settings,
 		employer_cost: command.ctcText,
 		std_hours_per_day: command.hours,
 		effective_from: start,
@@ -1376,6 +1384,9 @@ async function createRevision(
 	}
 
 	const settings = copiedSettings(target, command.settings);
+	const payTerms = resolveProvidedPayTerms(settings, null);
+	if (!payTerms.ok) return payTerms.failure;
+	Object.assign(settings, payTerms.values);
 	const tempId = maxAgreementId(state.canonical) + 1;
 	const salaryType =
 		command.salaryType ?? textValue(target.salary_type) ?? 'monthly';

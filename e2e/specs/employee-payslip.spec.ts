@@ -7,7 +7,8 @@ import {
 	openMobileHrMenu,
 } from '../support/hr-navigation.ts';
 import {
-	readPayrollRunState,
+	HR_SUBMITTED_AT,
+	readEmployeePayslipState,
 	seedEmployeePayslipFixture,
 	type EmployeePayslipFixture,
 } from '../fixtures/payroll-operations.ts';
@@ -47,10 +48,10 @@ test.afterEach(async () => {
 });
 
 // Actor: The current Employee, signed in with an ordinary account whose empty custom role grants no payroll permission.
-// Starting state: One finalized Payroll Run month whose only Payroll Slip belongs to that Employee and is already paid on its month-end date.
-// Action: Open the HR group on desktop and mobile, open My Payroll Slips, download the month's PDF, then reload the page.
-// Proof: The HR group exposes My Payroll Slips and My Timesheet and no payroll administration destination; the row shows the month, ₹45,000.00, paid and the payment date before and after reload; the downloaded file is named for this Employee and month, is a real PDF containing that same identity and month, and the independent database read keeps the slip paid on that date.
-test('an employee opens a paid Payslip and downloads the matching PDF', async ({
+// Starting state: The Employee's own finalized, submitted, paid slip; the same Employee's unpaid draft slip under a draft run; and another Employee's submitted paid slip in a different month.
+// Action: Open the HR group on desktop and mobile, open My Payroll Slips, download the own PDF, try the draft and colleague months' PDF routes, and reload.
+// Proof: The HR group exposes My Payroll Slips and My Timesheet and no payroll administration destination; the page and PDF show only the own submitted month and net; the draft and colleague document routes answer 404; the independent read keeps the own slip submitted/paid and the draft unsubmitted.
+test('an employee sees and downloads only their own submitted Payslip', async ({
 	page,
 	db,
 	namespace,
@@ -61,6 +62,8 @@ test('an employee opens a paid Payslip and downloads the matching PDF', async ({
 	const run = seeded.run;
 	const month = monthLabel(run.month);
 	const paidOn = dateLabel(seeded.paymentDate);
+	const draftMonth = monthLabel(seeded.draft.run.month);
+	const colleagueMonth = monthLabel(seeded.colleague.run.month);
 	const expectedFilename = `Payroll_Slip_${employee.fullName.replace(
 		/\s+/g,
 		'_'
@@ -103,6 +106,12 @@ test('an employee opens a paid Payslip and downloads the matching PDF', async ({
 	await expect(payslipRow()).toContainText(currencyLabel(45_000));
 	await expect(payslipRow().getByText('paid', { exact: true })).toBeVisible();
 	await expect(payslipRow()).toContainText(paidOn);
+	// Own draft and another Employee's published month never appear.
+	await expect(page.getByText(draftMonth, { exact: true })).toHaveCount(0);
+	await expect(page.getByText(colleagueMonth, { exact: true })).toHaveCount(0);
+	await expect(page.getByText(seeded.colleague.employee.fullName)).toHaveCount(
+		0
+	);
 
 	const downloadPromise = page.waitForEvent('download');
 	await payslipRow().getByRole('button', { name: 'PDF', exact: true }).click();
@@ -120,6 +129,19 @@ test('an employee opens a paid Payslip and downloads the matching PDF', async ({
 	);
 	expect(pdfText).toContain('NET SALARY PAYABLE');
 	expect(pdfText).toContain('45,000');
+	expect(pdfText).not.toContain(seeded.colleague.employee.fullName);
+
+	// The server scopes both document visibility and identity: a draft month
+	// and another Employee's submitted month are the same not-found answer.
+	for (const hiddenMonth of [
+		seeded.draft.run.monthSlug,
+		seeded.colleague.run.monthSlug,
+	]) {
+		const hidden = await page.request.get(
+			`/api/me/payslips/pdf?month=${hiddenMonth}`
+		);
+		expect(hidden.status()).toBe(404);
+	}
 
 	await page.reload();
 	await expect(
@@ -140,20 +162,34 @@ test('an employee opens a paid Payslip and downloads the matching PDF', async ({
 		mobileSheet.getByRole('link', { name: 'Payroll Run', exact: true })
 	).toHaveCount(0);
 
-	const stored = await readPayrollRunState(db, seeded);
-	expect(stored.run?.status).toBe('finalized');
-	expect(stored.slips).toEqual([
-		{
-			id: seeded.slip.id,
-			employeeId: employee.employeeId,
-			month: run.month,
-			paymentStatus: 'paid',
-			paymentDate: seeded.paymentDate,
-			paymentReference: null,
-			totalEarnings: 50_000,
-			totalDeductions: 5_000,
-			netPay: 45_000,
-			employerCost: 50_000,
-		},
-	]);
+	const stored = await readEmployeePayslipState(db, seeded);
+	expect(stored.own).toHaveLength(1);
+	expect(stored.own[0]).toMatchObject({
+		id: seeded.slip.id,
+		employeeId: employee.employeeId,
+		month: run.month,
+		paymentStatus: 'paid',
+		paymentDate: seeded.paymentDate,
+		submittedAt: HR_SUBMITTED_AT,
+		submittedBy: seeded.operator.userId,
+		totalEarnings: 50_000,
+		totalDeductions: 5_000,
+		netPay: 45_000,
+		employerCost: 50_000,
+	});
+	expect(stored.draft[0]).toMatchObject({
+		id: seeded.draft.slip.id,
+		employeeId: employee.employeeId,
+		month: seeded.draft.run.month,
+		paymentStatus: 'pending',
+		submittedAt: null,
+		submittedBy: null,
+	});
+	expect(stored.colleague[0]).toMatchObject({
+		id: seeded.colleague.slip.id,
+		employeeId: seeded.colleague.employee.employeeId,
+		month: seeded.colleague.run.month,
+		paymentStatus: 'paid',
+		submittedAt: HR_SUBMITTED_AT,
+	});
 });

@@ -473,6 +473,158 @@ describe('Salary Profile selection', () => {
 		expect(member.salary_profile?.employer_cost).toBe(0);
 	});
 
+	it('does not require a CTC for a monthly agreement with agreed pay terms', () => {
+		const member = onlyMember(
+			build({
+				cutover_month: MONTH,
+				employees: [employee()],
+				canonical_profiles: [
+					profile({
+						id: 10,
+						employer_cost: null,
+						gross_salary: null,
+						gross: null,
+						pay_basis: 'monthly',
+						agreed_monthly_gross: '52000.00',
+					}),
+				],
+			})
+		);
+
+		expect(member.profile_id).toBe(10);
+		expect(member.salary_issue).toBeNull();
+		expect(member.salary_ctc_source).toBe('none');
+		expect(member.salary_profile?.pay_basis).toBe('monthly');
+		expect(member.salary_profile?.agreed_monthly_gross).toBe('52000.00');
+	});
+
+	it('names a monthly agreement whose agreed gross is missing', () => {
+		const member = onlyMember(
+			build({
+				cutover_month: MONTH,
+				employees: [employee()],
+				canonical_profiles: [
+					profile({
+						id: 10,
+						employer_cost: 30_000,
+						pay_basis: 'monthly',
+						agreed_monthly_gross: null,
+					}),
+				],
+			})
+		);
+
+		expect(member.salary_issue).toBe('salary_agreed_amount_missing');
+	});
+
+	it('does not require a CTC for an hourly agreement with an agreed hourly wage', () => {
+		const member = onlyMember(
+			build({
+				cutover_month: MONTH,
+				employees: [employee()],
+				canonical_profiles: [
+					profile({
+						id: 10,
+						employer_cost: null,
+						gross_salary: null,
+						gross: null,
+						pay_basis: 'hourly',
+						agreed_hourly_wage: '275.50',
+					}),
+				],
+			})
+		);
+
+		expect(member.profile_id).toBe(10);
+		expect(member.salary_issue).toBeNull();
+		expect(member.salary_ctc_source).toBe('none');
+		expect(member.salary_profile?.pay_basis).toBe('hourly');
+		expect(member.salary_profile?.agreed_hourly_wage).toBe('275.50');
+	});
+
+	it('names an hourly agreement whose agreed hourly wage is missing', () => {
+		const member = onlyMember(
+			build({
+				cutover_month: MONTH,
+				employees: [employee()],
+				canonical_profiles: [
+					profile({
+						id: 10,
+						employer_cost: 30_000,
+						pay_basis: 'hourly',
+						agreed_hourly_wage: null,
+					}),
+				],
+			})
+		);
+
+		expect(member.salary_issue).toBe('salary_agreed_amount_missing');
+	});
+
+	it('prices a month before the cutover with the historical formula even when the agreement has agreed terms', () => {
+		const member = onlyMember(
+			build({
+				// The cutover starts a month later; October keeps its existing rule.
+				cutover_month: '2026-11-01',
+				employees: [employee()],
+				canonical_profiles: [
+					profile({
+						id: 10,
+						employer_cost: 30_000,
+						pay_basis: 'monthly',
+						agreed_monthly_gross: '52000.00',
+					}),
+				],
+			})
+		);
+
+		expect(member.salary_issue).toBeNull();
+		expect(member.salary_ctc_source).toBe('employer_cost');
+		// The projection clears the agreed fields; the stored agreement is not
+		// rewritten, and the month prices from CTC × Logged Hours.
+		expect(member.salary_profile?.pay_basis).toBeNull();
+		expect(member.salary_profile?.agreed_monthly_gross).toBeNull();
+		expect(member.salary_profile?.employer_cost).toBe(30_000);
+	});
+
+	it('names a legacy agreement as unreviewed at or after the cutover', () => {
+		const member = onlyMember(
+			build({
+				cutover_month: MONTH,
+				employees: [employee()],
+				canonical_profiles: [
+					profile({
+						id: 10,
+						employer_cost: 30_000,
+						gross_salary: 30_000,
+					}),
+				],
+			})
+		);
+
+		expect(member.salary_issue).toBe('salary_agreed_terms_unreviewed');
+		expect(member.salary_profile?.pay_basis ?? null).toBeNull();
+	});
+
+	it('keeps a legacy agreement on the CTC rule before the cutover', () => {
+		const member = onlyMember(
+			build({
+				cutover_month: '2026-11-01',
+				employees: [employee()],
+				canonical_profiles: [
+					profile({
+						id: 10,
+						employer_cost: 30_000,
+						gross_salary: null,
+					}),
+				],
+			})
+		);
+
+		expect(member.salary_issue).toBeNull();
+		expect(member.salary_ctc_source).toBe('employer_cost');
+	});
+
 	it('reports a covering agreement with no CTC without inventing a gross', () => {
 		const member = onlyMember(
 			build({
@@ -1097,6 +1249,8 @@ describe('loadPayrollRunRoster', () => {
 					return [[profile({ employee_id: 1 })], undefined];
 				}
 				if (sql.includes('FROM salary_structures')) return [[], undefined];
+				if (sql.includes('FROM payroll_cutover'))
+					return [[{ cutover_month: null }], undefined];
 				if (sql.includes('FROM payroll_slips')) return [[], undefined];
 				if (sql.includes('FROM logged_activity_assignments'))
 					return [[], undefined];
@@ -1166,6 +1320,8 @@ describe('loadPayrollRunRoster', () => {
 					return [[profile({ id: 12, employee_id: 2 })], undefined];
 				}
 				if (text.includes('FROM salary_structures')) return [[], undefined];
+				if (text.includes('FROM payroll_cutover'))
+					return [[{ cutover_month: null }], undefined];
 				if (text.includes('FROM payroll_slips')) return [[], undefined];
 				if (text.includes('FROM logged_activity_assignments'))
 					return [[], undefined];
@@ -1192,7 +1348,8 @@ describe('loadPayrollRunRoster', () => {
 		const employeeIndex = calls.findIndex((call) =>
 			call.sql.includes('CONCAT_WS')
 		);
-		expect(lockIndex).toBe(0);
+		expect(calls[0].sql).toContain('FROM payroll_cutover');
+		expect(lockIndex).toBe(1);
 		expect(employeeIndex).toBeGreaterThan(lockIndex);
 		expect(calls[lockIndex].params).toEqual([2]);
 		expect(calls[lockIndex].sql).toContain('FOR UPDATE');
@@ -1267,6 +1424,8 @@ describe('loadPayrollRunRoster', () => {
 					return [[], undefined];
 				}
 				if (text.includes('FROM salary_structures')) return [[], undefined];
+				if (text.includes('FROM payroll_cutover'))
+					return [[{ cutover_month: null }], undefined];
 				if (text.includes('FROM payroll_slips')) return [[], undefined];
 				if (text.includes('FROM logged_activity_assignments'))
 					return [[], undefined];
@@ -1282,7 +1441,8 @@ describe('loadPayrollRunRoster', () => {
 		const lockIndex = calls.findIndex((call) =>
 			call.sql.includes('SELECT id, joining_date, hire_date, isDelete')
 		);
-		expect(candidateIndex).toBe(0);
+		expect(calls[0].sql).toContain('FROM payroll_cutover');
+		expect(candidateIndex).toBe(1);
 		expect(lockIndex).toBeGreaterThan(candidateIndex);
 		// The snapshot is not itself locking; the sorted ids it returned are.
 		expect(calls[candidateIndex].sql).not.toContain('FOR UPDATE');
@@ -1324,6 +1484,8 @@ describe('loadPayrollRunRoster', () => {
 					return [[profile({ id: 12, employee_id: 2 })], undefined];
 				}
 				if (text.includes('FROM salary_structures')) return [[], undefined];
+				if (text.includes('FROM payroll_cutover'))
+					return [[{ cutover_month: null }], undefined];
 				if (text.includes('FROM payroll_slips')) return [[], undefined];
 				if (text.includes('FROM logged_activity_assignments'))
 					return [[], undefined];

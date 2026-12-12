@@ -74,8 +74,9 @@ Follow [map maintenance](../CODING_STANDARDS.md#architecture-map) when that cont
 Architecture decision records (ADRs) explain accepted choices and their tradeoffs.
 Read the relevant record before changing its behavior.
 
+[Agreed Pay Bases and reviewed work records](adr/0039-payroll-uses-agreed-pay-bases.md) is the accepted payroll design behind the HR Payroll Run lifecycle and the agreed-pay cutover.
 [Frappe payroll rules on Accent data](adr/0040-frappe-payroll-calculation-on-accent-data.md)
-defines the new calculation and keeps the existing Salary Profiles table read-only.
+defines the new calculation and keeps the existing Salary Profiles table read-only as a copy source.
 
 | Area                       | Decision records                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

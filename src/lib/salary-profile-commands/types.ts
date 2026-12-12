@@ -7,6 +7,7 @@
  */
 
 import type { SalaryAgreementSource } from '@/lib/salary-profile-timeline';
+import type { SalaryPayTerms } from '@/lib/salary-pay-terms';
 
 export type SalaryCommandOperation =
 	| 'create-initial'
@@ -78,6 +79,15 @@ export interface SalaryCommandInput extends SalaryCommandSettingsInput {
 	employer_cost?: number | string | null;
 	/** Required for create/correct/revise; finite and strictly positive. */
 	std_hours_per_day?: number | string | null;
+	/**
+	 * Agreed pay method (#489). Omitted preserves the stored value; null is the
+	 * legacy agreement and requires both agreed amounts to be cleared.
+	 */
+	pay_basis?: 'monthly' | 'hourly' | null;
+	/** Agreed earnings for a full payable month; required for a monthly basis. */
+	agreed_monthly_gross?: number | string | null;
+	/** Agreed wage per Payable Hour; required for an hourly basis. */
+	agreed_hourly_wage?: number | string | null;
 	cancellation_reason?: string | null;
 }
 
@@ -221,6 +231,8 @@ export interface SalaryTimelineAgreementDto {
 	actions: SalaryAction[];
 	action_blockers: SalaryActionBlocker[];
 	ctc: SalaryCtcDto;
+	/** Agreed pay method and its matching amount; no basis means legacy. */
+	pay_terms: SalaryPayTerms;
 	settings: Record<string, unknown>;
 	legacy_amounts: SalaryLegacyAmountsDto;
 }

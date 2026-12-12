@@ -23,11 +23,13 @@ Queries: `GET /api/payroll/runs?month=` returns run, summary, and readiness; `GE
 
 - A month with no run row reads "Not generated".
 - `paid` is derived from the slips, not stored on the run. It drops as soon as one slip leaves paid.
-- Generate posts `{ month, all: true, salary_type }` to `/api/payroll/generate`. It is disabled when the run is finalized.
-- Finalize re-reads the run, shows eligible count, headcount, gross, deductions, and net, then posts `/api/payroll/runs/finalize`. Finalizing freezes the validated roster and cost allocation and blocks further generation.
+- Generate posts `{ month, all: true, salary_type }` to `/api/payroll/generate`. It is disabled only on a finalized/paid run. On a `processing` run it is labelled **Generate Missing Slips** and can add only the missing drafts; submitted slips are never touched.
+- The Draft review panel lists only slips that are still drafts, including one whose Employee's pay agreement still needs review, and stays available while the run is `processing`.
+- Submit re-reads the run, shows eligible count, headcount, gross, deductions, and net, then posts `/api/payroll/runs/submit`. Each successful slip is recorded and freezes its own allocation; a complete run saves the validated roster. A missing agreement or employment input is named in the unsubmitted list instead of silently finalizing.
 - Mark month paid is available only for a finalized, not-yet-paid run. It posts every slip's payment date to `/api/payroll/runs/mark-paid`; each slip change is audit-logged.
 - Reopen is super-admin only, finalized-only, and allowed only while `summary.paid_slips === 0`. It returns the month to draft.
 - Completeness distinguishes live eligibility from a frozen roster. A historical `legacy` run has no saved roster and says coverage cannot be verified.
+- The completeness review names every expected Employee as ready or excluded, gives the one reason (employment dates, missing/ambiguous/unpriced agreement, missing slip) and links to the screen that fixes it. Missing, ambiguous, and unpriced agreement counts are shown, and slips outside the roster are listed with their slip link. `PayrollCompleteness` owns this panel; Finalize re-runs the same server review.
 - Exports use `/api/payroll/export-sheet` and `/api/payroll/bulk-pdf`, scoped by month and stream.
 - February PT is a flat `FEBRUARY_PT`; the column and totals substitute it, while deductions apply `ptAdjustmentFor`.
 - Company-sheet rows must cover every Payroll-stream row. A mismatch raises a visible warning; amounts remain as recorded.
@@ -51,7 +53,7 @@ The shared layout gate is the one permission check for both pages.
 ## Workarounds and traps
 
 - Do not recompute Basic, DA, Gross, Deductions, or Net from profile fields on the run page; use `normalizedSlipFigures` plus the February PT adjustment. ADR-0009 owns the snapshot rule.
-- A finalized month is locked; corrections require the super-admin reopen, and reopen is refused once any slip is paid.
+- A finalized month is locked; corrections require the super-admin reopen, and reopen is refused once any slip is paid. A `processing` month stays open to Generate of missing drafts and Draft review, but submitted rows are immutable.
 - `readRun` treats a failed response as three nulls; a read error is surfaced separately by React Query.
 - The Contract stream uses its own table and never reads company-sheet projections.
 - Slip detail queries the listing endpoint with `id=`; an empty 200 means "not found", which the page states itself.

@@ -130,6 +130,7 @@ export const DRAFT_SLIP_INSERT_COLUMNS = [
 	'salary_profile_id',
 	'salary_profile_source',
 	'salary_type',
+	'timesheet_submission_id',
 ] as const;
 
 export type DraftSlipColumn = (typeof DRAFT_SLIP_INSERT_COLUMNS)[number];
@@ -918,6 +919,15 @@ export function buildPayrollDraftPlan(
 		salary_profile_id: agreementId,
 		salary_profile_source: payrollAgreementSource,
 		salary_type: payStream === 'contract' ? 'contract' : payBasis,
+		// The stored version that priced an hourly slip, so the lifecycle
+		// readers (draft review, submission consumption) link the same row
+		// the provenance records. Monthly slips price no Timesheet: null.
+		timesheet_submission_id:
+			submittedTimesheet.state === 'submitted' &&
+			submittedTimesheet.submissionId !== null &&
+			/^\d+$/.test(submittedTimesheet.submissionId)
+				? Number(submittedTimesheet.submissionId)
+				: null,
 	};
 
 	const provenanceLine = (

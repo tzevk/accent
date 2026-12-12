@@ -1070,7 +1070,7 @@ async function main(): Promise<void> {
 
 		const [versionRows] = await reader.execute(
 			`SELECT version FROM employee_timesheet_submissions
-			  WHERE employee_id = ? AND month = '2026-07' ORDER BY version ASC`,
+			  WHERE employee_id = ? AND month = '2026-07-01' ORDER BY version ASC`,
 			[employeeId]
 		);
 		check(

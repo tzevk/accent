@@ -11,6 +11,10 @@ import {
 	fetchTimesheetMeta,
 	fetchTimesheetData,
 } from '@/app/reports/timesheet-report/data-source';
+import { toSubmissionSummary } from '@/lib/timesheet-submission';
+import { loadLatestTimesheetSubmission } from '@/server/timesheet-submission/store';
+import { readEmployeeProjectWorkReviews } from '@/server/project-work-reviews/store';
+import type { ProjectWorkReviewSummary } from '@/lib/project-work-reviews';
 
 /**
  * GET /api/reports/timesheet-report
@@ -93,10 +97,36 @@ export async function GET(request: Request) {
 		}
 
 		const data = await fetchTimesheetData(employeeId, month);
+		// Both readers describe the one stored version: the tagged submission
+		// the Frappe calculation consumes, and the lifecycle record the
+		// report screen shows beside the grid's live hours.
 		const submission = data.employee
 			? await readSubmittedTimesheet({ employeeId, month })
 			: undefined;
-		return NextResponse.json({ success: true, data, submission });
+		const record = await loadLatestTimesheetSubmission(employeeId, month);
+		// Project Lead review is optional evidence. A failed read must not hide
+		// the Timesheet or read as "not reviewed", so the payload names it.
+		let projectWorkReviews: ProjectWorkReviewSummary[] = [];
+		let projectWorkReviewsUnavailable = false;
+		try {
+			projectWorkReviews = await readEmployeeProjectWorkReviews(
+				employeeId,
+				month
+			);
+		} catch (reviewError) {
+			console.error('[timesheet-report] review read failed', reviewError);
+			projectWorkReviewsUnavailable = true;
+		}
+		return NextResponse.json({
+			success: true,
+			data: {
+				...data,
+				submission: record ? toSubmissionSummary(record) : null,
+				project_work_reviews: projectWorkReviews,
+				project_work_reviews_unavailable: projectWorkReviewsUnavailable,
+			},
+			submission,
+		});
 	} catch (error: unknown) {
 		console.error('Timesheet report error:', error);
 		return NextResponse.json(

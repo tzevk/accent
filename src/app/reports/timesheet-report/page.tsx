@@ -12,14 +12,20 @@ import Navbar from '@/components/Navbar';
 import SearchableSelect from '@/components/ui/searchable-select';
 import { useSessionRBAC } from '@/utils/client-rbac';
 import { apiGet } from '@/lib/api-client';
+import { formatDateTime, formatNumber } from '@/lib/format.js';
 import { hasProjectActivitiesFieldPermission } from '@/utils/report-permissions';
 import type { TimesheetSubmission } from '@/server/timesheets/submissions';
+import type { TimesheetSubmissionSummary as LifecycleSubmissionSummary } from '@/lib/timesheet-submission';
+import type { ProjectWorkReviewSummary } from '@/lib/project-work-reviews';
 import { TimesheetSubmissionSummary } from './submission-summary';
 import TimesheetGrid, {
 	monthLabel,
 	type TimesheetGridData,
 	type TsEmployee,
 } from './timesheet-grid';
+import TimesheetReviewStrip, {
+	type ProjectReviewRow,
+} from './review-strip';
 
 /**
  * The admin Timesheet report: one employee, one month, behind the report
@@ -40,7 +46,14 @@ interface TimesheetMeta {
 
 interface ApiResponse {
 	success: boolean;
-	data?: (TimesheetGridData & { logged_hours: number | null }) | null;
+	data?:
+		| (TimesheetGridData & {
+				logged_hours: number | null;
+				submission?: LifecycleSubmissionSummary | null;
+				project_work_reviews?: ProjectWorkReviewSummary[];
+				project_work_reviews_unavailable?: boolean;
+		  })
+		| null;
 	submission?: TimesheetSubmission;
 	meta?: TimesheetMeta;
 	error?: string;
@@ -128,9 +141,42 @@ function TimesheetReportPageInner() {
 	});
 
 	const data = dataQuery.data?.data ?? null;
+	const submission = data?.submission ?? null;
 	const selectedEmployee =
 		employees.find((employee) => String(employee.id) === employeeId) ??
 		data?.employee;
+
+	// Each Project's Lead review beside the Employee. A month with no Project
+	// work has nothing to review; the strip still states that plainly.
+	const projectReviewRows = useMemo<ProjectReviewRow[]>(() => {
+		const reviews = data?.project_work_reviews ?? [];
+		const byProject = new Map(
+			reviews.map((review) => [review.project_id, review] as const)
+		);
+		const rows: ProjectReviewRow[] = [];
+		const seen = new Set<number>();
+		for (const project of data?.projects ?? []) {
+			if (project.total_hours <= 0 || project.project_id === null) continue;
+			seen.add(project.project_id);
+			rows.push({
+				project_id: project.project_id,
+				project_code: project.project_code,
+				project_name: project.project_name,
+				review: byProject.get(project.project_id) ?? null,
+			});
+		}
+		for (const review of reviews) {
+			if (seen.has(review.project_id)) continue;
+			rows.push({
+				project_id: review.project_id,
+				project_code: review.project_code ?? '',
+				project_name: review.project_name ?? '',
+				review,
+			});
+		}
+		return rows;
+	}, [data]);
+	const reviewsUnavailable = data?.project_work_reviews_unavailable === true;
 
 	const isSuperAdmin =
 		user?.is_super_admin === true || user?.is_super_admin === 1;
@@ -293,6 +339,51 @@ function TimesheetReportPageInner() {
 									aria-label="Monthly timesheet grid"
 									tabIndex={0}
 								>
+									<div
+										className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-sm"
+										data-testid="timesheet-submission-state"
+									>
+										<span className="text-xs font-semibold tracking-wide text-gray-500 uppercase">
+											Payroll Timesheet
+										</span>
+										<span className="font-medium text-gray-900">
+											{selectedEmployee?.name ??
+												data.employee?.name ??
+												'Employee'}
+										</span>
+										{submission ? (
+											<>
+												<span
+													className={
+														submission.status === 'payrolled'
+															? 'rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-800'
+															: 'rounded-full bg-[#64126D]/10 px-2 py-0.5 text-xs font-semibold text-[#64126D]'
+													}
+												>
+													{submission.status === 'payrolled'
+														? 'Payrolled'
+														: 'Submitted'}
+												</span>
+												<span className="font-medium text-gray-900 tabular-nums">
+													{formatNumber(submission.payable_hours)} h submitted
+												</span>
+												<span className="text-gray-500">
+													Version {submission.version} ·{' '}
+													{formatDateTime(submission.submitted_at, {
+														timeZone: 'Asia/Kolkata',
+													})}
+												</span>
+											</>
+										) : (
+											<span className="font-medium text-amber-700">
+												Not submitted for payroll
+											</span>
+										)}
+									</div>
+									<TimesheetReviewStrip
+										rows={projectReviewRows}
+										unavailable={reviewsUnavailable}
+									/>
 									<TimesheetGrid data={data} employee={selectedEmployee} />
 								</div>
 							</>

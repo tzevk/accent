@@ -3,10 +3,11 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import Navbar from '@/components/Navbar';
 import { InlineSpinner } from '@/components/LoadingSpinner';
 import PayrollSlipDocument from '@/components/payroll/PayrollSlipDocument';
+import PayrollCorrections from '@/components/payroll/PayrollCorrections';
 import { formatMonth } from '@/lib/format';
 import { apiGet } from '@/lib/api-client';
 import { downloadFile } from '@/lib/download';
@@ -29,6 +30,7 @@ export default function PayrollSlipDetailPage() {
 
 	const [downloadError, setDownloadError] = useState('');
 	const [downloading, setDownloading] = useState(false);
+	const queryClient = useQueryClient();
 
 	const slipQuery = useQuery({
 		queryKey: ['payroll', 'slip', slipId],
@@ -137,6 +139,14 @@ export default function PayrollSlipDetailPage() {
 					slip && (
 						<div className="max-w-3xl">
 							<PayrollSlipDocument slip={slip} />
+							<PayrollCorrections
+								slip={slip}
+								onChanged={() =>
+									queryClient.invalidateQueries({
+										queryKey: ['payroll', 'slip', slipId],
+									})
+								}
+							/>
 						</div>
 					)
 				)}

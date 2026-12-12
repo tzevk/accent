@@ -22,6 +22,8 @@ import type {
 	TimesheetPreview,
 	TimesheetSubmission,
 } from '@/server/timesheets/submissions';
+import { formatDateTime, formatNumber } from '@/lib/format.js';
+import type { TimesheetSubmissionSummary as LifecycleSubmissionSummary } from '@/lib/timesheet-submission';
 import TimesheetGrid, {
 	monthLabel,
 	type TimesheetGridData,
@@ -47,7 +49,12 @@ interface MyTimesheetResponse {
 		current_month: string;
 	};
 	/** Null when the account has no linked Employee record */
-	data: (TimesheetGridData & { logged_hours: number | null }) | null;
+	data:
+		| (TimesheetGridData & {
+				logged_hours: number | null;
+				submission?: LifecycleSubmissionSummary | null;
+		  })
+		| null;
 	submission?: TimesheetSubmission;
 	preview?: TimesheetPreview;
 }
@@ -65,7 +72,6 @@ function UserTimesheetPageInner() {
 	const [requestedMonth, setRequestedMonth] = useState(
 		() => searchParams.get('month') ?? ''
 	);
-
 	// Session gate — proxy.ts checks cookie presence only.
 	useEffect(() => {
 		if (!session.loading && !session.authenticated) {
@@ -87,7 +93,7 @@ function UserTimesheetPageInner() {
 
 	const meta = timesheetQuery.data?.meta ?? null;
 	const data = timesheetQuery.data?.data ?? null;
-	const submission = timesheetQuery.data?.submission;
+	const taggedSubmission = timesheetQuery.data?.submission;
 	const preview = timesheetQuery.data?.preview;
 	const months = meta?.months ?? [];
 	const loadError = timesheetQuery.error?.message ?? '';
@@ -104,10 +110,13 @@ function UserTimesheetPageInner() {
 		},
 	});
 	const currentRevision =
-		submission?.kind === 'submitted' ? submission.submission.revision : null;
+		taggedSubmission?.kind === 'submitted'
+			? taggedSubmission.submission.revision
+			: null;
 	const canSubmit =
 		preview?.kind === 'ready' &&
-		(submission?.kind === 'missing' || submission?.kind === 'submitted') &&
+		(taggedSubmission?.kind === 'missing' ||
+			taggedSubmission?.kind === 'submitted') &&
 		preview.revision !== currentRevision;
 	const submissionError =
 		submitMutation.isError && submitMutation.variables.month === data?.month
@@ -124,6 +133,15 @@ function UserTimesheetPageInner() {
 	// Months arrive newest first, so the previous month is the next entry.
 	const previousMonth = monthIndex >= 0 ? months[monthIndex + 1] : undefined;
 	const nextMonth = monthIndex > 0 ? months[monthIndex - 1] : undefined;
+
+	const submission = data?.submission ?? null;
+	// The grid falls back to attendance hours when no Project work is logged.
+	// Payroll does not: submission records Project-logged Daily Entries only.
+	const currentProjectHours =
+		data?.hours.source === 'project' ? data.hours.total : 0;
+	const hoursChanged =
+		!!submission &&
+		Math.abs(submission.payable_hours - currentProjectHours) > 0.00005;
 
 	// A month the endpoint does not offer (a stale deep link) falls back to
 	// the current month rather than showing another month's data.
@@ -225,68 +243,123 @@ function UserTimesheetPageInner() {
 										<div className="mb-4 rounded-lg border border-border bg-card p-4">
 											<TimesheetSubmissionSummary
 												loggedHours={data.logged_hours}
-												submission={submission}
+												submission={taggedSubmission}
 											/>
-											{canSubmit && (
-												<div className="mt-3 flex flex-wrap items-center gap-3">
-													<p className="text-sm">
-														Payable Hours to submit:{' '}
-														<strong>
-															{formatPayableHours(preview.payable_hours)}
-														</strong>
+											<div className="mt-3" data-testid="my-timesheet-submission">
+												<div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+													<span className="text-xs font-semibold tracking-wide text-gray-500 uppercase">
+														Payroll submission
+													</span>
+													{submission ? (
+														<>
+															<span
+																className={
+																	submission.status === 'payrolled'
+																		? 'rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-800'
+																		: 'rounded-full bg-[#64126D]/10 px-2 py-0.5 text-xs font-semibold text-[#64126D]'
+																}
+															>
+																{submission.status === 'payrolled'
+																	? 'Payrolled'
+																	: 'Submitted'}
+															</span>
+															<span className="text-sm font-medium text-gray-900 tabular-nums">
+																{formatNumber(submission.payable_hours)} h
+																submitted
+															</span>
+															<span className="text-xs text-gray-500">
+																Version {submission.version} ·{' '}
+																{formatDateTime(submission.submitted_at, {
+																	timeZone: 'Asia/Kolkata',
+																})}
+															</span>
+														</>
+													) : (
+														<span className="text-sm font-medium text-amber-700">
+															Not submitted for payroll
+														</span>
+													)}
+												</div>
+												<p className="mt-1.5 text-xs text-gray-500">
+													Submission records the Project-logged hours for this
+													month for payroll. Later edits do not change a submitted
+													version; submit again to record a new one.
+												</p>
+												{!submission && currentProjectHours === 0 ? (
+													<p className="mt-1 text-xs font-medium text-amber-700">
+														No Project hours are recorded for this month.
+														Submitting records a confirmed zero.
 													</p>
+												) : null}
+												{hoursChanged ? (
+													<p className="mt-1 text-xs font-medium text-amber-700">
+														Recorded Project hours are now{' '}
+														{formatNumber(currentProjectHours)} h, different from
+														the {formatNumber(submission.payable_hours)} h
+														submitted. Submit again to record a new version.
+													</p>
+												) : null}
+												{canSubmit && (
+													<div className="mt-3 flex flex-wrap items-center gap-3">
+														<p className="text-sm">
+															Payable Hours to submit:{' '}
+															<strong>
+																{formatPayableHours(preview.payable_hours)}
+															</strong>
+														</p>
+														<Button
+															type="button"
+															disabled={
+																submitMutation.isPending ||
+																!!submissionError ||
+																timesheetQuery.isFetching
+															}
+															onClick={() =>
+																submitMutation.mutate({
+																	month: data.month,
+																	revision: preview.revision,
+																})
+															}
+														>
+															{submitMutation.isPending
+																? 'Submitting…'
+																: currentRevision
+																	? 'Submit updated Timesheet'
+																	: 'Submit Timesheet'}
+														</Button>
+													</div>
+												)}
+												<div role="status" className="text-sm">
+													{submissionError && (
+														<p className="mt-3">{submissionError}</p>
+													)}
+													{submitMutation.isSuccess &&
+														submitMutation.variables.month === data.month && (
+															<p className="mt-3">Timesheet submitted.</p>
+														)}
+													{preview?.kind === 'unavailable' && (
+														<p className="mt-3">
+															Could not read the work records for this month.
+														</p>
+													)}
+												</div>
+												{(preview?.kind === 'unavailable' ||
+													taggedSubmission?.kind === 'unavailable' ||
+													submissionError) && (
 													<Button
 														type="button"
-														disabled={
-															submitMutation.isPending ||
-															!!submissionError ||
-															timesheetQuery.isFetching
-														}
-														onClick={() =>
-															submitMutation.mutate({
-																month: data.month,
-																revision: preview.revision,
-															})
-														}
+														variant="outline"
+														className="mt-3"
+														disabled={timesheetQuery.isFetching}
+														onClick={async () => {
+															await timesheetQuery.refetch();
+															submitMutation.reset();
+														}}
 													>
-														{submitMutation.isPending
-															? 'Submitting…'
-															: currentRevision
-																? 'Submit updated Timesheet'
-																: 'Submit Timesheet'}
+														Reload Timesheet
 													</Button>
-												</div>
-											)}
-											<div role="status" className="text-sm">
-												{submissionError && (
-													<p className="mt-3">{submissionError}</p>
-												)}
-												{submitMutation.isSuccess &&
-													submitMutation.variables.month === data.month && (
-														<p className="mt-3">Timesheet submitted.</p>
-													)}
-												{preview?.kind === 'unavailable' && (
-													<p className="mt-3">
-														Could not read the work records for this month.
-													</p>
 												)}
 											</div>
-											{(preview?.kind === 'unavailable' ||
-												submission?.kind === 'unavailable' ||
-												submissionError) && (
-												<Button
-													type="button"
-													variant="outline"
-													className="mt-3"
-													disabled={timesheetQuery.isFetching}
-													onClick={async () => {
-														await timesheetQuery.refetch();
-														submitMutation.reset();
-													}}
-												>
-													Reload Timesheet
-												</Button>
-											)}
 										</div>
 										<div className="overflow-x-auto">
 											<TimesheetGrid data={data} />

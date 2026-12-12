@@ -41,9 +41,9 @@ Read the module before trusting its folder. Some files are compatibility code wi
 
 [`payroll-calculation.js`](../../../../src/utils/payroll-calculation.js) is the pure calculation boundary. [`payroll-calculator.js`](../../../../src/utils/payroll-calculator.js) handles database reads, roster eligibility, locks, slip writes, and agreement provenance. [`payroll-config.js`](../../../../src/utils/payroll-config.js) owns configurable constants and statutory helpers.
 
-Pricing follows [ADR-0010](../../../../docs/adr/0010-hours-logged-pay-basis.md). A canonical profile wins; `salary_structures` is a legacy fallback ([ADR-0001](../../../../docs/adr/0001-payroll-salary-profile-canonical.md)). Effective component rates come from `payroll_schedules`, not the old `da_schedule` table.
+Pricing follows the agreement's Pay Basis ([ADR-0039](../../../../docs/adr/0039-payroll-uses-agreed-pay-bases.md)): a monthly agreement pays its Agreed Monthly Gross prorated for the employment window and confirmed unpaid leave; an hourly agreement pays its Agreed Hourly Wage × the latest `submitted` Timesheet's Payable Hours (4dp, money rounded once). A missing submission is a genuine zero; a `payrolled` submission is refused, never priced twice. A legacy agreement keeps the hours-based rule ([ADR-0010](../../../../docs/adr/0010-hours-logged-pay-basis.md)). A canonical profile wins; `salary_structures` is a legacy fallback ([ADR-0001](../../../../docs/adr/0001-payroll-salary-profile-canonical.md)). Effective component rates come from `payroll_schedules`, not the old `da_schedule` table.
 
-Actual mismatch: payroll working days exclude Sundays and `holiday_master` holidays only. Leave and attendance use `isWeeklyOff()`, which also excludes the 2nd and 4th Saturdays.
+Working-day calendars differ deliberately. Monthly proration uses the HR calendar (`isWeeklyOff()` plus `holiday_master`), because the employment window and unpaid fractions must agree with leave and attendance. The legacy formula's Basis Hours still exclude Sundays and `holiday_master` holidays only. Do not swap them.
 
 `payroll-calculator.js` imports run-lock helpers from [`src/app/api/payroll/_lib/payroll-run.js`](../../../../src/app/api/payroll/_lib/payroll-run.js). The utility layer depends on an App Router private module; moving it breaks payroll.
 
@@ -85,7 +85,7 @@ Actual mismatch: payroll working days exclude Sundays and `holiday_master` holid
 | ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
 | [`api-permissions.js`](../../../../src/utils/api-permissions.js)       | User cache is keyed by token hash and deduplicates cold reads.                            |
 | [`db-number-retry.ts`](../../../../src/utils/db-number-retry.ts)       | Retries only duplicate-key, deadlock, and lock-wait errors for generated numbers.         |
-| [`payroll-calculator.js`](../../../../src/utils/payroll-calculator.js) | Existing slips are skipped, not repriced. Use evidence writes share the slip transaction. |
+| [`payroll-calculator.js`](../../../../src/utils/payroll-calculator.js) | Existing slips are skipped, not repriced. Use evidence writes share the slip transaction. An hourly read uses the caller's connection and the stored submission, never live logged hours or CTC. |
 | [`leave-helpers.ts`](../../../../src/utils/leave-helpers.ts)           | Legacy audits cannot restore overwritten attendance fields.                               |
 | [`notifications.js`](../../../../src/utils/notifications.js)           | Recipients need both leave read and approve grants, or super admin.                       |
 | [`invoice-validation.ts`](../../../../src/utils/invoice-validation.ts) | Duplicate-key classification reads the SQL message for invoice and PO keys.               |

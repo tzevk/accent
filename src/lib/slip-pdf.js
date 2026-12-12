@@ -15,7 +15,9 @@ import {
 	resolveScheduledDA,
 	safeNum,
 	slipFigures,
+	slipPayBasis,
 } from '@/lib/payroll';
+import { additionalSalaryComponentLabel } from '@/lib/payroll-corrections';
 
 const safeStr = (v) => (v == null ? '' : String(v));
 /**
@@ -154,14 +156,61 @@ function renderSlip(doc, slip, yStart) {
 			{ label: 'PAYMENT MODE', value: safeStr(slip.payment_mode || 'NEFT') },
 			{ label: '', value: '' },
 		],
-		// The hours basis: month CTC ÷ month hours = rate, paid at the hours logged.
-		[
+	];
+
+	// The slip's recorded Pay Basis and its proration evidence. A legacy slip
+	// (no recorded basis) keeps the CTC × Logged Hours arithmetic; an hourly
+	// slip prints its agreed wage and the submitted Payable Hours that priced it.
+	const payBasis = slipPayBasis(slip);
+	if (payBasis) {
+		if (payBasis.basis === 'monthly') {
+			infoRows.push([
+				{ label: 'PAY BASIS', value: payBasis.label },
+				{ label: 'AGREED MONTHLY GROSS', value: pdfAmount(payBasis.amount) },
+				{
+					label: 'MONTH WORKING DAYS',
+					value: safeStr(payBasis.monthWorkingDays),
+				},
+				{
+					label: 'PAID WORKING DAYS',
+					value: safeStr(payBasis.paidWorkingDays),
+				},
+			]);
+			infoRows.push([
+				{
+					label: 'EMPLOYMENT WORKING DAYS',
+					value: safeStr(payBasis.employmentWorkingDays),
+				},
+				{
+					label: 'UNPAID LEAVE DAYS',
+					value: safeStr(payBasis.unpaidLeaveDays),
+				},
+				{ label: '', value: '' },
+				{ label: '', value: '' },
+			]);
+		} else {
+			infoRows.push([
+				{ label: 'PAY BASIS', value: payBasis.label },
+				{ label: 'AGREED HOURLY WAGE', value: pdfAmount(payBasis.amount) },
+				{ label: 'PAYABLE HOURS', value: safeStr(payBasis.payableHours) },
+				{
+					label: 'TIMESHEET VERSION',
+					value: payBasis.timesheetSubmissionVersion
+						? `v${payBasis.timesheetSubmissionVersion}`
+						: '',
+				},
+			]);
+		}
+	}
+	if (!payBasis) {
+		// Legacy pricing: month CTC ÷ month hours = rate, paid at the hours logged.
+		infoRows.push([
 			{ label: 'CTC', value: safeStr(slip.ctc_used) },
 			{ label: 'BASIS HOURS', value: safeStr(slip.basis_hours) },
 			{ label: 'HOURS LOGGED', value: safeStr(slip.logged_hours) },
 			{ label: 'HOURLY RATE', value: safeStr(slip.hourly_rate) },
-		],
-	];
+		]);
+	}
 
 	// 8 equal columns across the full table width
 	const infoPairW = tableW / 4; // each label+value pair
@@ -197,6 +246,44 @@ function renderSlip(doc, slip, yStart) {
 			x += infoValueW;
 		}
 		y += infoRowH;
+	}
+
+	// ─── Additional Salary from Payroll Corrections (#496) ───
+	const additionalSalaries = Array.isArray(slip.additional_salaries)
+		? slip.additional_salaries
+		: [];
+	if (additionalSalaries.length > 0) {
+		doc.setFillColor(134, 40, 143);
+		doc.setDrawColor(100, 18, 109);
+		doc.rect(margin, y, tableW, 6, 'F');
+		doc.setFont('helvetica', 'bold');
+		doc.setFontSize(6.5);
+		doc.setTextColor(255, 255, 255);
+		doc.text(
+			'ADDITIONAL SALARY FROM PAYROLL CORRECTIONS',
+			margin + 2,
+			y + 4
+		);
+		y += 6;
+		doc.setTextColor(0, 0, 0);
+		doc.setFont('helvetica', 'normal');
+		for (const line of additionalSalaries) {
+			const rowH = 4.5;
+			doc.setFillColor(250, 245, 255);
+			doc.rect(margin, y, tableW, rowH, 'FD');
+			const label = [
+				line.employee_name || slip.employee_name || 'Employee',
+				formatMonth(line.source_month),
+				additionalSalaryComponentLabel(line.component),
+			].join(' · ');
+			doc.text(label, margin + 2, y + 3.2, {
+				maxWidth: tableW - 30,
+			});
+			doc.text(pdfAmount(line.amount), margin + tableW - 2, y + 3.2, {
+				align: 'right',
+			});
+			y += rowH;
+		}
 	}
 
 	// ─── Main Earnings / Deductions Table ───

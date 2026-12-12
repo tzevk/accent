@@ -62,10 +62,16 @@ export const isFrappePayrollSlip = (row) => {
  * with the legacy flat February figure would misreport both its deductions
  * and its net pay.
  */
-export const ptAdjustmentFor = (slip, month) =>
-	!isFrappePayrollSlip(slip) && isFebruaryMonth(month)
+export const ptAdjustmentFor = (slip, month) => {
+	// A Frappe-priced slip stores its calculated statutory PT, and an
+	// agreed-pay slip stores the PT it was priced with. February's flat
+	// correction is only a legacy reader rule; applying it to either would
+	// make the run summary and net pay disagree with the slip the PDF prints.
+	const agreed = slip?.pay_basis === 'monthly' || slip?.pay_basis === 'hourly';
+	return !agreed && !isFrappePayrollSlip(slip) && isFebruaryMonth(month)
 		? sub(FEBRUARY_PT, slip.pt)
 		: R(0);
+};
 
 /** A numeric read of a column that may be a DECIMAL string, null or missing. */
 export const safeNum = (v) => {
@@ -113,19 +119,24 @@ export function slipFigures(row, { scheduledDA = 0 } = {}) {
 	const storedDa = safeNum(row.da_used) || safeNum(row.da);
 	const storedBasic = safeNum(row.basic);
 
-	// Frappe-priced slips (#501): the stored columns are the calculation's
-	// own output. Basic and DA stand exactly as mapped — the month's legacy
-	// DA Component Rate never re-splits them, and a stored zero Basic is a
-	// real zero here, never a hole for a profile fallback to fill.
-	if (isFrappePayrollSlip(row)) {
-		const basic = R(Math.max(0, storedBasic));
-		const da = R(Math.max(0, storedDa));
+	// Frappe-priced slips (#501) and agreed-pay slips (#486) are exact
+	// snapshots: the stored columns are the calculation's own output. Basic
+	// and DA stand exactly as mapped — the month's legacy DA Component Rate
+	// never re-splits them, and a stored zero Basic is a real zero here,
+	// never a hole for a profile fallback to fill. A Frappe slip's gross
+	// falls back to its `gross` column as for every other slip; an
+	// agreed-pay slip's total is its recorded earnings even when zero.
+	if (isFrappePayrollSlip(row) || row.pay_basis === 'monthly' || row.pay_basis === 'hourly') {
+		const frappe = isFrappePayrollSlip(row);
+		const basic = frappe ? R(Math.max(0, storedBasic)) : R(storedBasic);
+		const da = frappe ? R(Math.max(0, storedDa)) : R(storedDa);
 		return {
 			basic: toNumber(basic),
 			da: toNumber(da),
 			basicPlusDa: toNumber(add(basic, da)),
-			// The slip's own earnings total, as for every other slip.
-			gross: safeNum(row.total_earnings) || safeNum(row.gross),
+			gross: frappe
+				? safeNum(row.total_earnings) || safeNum(row.gross)
+				: safeNum(row.total_earnings),
 			deductions: safeNum(row.total_deductions),
 			net: safeNum(row.net_pay),
 		};
@@ -177,18 +188,67 @@ export function slipFigures(row, { scheduledDA = 0 } = {}) {
  * Readers of a normalized row use this; readers of a raw row use `slipFigures`.
  */
 export function normalizedSlipFigures(row) {
+	const agreed = row.pay_basis === 'monthly' || row.pay_basis === 'hourly';
 	return {
 		basic: safeNum(row.basic),
 		da: safeNum(row.da),
 		basicPlusDa: safeNum(row.basic_plus_da_source),
-		gross: safeNum(row.total_earnings) || safeNum(row.gross),
+		// An agreed slip's total is the recorded snapshot even when it is zero;
+		// the legacy `gross` column is the full-month contractual figure, not the
+		// month's earnings.
+		gross: agreed
+			? safeNum(row.total_earnings)
+			: safeNum(row.total_earnings) || safeNum(row.gross),
 		deductions: safeNum(row.total_deductions),
 		net: safeNum(row.net_pay),
 	};
 }
 
 /**
- * The DA Component Rate in force on a date, or null when none is scheduled.
+ * The Pay Basis and proration evidence a Payroll Slip recorded, or null for a
+ * legacy slip priced by CTC × Logged Hours (ADR-0010).
+ *
+ * The slip's own columns are the snapshot (ADR-0009): this never reads the
+ * current Salary Profile, so the run, the document, the PDF and the Excel
+ * sheet show the agreement the month was actually priced from (#490).
+ */
+export function slipPayBasis(slip) {
+	const basis =
+		slip?.pay_basis === 'monthly'
+			? 'monthly'
+			: slip?.pay_basis === 'hourly'
+				? 'hourly'
+				: null;
+	if (!basis) return null;
+	return {
+		basis,
+		label: basis === 'monthly' ? 'Monthly salary' : 'Hourly wage',
+		amount:
+			basis === 'monthly'
+				? safeNum(slip.agreed_monthly_gross)
+				: safeNum(slip.agreed_hourly_wage),
+		monthWorkingDays: safeNum(slip.month_working_days),
+		employmentWorkingDays: safeNum(slip.employment_working_days),
+		unpaidLeaveDays: safeNum(slip.unpaid_leave_days),
+		paidWorkingDays: safeNum(slip.paid_working_days),
+		// The exact submitted 4dp hours and the Timesheet version that priced
+		// them. Null (not zero) when the slip was not priced from a Timesheet.
+		payableHours:
+			basis === 'hourly' && slip.payable_hours != null
+				? safeNum(slip.payable_hours)
+				: null,
+		timesheetSubmissionId:
+			basis === 'hourly' && slip.timesheet_submission_id != null
+				? safeNum(slip.timesheet_submission_id)
+				: null,
+		timesheetSubmissionVersion:
+			basis === 'hourly' && slip.timesheet_submission_version != null
+				? safeNum(slip.timesheet_submission_version)
+				: null,
+	};
+}
+
+/** The DA Component Rate in force on a date, or null when none is scheduled.
  *
  * `payroll_schedules` is the single source for every component rate, DA
  * included (ADR-0001, #248), so the run dashboard, the Excel export, the

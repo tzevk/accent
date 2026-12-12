@@ -33,6 +33,7 @@ const {
 	normalizedSlipFigures,
 	isFrappePayrollSlip,
 	ptAdjustmentFor,
+	slipPayBasis,
 } = await import('@/lib/payroll');
 
 const grant = grantFor(mocks.mockEnsurePermission);
@@ -193,7 +194,10 @@ const FIXED_DA = [
  */
 const stubQueries = (daRows: unknown[]) => {
 	mocks.mockExecute.mockImplementation(async (sql: unknown) => {
-		const text = String(sql);
+		const text =
+			typeof sql === 'string'
+				? sql
+				: String((sql as { sql?: unknown })?.sql ?? '');
 		if (text.includes('FROM payroll_schedules')) return [daRows, undefined];
 		if (text.includes('FROM employee_salary_profile'))
 			return [PROFILES, undefined];
@@ -339,6 +343,7 @@ describe('Payroll Slip figures are derived once (issue #251)', () => {
 		vi.clearAllMocks();
 		mocks.mockDbConnect.mockResolvedValue({
 			execute: mocks.mockExecute,
+			query: mocks.mockExecute,
 			release: vi.fn(),
 		});
 		stubQueries(PERCENTAGE_DA);
@@ -438,6 +443,7 @@ describe('Frappe-priced Payroll Slips (#501) keep their calculated figures', () 
 		vi.clearAllMocks();
 		mocks.mockDbConnect.mockResolvedValue({
 			execute: mocks.mockExecute,
+			query: mocks.mockExecute,
 			release: vi.fn(),
 		});
 		stubQueries(FIXED_DA);
@@ -598,5 +604,70 @@ describe('Frappe-priced Payroll Slips (#501) keep their calculated figures', () 
 		expect(
 			statements().some((sql) => sql.includes('FROM payroll_schedules'))
 		).toBe(false);
+	});
+});
+
+describe('Payroll Slip recorded Pay Basis (#490)', () => {
+	it('reads the basis and proration evidence from the slip snapshot', () => {
+		expect(
+			slipPayBasis({
+				pay_basis: 'monthly',
+				agreed_monthly_gross: '52000.00',
+				month_working_days: '24.00',
+				employment_working_days: '12.00',
+				unpaid_leave_days: '0.50',
+				paid_working_days: '11.50',
+			})
+		).toEqual({
+			basis: 'monthly',
+			label: 'Monthly salary',
+			amount: 52000,
+			monthWorkingDays: 24,
+			employmentWorkingDays: 12,
+			unpaidLeaveDays: 0.5,
+			paidWorkingDays: 11.5,
+			payableHours: null,
+			timesheetSubmissionId: null,
+			timesheetSubmissionVersion: null,
+		});
+	});
+
+	it('returns null for a legacy slip that recorded no Pay Basis', () => {
+		expect(slipPayBasis({ pay_basis: null, gross: '1000.00' })).toBeNull();
+	});
+
+	it('shows the agreed wage and submitted Payable Hours for an hourly slip', () => {
+		expect(
+			slipPayBasis({
+				pay_basis: 'hourly',
+				agreed_hourly_wage: '275.50',
+				payable_hours: '104.3333',
+				timesheet_submission_id: 51,
+				timesheet_submission_version: 2,
+			})
+		).toMatchObject({
+			basis: 'hourly',
+			label: 'Hourly wage',
+			amount: 275.5,
+			payableHours: 104.3333,
+			timesheetSubmissionId: 51,
+			timesheetSubmissionVersion: 2,
+		});
+	});
+
+	it('keeps a zero-wage hourly draft distinct from a legacy slip', () => {
+		expect(
+			slipPayBasis({
+				pay_basis: 'hourly',
+				agreed_hourly_wage: '300.00',
+				payable_hours: '0.0000',
+				timesheet_submission_id: null,
+			})
+		).toMatchObject({
+			basis: 'hourly',
+			amount: 300,
+			payableHours: 0,
+			timesheetSubmissionId: null,
+		});
 	});
 });

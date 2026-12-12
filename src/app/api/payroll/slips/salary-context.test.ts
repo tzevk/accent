@@ -85,8 +85,11 @@ function mockDb(options: {
 	const structures = options.structures ?? [];
 	const scheduledDA = options.scheduledDA ?? [];
 
-	mocks.mockExecute.mockImplementation(async (sql: string) => {
-		const text = String(sql);
+	mocks.mockExecute.mockImplementation(async (sql: unknown) => {
+		const text =
+			typeof sql === 'string'
+				? sql
+				: String((sql as { sql?: unknown })?.sql ?? '');
 		if (text.includes('FROM payroll_slips ps')) return [slips, undefined];
 		if (text.includes('FROM employee_salary_profile'))
 			return [profiles, undefined];
@@ -105,6 +108,7 @@ describe('payroll slips listing — recorded salary context (#441)', () => {
 		vi.resetAllMocks();
 		mocks.mockDbConnect.mockResolvedValue({
 			execute: mocks.mockExecute,
+			query: mocks.mockExecute,
 			release: vi.fn(),
 		});
 		mocks.mockExecute.mockResolvedValue([[], undefined]);

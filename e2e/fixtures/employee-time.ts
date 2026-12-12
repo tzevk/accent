@@ -762,6 +762,50 @@ export async function readWorkPeriodAssignmentIdentity(
 
 /* ── independent persisted readback ────────────────────────────────── */
 
+export interface PersistedTimesheetSubmission {
+	id: number;
+	employeeId: number;
+	month: string;
+	version: number;
+	status: string;
+	payableHours: number;
+	payrollSlipId: number | null;
+	submittedBy: number;
+}
+
+/**
+ * The Employee's current submitted version for one month. The browser proves
+ * the visible state; this read proves the exact hours, actor, version, and
+ * that no Payroll Slip consumed it yet.
+ */
+export async function readTimesheetSubmission(
+	db: Connection,
+	employeeId: number,
+	month: string
+): Promise<PersistedTimesheetSubmission | null> {
+	const [rows] = await db.execute<TimesheetSubmissionRow[]>(
+		`SELECT id, employee_id, month, version, status, payable_hours,
+            payroll_slip_id, submitted_by
+       FROM employee_timesheet_submissions
+      WHERE employee_id = ? AND month = ?
+      ORDER BY version DESC
+      LIMIT 1`,
+		[employeeId, `${month}-01`]
+	);
+	const row = rows[0];
+	if (!row) return null;
+	return {
+		id: Number(row.id),
+		employeeId: Number(row.employee_id),
+		month: String(row.month).slice(0, 7),
+		version: Number(row.version),
+		status: String(row.status),
+		payableHours: Number(row.payable_hours),
+		payrollSlipId: nullableNumber(row.payroll_slip_id),
+		submittedBy: Number(row.submitted_by),
+	};
+}
+
 /**
  * Read the login-to-Employee link, the Project team list and the seeded
  * assignment with a tolerant JSON decode (MariaDB may return a JSON column
@@ -1114,6 +1158,12 @@ async function cleanupOwned(db: Connection, owned: OwnedRows): Promise<void> {
 		'employee_id',
 		owned.employeeIds
 	);
+	await deleteByValues(
+		db,
+		'employee_timesheet_submissions',
+		'employee_id',
+		owned.employeeIds
+	);
 	await deleteByValues(db, 'employees', 'id', owned.employeeIds);
 
 	let firstDisposeError: unknown = null;
@@ -1159,6 +1209,17 @@ interface AssignmentRow extends RowDataPacket {
 	project_id: number | string | null;
 	activity_name: string;
 	daily_entries: unknown;
+}
+
+interface TimesheetSubmissionRow extends RowDataPacket {
+	id: number;
+	employee_id: number;
+	month: string | Date;
+	version: number;
+	status: string;
+	payable_hours: string | number;
+	payroll_slip_id: number | string | null;
+	submitted_by: number;
 }
 
 function normalizeDailyEntries(value: unknown): PersistedDailyEntry[] {

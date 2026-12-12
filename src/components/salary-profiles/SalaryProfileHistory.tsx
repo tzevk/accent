@@ -12,6 +12,8 @@ import {
 	blockerExplanations,
 	displayDate,
 	formatPeriod,
+	payBasisLabel,
+	payTermAmountLabel,
 	salaryTypeLabel,
 } from '@/components/salary-profiles/salary-profile-form';
 
@@ -73,6 +75,38 @@ function CtcValue({ agreement }: { agreement: SalaryTimelineAgreementDto }) {
 			{ctc.legacy_fallback && (
 				<Badge tone="bg-amber-50 text-amber-900">From {legacySource}</Badge>
 			)}
+		</span>
+	);
+}
+
+function PayTermsValue({
+	agreement,
+}: {
+	agreement: SalaryTimelineAgreementDto;
+}) {
+	const terms = agreement.pay_terms;
+	if (!terms || terms.pay_basis === null) {
+		return (
+			<span className="text-xs text-muted-foreground">
+				Legacy pay terms
+			</span>
+		);
+	}
+	const amount =
+		terms.pay_basis === 'monthly'
+			? terms.agreed_monthly_gross
+			: terms.agreed_hourly_wage;
+	return (
+		<span className="inline-flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+			<span className="text-base font-semibold tabular-nums text-foreground">
+				{amount === null ? 'Not recorded' : formatCurrency(amount)}
+			</span>
+			<span className="text-xs text-muted-foreground">
+				{payTermAmountLabel(terms.pay_basis)}
+			</span>
+			<span className="text-xs text-muted-foreground">
+				({payBasisLabel(terms.pay_basis)})
+			</span>
 		</span>
 	);
 }
@@ -216,6 +250,7 @@ export function SalaryProfileHistory({
 														</div>
 
 														<CtcValue agreement={agreement} />
+														<PayTermsValue agreement={agreement} />
 														<p className="text-sm text-muted-foreground">
 															{cancelled && !agreement.effective_to
 																? `Planned start: ${displayDate(agreement.effective_from)}`

@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/mysql2';
 import type { PoolConnection } from 'mysql2/promise';
@@ -15,14 +14,22 @@ import {
 	timesheetMonth,
 } from './evidence';
 
+// One stored submission table serves both calculators (combined #486+#501):
+// the row id is the table's auto-increment integer, exposed as its decimal
+// string; `month` is the first-day DATE the lifecycle store writes, so every
+// read below converts the `YYYY-MM` business month to `${month}-01`.
 const submissionSummary = z.object({
-	id: z.string().uuid(),
+	id: z.string().regex(/^\d+$/),
 	payable_hours: recordedHours,
 	revision: evidenceRevision,
-	submitted_at_ms: z.number().int().positive(),
+	submitted_at_ms: z.coerce.number().int().positive(),
 });
-const submissionRow = submissionSummary.extend({
+const submissionRow = z.object({
+	id: z.coerce.number().int().positive(),
 	version: z.number().int().positive(),
+	payable_hours: recordedHours,
+	revision: evidenceRevision,
+	submitted_at_ms: z.coerce.number().int().positive(),
 	evidence: z.string(),
 });
 
@@ -40,7 +47,7 @@ async function latestSubmission(db: PoolConnection, key: TimesheetKey) {
 	const [rows] = await drizzle({ client: db }).execute(sql`
 		SELECT id, version, payable_hours, submitted_at_ms, revision, evidence
 		FROM employee_timesheet_submissions
-		WHERE employee_id = ${key.employeeId} AND month = ${key.month}
+		WHERE employee_id = ${key.employeeId} AND month = ${`${key.month}-01`}
 		ORDER BY version DESC LIMIT 1
 	`);
 	const [row] = z.array(submissionRow).parse(rows);
@@ -54,7 +61,15 @@ async function latestSubmission(db: PoolConnection, key: TimesheetKey) {
 	) {
 		throw new Error('Invalid stored Timesheet evidence');
 	}
-	return { submission: submissionSummary.parse(row), version: row.version };
+	return {
+		submission: submissionSummary.parse({
+			id: String(row.id),
+			payable_hours: row.payable_hours,
+			revision: row.revision,
+			submitted_at_ms: row.submitted_at_ms,
+		}),
+		version: row.version,
+	};
 }
 
 /**
@@ -107,10 +122,16 @@ export async function submittedTimesheetMonths(
 				SELECT DISTINCT month FROM employee_timesheet_submissions
 				${employeeId === undefined ? sql`` : sql`WHERE employee_id = ${employeeId}`}
 			`);
-			return z
-				.array(z.object({ month: timesheetMonth }))
-				.parse(rows)
-				.map(({ month }) => month);
+			const parsed = z.array(z.object({ month: z.unknown() })).parse(rows);
+			return parsed.map(({ month }) => {
+				const text =
+					month instanceof Date
+						? month.toISOString().slice(0, 7)
+						: typeof month === 'string'
+							? month.slice(0, 7)
+							: '';
+				return timesheetMonth.parse(text);
+			});
 		});
 	} catch (error) {
 		console.error(
@@ -174,20 +195,37 @@ export async function submitTimesheet(
 				};
 			}
 
+			const submittedAtMs = Date.now();
+			const submittedAt = new Date(submittedAtMs)
+				.toISOString()
+				.slice(0, 19)
+				.replace('T', ' ');
+			// Only an unpayrolled current version is replaced. A payrolled
+			// version is permanent payroll evidence even when a correction is
+			// submitted later (the #486 lifecycle rule on this same table).
+			await db.execute(sql`
+			UPDATE employee_timesheet_submissions
+			SET status = 'superseded'
+			WHERE employee_id = ${input.employeeId} AND month = ${`${input.month}-01`}
+			  AND status = 'submitted'
+		`);
+			// The locks above serialize all writes for this Employee and month.
+			const insertResult: unknown = await db.execute(sql`
+			INSERT INTO employee_timesheet_submissions
+				(employee_id, month, version, status, payable_hours, revision, evidence, submitted_by, submitted_at, submitted_at_ms)
+			VALUES (${input.employeeId}, ${`${input.month}-01`}, ${(latest?.version ?? 0) + 1},
+			        'submitted', ${current.payable_hours}, ${current.revision}, ${current.payload}, ${input.actorId},
+			        ${submittedAt}, ${submittedAtMs})
+		`);
+			const [inserted] = z
+				.tuple([z.object({ insertId: z.number() }), z.unknown()])
+				.parse(insertResult);
 			const submission: SubmittedTimesheet = {
-				id: randomUUID(),
+				id: String(inserted.insertId),
 				payable_hours: current.payable_hours,
 				revision: current.revision,
-				submitted_at_ms: Date.now(),
+				submitted_at_ms: submittedAtMs,
 			};
-			// The locks above serialize all writes for this Employee and month.
-			await db.execute(sql`
-			INSERT INTO employee_timesheet_submissions
-				(id, employee_id, month, version, payable_hours, revision, evidence, submitted_by, submitted_at_ms)
-			VALUES (${submission.id}, ${input.employeeId}, ${input.month}, ${(latest?.version ?? 0) + 1},
-			        ${submission.payable_hours}, ${current.revision}, ${current.payload}, ${input.actorId},
-			        ${submission.submitted_at_ms})
-		`);
 			return { kind: 'submitted', submission, created: true };
 		},
 		{ isolation: 'READ COMMITTED' }

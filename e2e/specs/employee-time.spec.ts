@@ -11,6 +11,7 @@ import { signInThroughUi } from '../support/auth.ts';
 import {
 	AUTHORED_OVERNIGHT_PERIOD,
 	readEmployeeTimeState,
+	readTimesheetSubmission,
 	readWorkPeriods,
 	readWorkPeriodAssignmentIdentity,
 	seedEmployeeSelfTimesheetFixture,
@@ -100,6 +101,51 @@ test('linked employee selects a different month and sees only their logged hours
 	await expect(
 		page.getByText(seeded.other.project.activityName, { exact: true })
 	).toHaveCount(0);
+
+	// Submit the month the Employee just reviewed. The visible state moves to
+	// Submitted with the recorded Payable Hours, and the independent read keeps
+	// the exact version, actor and unconsumed Payroll Slip reference.
+	const submissionStrip = page.getByTestId('my-timesheet-submission');
+	await expect(submissionStrip).toContainText('Not submitted for payroll');
+	const submitResponse = page.waitForResponse(
+		(response) =>
+			response.request().method() === 'POST' &&
+			new URL(response.url()).pathname === '/api/me/timesheet'
+	);
+	await submissionStrip
+		.getByRole('button', { name: 'Submit for payroll', exact: true })
+		.click();
+	// A first submission creates the month's recorded version (201), not a
+	// replacement of an existing one.
+	expect((await submitResponse).status()).toBe(201);
+	await expect(
+		submissionStrip.getByText('Submitted', { exact: true })
+	).toBeVisible();
+	// The strip renders payable hours with the app's two-decimal number
+	// formatter, so the seeded 6.5 hours read as "6.50 h submitted".
+	await expect(submissionStrip).toContainText(
+		`${seeded.target.totalHours.toFixed(2)} h submitted`
+	);
+	await expect(
+		submissionStrip.getByRole('button', {
+			name: 'Submit a corrected version',
+			exact: true,
+		})
+	).toBeVisible();
+	const submission = await readTimesheetSubmission(
+		db,
+		seeded.employee.id,
+		seeded.target.month
+	);
+	expect(submission).toMatchObject({
+		employeeId: seeded.employee.id,
+		month: seeded.target.month,
+		version: 1,
+		status: 'submitted',
+		payableHours: seeded.target.totalHours,
+		payrollSlipId: null,
+		submittedBy: seeded.login.userId,
+	});
 
 	const persisted = await readEmployeeTimeState(db, {
 		userId: seeded.login.userId,

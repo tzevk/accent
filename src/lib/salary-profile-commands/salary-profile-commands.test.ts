@@ -1427,6 +1427,337 @@ describe('salary command core — cancellation and initial setup (#437)', () => 
 	});
 });
 
+describe('salary command core — agreed Pay Basis and amounts (#489)', () => {
+	it('records a monthly Pay Basis and its agreed amount on a correction', async () => {
+		const state = createState();
+
+		const outcome = await runSalaryCommand(
+			fakeDb(state),
+			{
+				operation: 'correct',
+				employee_id: EMPLOYEE_ID,
+				agreement_id: AGREEMENT_ID,
+				expected_timeline_version: 4,
+				effective_from: '2026-11-01',
+				employer_cost: 26000,
+				std_hours_per_day: 8,
+				pay_basis: 'monthly',
+				agreed_monthly_gross: '42000.50',
+			},
+			{ actorId: 9, now: NOW }
+		);
+
+		expect(outcome.ok).toBe(true);
+		const stored = state.canonical.find(
+			(row) => Number(row.id) === AGREEMENT_ID
+		);
+		expect(stored).toMatchObject({
+			pay_basis: 'monthly',
+			agreed_monthly_gross: '42000.50',
+			agreed_hourly_wage: null,
+		});
+		expect(state.audit[0].action).toBe('correct');
+		expect(state.audit[0].newValues).toMatchObject({
+			pay_basis: 'monthly',
+			agreed_monthly_gross: '42000.50',
+			agreed_hourly_wage: null,
+		});
+	});
+
+	it('keeps a deliberate zero distinct from an agreement with no agreed terms', async () => {
+		const zeroState = createState();
+		const zero = await runSalaryCommand(
+			fakeDb(zeroState),
+			{
+				operation: 'correct',
+				employee_id: EMPLOYEE_ID,
+				agreement_id: AGREEMENT_ID,
+				expected_timeline_version: 4,
+				effective_from: '2026-11-01',
+				employer_cost: 26000,
+				std_hours_per_day: 8,
+				pay_basis: 'monthly',
+				agreed_monthly_gross: 0,
+			},
+			{ actorId: 9, now: NOW }
+		);
+		expect(zero.ok).toBe(true);
+		expect(zeroState.canonical[0]).toMatchObject({
+			pay_basis: 'monthly',
+			agreed_monthly_gross: '0.00',
+			agreed_hourly_wage: null,
+		});
+
+		const legacyState = createState();
+		const legacy = await runSalaryCommand(
+			fakeDb(legacyState),
+			{
+				operation: 'correct',
+				employee_id: EMPLOYEE_ID,
+				agreement_id: AGREEMENT_ID,
+				expected_timeline_version: 4,
+				effective_from: '2026-11-01',
+				employer_cost: 26000,
+				std_hours_per_day: 8,
+			},
+			{ actorId: 9, now: NOW }
+		);
+		expect(legacy.ok).toBe(true);
+		expect(legacyState.canonical[0]).toMatchObject({
+			pay_basis: null,
+			agreed_monthly_gross: null,
+			agreed_hourly_wage: null,
+		});
+	});
+
+	it('records an hourly wage on a revision and copies the terms to its successor', async () => {
+		const state = createState({
+			canonical: [
+				unusedAgreement({
+					pay_basis: 'monthly',
+					agreed_monthly_gross: '26000.00',
+				}),
+			],
+		});
+
+		const first = await runSalaryCommand(
+			fakeDb(state),
+			{
+				operation: 'revise',
+				employee_id: EMPLOYEE_ID,
+				agreement_id: AGREEMENT_ID,
+				expected_timeline_version: 4,
+				effective_from: '2026-12-01',
+				salary_type: 'monthly',
+				employer_cost: 30000,
+				std_hours_per_day: 8,
+				pay_basis: 'hourly',
+				agreed_monthly_gross: null,
+				agreed_hourly_wage: '275.50',
+			},
+			{ actorId: 9, now: NOW }
+		);
+		expect(first.ok).toBe(true);
+		const successor = state.canonical.find((row) => Number(row.id) === 101);
+		expect(successor).toMatchObject({
+			pay_basis: 'hourly',
+			agreed_monthly_gross: null,
+			agreed_hourly_wage: '275.50',
+		});
+		expect(state.audit[0].action).toBe('revise');
+		expect(state.audit[0].newValues).toMatchObject({
+			pay_basis: 'hourly',
+			agreed_hourly_wage: '275.50',
+		});
+
+		const second = await runSalaryCommand(
+			fakeDb(state),
+			{
+				operation: 'revise',
+				employee_id: EMPLOYEE_ID,
+				agreement_id: 101,
+				expected_timeline_version: 5,
+				effective_from: '2027-01-01',
+				employer_cost: 32000,
+				std_hours_per_day: 8,
+			},
+			{ actorId: 9, now: NOW }
+		);
+		expect(second.ok).toBe(true);
+		const copied = state.canonical.find((row) => Number(row.id) === 102);
+		expect(copied).toMatchObject({
+			pay_basis: 'hourly',
+			agreed_monthly_gross: null,
+			agreed_hourly_wage: '275.50',
+		});
+	});
+
+	it('records agreed terms on initial creation and retains them through cancellation', async () => {
+		const initial = createState({
+			canonical: [],
+			legacy: [],
+			use: [],
+		});
+		const created = await runSalaryCommand(
+			fakeDb(initial),
+			{
+				operation: 'create-initial',
+				employee_id: EMPLOYEE_ID,
+				expected_timeline_version: 4,
+				effective_from: '2026-11-01',
+				salary_type: 'hourly',
+				employer_cost: 26000,
+				std_hours_per_day: 8,
+				pay_basis: 'hourly',
+				agreed_hourly_wage: '300.00',
+			},
+			{ actorId: 9, now: NOW }
+		);
+		expect(created.ok).toBe(true);
+		const inserted = initial.canonical.find(
+			(row) => Number(row.id) === initial.nextInsertId - 1
+		);
+		expect(inserted).toMatchObject({
+			pay_basis: 'hourly',
+			agreed_monthly_gross: null,
+			agreed_hourly_wage: '300.00',
+			salary_type: 'hourly',
+		});
+		expect(initial.audit[0].action).toBe('create');
+		expect(initial.audit[0].newValues).toMatchObject({
+			pay_basis: 'hourly',
+			agreed_hourly_wage: '300.00',
+		});
+
+		const scheduled = createState({
+			canonical: [
+				unusedAgreement({
+					id: AGREEMENT_ID,
+					effective_from: '2026-12-01',
+					effective_to: null,
+					pay_basis: 'monthly',
+					agreed_monthly_gross: '33000.00',
+					agreed_hourly_wage: null,
+				}),
+			],
+		});
+		const cancelled = await runSalaryCommand(
+			fakeDb(scheduled),
+			{
+				operation: 'cancel',
+				employee_id: EMPLOYEE_ID,
+				agreement_id: AGREEMENT_ID,
+				expected_timeline_version: 4,
+				cancellation_reason: 'withdrawn before use',
+			},
+			{ actorId: 9, now: NOW }
+		);
+		expect(cancelled.ok).toBe(true);
+		const retained = scheduled.canonical.find(
+			(row) => Number(row.id) === AGREEMENT_ID
+		);
+		expect(retained).toMatchObject({
+			is_active: 0,
+			pay_basis: 'monthly',
+			agreed_monthly_gross: '33000.00',
+			agreed_hourly_wage: null,
+		});
+		expect(scheduled.audit[0].action).toBe('cancel');
+		expect(scheduled.audit[0].newValues).toMatchObject({
+			pay_basis: 'monthly',
+			agreed_monthly_gross: '33000.00',
+		});
+	});
+
+	it('refuses unusable or contradictory agreed amounts without writing', async () => {
+		const cases: Array<{ label: string; terms: Row }> = [
+			{ label: 'negative', terms: { pay_basis: 'monthly', agreed_monthly_gross: '-1' } },
+			{
+				label: 'over precision',
+				terms: { pay_basis: 'monthly', agreed_monthly_gross: '42000.005' },
+			},
+			{
+				label: 'non-finite',
+				terms: { pay_basis: 'monthly', agreed_monthly_gross: 'Infinity' },
+			},
+			{ label: 'monthly without an amount', terms: { pay_basis: 'monthly' } },
+			{
+				label: 'an amount for the inactive basis',
+				terms: {
+					pay_basis: 'monthly',
+					agreed_monthly_gross: '42000',
+					agreed_hourly_wage: '275',
+				},
+			},
+			{ label: 'an amount without a basis', terms: { agreed_monthly_gross: '42000' } },
+		];
+
+		for (const testCase of cases) {
+			const state = createState();
+			const outcome = await runSalaryCommand(
+				fakeDb(state),
+				{
+					operation: 'correct',
+					employee_id: EMPLOYEE_ID,
+					agreement_id: AGREEMENT_ID,
+					expected_timeline_version: 4,
+					effective_from: '2026-11-01',
+					employer_cost: 26000,
+					std_hours_per_day: 8,
+					...testCase.terms,
+				} as never,
+				{ actorId: 9, now: NOW }
+			);
+
+			expect(outcome.ok, testCase.label).toBe(false);
+			if (outcome.ok) throw new Error(`expected ${testCase.label} to fail`);
+			expect(outcome.code, testCase.label).toBe('invalid_input');
+			expect(state.updates, testCase.label).toHaveLength(0);
+			expect(state.audit, testCase.label).toHaveLength(0);
+		}
+	});
+
+	it('refuses a basis switch that leaves the inactive stored amount behind', async () => {
+		const state = createState({
+			canonical: [
+				unusedAgreement({
+					pay_basis: 'monthly',
+					agreed_monthly_gross: '26000.00',
+				}),
+			],
+		});
+
+		const outcome = await runSalaryCommand(
+			fakeDb(state),
+			{
+				operation: 'correct',
+				employee_id: EMPLOYEE_ID,
+				agreement_id: AGREEMENT_ID,
+				expected_timeline_version: 4,
+				effective_from: '2026-11-01',
+				employer_cost: 26000,
+				std_hours_per_day: 8,
+				pay_basis: 'hourly',
+				agreed_hourly_wage: '300',
+			},
+			{ actorId: 9, now: NOW }
+		);
+
+		expect(outcome.ok).toBe(false);
+		if (outcome.ok) throw new Error('expected an inactive amount conflict');
+		expect(outcome.code).toBe('invalid_input');
+		expect(outcome.details).toMatchObject({ field: 'agreed_monthly_gross' });
+		expect(state.updates).toHaveLength(0);
+		expect(state.audit).toHaveLength(0);
+	});
+
+	it('refuses agreed pay-term changes once payroll used the agreement', async () => {
+		const state = createState({ use: [salaryUseRow()] });
+
+		const outcome = await runSalaryCommand(
+			fakeDb(state),
+			{
+				operation: 'correct',
+				employee_id: EMPLOYEE_ID,
+				agreement_id: AGREEMENT_ID,
+				expected_timeline_version: 4,
+				effective_from: '2026-11-01',
+				employer_cost: 26000,
+				std_hours_per_day: 8,
+				pay_basis: 'monthly',
+				agreed_monthly_gross: '42000',
+			},
+			{ actorId: 9, now: NOW }
+		);
+
+		expect(outcome.ok).toBe(false);
+		if (outcome.ok) throw new Error('expected payroll use to block');
+		expect(outcome.code).toBe('used');
+		expect(state.updates).toHaveLength(0);
+		expect(state.audit).toHaveLength(0);
+	});
+});
+
 describe('salary timeline read (#437)', () => {
 	const readState = () =>
 		createState({
@@ -1450,6 +1781,9 @@ describe('salary timeline read (#437)', () => {
 					effective_from: '2026-12-01',
 					effective_to: null,
 					employer_cost: '30000.00',
+					pay_basis: 'monthly',
+					agreed_monthly_gross: '33000.00',
+					agreed_hourly_wage: null,
 				}),
 				unusedAgreement({
 					id: 74,
@@ -1556,6 +1890,12 @@ describe('salary timeline read (#437)', () => {
 		expect(scheduled?.actions).toEqual(
 			expect.arrayContaining(['correct', 'revise', 'cancel'])
 		);
+		expect(scheduled?.pay_terms).toEqual({
+			pay_basis: 'monthly',
+			agreed_monthly_gross: 33000,
+			agreed_hourly_wage: null,
+			legacy: false,
+		});
 
 		const previous = byId.get('employee_salary_profile:70');
 		expect(previous?.classification).toBe('previous');
@@ -1574,6 +1914,12 @@ describe('salary timeline read (#437)', () => {
 			amount: 20000,
 			source: 'gross_salary',
 			legacy_fallback: true,
+		});
+		expect(legacy?.pay_terms).toEqual({
+			pay_basis: null,
+			agreed_monthly_gross: null,
+			agreed_hourly_wage: null,
+			legacy: true,
 		});
 
 		expect(timeline.basis.working_days).toBeGreaterThan(0);

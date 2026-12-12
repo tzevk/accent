@@ -103,7 +103,12 @@ export const ACTIVATED_EARLIER_EMPLOYER_COST = 46100;
 const EDITOR_ROLE_NAME = 'E2E 434 Salary Editor';
 const READER_ROLE_NAME = 'E2E 434 Salary Reader';
 const EMPLOYEE_CODE_PREFIX = 'E2E434';
-const FIXTURE_YEARS = [2032, 2033, 2034, 2035] as const;
+// ADR-0039 only creates Payroll Slips after a payroll month has ended in IST,
+// so this fixture's payroll months are completed. The years are separated from
+// every other fixture's range (HR 2025, payroll review 2026-2031, operations
+// 2036-2041). The revision month is scheduled forward from the server month,
+// which keeps the lifecycle's scheduled/cancel branch real.
+const FIXTURE_YEARS = [2020, 2021, 2022, 2023] as const;
 const FIXTURE_MONTHS = [1, 3, 5, 7, 8, 10, 12] as const;
 const DEPARTMENT_SUFFIX = ' Salary Fixture';
 /** Far outside the payroll fixture/revision range so no run can use it. */
@@ -422,7 +427,12 @@ export async function seedSalaryProfilesFixture(
 		const monthDate = allocated.monthDate;
 		const monthSlug = monthDate.slice(0, 7);
 		const asOfDate = isoDate(allocated.year, allocated.month, 15);
-		const revisionMonth = nextMonthStart(monthDate);
+		// The completed fixture month cannot host a revision: the app refuses to
+		// backdate one and defaults it to the month after its server month. Mirror
+		// that default so the scheduled/cancel branch stays the real editor path.
+		const revisionMonth = nextMonthStart(
+			`${new Date().toISOString().slice(0, 7)}-01`
+		);
 		const zeroMonth = ZERO_MONTH;
 
 		const editor = await createIdentity(

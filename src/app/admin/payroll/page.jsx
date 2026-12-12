@@ -13,6 +13,7 @@ import {
 	isFebruaryMonth,
 	normalizedSlipFigures,
 	ptAdjustmentFor,
+	slipPayBasis,
 } from '@/lib/payroll';
 import { PAYMENT_STATUS, paymentStatusBadge } from '@/lib/payment-status';
 import { apiGet, apiPost } from '@/lib/api-client';
@@ -20,6 +21,11 @@ import { downloadFile } from '@/lib/download';
 import { InlineSpinner } from '@/components/LoadingSpinner';
 import { PayrollCompanySheetGrid } from '@/components/payroll/PayrollCompanySheetGrid';
 import { PayrollStatutoryExports } from '@/components/payroll/PayrollStatutoryExports';
+import PayrollCompleteness from '@/components/payroll/PayrollCompleteness';
+import PayrollDraftReview from '@/components/payroll/PayrollDraftReview';
+import PayrollCorrections from '@/components/payroll/PayrollCorrections';
+import PayrollSubmissionStatus from '@/components/payroll/PayrollSubmissionStatus';
+import PayrollCutoverPanel from '@/components/payroll/PayrollCutoverPanel';
 import {
 	ArrowDownTrayIcon,
 	ArrowPathIcon,
@@ -32,6 +38,13 @@ import {
 	ExclamationCircleIcon,
 	UsersIcon,
 } from '@heroicons/react/24/outline';
+
+/** The recorded Pay Basis of one row: the formula it was priced with. */
+const payBasisSummary = (slip) => {
+	const basis = slipPayBasis(slip);
+	if (!basis) return 'CTC × hours';
+	return `${basis.label} · ${formatCurrency(basis.amount)}`;
+};
 
 /**
  * Payroll Run — the one dashboard for a month's Payroll Slips (issue #241).
@@ -52,8 +65,10 @@ import {
  */
 const RUN_STATUSES = {
 	draft: { label: 'Draft', badge: 'bg-slate-100 text-slate-700' },
+	processing: { label: 'Processing', badge: 'bg-amber-100 text-amber-800' },
 	finalized: { label: 'Finalized', badge: 'bg-green-100 text-green-700' },
 	paid: { label: 'Paid', badge: 'bg-emerald-100 text-emerald-700' },
+	cancelled: { label: 'Cancelled', badge: 'bg-red-100 text-red-700' },
 };
 
 const runStatus = (run) =>
@@ -91,8 +106,16 @@ const readRun = async (month) => {
 				run: data.data?.run ?? null,
 				summary: data.data?.summary ?? null,
 				readiness: data.data?.readiness ?? null,
+				submission: data.data?.submission ?? null,
+				pricing: data.data?.pricing ?? null,
 			}
-		: { run: null, summary: null, readiness: null };
+		: {
+				run: null,
+				summary: null,
+				readiness: null,
+				submission: null,
+				pricing: null,
+			};
 };
 
 export default function PayrollRunDashboard() {
@@ -140,6 +163,8 @@ export default function PayrollRunDashboard() {
 	const run = runQuery.data?.run ?? null;
 	const summary = runQuery.data?.summary ?? null;
 	const readiness = runQuery.data?.readiness ?? null;
+	const submission = runQuery.data?.submission ?? null;
+	const pricing = runQuery.data?.pricing ?? null;
 	const slips = slipsQuery.data?.rows || [];
 	// "Loading" has always meant "a slips read is in flight": the first one, the
 	// one a month or stream change starts, and the refetch a write triggers.
@@ -171,17 +196,24 @@ export default function PayrollRunDashboard() {
 	const currentStream = STREAMS.find((s) => s.value === stream) || STREAMS[0];
 	const streamLabel = currentStream.label;
 	const monthSlug = month.substring(0, 7);
+	const isProcessing = run?.status === 'processing';
 	const isFinalized = run?.status === 'finalized';
+	// A processing month stays open to Generate for the drafts that are still
+	// missing; a finalized/paid month is closed to new slips entirely.
+	const isGenerationLocked = isFinalized || run?.status === 'paid';
+	const canSubmit = !!run && !isFinalized && run.status !== 'paid';
 	// Derived from the month's slips, never stored on the run: paid means every
 	// slip is paid, so it drops off the moment one slip leaves `paid`.
 	const isPaid = !!summary?.is_paid;
 	const runBadge = isPaid ? RUN_STATUSES.paid : runStatus(run);
-	// Bulk payment belongs to a locked month, and reopening is for the
+	// Full-month payment belongs to a complete month, and reopening is for the
 	// super-admin who has to unlock it — and only while no slip is paid, since
 	// a paid month is permanent.
-	const canMarkPaid = isFinalized && !isPaid;
+	const canMarkPaid = isFinalized && !isPaid && (submission?.complete ?? true);
 	const canReopen =
-		isFinalized && summary?.paid_slips === 0 && !!user?.is_super_admin;
+		(isFinalized || isProcessing) &&
+		summary?.paid_slips === 0 &&
+		!!user?.is_super_admin;
 	// The durable blocker review list belongs to the month and stream that
 	// produced it; anywhere else it stays hidden rather than misattributed.
 	const visibleBlockers =
@@ -213,9 +245,9 @@ export default function PayrollRunDashboard() {
 		onSuccess: (_data, variables) => invalidateRunAndSlips(variables.month),
 	});
 
-	const finalizeMutation = useMutation({
+	const submitMutation = useMutation({
 		mutationFn: ({ month: runMonth }) =>
-			apiPost('/api/payroll/runs/finalize', { month: runMonth }),
+			apiPost('/api/payroll/runs/submit', { month: runMonth }),
 		onSuccess: (_data, variables) => invalidateRunAndSlips(variables.month),
 	});
 
@@ -229,15 +261,19 @@ export default function PayrollRunDashboard() {
 	});
 
 	const reopenMutation = useMutation({
-		mutationFn: ({ month: runMonth }) =>
-			apiPost('/api/payroll/runs/reopen', { month: runMonth }),
+		mutationFn: ({ month: runMonth, reason }) =>
+			apiPost('/api/payroll/runs/reopen', { month: runMonth, reason }),
 		onSuccess: (_data, variables) => invalidateRunAndSlips(variables.month),
 	});
 
 	const generateSlips = async () => {
 		if (
 			!confirm(
-				`Generate Payroll Slips for all ${streamLabel} employees for ${formatMonth(month)}?`
+				`Generate ${
+					isProcessing
+						? `only the missing ${streamLabel} Payroll Slips`
+						: `Payroll Slips for all ${streamLabel} employees`
+				} for ${formatMonth(month)}?\n\nExisting Payroll Slips are reported and never overwritten; a submitted slip is always kept.`
 			)
 		)
 			return;
@@ -299,7 +335,12 @@ export default function PayrollRunDashboard() {
 		}
 	};
 
-	const finalizeRun = async () => {
+	/**
+	 * Submit every eligible draft slip. Each slip records itself in its own
+	 * savepoint, so a failed slip is named while the others submit; the month is
+	 * complete only when every eligible employee has a submitted slip.
+	 */
+	const submitRun = async () => {
 		try {
 			setError('');
 			setSuccess('');
@@ -312,6 +353,7 @@ export default function PayrollRunDashboard() {
 				run: monthRun,
 				summary: monthSummary,
 				readiness: monthReadiness,
+				submission: monthSubmission,
 			} = await queryClient.fetchQuery({
 				queryKey: ['payroll', 'run', month],
 				queryFn: () => readRun(month),
@@ -325,25 +367,35 @@ export default function PayrollRunDashboard() {
 				return;
 			}
 
+			const remaining = monthSubmission
+				? Math.max(
+						0,
+						Number(monthSubmission.eligible_count ?? 0) -
+							Number(monthSubmission.submitted_count ?? 0)
+					)
+				: monthSummary.headcount;
+
 			if (
 				!confirm(
-					`Finalize the Payroll Run for ${formatMonth(month)}?\n\n` +
+					`Submit the Payroll Run for ${formatMonth(month)}?\n\n` +
 						`Eligible employees: ${formatNumber(monthReadiness?.eligible_count)}\n` +
 						`Payroll Slips: ${formatNumber(monthSummary.headcount)}\n` +
+						`Remaining drafts: ${formatNumber(remaining)}\n` +
 						`Total Gross: ${formatCurrency(monthSummary.total_gross)}\n` +
 						`Total Deductions: ${formatCurrency(monthSummary.total_deductions)}\n` +
 						`Net Pay: ${formatCurrency(monthSummary.total_net_pay)}\n\n` +
-						'Finalizing saves the validated employee roster and freezes cost allocation. Payroll Slips can no longer be generated.'
+						'Each successful slip is recorded, published to its Employee, and freezes its Project cost allocation. A failed slip stays a draft with a named reason. Submitted slips are never regenerated; after a partial submit, Generate can only add drafts for Employees still missing one.'
 				)
 			)
 				return;
 
 			// The mutation refetches the run and the slips on success, so the
-			// locked month and its summary land in the cache the dialog read.
-			const data = await finalizeMutation.mutateAsync({ month });
+			// submitted/unsubmitted lists and the month's status land in the cache
+			// the dialog read.
+			const data = await submitMutation.mutateAsync({ month });
 			setSuccess(data.message);
 		} catch (err) {
-			setError(err.message || 'Failed to finalize the Payroll Run');
+			setError(err.message || 'Failed to submit the Payroll Run');
 		}
 	};
 
@@ -356,20 +408,32 @@ export default function PayrollRunDashboard() {
 			setError('');
 			setSuccess('');
 
-			// Re-read the run before asking, the way Finalize does: the
-			// confirmation names the number of slips this batch will touch, so it
-			// must not quote a summary the month has already moved past. Through
-			// the cache, so the badge above cannot quote a different one.
-			const { run: monthRun, summary: monthSummary } =
-				await queryClient.fetchQuery({
-					queryKey: ['payroll', 'run', month],
-					queryFn: () => readRun(month),
-					staleTime: 0,
-				});
+			// Re-read the run before asking, the way Submit does: the confirmation
+			// names the number of slips this batch will touch, so it must not quote
+			// a summary the month has already moved past. Through the cache, so the
+			// badge above cannot quote a different one.
+			const {
+				run: monthRun,
+				summary: monthSummary,
+				submission: monthSubmission,
+			} = await queryClient.fetchQuery({
+				queryKey: ['payroll', 'run', month],
+				queryFn: () => readRun(month),
+				staleTime: 0,
+			});
 
 			if (!monthRun || monthRun.status !== 'finalized') {
 				setError(
-					`${formatMonth(month)} has no finalized Payroll Run — finalize the month before marking it paid.`
+					`${formatMonth(month)} is not a complete Payroll Run — submit every eligible slip before marking it paid.`
+				);
+				return;
+			}
+
+			if (monthSubmission && !monthSubmission.complete) {
+				setError(
+					`${formatMonth(month)} is not complete: ${monthSubmission.unsubmitted_count} Payroll Slip${
+						monthSubmission.unsubmitted_count === 1 ? ' is' : 's are'
+					} still unsubmitted.`
 				);
 				return;
 			}
@@ -401,10 +465,21 @@ export default function PayrollRunDashboard() {
 	 * be corrected and Generate works again.
 	 */
 	const reopenRun = async () => {
+		const reason = window.prompt(
+			`Why is the Payroll Run for ${formatMonth(month)} being reopened?\n\n` +
+				'The reason is audit-logged and required.'
+		);
+		if (reason === null) return;
+		const reasonText = reason.trim();
+		if (reasonText === '') {
+			setError('A reason is required to reopen the Payroll Run.');
+			return;
+		}
+
 		if (
 			!confirm(
-				`Reopen the finalized Payroll Run for ${formatMonth(month)}?\n\n` +
-					'The month returns to draft and its Payroll Slips can be generated again. The reopen is audit-logged.'
+				`Reopen the ${isFinalized ? 'finalized' : 'partially submitted'} Payroll Run for ${formatMonth(month)}?\n\n` +
+					`The month returns to draft. Its Payroll Slips are removed, their Timesheet versions become available again, and the frozen Project allocation is reversed. The reopen is audit-logged.`
 			)
 		)
 			return;
@@ -414,8 +489,11 @@ export default function PayrollRunDashboard() {
 			setSuccess('');
 
 			// The mutation refetches the run and the slips on success: the month is
-			// draft again and its slips are back in play.
-			const data = await reopenMutation.mutateAsync({ month });
+			// draft again, its slips are gone, and Generate can build the corrected run.
+			const data = await reopenMutation.mutateAsync({
+				month,
+				reason: reasonText,
+			});
 			setSuccess(data.message);
 		} catch (err) {
 			setError(err.message || 'Failed to reopen the Payroll Run');
@@ -520,12 +598,15 @@ export default function PayrollRunDashboard() {
 								</span>
 							</h1>
 							<p className="text-sm text-gray-500 mt-0.5">
-								Review the month&apos;s Payroll Slips, generate, finalize and
+								Review the month&apos;s Payroll Slips, generate, submit and
 								export
 							</p>
 						</div>
 
-						<div className="flex flex-wrap items-center gap-3">
+						<div
+							id="payroll-run-actions"
+							className="flex flex-wrap items-center gap-3"
+						>
 							<Link
 								href="/admin/payroll/salary-profiles"
 								className="inline-flex items-center px-4 py-2 bg-white border border-[#64126D] text-[#64126D] rounded-lg hover:bg-purple-50 transition-colors text-sm font-medium"
@@ -536,11 +617,13 @@ export default function PayrollRunDashboard() {
 
 							<button
 								onClick={generateSlips}
-								disabled={generateMutation.isPending || isFinalized}
+								disabled={generateMutation.isPending || isGenerationLocked}
 								title={
-									isFinalized
-										? 'The month is locked by its finalized Payroll Run'
-										: undefined
+									isGenerationLocked
+										? 'The month is finalized or paid; its Payroll Slips are recorded'
+										: isProcessing
+											? 'Only missing drafts can be generated; submitted Payroll Slips are never replaced'
+											: undefined
 								}
 								className="inline-flex items-center px-4 py-2 bg-[#64126D] text-white rounded-lg hover:bg-[#52105a] disabled:opacity-50 transition-colors text-sm font-medium"
 							>
@@ -549,23 +632,31 @@ export default function PayrollRunDashboard() {
 								) : (
 									<CurrencyRupeeIcon className="w-4 h-4 mr-2" />
 								)}
-								Generate Payroll Slips
+								{isProcessing
+									? 'Generate Missing Slips'
+									: 'Generate Payroll Slips'}
 							</button>
 
 							<button
-								onClick={finalizeRun}
-								disabled={finalizeMutation.isPending || isFinalized}
+								onClick={submitRun}
+								disabled={submitMutation.isPending || !canSubmit}
 								title={
-									isFinalized ? 'This month is already finalized' : undefined
+									!run
+										? 'Generate Payroll Slips before submitting the run'
+										: !canSubmit
+											? 'Every submitted slip is recorded and the run is locked'
+											: isProcessing
+												? 'Attempt the drafts that are still unsubmitted'
+												: undefined
 								}
 								className="inline-flex items-center px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 disabled:opacity-50 transition-colors text-sm font-medium"
 							>
-								{finalizeMutation.isPending ? (
+								{submitMutation.isPending ? (
 									<InlineSpinner className="w-4 h-4 mr-2" />
 								) : (
 									<CheckCircleIcon className="w-4 h-4 mr-2" />
 								)}
-								Finalize Payroll Run
+								{isProcessing ? 'Submit Remaining Slips' : 'Submit Payroll Run'}
 							</button>
 
 							{canMarkPaid && (
@@ -602,7 +693,7 @@ export default function PayrollRunDashboard() {
 								<button
 									onClick={reopenRun}
 									disabled={reopenMutation.isPending}
-									title="Super-admin only — returns the month to draft so its slips can be regenerated"
+									title="Super-admin only — cancels the unpaid run: restores its Timesheets, reverses allocations, and removes its slips for a corrected run"
 									className="inline-flex items-center px-4 py-2 bg-amber-600 text-white rounded-lg hover:bg-amber-700 disabled:opacity-50 transition-colors text-sm font-medium"
 								>
 									{reopenMutation.isPending ? (
@@ -727,6 +818,29 @@ export default function PayrollRunDashboard() {
 							/>
 						</div>
 
+						{pricing && (
+							<span
+								title={
+									pricing.rule === 'agreed'
+										? 'Months from the cutover require reviewed Pay Basis and agreed amounts'
+										: 'This month is before the agreed-pay cutover and keeps the historical CTC × Logged Hours formula'
+								}
+								className={`inline-flex rounded-full px-2.5 py-1 text-xs font-medium ${
+									pricing.rule === 'agreed'
+										? 'bg-purple-100 text-purple-800'
+										: 'bg-slate-100 text-slate-700'
+								}`}
+							>
+								{pricing.rule === 'agreed'
+									? `Agreed terms${
+											pricing.cutover_label
+												? ` since ${pricing.cutover_label}`
+												: ''
+										}`
+									: 'Historical CTC formula'}
+							</span>
+						)}
+
 						<fieldset className="flex items-center gap-2">
 							<legend className="sr-only">Pay stream</legend>
 							<div className="inline-flex rounded-lg border border-gray-300 bg-gray-100 p-0.5">
@@ -750,100 +864,26 @@ export default function PayrollRunDashboard() {
 					</div>
 				</div>
 
-				<section
-					aria-labelledby="payroll-completeness-heading"
-					className="mb-6 rounded-xl border border-gray-200 bg-white p-4"
-				>
-					<h2
-						id="payroll-completeness-heading"
-						className="text-sm font-semibold text-gray-900"
-					>
-						Payroll completeness
-					</h2>
-					{runQuery.isError ? (
-						<p role="alert" className="mt-2 text-sm text-red-700">
-							Unable to check payroll completeness. Refresh the page before
-							finalizing.
-						</p>
-					) : !readiness ? (
-						<p className="mt-2 text-sm text-gray-600">
-							Checking employee eligibility…
-						</p>
-					) : readiness.basis === 'legacy' ? (
-						<p className="mt-2 text-sm text-gray-700">
-							This historical run has no saved employee roster. Existing slips
-							and payments remain recorded, but employee coverage cannot be
-							verified.
-						</p>
-					) : (
-						<>
-							<p className="mt-1 text-sm text-gray-600">
-								{readiness.basis === 'frozen'
-									? 'Employee coverage saved at finalization. Later employee changes do not change this roster.'
-									: 'Eligibility follows employment dates for this month, across Payroll and Contract pay streams.'}
-							</p>
-							<dl className="mt-3 flex flex-wrap gap-x-6 gap-y-3 text-sm">
-								<div>
-									<dt className="text-gray-600">Eligible employees</dt>
-									<dd className="font-semibold text-gray-900">
-										{formatNumber(readiness.eligible_count)}
-									</dd>
-								</div>
-								<div>
-									<dt className="text-gray-600">Payroll Slips</dt>
-									<dd className="font-semibold text-gray-900">
-										{formatNumber(readiness.slip_count)}
-									</dd>
-								</div>
-								{readiness.basis === 'live' && (
-									<>
-										<div>
-											<dt className="text-gray-600">Missing slips</dt>
-											<dd className="font-semibold text-gray-900">
-												{formatNumber(readiness.missing_slip_count)}
-											</dd>
-										</div>
-										<div>
-											<dt className="text-gray-600">Missing profiles</dt>
-											<dd className="font-semibold text-gray-900">
-												{formatNumber(readiness.missing_profile_count)}
-											</dd>
-										</div>
-										<div>
-											<dt className="text-gray-600">
-												Employment dates to review
-											</dt>
-											<dd className="font-semibold text-gray-900">
-												{formatNumber(readiness.employment_issue_count)}
-											</dd>
-										</div>
-										<div>
-											<dt className="text-gray-600">
-												Slips outside eligibility
-											</dt>
-											<dd className="font-semibold text-gray-900">
-												{formatNumber(readiness.unexpected_slip_count)}
-											</dd>
-										</div>
-										<div>
-											<dt className="text-gray-600">Employees excluded</dt>
-											<dd className="font-semibold text-gray-900">
-												{formatNumber(readiness.excluded_count)}
-											</dd>
-										</div>
-									</>
-								)}
-							</dl>
-							{readiness.basis === 'live' && (
-								<p className="mt-3 text-sm text-gray-700">
-									{readiness.can_finalize
-										? 'Every eligible employee has a covering Salary Profile and Payroll Slip. The run is ready for final review.'
-										: 'Resolve missing profiles, slips, or employment-date issues before finalizing. Finalize names the employees needing attention.'}
-								</p>
-							)}
-						</>
-					)}
-				</section>
+				<PayrollCutoverPanel />
+
+				<PayrollCompleteness readiness={readiness} error={runQuery.isError} />
+
+				{run && (
+					<PayrollSubmissionStatus
+						submission={submission}
+						error={runQuery.isError}
+					/>
+				)}
+
+				<PayrollDraftReview
+					month={month}
+					readiness={readiness}
+					onChanged={() => invalidateRunAndSlips(month)}
+				/>
+
+				<div className="mb-6">
+					<PayrollCorrections />
+				</div>
 
 				{/* Finalized statutory report and file downloads for the
 				    selected month, through the page's existing export
@@ -968,6 +1008,9 @@ export default function PayrollRunDashboard() {
 										<th className="px-3 py-3 text-left font-semibold text-gray-700 min-w-[100px]">
 											Department
 										</th>
+										<th className="px-3 py-3 text-left font-semibold text-gray-700 min-w-[150px]">
+											Basis
+										</th>
 										<th className="px-3 py-3 text-right font-semibold text-gray-700 min-w-[80px]">
 											Days
 										</th>
@@ -1059,6 +1102,9 @@ export default function PayrollRunDashboard() {
 											<td className="px-3 py-3 text-gray-600">
 												{slip.department || '-'}
 											</td>
+											<td className="px-3 py-3 text-gray-600">
+												{payBasisSummary(slip)}
+											</td>
 											<td className="px-3 py-3 text-right text-gray-600">
 												{slip.standard_working_days || 0}
 											</td>
@@ -1140,7 +1186,7 @@ export default function PayrollRunDashboard() {
 								<tfoot className="bg-gray-50 border-t-2 border-gray-200">
 									<tr className="font-bold">
 										<td
-											colSpan="3"
+											colSpan="4"
 											className="px-3 py-3 text-right text-gray-700 sticky left-0 bg-gray-50 z-10"
 										>
 											TOTALS:

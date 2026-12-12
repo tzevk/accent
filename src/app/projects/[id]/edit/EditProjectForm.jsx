@@ -103,6 +103,7 @@ import MeetingsTab from './tabs/MeetingsTab';
 import DocumentsReceivedTab from './tabs/DocumentsReceivedTab';
 import DocumentUpload from '@/components/DocumentUpload';
 import ProjectWorkPeriods from '@/components/ProjectWorkPeriods';
+import ProjectWorkReviews from '@/components/ProjectWorkReviews';
 
 const INITIAL_FORM = {
 	// Scope & Annexure fields
@@ -4713,7 +4714,12 @@ export default function EditProjectForm() {
 
 								{activeTab === 'project_activity' &&
 									canEditSection('project_activity') && (
-										<ProjectWorkPeriods projectId={id} />
+										<>
+											<ProjectWorkPeriods projectId={id} />
+											{projectRights?.isLead === true && (
+												<ProjectWorkReviews projectId={id} />
+											)}
+										</>
 									)}
 								{/* Discussion Tab */}
 								{activeTab === 'discussion' && (
