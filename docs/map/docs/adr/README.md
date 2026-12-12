@@ -37,7 +37,7 @@ Read the record's own status sentence before treating it as implemented.
 | [0036 Dated salary revisions](../../../../docs/adr/0036-effective-dated-salary-revisions.md)            | Accepted. The Salary Profiles workspace, commands, and migration are present in current source; production migration and deployment are not established.       |
 | [0038 Recorded Work Periods](../../../../docs/adr/0038-timesheets-use-recorded-work-periods.md)         | Accepted and present in current code (`work_periods`, `src/app/api/work-periods/route.ts`). The docs index still calls it "not implemented"; trust the source. |
 | [0039 Agreed Pay Bases](../../../../docs/adr/0039-payroll-uses-agreed-pay-bases.md)                     | Accepted. Monthly gross or hourly wage from reviewed agreements, reviewed time, and audited draft recalculation; the HR Payroll Run lifecycle. |
-| [0040 Frappe payroll calculation](../../../../docs/adr/0040-frappe-payroll-calculation-on-accent-data.md) | Accepted. Frappe calculation rules, new Salary Profiles, and a read-only legacy table. |
+| [0040 Frappe payroll calculation](../../../../docs/adr/0040-frappe-payroll-calculation-on-accent-data.md) | Accepted and implemented in this PR's Frappe calculation; not rolled out. Frappe component rules learned from source in sibling `../frappe-review/`, a new Salary Profiles table, and a read-only legacy table. No WSL bench verification is available. |
 
 ## Financial recognition and close
 

@@ -12,6 +12,8 @@ strongest candidate for evaluation as a separate service. It is not a component;
 exact compatibility with Accent's
 [ADR-0010](../../adr/0010-hours-logged-pay-basis.md) rule remains unverified.
 
+Later direction supersedes the separate-service recommendation below: [ADR-0039](../../adr/0039-payroll-uses-agreed-pay-bases.md) and [ADR-0040](../../adr/0040-frappe-payroll-calculation-on-accent-data.md) implement Frappe rules natively in Accent. WSL and the local bench were removed; the only local Frappe material is source in sibling `../frappe-review/` checkouts beside this repo.
+
 ## What Accent needs (the comparison baseline)
 
 Accent pays `Gross = hourly rate × logged project hours`, where
@@ -29,17 +31,17 @@ with Accent calculators, no second source of gross.
 
 ## Summary
 
-| Candidate | License (actual license file) | Stack / runtime | Maintenance observed | India statutory support | Drop-in React/TS? | Verdict |
-| --- | --- | --- | --- | --- | --- | --- |
-| [Frappe HR](https://github.com/frappe/hrms) + [India Payroll](https://github.com/frappe/india-payroll) | GPL-3.0 ([HRMS license.txt](https://github.com/frappe/hrms/blob/develop/license.txt), [India license.txt](https://github.com/frappe/india-payroll/blob/develop/license.txt)) | Python/Frappe, Vue UI, MariaDB, Redis, Node, Chromium PDFs | HRMS ~9.1k stars, 11,539 commits, release v16.53.2 on 2026-11-11; India app 29 stars, 256 commits, v16.1.0 on 2026-10-07 | Strongest: EPF/EPS/EDLI + ECR, ESI, PT, LWF, TDS/24Q, Form 16 (vendor claims) | No | **Conditional shortlist** — separately hosted, API integration, licence review |
-| [Horilla](https://github.com/horilla/horilla-hr) | LGPL-2.1 ([LICENSE](https://github.com/horilla/horilla-hr/blob/2.0/LICENSE)) | Python/Django, PostgreSQL or SQLite, Docker | ~1.5k stars, 6,847 commits, v2.4.0 on 2026-11-10; payroll engine rebuilt in v2.2.0 on 2026-10-21 | Templates and FY 2025-26 income-tax packs, but no statutory filing outputs found; PT is a flat amount by default | No | **Not a replacement** — too little India statutory depth; no MariaDB driver declared |
-| [Odoo Community](https://github.com/odoo/odoo) + [OCA payroll](https://github.com/OCA/payroll) | Community LGPL-3.0 ([LICENSE](https://github.com/odoo/odoo/blob/20.0/LICENSE)); OCA repo AGPL-3.0, `payroll` module LGPL-3 ([manifest](https://github.com/OCA/payroll/blob/18.0/payroll/__manifest__.py)) | Python/Odoo, PostgreSQL | Odoo ~55.9k stars, branch 20.0; OCA payroll 125 stars, 208 forks, 19.0 branch | Community has no payroll app; documented India localization is not in the community repo | No | **Rejected as an open-source India option** |
+| Candidate                                                                                              | License (actual license file)                                                                                                                                                                             | Stack / runtime                                            | Maintenance observed                                                                                                     | India statutory support                                                                                          | Drop-in React/TS? | Verdict                                                                              |
+| ------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------- | ----------------- | ------------------------------------------------------------------------------------ |
+| [Frappe HR](https://github.com/frappe/hrms) + [India Payroll](https://github.com/frappe/india-payroll) | GPL-3.0 ([HRMS license.txt](https://github.com/frappe/hrms/blob/develop/license.txt), [India license.txt](https://github.com/frappe/india-payroll/blob/develop/license.txt))                              | Python/Frappe, Vue UI, MariaDB, Redis, Node, Chromium PDFs | HRMS ~9.1k stars, 11,539 commits, release v16.53.2 on 2026-11-11; India app 29 stars, 256 commits, v16.1.0 on 2026-10-07 | Strongest: EPF/EPS/EDLI + ECR, ESI, PT, LWF, TDS/24Q, Form 16 (vendor claims)                                    | No                | **Conditional shortlist** — separately hosted, API integration, licence review       |
+| [Horilla](https://github.com/horilla/horilla-hr)                                                       | LGPL-2.1 ([LICENSE](https://github.com/horilla/horilla-hr/blob/2.0/LICENSE))                                                                                                                              | Python/Django, PostgreSQL or SQLite, Docker                | ~1.5k stars, 6,847 commits, v2.4.0 on 2026-11-10; payroll engine rebuilt in v2.2.0 on 2026-10-21                         | Templates and FY 2025-26 income-tax packs, but no statutory filing outputs found; PT is a flat amount by default | No                | **Not a replacement** — too little India statutory depth; no MariaDB driver declared |
+| [Odoo Community](https://github.com/odoo/odoo) + [OCA payroll](https://github.com/OCA/payroll)         | Community LGPL-3.0 ([LICENSE](https://github.com/odoo/odoo/blob/20.0/LICENSE)); OCA repo AGPL-3.0, `payroll` module LGPL-3 ([manifest](https://github.com/OCA/payroll/blob/18.0/payroll/__manifest__.py)) | Python/Odoo, PostgreSQL                                    | Odoo ~55.9k stars, branch 20.0; OCA payroll 125 stars, 208 forks, 19.0 branch                                            | Community has no payroll app; documented India localization is not in the community repo                         | No                | **Rejected as an open-source India option**                                          |
 
 GitHub star/fork counts are snapshots from the project pages on the evidence date
 and change continuously. The GitHub API was rate-limited from this environment, so
 counts were read from the rendered repository pages, not from `/repos` metadata.
 
-Within this scope, no better-maintained India-capable open-source *package* surfaced.
+Within this scope, no better-maintained India-capable open-source _package_ surfaced.
 The best-maintained code is the Frappe HRMS core, but its India extension is the
 youngest component in the comparison; the stack-native alternatives (JantaHR,
 payroll-js) are pre-traction. That is why the shortlist is a separately hosted
@@ -235,6 +237,8 @@ research note cannot settle.
    application runtime.
 
 ## Recommendation
+
+The separately hosted service evaluated here was superseded by ADR-0039/ADR-0040. Accent now learns Frappe rules from `../frappe-review/` source and implements them natively. No local Frappe service or bench runs.
 
 **Do not adopt any of these as a drop-in React/TypeScript payroll library.** If
 Accent wants an external payroll engine, evaluate **Frappe HR + India Payroll**

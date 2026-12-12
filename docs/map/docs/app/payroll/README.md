@@ -6,13 +6,13 @@ The [operator guide](../../../../../docs/app/payroll/operator-guide.md) is the c
 
 ## Read in this order
 
-| Document                                                                                            | Status and use                                                                                                                                                           |
-| --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| [Payroll operator guide](../../../../../docs/app/payroll/operator-guide.md)                         | Current workflow: pay formula, prerequisites, run lifecycle, Salary Profiles workspace, permissions, exports, and a symptoms table. Names source files for each concern. |
-| [Salary Profiles workspace design](../../../../../docs/app/payroll/salary-profiles-design.md)       | Approved 2026-11-15. Interaction and data boundaries, not the day-to-day procedure.                                                                                      |
-| [Salary Profiles specification](../../../../../docs/app/payroll/salary-profiles-spec.md)            | Implementation contract: user stories, command lifecycle, reader rules, migration and test decisions. The problem statement describes the pre-implementation gap.        |
-| [Salary Profiles migration and rollout](../../../../../docs/app/payroll/salary-profiles-rollout.md) | The only database cutover procedure. Backfill sources, review CLI, cutover order, isolation rule, rollback limits.                                                       |
-| [Salary system recovery plan](../../../../../docs/app/payroll/salary-system-recovery-plan.md)       | **Proposed**, 2026-11-17. Recommends evaluating a separate Frappe HR instance. It does not supersede the ADRs or change runtime behavior.                                |
+| Document                                                                                            | Status and use                                                                                                                                                                                         |
+| --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [Payroll operator guide](../../../../../docs/app/payroll/operator-guide.md)                         | Current workflow: pay formula, prerequisites, run lifecycle, Salary Profiles workspace, permissions, exports, and a symptoms table. Names source files for each concern.                               |
+| [Salary Profiles workspace design](../../../../../docs/app/payroll/salary-profiles-design.md)       | Approved 2026-11-15. Interaction and data boundaries, not the day-to-day procedure.                                                                                                                    |
+| [Salary Profiles specification](../../../../../docs/app/payroll/salary-profiles-spec.md)            | Implementation contract: user stories, command lifecycle, reader rules, migration and test decisions. The problem statement describes the pre-implementation gap.                                      |
+| [Salary Profiles migration and rollout](../../../../../docs/app/payroll/salary-profiles-rollout.md) | The only database cutover procedure. Backfill sources, review CLI, cutover order, isolation rule, rollback limits.                                                                                     |
+| [Salary system recovery plan](../../../../../docs/app/payroll/salary-system-recovery-plan.md)       | **Proposed**, 2026-11-17. Evaluated a separate Frappe HR instance; that direction is superseded by ADR-0039/ADR-0040 (Accent-native rules). It does not supersede the ADRs or change runtime behavior. |
 
 ## Current behavior
 
@@ -38,7 +38,8 @@ The [operator guide](../../../../../docs/app/payroll/operator-guide.md) is the c
 - The CLI documentation says Node 24 while the repository engines say Node 26. Follow the repository runtime for application work; treat the CLI note as dated.
 - The `--through` value is the original `.ts` filename, the stable manifest ID, not a folder timestamp.
 - A NULL legacy `gross_salary` means unset, not zero. A down migration would collapse that distinction.
-- Frappe research notes are source-level or bench-level observations, not validation. The deep dive records no runtime; the local pilot records a v16 bench but no filing and no real data.
+- Frappe is a source-only reference, not a local runtime. WSL and the local bench were removed; no Frappe instance runs on this workstation. Read sibling checkouts in `../frappe-review/` beside the repo root (`frappe/`, `erpnext/`, `hrms/`, `india-payroll/`) to learn rules for Accent-native implementation (ADR-0039, ADR-0040). Those checkouts are current `version-16` tips (hrms 16.60.3, india-payroll 16.3.0), slightly newer than the deep dive cites (hrms 16.60.0, india-payroll 16.2.0): confirm file and line locally before quoting.
+- The local pilot is historical 2026-11-20 bench evidence: no filing, no real data, and not reproducible locally. The deep dive records no runtime. Neither note is validation.
 - The peer-systems note deliberately finds no evidence that peers use Accent's hours-based formula. Do not cite it as industry validation.
 
 ## Related context

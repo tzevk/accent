@@ -43,11 +43,17 @@ or file when it needs an unresolved figure.
 
 ## Start after verification
 
-Compare the results against the Frappe HR and India Payroll versions in the WSL
-bench before activation. Record the first open Payroll Run that uses the new
-calculation during rollout. Keep the existing Payroll Run workflow.
+Compare each result against the Frappe HR and India Payroll rules in the source
+checkouts beside this repo (`../frappe-review/`). No WSL bench or Frappe instance
+runs on this workstation, so no live-instance comparison is available. Verify
+with Accent tests built from worked examples taken from that source.
+Record the first open Payroll Run that uses the new calculation during rollout.
+Keep the existing Payroll Run workflow.
 
 This decision replaces the calculation design in
 [ADR-0010](0010-hours-logged-pay-basis.md) for newly priced Payroll Slips after
-activation. [Issue #501](https://github.com/tzevk/accent/issues/501) defines the
+activation. It takes a narrower approach than
+[ADR-0039](0039-payroll-uses-agreed-pay-bases.md): it changes calculation and
+inputs without adding a Payroll Run workflow or cutover panel.
+[Issue #501](https://github.com/tzevk/accent/issues/501) defines the
 implementation scope and test coverage.
