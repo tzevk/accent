@@ -7,7 +7,10 @@ Payroll v16.2.0), plus the official docs at docs.frappe.io. No instance was
 installed; no payroll was run; no statutory calculation or filing was validated;
 no test suite was executed. Where shipped documentation and shipped code
 disagree, this note says so.
-A separate [local bench pilot](frappe-hr-local-pilot.md) records what the running v16 instance actually did. This note is source-level; that note is observation-level.
+
+Local source copies for follow-up reading sit beside this repo in `../frappe-review/` (`frappe/`, `erpnext/`, `hrms/`, `india-payroll/`). No instance runs from them. They are current `version-16` tips: hrms 16.60.3 (`5853ecb`), india-payroll 16.3.0 (`6af2054`), erpnext 16.63.0 (`316a03a`), frappe 16.65.0 (`314dec4`). This note's evidence cites HRMS 16.60.0 / India Payroll 16.2.0. Confirm file and line in the local checkout before quoting a cited line number.
+
+A separate [local bench pilot](frappe-hr-local-pilot.md) records what a v16 bench did when observed on 2026-11-20. That bench and WSL were later removed, so that note is historical and cannot be re-run. This note is source-level; that note is observation-level.
 
 Baseline: [ADR-0010](../../adr/0010-hours-logged-pay-basis.md) (hourly rate = CTC
 ÷ basis hours), [ADR-0008](../../adr/0008-payroll-run-lock-and-route-tree.md) (one
@@ -265,6 +268,7 @@ the reports run through the standard query-report endpoint.
 A Frappe payroll service is therefore a second production system: its own
 MariaDB, Redis, Python runtime, Node asset build, Chromium, scheduler, backups
 and payroll PII — unavoidable for a separate engine, but a real operating cost.
+Accent does not run that service. [ADR-0039](../../adr/0039-payroll-uses-agreed-pay-bases.md) and [ADR-0040](../../adr/0040-frappe-payroll-calculation-on-accent-data.md) implement Frappe-shaped payroll rules natively in Accent, learned from source in `../frappe-review/`. No local bench exists to install this on.
 
 **Licences (read from the files, not badges):** HRMS **GPL-3.0**
 ([license.txt](https://github.com/frappe/hrms/blob/version-16/license.txt),
@@ -294,7 +298,9 @@ boundary for network use and API clients is a counsel question.
 | India statutory deductions                             | EPF/EPS/EDLI + ECR, ESI, 16-state PT, LWF, slabs + surcharge + cess, 24Q/138 filing, Form 16                                                                                                                                                               | **Needs pilot** with the accountant; code read, not computed                                                       |
 | HR Manager / operator usability                        | Frappe Desk; India settings on Payroll Settings and the SSA India tab                                                                                                                                                                                      | **Needs pilot** with the father/accountant                                                                         |
 
-### The five questions an implementer must answer on a private instance
+### The five questions an implementer must answer for any live-instance adoption
+
+These questions framed the separate-service option. The accepted Accent path (ADR-0039, ADR-0040) answers their rule questions from source and Accent tests, without a private instance.
 
 1. **Which price is "CTC"?** Enter the same person twice — once with monthly
    gross as SSA `base` and employer contributions as structure rows, once with
@@ -324,6 +330,7 @@ boundary for network use and API clients is a counsel question.
 - **No runtime.** Nothing was installed, no payroll calculated, no filing
   submitted, no PDF generated. Every "works" statement is a source-code reading
   of `version-16` at v16.60.0 / v16.2.0, not observed behaviour.
+  Local copies are current `version-16` tips (hrms 16.60.3, india-payroll 16.3.0); expect minor line drift from the 16.60.0 / 16.2.0 citations here.
 - **The India app's docs lag its code materially.** The EPF page says PF wage is
   "the sum of every earning component" and states a ₹15,000 ceiling; the code
   counts only Basic/DA/Retaining by name and applies ₹25,000 from 2026-09-17

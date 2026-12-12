@@ -3,6 +3,8 @@
 **Status: proposed, 2026-11-17.** Diagnosis and target workflow only. No payroll code, production data, or pay policy changed.
 No HR/payroll app was installed or provisioned. This is not an accepted replacement for the existing ADRs.
 
+Later accepted direction supersedes the separate-instance recommendation below: [ADR-0039](../../adr/0039-payroll-uses-agreed-pay-bases.md) and [ADR-0040](../../adr/0040-frappe-payroll-calculation-on-accent-data.md) keep Accent as the only payroll writer and implement Frappe rules natively in Accent. This plan is retained as the earlier proposal that evaluated a separate instance, not as current direction.
+
 ## Business requirements confirmed by the owner
 
 - CAD engineers need hourly pay calculations.
@@ -65,11 +67,11 @@ Their presence does not establish which application build is deployed.
 
 Read-only production aggregates:
 
-| Period | Saved slips | Run state | Positive CTC, zero Logged Hours and zero base gross |
-| --- | ---: | --- | ---: |
-| September 2026 | 76 | draft | 62 |
-| October 2026 | 64 | draft | 53 |
-| November 2026 | 59 | draft | 52 |
+| Period         | Saved slips | Run state | Positive CTC, zero Logged Hours and zero base gross |
+| -------------- | ----------: | --------- | --------------------------------------------------: |
+| September 2026 |          76 | draft     |                                                  62 |
+| October 2026   |          64 | draft     |                                                  53 |
+| November 2026  |          59 | draft     |                                                  52 |
 
 These are saved application records, not proof that employees received no salary outside Accent.
 The relevant slips lacked source-qualified agreement provenance. Earlier February–July slips had no associated run record.
@@ -98,13 +100,13 @@ It must not silently omit people or call a partial month complete.
 These definitions are recorded in the [glossary](../../../GLOSSARY.md).
 They do not change the current Salary Type field or runtime behavior.
 
-| Concept | Meaning | Example |
-| --- | --- | --- |
-| Pay Basis | How pay is earned | Monthly salary; agreed hourly wage |
-| Employment Term | Duration of employment | Ongoing; fixed term |
-| Client Deployment | Where the Employee is assigned | Office; a client's manpower assignment |
-| Payable Hours | Time accepted for pay under the agreement | Reviewed CAD work plus other agreed pay codes |
-| Client billing | What the customer owes under its contract | Billable hours at a separate client rate |
+| Concept           | Meaning                                   | Example                                       |
+| ----------------- | ----------------------------------------- | --------------------------------------------- |
+| Pay Basis         | How pay is earned                         | Monthly salary; agreed hourly wage            |
+| Employment Term   | Duration of employment                    | Ongoing; fixed term                           |
+| Client Deployment | Where the Employee is assigned            | Office; a client's manpower assignment        |
+| Payable Hours     | Time accepted for pay under the agreement | Reviewed CAD work plus other agreed pay codes |
+| Client billing    | What the customer owes under its contract | Billable hours at a separate client rate      |
 
 Do not migrate a `contract` label into a tax or legal classification.
 The father/accountant must confirm who employs and pays each deployed worker.
@@ -220,8 +222,8 @@ Approve a second representative period before treating the workflow as establish
 Only source inspection, LSP references, and read-only production aggregates were used for this diagnosis.
 No application behavior was changed and no runtime fixes were claimed.
 
-This workstation has neither Docker nor Frappe bench available. No approved HRM hosting target was provided.
-A private evaluation target and authorization for any hosting expense are needed before provisioning.
+WSL and the local Frappe bench were removed from this workstation, and no Frappe instance runs here. Frappe work is source-only: read the sibling checkouts in `../frappe-review/` beside this repo and implement the learned rules in Accent (ADR-0039, ADR-0040).
+No approved HRM hosting target exists, and none is needed for that Accent-native path.
 The approved salary register and the exact hourly-pay agreement are needed before configuring real pay rules.
 These are financial approval inputs, not values engineering should guess.
 
