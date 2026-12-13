@@ -31,10 +31,10 @@ Render one employee's month as the company's timesheet matrix: every calendar da
 
 ## Presentation and traps
 
-- The grid is a fixed reference layout: 20 normal project rows and six overtime rows, with non-working day labels spelled vertically down blue columns. Extra project rows do not appear in the grid, while the Excel builder iterates every project with month hours.
+- The grid shows 20 normal project rows, with non-working day labels spelled vertically down blue columns. Excel includes every project with month hours. Both show Regular Hours, Overtime Hours and Total Daily Man-Hours across all projects, including those beyond the grid limit.
 - `TimesheetGrid` filters project rows to those with month hours or a start/due date in the month. The Excel sheet skips zero-hour projects, so an assignment that only starts or ends in the month can differ between the two exports.
 - Excel stores each day's hours as a fraction of a day with `hh:mm` / `[h]:mm:ss` formats, not as an hour number. The vertical labels are built by inserting newlines because this ExcelJS build drops `textRotation`.
-- The Excel note always says overtime comes from attendance records, even when project-log hours supplied the overtime. The data source actually derives project-mode overtime from daily project excess.
+- The Excel note identifies the source of overtime: daily excess in project mode or recorded overtime in attendance mode.
 - `fetchTimesheetMeta` adds the current month using `istDate`, so the offered month follows Asia/Kolkata near a UTC month boundary. The metadata test fixes UTC 20:00 on 31 January and expects February.
 - Optional `employee_attendance`, settings, and assignment reads catch failures and degrade to empty/default data. `attendance_settings` falls back to 8h standard and 4h half day.
 - `isScheduledWeeklyOff` is a thin compatibility alias; new code imports `isWeeklyOff` from `@/utils/weekly-off`. [ADR-0038](../../../../../../docs/adr/0038-timesheets-use-recorded-work-periods.md) governs the Work Period source.

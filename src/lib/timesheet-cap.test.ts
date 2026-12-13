@@ -1,5 +1,20 @@
 import { describe, it, expect } from 'vitest';
-import { capProjectDays } from '@/lib/timesheet-cap';
+import { capProjectDays, timesheetHourRows } from '@/lib/timesheet-cap';
+
+it('counts overtime once in daily and monthly totals, including overtime-only dates', () => {
+	const rows = timesheetHourRows({
+		daily: { '2044-04-01': 8, '2044-04-02': 8 },
+		overtime_daily: { '2044-04-01': 2, '2044-04-03': 0.5 },
+		normal: 16,
+		overtime: 2.5,
+		total: 18.5,
+	});
+	expect(rows.map((row) => row.daily('2044-04-01'))).toEqual([8, 2, 10]);
+	expect(rows.map((row) => row.total)).toEqual([16, 2.5, 18.5]);
+	expect(rows[2].daily('2044-04-02')).toBe(8);
+	expect(rows[2].daily('2044-04-03')).toBe(0.5);
+	expect(rows[2].daily('2044-04-04')).toBe(0);
+});
 
 function project(days: Record<string, number>) {
 	const total_hours = Object.values(days).reduce((a, b) => a + b, 0);
