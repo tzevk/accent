@@ -19,6 +19,12 @@ import { downloadFile } from '@/lib/download';
 import { InlineSpinner } from '@/components/LoadingSpinner';
 import { PayrollCompanySheetGrid } from '@/components/payroll/PayrollCompanySheetGrid';
 import { PayrollRunRoster } from '@/components/payroll/PayrollRunRoster';
+import {
+	PayrollDraftReview,
+	generationFailuresFromResults,
+	staleReasonLabel,
+} from '@/components/payroll/PayrollDraftReview';
+import { PayrollCalculationSnapshot } from '@/components/payroll/PayrollCalculationSnapshot';
 import { PayrollOvertimePreview } from '@/components/payroll/PayrollOvertimePreview';
 import { MonthlyPayrollPreview } from '@/components/payroll/MonthlyPayrollPreview';
 import {
@@ -106,6 +112,12 @@ export default function PayrollRunDashboard() {
 	const [error, setError] = useState('');
 	const [success, setSuccess] = useState('');
 	const [paymentDate, setPaymentDate] = useState(todayInput);
+	// Per-employee failures of the last Generate (#510), named with the
+	// server's message so one blocked employee never hides behind a count.
+	const [generationFailures, setGenerationFailures] = useState([]);
+	const [regeneratingEmployeeId, setRegeneratingEmployeeId] = useState(null);
+	// The Payroll Slip whose recorded calculation snapshot HR is inspecting.
+	const [snapshotSlipId, setSnapshotSlipId] = useState('');
 	const { user } = useSession();
 	const queryClient = useQueryClient();
 
@@ -175,6 +187,11 @@ export default function PayrollRunDashboard() {
 	// Bulk payment belongs to a locked month, and reopening is for the
 	// super-admin who has to unlock it — and only while no slip is paid, since
 	// a paid month is permanent.
+	// A legacy stored `paid` run locks the month exactly like a finalized one.
+	const isLocked = isFinalized || run?.status === 'paid';
+	// Saved drafts priced from older terms/time, or with no calculation
+	// snapshot at all (#510). Readiness names them; Finalize refuses them.
+	const staleEmployees = readiness?.stale_employees ?? [];
 	const canMarkPaid = isFinalized && !isPaid;
 	const canReopen =
 		isFinalized && summary?.paid_slips === 0 && !!user?.is_super_admin;
@@ -198,6 +215,19 @@ export default function PayrollRunDashboard() {
 				month: runMonth,
 				all: true,
 				salary_type,
+			}),
+		onSuccess: (_data, variables) => invalidateRunAndSlips(variables.month),
+	});
+
+	// Explicit per-employee regeneration (#510): the server replaces only
+	// that employee's draft Payroll Slip, and only while the month is a
+	// draft. Ordinary Generate still skips saved slips.
+	const regenerateMutation = useMutation({
+		mutationFn: ({ month: runMonth, employee_id }) =>
+			apiPost('/api/payroll/generate', {
+				employee_id,
+				month: runMonth,
+				regenerate: true,
 			}),
 		onSuccess: (_data, variables) => invalidateRunAndSlips(variables.month),
 	});
@@ -243,11 +273,55 @@ export default function PayrollRunDashboard() {
 				salary_type: stream,
 			});
 			const results = data.results || {};
+			const failures = generationFailuresFromResults(results);
+			setGenerationFailures(failures);
+			const failedCount =
+				typeof results.failed === 'number' ? results.failed : failures.length;
 			setSuccess(
-				`Payroll Slips generated for ${streamLabel} employees: ${results.success || 0} created, ${results.skipped || 0} skipped, ${results.failed || 0} failed`
+				`Payroll Slips generated for ${streamLabel} employees: ${results.success || 0} created, ${results.skipped || 0} skipped, ${failedCount} failed`
 			);
 		} catch (err) {
 			setError(err.message || 'Failed to generate payroll');
+		}
+	};
+
+	/**
+	 * Regenerate one stale draft (#510). Explicit by design: the confirm
+	 * names the employee and month, the post carries `regenerate: true`, and
+	 * a locked month offers no button at all — saved slips are never silently
+	 * overwritten, and finalized/paid history is never touched.
+	 */
+	const regenerateSlip = async (employee) => {
+		if (
+			!confirm(
+				`Regenerate the Payroll Slip for ${employee.employee_name} for ${formatMonth(month)}?\n\n` +
+					`Reason: ${staleReasonLabel(employee.reason)}\n\n` +
+					'The saved draft for this employee will be replaced with a freshly calculated one. Other employees are unchanged.'
+			)
+		)
+			return;
+
+		try {
+			setError('');
+			setSuccess('');
+			setRegeneratingEmployeeId(employee.employee_id);
+			const data = await regenerateMutation.mutateAsync({
+				month,
+				employee_id: employee.employee_id,
+			});
+			setGenerationFailures((failures) =>
+				failures.filter(
+					(failure) => failure.employee_id !== employee.employee_id
+				)
+			);
+			setSuccess(
+				data.message ||
+					`Payroll Slip regenerated for ${employee.employee_name}.`
+			);
+		} catch (err) {
+			setError(err.message || 'Failed to regenerate the Payroll Slip');
+		} finally {
+			setRegeneratingEmployeeId(null);
 		}
 	};
 
@@ -273,6 +347,24 @@ export default function PayrollRunDashboard() {
 			if (!monthRun) {
 				setError(
 					`No Payroll Run exists for ${formatMonth(month)} yet — generate Payroll Slips first.`
+				);
+				return;
+			}
+
+			// Readiness blocks a stale draft (#510): an older or out-of-date
+			// Payroll Slip must be regenerated explicitly, never finalized as
+			// it stands. The server re-checks this under the run lock.
+			const freshStale = monthReadiness?.stale_employees ?? [];
+			if (freshStale.length > 0) {
+				setError(
+					`Cannot finalize ${formatMonth(month)}: ${freshStale.length} ` +
+						`${freshStale.length === 1 ? 'Payroll Slip is' : 'Payroll Slips are'} ` +
+						`old or stale — ${freshStale
+							.map(
+								(employee) =>
+									`${employee.employee_name}: ${staleReasonLabel(employee.reason)}`
+							)
+							.join('; ')}. Regenerate each one explicitly first.`
 				);
 				return;
 			}
@@ -755,6 +847,16 @@ export default function PayrollRunDashboard() {
 												{formatNumber(readiness.excluded_count)}
 											</dd>
 										</div>
+										<div>
+											<dt className="text-gray-600">
+												Old or stale drafts
+											</dt>
+											<dd className="font-semibold text-gray-900">
+												{formatNumber(
+													(readiness.stale_employees ?? []).length
+												)}
+											</dd>
+										</div>
 									</>
 								)}
 							</dl>
@@ -762,7 +864,9 @@ export default function PayrollRunDashboard() {
 								<p className="mt-3 text-sm text-gray-700">
 									{readiness.can_finalize
 										? 'Every eligible employee has a covering Salary Profile and Payroll Slip. The run is ready for final review.'
-										: 'Resolve missing profiles, slips, or employment-date issues before finalizing. Finalize names the employees needing attention.'}
+										: (readiness.stale_employees ?? []).length > 0
+											? 'Regenerate each old or stale Payroll Slip explicitly before finalizing. Resolve missing profiles, slips, or employment-date issues too — Finalize names the employees needing attention.'
+											: 'Resolve missing profiles, slips, or employment-date issues before finalizing. Finalize names the employees needing attention.'}
 								</p>
 							)}
 						</>
@@ -776,6 +880,18 @@ export default function PayrollRunDashboard() {
 				<PayrollRunRoster
 					readiness={readiness}
 					monthLabel={formatMonth(month)}
+				/>
+
+				{/* Stale drafts and named generation failures (issue #510):
+				    old or stale Payroll Slips are regenerated one employee at a
+				    time through the explicit command; a locked month offers no
+				    regeneration. Failures name the employee and the message. */}
+				<PayrollDraftReview
+					staleEmployees={staleEmployees}
+					generationFailures={generationFailures}
+					onRegenerate={regenerateSlip}
+					regeneratingEmployeeId={regeneratingEmployeeId}
+					regenerateDisabled={isLocked || regenerateMutation.isPending}
 				/>
 
 				{/* Daily overtime preview (issue #507): per-day regular/overtime
@@ -800,6 +916,62 @@ export default function PayrollRunDashboard() {
 						name: member.name,
 					}))}
 				/>
+
+				{/* Calculation snapshot inspection (issue #510): the recorded
+				    terms, time evidence, components and totals one Payroll Slip
+				    was priced from — read back, never recomputed. */}
+				{slips.length > 0 && (
+					<section
+						aria-labelledby="payroll-calculation-snapshot-heading"
+						className="mb-6 rounded-xl border border-gray-200 bg-white p-4"
+					>
+						<div className="flex flex-wrap items-center gap-3">
+							<h2
+								id="payroll-calculation-snapshot-heading"
+								className="text-sm font-semibold text-gray-900"
+							>
+								Calculation snapshot
+							</h2>
+							<label
+								htmlFor="payroll-snapshot-slip"
+								className="text-sm font-medium text-gray-700"
+							>
+								Payroll Slip:
+							</label>
+							<select
+								id="payroll-snapshot-slip"
+								value={
+									slips.find(
+										(slip) => String(slip.id) === snapshotSlipId
+									)?.id ?? slips[0].id
+								}
+								onChange={(e) => setSnapshotSlipId(e.target.value)}
+								className="px-3 py-1.5 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-[#64126D] focus:border-[#64126D]"
+							>
+								{slips.map((slip) => (
+									<option key={slip.id} value={slip.id}>
+										{slip.employee_name}
+										{slip.employee_code ? ` (${slip.employee_code})` : ''}
+									</option>
+								))}
+							</select>
+						</div>
+						<div className="mt-3">
+							{(() => {
+								const selectedSlip =
+									slips.find(
+										(slip) => String(slip.id) === snapshotSlipId
+									) ?? slips[0];
+								return (
+									<PayrollCalculationSnapshot
+										employeeName={selectedSlip.employee_name}
+										snapshot={selectedSlip.calculation_snapshot}
+									/>
+								);
+							})()}
+						</div>
+					</section>
+				)}
 
 				{/* Stats Cards */}
 				<div className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5 lg:gap-4">

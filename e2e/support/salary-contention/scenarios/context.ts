@@ -118,12 +118,17 @@ export async function createInitialAgreement(
 		includePayrollSettings?: boolean;
 	}
 ): Promise<SalaryCommandSuccess> {
+	const employerCost = input.employerCost ?? 30_000;
 	const command: SalaryCommandInput = {
 		operation: 'create-initial',
 		employee_id: fixture.employeeId,
 		expected_timeline_version: 0,
 		effective_from: input.effectiveFrom,
-		employer_cost: input.employerCost ?? 30_000,
+		employer_cost: employerCost,
+		// Explicit Pay Basis terms (#510): generation prices these, never CTC.
+		pay_basis: 'monthly',
+		monthly_earnings: employerCost,
+		overtime_rate: 300,
 		std_hours_per_day: 8,
 		...(input.includePayrollSettings === false
 			? {}

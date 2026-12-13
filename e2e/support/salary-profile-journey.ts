@@ -590,6 +590,15 @@ export async function createInitialSalaryAgreement(
 	await expect(ctc).toBeFocused();
 
 	await ctc.fill(String(INITIAL_CTC));
+	await page
+		.getByLabel('Pay Basis', { exact: true })
+		.selectOption('monthly');
+	await page
+		.getByLabel('Monthly earnings', { exact: true })
+		.fill(String(fixture.amounts.initialMonthlyEarnings));
+	await page
+		.getByLabel('Overtime rate', { exact: true })
+		.fill(String(fixture.amounts.overtimeRate));
 	await page.getByLabel('Standard daily hours', { exact: true }).fill('8');
 	await page.getByLabel('PL entitlement (days)', { exact: true }).fill('21');
 	await expect(page.getByLabel('Effective from', { exact: true })).toHaveValue(
@@ -642,6 +651,12 @@ export async function correctUnusedAgreementWithConflict(
 	await page
 		.getByLabel('Monthly CTC', { exact: true })
 		.fill(String(CORRECTED_CTC));
+	await expect(
+		page.getByLabel('Monthly earnings', { exact: true })
+	).toHaveValue(new RegExp(`^${fixture.amounts.initialMonthlyEarnings}(?:\\.0+)?$`));
+	await page
+		.getByLabel('Monthly earnings', { exact: true })
+		.fill(String(fixture.amounts.correctedMonthlyEarnings));
 
 	const stale = await page.context().newPage();
 	try {
@@ -653,6 +668,9 @@ export async function correctUnusedAgreementWithConflict(
 			.getByRole('button', { name: 'Edit agreement', exact: true })
 			.click();
 		await stale.getByLabel('Monthly CTC', { exact: true }).fill('53000');
+		await stale
+			.getByLabel('Monthly earnings', { exact: true })
+			.fill('45000');
 
 		await page
 			.getByRole('button', { name: 'Review correction', exact: true })
@@ -830,6 +848,14 @@ export async function createScheduledSalaryRevision(
 		.getByLabel('Monthly CTC', { exact: true })
 		.fill(String(REVISION_CTC));
 	await expect(
+		page.getByLabel('Monthly earnings', { exact: true })
+	).toHaveValue(
+		new RegExp(`^${fixture.amounts.correctedMonthlyEarnings}(?:\\.0+)?$`)
+	);
+	await page
+		.getByLabel('Monthly earnings', { exact: true })
+		.fill(String(fixture.amounts.revisionMonthlyEarnings));
+	await expect(
 		page.getByLabel('PL entitlement (days)', { exact: true })
 	).toHaveValue('21');
 	await page.screenshot({
@@ -997,13 +1023,10 @@ export async function expectEarlierSlipUnchanged(
 			page.getByRole('button', { name: 'Download PDF', exact: true })
 		).toBeVisible();
 		await expect(
-			page.getByText(/^CTC :$/).locator('xpath=following-sibling::td[1]')
-		).toContainText(String(CORRECTED_CTC));
-		await expect(
 			page
 				.getByText(/^HOURS LOGGED :$/)
 				.locator('xpath=following-sibling::td[1]')
-		).toContainText('160');
+		).toContainText(String(fixture.amounts.loggedHours));
 	} finally {
 		payrollWrites.stop();
 	}
@@ -1251,6 +1274,10 @@ export function expectSeededUsedAgreementState(
 	expect(agreement.employeeId).toBe(fixture.employees.used.id);
 	expect(agreement.salaryType).toBe('monthly');
 	expect(agreement.employerCost).toBe(fixture.amounts.usedCtc);
+	expect(agreement.payBasis).toBe('monthly');
+	expect(agreement.monthlyEarnings).toBe(fixture.amounts.usedMonthlyEarnings);
+	expect(agreement.hourlyWage).toBeNull();
+	expect(agreement.overtimeRate).toBe(fixture.amounts.overtimeRate);
 	expect(agreement.gross).toBeNull();
 	expect(agreement.grossSalary).toBeNull();
 	expect(agreement.contractAmount).toBeNull();
@@ -1307,11 +1334,20 @@ export function expectInitialState(
 	const contract = agreementFor(state, fixture.agreements.contract);
 	expect(contract.salaryType).toBe('contract');
 	expect(contract.employerCost).toBe(fixture.amounts.contractCtc);
+	expect(contract.payBasis).toBe('monthly');
+	expect(contract.monthlyEarnings).toBe(
+		fixture.amounts.contractMonthlyEarnings
+	);
+	expect(contract.hourlyWage).toBeNull();
+	expect(contract.overtimeRate).toBe(fixture.amounts.overtimeRate);
 	expect(contract.gross).toBeNull();
 	expect(contract.grossSalary).toBeNull();
 	const zero = agreementFor(state, fixture.agreements.zero);
 	expect(zero.salaryType).toBe('monthly');
 	expect(zero.employerCost).toBe(0);
+	expect(zero.payBasis).toBe('monthly');
+	expect(zero.monthlyEarnings).toBe(0);
+	expect(zero.overtimeRate).toBe(fixture.amounts.overtimeRate);
 	expect(zero.gross).toBeNull();
 	expect(zero.grossSalary).toBeNull();
 	expectSeededUsedAgreementState(state, fixture);
@@ -1338,6 +1374,12 @@ export function expectCreatedState(
 	const agreement = agreements[0];
 	expect(agreement.id).toBe(created.agreement_id);
 	expect(agreement.employerCost).toBe(fixture.amounts.initialCtc);
+	expect(agreement.payBasis).toBe('monthly');
+	expect(agreement.monthlyEarnings).toBe(
+		fixture.amounts.initialMonthlyEarnings
+	);
+	expect(agreement.hourlyWage).toBeNull();
+	expect(agreement.overtimeRate).toBe(fixture.amounts.overtimeRate);
 	expect(agreement.gross).toBeNull();
 	expect(agreement.grossSalary).toBeNull();
 	expect(agreement.contractAmount).toBeNull();
@@ -1359,6 +1401,10 @@ export function expectCreatedState(
 	expect(numeric(audits[0].newValues?.employer_cost)).toBe(
 		fixture.amounts.initialCtc
 	);
+	expect(numeric(audits[0].newValues?.monthly_earnings)).toBe(
+		fixture.amounts.initialMonthlyEarnings
+	);
+	expect(audits[0].newValues?.pay_basis).toBe('monthly');
 }
 
 export function expectCorrectedState(
@@ -1373,6 +1419,9 @@ export function expectCorrectedState(
 	expect(agreement.id).toBe(created.agreement_id);
 	expect(corrected.agreement_id).toBe(created.agreement_id);
 	expect(agreement.employerCost).toBe(fixture.amounts.correctedCtc);
+	expect(agreement.monthlyEarnings).toBe(
+		fixture.amounts.correctedMonthlyEarnings
+	);
 	expect(agreement.gross).toBeNull();
 	expect(agreement.grossSalary).toBeNull();
 	expect(timelineVersion(state, fixture.employees.noProfile.id)).toBe(
@@ -1392,6 +1441,12 @@ export function expectCorrectedState(
 	expect(numeric(correction.newValues?.employer_cost)).toBe(
 		fixture.amounts.correctedCtc
 	);
+	expect(numeric(correction.oldValues?.monthly_earnings)).toBe(
+		fixture.amounts.initialMonthlyEarnings
+	);
+	expect(numeric(correction.newValues?.monthly_earnings)).toBe(
+		fixture.amounts.correctedMonthlyEarnings
+	);
 }
 
 export function expectGeneratedState(
@@ -1410,11 +1465,42 @@ export function expectGeneratedState(
 	expect(slips).toHaveLength(1);
 	const slip = slips[0];
 	expect(slip.month).toBe(fixture.month);
-	expect(slip.ctcUsed).toBe(fixture.amounts.correctedCtc);
+	// New drafts never price from CTC: ctc_used stays 0 and the version-1
+	// snapshot carries the explicit terms actually priced (partial month,
+	// because the Employee joined on day 10).
+	expect(slip.ctcUsed).toBe(0);
 	expect(slip.loggedHours).toBe(fixture.amounts.loggedHours);
 	expect(slip.salaryProfileId).toBe(corrected.agreement_id);
 	expect(slip.salaryProfileSource).toBe('employee_salary_profile');
 	expect(slip.salaryType).toBe('monthly');
+	expect(slip.calculationSnapshot).toMatchObject({
+		version: 1,
+		month: fixture.month,
+		employee_id: fixture.employees.noProfile.id,
+		pay_basis: 'monthly',
+		salary_profile: {
+			id: corrected.agreement_id,
+			source: 'employee_salary_profile',
+		},
+		pay_terms: {
+			pay_basis: 'monthly',
+			monthly_earnings: fixture.amounts.correctedMonthlyEarnings,
+			hourly_wage: null,
+			overtime_rate: fixture.amounts.overtimeRate,
+		},
+		monthly_preview: {
+			monthly_earnings_full: fixture.amounts.correctedMonthlyEarnings,
+		},
+	});
+	const snapshot = slip.calculationSnapshot as {
+		monthly_preview?: { monthly_earnings_prorated?: number | null };
+		totals?: { total_earnings?: number };
+	};
+	expect(snapshot.monthly_preview?.monthly_earnings_prorated ?? 0).toBeGreaterThan(0);
+	expect(
+		snapshot.monthly_preview?.monthly_earnings_prorated ?? Infinity
+	).toBeLessThan(fixture.amounts.correctedMonthlyEarnings);
+	expect(snapshot.totals?.total_earnings).toBe(slip.totalEarnings);
 	expect(slip.gross ?? 0).toBeGreaterThan(0);
 	expect(slip.totalEarnings ?? 0).toBeGreaterThan(0);
 	expect(slip.paymentStatus).toBe('pending');
@@ -1447,6 +1533,9 @@ export function expectRevisionState(
 	const predecessor = agreementFor(state, corrected.agreement_id);
 	const successor = agreementFor(state, revision.agreement_id);
 	expect(successor.employerCost).toBe(fixture.amounts.revisionCtc);
+	expect(successor.monthlyEarnings).toBe(
+		fixture.amounts.revisionMonthlyEarnings
+	);
 	expect(successor.gross).toBeNull();
 	expect(successor.grossSalary).toBeNull();
 	expect(successor.contractAmount).toBeNull();
@@ -1455,6 +1544,9 @@ export function expectRevisionState(
 	expect(successor.isActive).toBe(1);
 	expect(predecessor.effectiveTo).toBe(previousDay(fixture.revisionMonth));
 	expect(predecessor.employerCost).toBe(fixture.amounts.correctedCtc);
+	expect(predecessor.monthlyEarnings).toBe(
+		fixture.amounts.correctedMonthlyEarnings
+	);
 	const audits = state.audits
 		.filter((row) => row.employeeId === fixture.employees.noProfile.id)
 		.map((row) => row.action);
@@ -1469,6 +1561,9 @@ export function expectRevisionState(
 	expect(reviseAudit?.performedAt).not.toBeNull();
 	expect(numeric(reviseAudit?.newValues?.employer_cost)).toBe(
 		fixture.amounts.revisionCtc
+	);
+	expect(numeric(reviseAudit?.newValues?.monthly_earnings)).toBe(
+		fixture.amounts.revisionMonthlyEarnings
 	);
 	expect(state.slips).toEqual(generated.slips);
 	expect(state.uses).toEqual(generated.uses);
@@ -1521,6 +1616,8 @@ export function expectZeroAgreementState(
 ): void {
 	const agreement = agreementFor(state, fixture.agreements.zero);
 	expect(agreement.employerCost).toBe(0);
+	expect(agreement.payBasis).toBe('monthly');
+	expect(agreement.monthlyEarnings).toBe(0);
 	expect(agreement.gross).toBeNull();
 	expect(agreement.grossSalary).toBeNull();
 	expect(agreement.contractAmount).toBeNull();

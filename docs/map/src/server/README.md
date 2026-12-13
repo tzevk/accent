@@ -16,6 +16,7 @@ The server layer holds domain rules, SQL, and transaction boundaries. Routes aut
 | [work-periods](work-periods/README.md) | Work Period commands, persistence, and delete archive                              | `src/app/api/work-periods`                        |
 | [payroll-time](payroll-time/README.md) | Payroll day-minutes loader, HR time-review classification and confirmations        | `src/app/api/payroll/time-review`, Timesheet Report |
 | [payroll-monthly](payroll-monthly/README.md) | Monthly earnings preview: payable days and prorated explicit components            | `src/app/api/payroll/monthly-preview`, admin payroll page |
+| [payroll-drafts](payroll-drafts/README.md) | Draft generation seam: previews + overtime/allowances/recoveries/statutory into slip fields and snapshot v1; stale-draft comparison | `src/utils/payroll-calculator.js`, payroll readiness/finalize |
 
 ## Boundaries and ownership
 
@@ -34,7 +35,9 @@ Most modules issue hand-written SQL. The Drizzle files are partial mappings for 
 | ----------------------------------- | -------------------------------------------------- |
 | `src/server/leads/db-schema.ts`     | `leads` and `lead_activities` only                 |
 | `src/server/proposals/db-schema.ts`     | `proposals`, quotation drafts, quotation revisions |
-| `src/server/payroll-time/db-schema.ts` | `payroll_time_reviews` only                                  |
+| `src/server/payroll-time/db-schema.ts`     | `payroll_time_reviews` only                                  |
+
+The `payroll_slips.calculation_snapshot` column (#510) is authored by its forward migration and written by hand SQL in `payroll-calculator.js`; it has no Drizzle mapping here.
 
 The Proposal comment says forward migrations author the database. The Lead comment says the file is not a full description. Neither file is a schema source. Follow [CODING_STANDARDS.md](../../../../CODING_STANDARDS.md) and [local database operations](../../../../docs/agents/local-database.md#database-authoring-and-migrations). The payroll-time mapping follows the Proposal pattern.
 

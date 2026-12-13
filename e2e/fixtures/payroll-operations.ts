@@ -32,8 +32,14 @@ import type {
 	RowDataPacket,
 } from 'mysql2/promise';
 import { beginSalaryWriteTransaction } from '@/lib/salary-write-isolation';
+import {
+	loadPayrollTime,
+	type PayrollTimeExecutor,
+} from '@/server/payroll-time';
+import { payrollTimeFingerprint } from '@/server/payroll-drafts';
 import { fitIdentifier } from '../../scripts/e2e/contracts.ts';
 import { createJourneyUser, type JourneyUser } from './journey-user.ts';
+import { seedPayrollTimeEvidence } from './payroll-generation.ts';
 
 /** Distinct from the ranges the payroll-review and salary-profile fixtures use. */
 const FIXTURE_YEARS = [2036, 2037, 2038, 2039, 2040, 2041] as const;
@@ -88,6 +94,9 @@ export const PAYROLL_OPERATIONS_MONEY = {
 	totalEmployerContributions: 0,
 	employerCost: 50000,
 	standardWorkingDays: 26,
+	/** Explicit Pay Basis terms (#510) the seeded draft slip was priced from. */
+	monthlyEarnings: 50000,
+	overtimeRate: 0,
 } as const;
 
 export interface PayrollOperationsEmployee {
@@ -182,6 +191,7 @@ export interface PayrollStoredSlipState {
 	totalDeductions: number | null;
 	netPay: number | null;
 	employerCost: number | null;
+	calculationSnapshot: Record<string, unknown> | null;
 }
 
 export interface PayrollStoredRosterMember {
@@ -297,6 +307,7 @@ interface PayrollSlipRow extends RowDataPacket {
 	total_deductions: string | number | null;
 	net_pay: string | number | null;
 	employer_cost: string | number | null;
+	calculation_snapshot: unknown;
 }
 
 interface PayrollRosterRow extends RowDataPacket {
@@ -383,15 +394,21 @@ export async function seedPayrollRunFixture(
 			connection,
 			fixtureNamespace,
 			slot,
-			owned
+			owned,
+			operator.userId
 		);
 		const paymentDate = slot.monthEnd;
+		const calculationSnapshot =
+			status === 'draft'
+				? await authoredDraftSnapshot(connection, slot, employee)
+				: null;
 		const slip = await seedSlip(
 			connection,
 			fixtureNamespace,
 			slot,
 			employee.employeeId,
-			{ paymentStatus: 'pending', paymentDate: null }
+			{ paymentStatus: 'pending', paymentDate: null },
+			calculationSnapshot
 		);
 		owned.slipId = slip.id;
 
@@ -563,7 +580,7 @@ export async function readPayrollRunState(
 	const [slipRows] = await connection.execute<PayrollSlipRow[]>(
 		`SELECT id, employee_id, month, payment_status, payment_date,
             payment_reference, total_earnings, total_deductions, net_pay,
-            employer_cost
+            employer_cost, calculation_snapshot
        FROM payroll_slips
       WHERE id = ?
       LIMIT 1`,
@@ -626,6 +643,7 @@ export async function readPayrollRunState(
 			totalDeductions: nullableNumber(row.total_deductions),
 			netPay: nullableNumber(row.net_pay),
 			employerCost: nullableNumber(row.employer_cost),
+			calculationSnapshot: parseJsonObject(row.calculation_snapshot),
 		})),
 		rosters: rosterRows.map((row) => ({
 			runId: Number(row.run_id),
@@ -799,7 +817,8 @@ async function seedEmployee(
 	connection: Connection,
 	namespace: string,
 	slot: MonthSlot,
-	owned: PayrollOwnedRows
+	owned: PayrollOwnedRows,
+	timeUserId: number | null = null
 ): Promise<PayrollOperationsEmployee> {
 	const key = sha256(namespace).slice(0, 8);
 	const employeeCode = fitIdentifier(`${EMPLOYEE_CODE_PREFIX}-${key}`, 20);
@@ -847,9 +866,11 @@ async function seedEmployee(
         call_allowance, other_allowances, pf_employee, esic_employee,
         pf_employer, esic_employer, total_earnings, total_deductions,
         net_pay, employer_cost, pt, mlwf, retention, bonus, incentive,
-        std_hours_per_day, std_working_days, da_year
+        std_hours_per_day, std_working_days, da_year,
+        pay_basis, monthly_earnings, hourly_wage, overtime_rate
       ) VALUES (?, ?, ?, ?, ?, 1, 'monthly', ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 8.0, 26, ?)`,
+                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 8.0, 26, ?,
+                'monthly', ?, NULL, ?)`,
 		[
 			employeeId,
 			money.contractualGross,
@@ -877,10 +898,20 @@ async function seedEmployee(
 			money.bonus,
 			money.incentive,
 			slot.year,
+			money.monthlyEarnings,
+			money.overtimeRate,
 		]
 	);
 	const salaryProfileId = Number(profileResult.insertId);
 	owned.salaryProfileId = salaryProfileId;
+
+	if (timeUserId !== null) {
+		await seedPayrollTimeEvidence(connection, {
+			employeeId,
+			userId: timeUserId,
+			monthDate: slot.monthDate,
+		});
+	}
 
 	return {
 		employeeId,
@@ -896,6 +927,135 @@ async function seedEmployee(
 	};
 }
 
+/**
+ * Version-1 snapshot for the seeded draft slip (#510). Totals mirror the
+ * authored money columns; the time fingerprint comes from the production
+ * time loader over the seeded evidence, so readiness reads this draft as
+ * current until its terms or time actually change.
+ */
+async function authoredDraftSnapshot(
+	connection: Connection,
+	slot: MonthSlot,
+	employee: PayrollOperationsEmployee
+): Promise<Record<string, unknown>> {
+	const money = PAYROLL_OPERATIONS_MONEY;
+	const time = await loadPayrollTime(
+		employee.employeeId,
+		slot.monthDate.slice(0, 7),
+		connection as unknown as PayrollTimeExecutor
+	);
+	const fingerprint = payrollTimeFingerprint(
+		time.days as unknown as Record<string, unknown>[],
+		{
+			month: slot.monthDate,
+			employmentStart: slot.monthDate,
+			employmentEnd: null,
+		}
+	);
+	return {
+		version: 1,
+		month: slot.monthDate,
+		employee_id: employee.employeeId,
+		pay_basis: 'monthly',
+		salary_profile: {
+			id: employee.salaryProfileId,
+			source: 'employee_salary_profile',
+			effective_from: slot.monthDate,
+			effective_to: slot.monthEnd,
+		},
+		pay_terms: {
+			pay_basis: 'monthly',
+			monthly_earnings: money.monthlyEarnings,
+			hourly_wage: null,
+			overtime_rate: money.overtimeRate,
+			legacy: false,
+			complete: true,
+			missing_fields: [],
+			conflicting_fields: [],
+		},
+		employment: {
+			start: slot.monthDate,
+			end: null,
+			clip_start: slot.monthDate,
+			clip_end: slot.monthEnd,
+		},
+		monthly_preview: null,
+		overtime_preview: null,
+		time_evidence: {
+			fingerprint,
+			days: time.days.map((day) => ({
+				date: day.date,
+				source: day.source,
+				minutes: day.minutes,
+				candidate_minutes: day.candidate_minutes,
+				confirmation_state: day.confirmation_state,
+				blocker_code: day.blocker?.code ?? null,
+				input_fingerprint: day.input_fingerprint,
+			})),
+		},
+		allowances: [],
+		recoveries: [],
+		statutory: {
+			pf_employee: money.pfEmployee,
+			esic_employee: money.esicEmployee,
+			pt: money.pt,
+			mlwf: money.mlwf,
+			retention: money.retention,
+			lwf: money.lwf,
+			pf_employer: money.pfEmployer,
+			esic_employer: money.esicEmployer,
+			mlwf_employer: money.mlwfEmployer,
+			insurance: money.insurance,
+			gratuity: money.gratuity,
+			pf_admin: money.pfAdmin,
+			edli: money.edli,
+		},
+		income_tax: { tds: money.tds, tds_percentage: null },
+		adjustments: [],
+		earnings: {
+			monthly_earnings_prorated: money.monthlyEarnings,
+			hourly_regular_amount: null,
+			hourly_overtime_amount: null,
+			hourly_total_amount: null,
+			overtime_amount: 0,
+			bonus: money.bonus,
+			incentive: money.incentive,
+			other_allowances: money.otherAllowances,
+		},
+		deductions: {
+			pf_employee: money.pfEmployee,
+			esic_employee: money.esicEmployee,
+			pt: money.pt,
+			mlwf: money.mlwf,
+			retention: money.retention,
+			lwf: money.lwf,
+			tds: money.tds,
+			other_deductions: money.otherDeductions,
+			loan_recovery: 0,
+			advance_deduction: 0,
+			total_deductions: money.totalDeductions,
+		},
+		employer_contributions: {
+			pf_employer: money.pfEmployer,
+			esic_employer: money.esicEmployer,
+			mlwf_employer: money.mlwfEmployer,
+			insurance: money.insurance,
+			gratuity: money.gratuity,
+			pf_admin: money.pfAdmin,
+			edli: money.edli,
+			total_employer_contributions: money.totalEmployerContributions,
+		},
+		totals: {
+			gross: money.totalEarnings,
+			total_earnings: money.totalEarnings,
+			total_deductions: money.totalDeductions,
+			net_pay: money.netPay,
+			total_employer_contributions: money.totalEmployerContributions,
+			employer_cost: money.employerCost,
+		},
+	};
+}
+
 async function seedSlip(
 	connection: Connection,
 	namespace: string,
@@ -904,7 +1064,8 @@ async function seedSlip(
 	payment: {
 		paymentStatus: 'pending' | 'paid';
 		paymentDate: string | null;
-	}
+	},
+	calculationSnapshot: Record<string, unknown> | null = null
 ): Promise<PayrollOperationsSlip> {
 	const money = PAYROLL_OPERATIONS_MONEY;
 	const [result] = await connection.execute<ResultSetHeader>(
@@ -918,10 +1079,11 @@ async function seedSlip(
         total_employer_contributions, employer_cost, standard_working_days,
         days_present, days_absent, days_leave, payable_days, lop_days,
         lop_deduction, overtime_hours, full_month_gross, pl_total, pl_used,
-        pl_balance, payment_status, payment_date, payment_reference, remarks
+        pl_balance, payment_status, payment_date, payment_reference, remarks,
+        calculation_snapshot
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                 ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		[
 			slot.monthDate,
 			employeeId,
@@ -976,6 +1138,9 @@ async function seedSlip(
 			payment.paymentDate,
 			null,
 			`${RUN_REMARK_PREFIX} ${namespace} disposable fixture`,
+			calculationSnapshot === null
+				? null
+				: JSON.stringify(calculationSnapshot),
 		]
 	);
 	const slipId = Number(result.insertId);
@@ -1073,6 +1238,18 @@ async function cleanupPayrollRows(
 		await deleteOwnedAudits(connection, owned);
 
 		if (owned.employeeId !== null) {
+			await connection.execute(
+				'DELETE FROM payroll_time_reviews WHERE employee_id = ?',
+				[owned.employeeId]
+			);
+			await connection.execute(
+				'DELETE FROM user_activity_assignments WHERE employee_id = ?',
+				[owned.employeeId]
+			);
+			await connection.execute(
+				'DELETE FROM employee_attendance WHERE employee_id = ?',
+				[owned.employeeId]
+			);
 			await connection.execute(
 				'DELETE FROM employee_salary_payroll_use WHERE employee_id = ?',
 				[owned.employeeId]
@@ -1228,6 +1405,22 @@ function daysInMonth(year: number, month: number): number {
 	return [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][
 		month - 1
 	];
+}
+
+function parseJsonObject(value: unknown): Record<string, unknown> | null {
+	if (value === null || value === undefined) return null;
+	let parsed: unknown = value;
+	if (typeof value === 'string') {
+		try {
+			parsed = JSON.parse(value);
+		} catch {
+			return null;
+		}
+	}
+	if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+		return null;
+	}
+	return parsed as Record<string, unknown>;
 }
 
 function parseRosterMembers(value: unknown): PayrollStoredRosterMember[] {

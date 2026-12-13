@@ -18,6 +18,15 @@ import {
 	loadFrozenPayrollRunRoster,
 	loadPayrollRunRoster,
 } from '@/lib/payroll-run-roster';
+import {
+	findStalePayrollEmployees,
+	loadStalePayrollEmployees,
+	staleReasonForSlip,
+} from '@/server/payroll-drafts';
+
+// Stale-draft comparison seam (#510): Finalize (#514) calls the async
+// loader under the run lock; readiness below uses the same definition.
+export { findStalePayrollEmployees, staleReasonForSlip };
 
 /** Run statuses that lock the month against regenerating its Payroll Slips. */
 const LOCKED_STATUSES = ['finalized', 'paid'];
@@ -241,11 +250,13 @@ export async function withPayrollRunWriteLock(month, fn) {
  * named while Finalize reports it as unexpected or reopens the month.
  */
 export async function findMonthSlips(db, month) {
-	const [slips] = await db.execute(
+		const [slips] = await db.execute(
 		`SELECT ps.id, ps.employee_id, ps.payment_status, ps.payment_date,
               ps.payment_reference, ps.gross, ps.total_earnings,
               ps.total_deductions, ps.net_pay, ps.pt,
               ps.total_employer_contributions,
+              ps.calculation_snapshot, ps.salary_profile_id,
+              ps.salary_profile_source,
               e.employee_id AS employee_code,
               CONCAT(e.first_name, ' ', e.last_name) AS name
        FROM payroll_slips ps
@@ -339,6 +350,11 @@ export async function summarizeMonthSlips(db, month) {
  * stream-filtered, so the dashboard's Payroll/Contract slips filter cannot
  * hide a whole-month readiness problem. A frozen run's review is built from
  * the saved snapshot alone; a legacy run invents no roster at all.
+ *
+ * Issue #510 adds `stale_employees` on the live basis: saved slips whose
+ * calculation snapshot no longer matches the current agreement terms or
+ * classified time, named by employee for explicit regeneration. Frozen and
+ * legacy bases always return an empty list — history is never stale.
  */
 export async function loadPayrollRunReadiness(db, period, run, slips) {
 	const slipEmployeeIds = new Set(
@@ -373,6 +389,7 @@ export async function loadPayrollRunReadiness(db, period, run, slips) {
 				).length,
 				excluded_count: 0,
 				can_finalize: false,
+				stale_employees: [],
 				roster: {
 					...review,
 					basis: 'frozen',
@@ -399,6 +416,7 @@ export async function loadPayrollRunReadiness(db, period, run, slips) {
 			unexpected_slip_count: 0,
 			excluded_count: 0,
 			can_finalize: false,
+			stale_employees: [],
 			roster: {
 				month: period.month,
 				basis: 'legacy',
@@ -447,6 +465,17 @@ export async function loadPayrollRunReadiness(db, period, run, slips) {
 	// stream filter must never hide a blocker found here.
 	const review = buildPayrollRunRosterReview(roster, [...slipEmployeeIds]);
 
+	// Stale drafts (#510): a saved slip whose snapshot no longer matches the
+	// current agreement terms or classified time must be explicitly
+	// regenerated before the month can finalize. Frozen/legacy runs above
+	// never flag history stale.
+	const staleEmployees = await loadStalePayrollEmployees(
+		db,
+		period.month,
+		members,
+		slips
+	);
+
 	return {
 		basis: 'live',
 		eligible_count: eligible.length,
@@ -467,7 +496,9 @@ export async function loadPayrollRunReadiness(db, period, run, slips) {
 			ambiguousSalaryCount === 0 &&
 			unpricedSalaryCount === 0 &&
 			reviewCount === 0 &&
-			unexpectedSlipCount === 0,
+			unexpectedSlipCount === 0 &&
+			staleEmployees.length === 0,
+		stale_employees: staleEmployees,
 		roster: { ...review, basis: 'live' },
 		blockers: review.blockers,
 		stream_counts: review.stream_counts,

@@ -1,4 +1,4 @@
-import { R, add, pctOf, roundR, toNumber } from '@/lib/money';
+import { R, pctOf, roundR, sub, toNumber } from '@/lib/money';
 /**
  * Centralized Payroll Configuration
  * All salary structure rules and calculation constants in one place
@@ -228,14 +228,20 @@ export function calculatePF(
 	const employeeContribution = toNumber(
 		pctOf(wageBase, PAYROLL_CONFIG.EMPLOYEE_PF_PERCENT, 0)
 	);
-	const employerEPF = toNumber(
-		pctOf(wageBase, PAYROLL_CONFIG.EMPLOYER_EPF_PERCENT, 0)
+	// Employer total first (EPF + EPS = 12% of the wage base), rounded
+	// once — summing separately rounded splits double-rounds (at the
+	// ₹15,000 cap: 551 + 1,250 = 1,801 instead of 1,800). EPS is the
+	// capped statutory slice; EPF is the residual, per upstream India
+	// Payroll. PF admin is charged separately and not part of the total.
+	const employerTotal = toNumber(
+		pctOf(wageBase, PAYROLL_CONFIG.EMPLOYEE_PF_PERCENT, 0)
 	);
 	const epsBaseNum = Math.min(basic.toNumber(), PAYROLL_CONFIG.PF_WAGE_CEILING);
 	const epsBase = R(epsBaseNum);
 	const employerEPS = toNumber(
 		pctOf(epsBase, PAYROLL_CONFIG.EMPLOYER_EPS_PERCENT, 0)
 	);
+	const employerEPF = toNumber(sub(employerTotal, employerEPS));
 	const pfAdmin = toNumber(pctOf(wageBase, PAYROLL_CONFIG.PF_ADMIN_PERCENT, 0));
 
 	return {
@@ -243,7 +249,7 @@ export function calculatePF(
 		employeeContribution,
 		employerEPF,
 		employerEPS,
-		employerTotal: toNumber(add(employerEPF, employerEPS)),
+		employerTotal,
 		pfAdmin,
 	};
 }

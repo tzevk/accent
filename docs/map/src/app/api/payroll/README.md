@@ -59,12 +59,13 @@ There is no payroll import route in this subtree. The PDF and Excel downloads ar
 
 ## Generate
 
-[generate/route.js](../../../../../../src/app/api/payroll/generate/route.js) has four modes: single `employee_id`, batch `employee_ids`, `all`, and `preview`.
+[generate/route.js](../../../../../../src/app/api/payroll/generate/route.js) has five modes: single `employee_id`, batch `employee_ids`, `all`, `preview`, and single explicit `regenerate: true` (#510).
 
-- All modes use `loadPayrollRunRoster` for membership and the covering Salary Profile. Preview takes no write lock and marks nothing used.
-- Write modes run in one transaction: lock/create the run, then call `generateMonthlyPayroll`, `generatePayrollSlipsBatch`, or `generatePayrollSlip` with that connection and run id.
+- All modes use `loadPayrollRunRoster` for membership and the covering Salary Profile, priced through [`payroll-drafts`](../../../../server/payroll-drafts/README.md) from explicit Pay Basis terms — never CTC. Preview takes no write lock and marks nothing used.
+- Write modes run in one transaction: lock/create the run, then call `generateMonthlyPayroll`, `generatePayrollSlipsBatch`, or `generatePayrollSlip` with that connection and run id. Blocked employees return in `results.failures` (`{employee_id, employee_name, message, code, reason}`) beside the legacy `results.errors`; valid colleagues still generate.
+- New slips persist `calculation_snapshot` v1. `regenerate: true` (single only) replaces an existing draft slip only after the replacement prices ready in the same transaction; paid slips refuse `payroll_slip_paid`.
 - A locked run returns `409` before pricing. A lock race maps `ER_LOCK_DEADLOCK` / `ER_LOCK_WAIT_TIMEOUT` to `409 payroll_run_busy`.
-- `PayrollGenerationError` carries the status, code, and review reason; the route maps it to JSON.
+- `PayrollGenerationError` carries the status, code, review reason and, for blocked drafts, `blockers`; the route maps it to JSON.
 - The write path does not take an unlocked roster snapshot; the generator owns the roster read and Employee locks.
 
 ## Bulk PDF

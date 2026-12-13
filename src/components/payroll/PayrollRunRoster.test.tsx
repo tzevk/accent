@@ -180,6 +180,26 @@ describe('PayrollRunRoster', () => {
 		expect(screen.getAllByText(/2026-10-12/).length).toBeGreaterThan(0);
 	});
 
+	it('marks a stale draft instead of Generated in the roster (#510)', () => {
+		render(
+			<PayrollRunRoster
+				readiness={{
+					...liveReadiness,
+					stale_employees: [
+						{
+							employee_id: 11,
+							employee_name: 'Asha Rao',
+							reason: 'missing_snapshot',
+						},
+					],
+				}}
+				monthLabel="October 2026"
+			/>
+		);
+
+		expect(screen.getByText(/Stale — regenerate/)).toBeTruthy();
+	});
+
 	it('does not invent a roster for a legacy run with no saved snapshot', () => {
 		render(
 			<PayrollRunRoster

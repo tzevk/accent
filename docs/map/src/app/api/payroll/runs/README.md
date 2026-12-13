@@ -8,7 +8,7 @@ The run row is the month's mutex. Slips carry no foreign key to it; every action
 
 | File                                                                                             | Contract                                                                                                                  |
 | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
-| [route.js](../../../../../../../src/app/api/payroll/runs/route.js)                               | `GET ?month=` returns `run`, `summary`, and `readiness` (with the whole-month roster review: `roster`, `blockers`, `stream_counts`). |
+| [route.js](../../../../../../../src/app/api/payroll/runs/route.js)                               | `GET ?month=` returns `run`, `summary`, and `readiness` (with the whole-month roster review: `roster`, `blockers`, `stream_counts`; and `stale_employees` from #510). |
 | [finalize/route.js](../../../../../../../src/app/api/payroll/runs/finalize/route.js)             | `POST { month }` validates completeness, locks the month, saves the roster, freezes allocations, records use, and audits. |
 | [finalize/route.test.ts](../../../../../../../src/app/api/payroll/runs/finalize/route.test.ts)   | Names every refusal, verifies the write order and rollback on each failure, and pins audit fields.                        |
 | [mark-paid/route.js](../../../../../../../src/app/api/payroll/runs/mark-paid/route.js)           | `POST { month, payment_date, payment_reference? }` pays every slip of a finalized month.                                  |
@@ -29,6 +29,7 @@ The run row is the month's mutex. Slips carry no foreign key to it; every action
   - `legacy`: locked run without a saved roster; `eligible_count` is null.
 - `can_finalize` is a preflight only. Finalize independently validates and names people.
 - `readiness.roster`/`blockers`/`stream_counts`/`partial_month_count` are the #506 whole-month review: every expected employee in both pay streams with employment dates and partial-month flags, plus each blocker named with its corrective action. No stream parameter exists, so the slips filter cannot hide them. Frozen reviews derive only from the saved snapshot; legacy reviews are empty.
+- `readiness.stale_employees` (#510) names saved drafts whose recorded calculation no longer matches current terms/time evidence, or that carry no calculation snapshot (`[{ employee_id, employee_name, reason }]`, reason a code such as `missing_snapshot`/`terms_changed`), computed live through the shared `loadStalePayrollEmployees` loader. Frozen and legacy bases return `[]` — locked history is never a stale draft. A non-empty list forces `can_finalize` false. The route also normalizes the field to `[]` when a basis omits it.
 
 ## Finalize
 
@@ -45,8 +46,8 @@ Order of operations, all in one transaction:
    - `AMBIGUOUS_PROFILE`,
    - `MISSING_CTC` / `INVALID_CTC`,
    - fully eligible.
-4. Read the month's slips. Compute members without a slip and slips outside the roster.
-5. Refuse with `409` when the eligible set is empty or any gap exists. The body names each person in `missing_employees`, `employees_without_profiles`, `employees_with_ambiguous_salaries`, `employees_with_unpriced_salaries`, `employees_needing_review`, and `slips_outside_roster`.
+4. Read the month's slips. Compute members without a slip and slips outside the roster, and recheck old/stale drafts (#510) with `loadStalePayrollEmployees(db, month, members, slips)` — the same loader readiness uses, now on the locked roster and slips.
+5. Refuse with `409` when the eligible set is empty or any gap exists, stale drafts included. The body names each person in `missing_employees`, `employees_without_profiles`, `employees_with_ambiguous_salaries`, `employees_with_unpriced_salaries`, `employees_needing_review`, `slips_outside_roster`, and `stale_employees`. A stale draft is never finalized as it stands and never overwritten here; HR regenerates that employee explicitly first.
 6. Summarize the exact slip rows that were read. Do not re-read after validation.
 7. Guarded `UPDATE payroll_runs ... WHERE id = ? AND status = 'draft'`. `affectedRows = 0` means another request won → `409`.
 8. `savePayrollRunRoster`, then `freezeMonthAllocations`.

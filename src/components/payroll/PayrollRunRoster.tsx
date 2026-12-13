@@ -54,6 +54,12 @@ export interface PayrollRunRosterReadiness {
 	readonly can_finalize?: boolean;
 	readonly roster?: PayrollRunRosterData | null;
 	readonly blockers?: readonly PayrollRunNamedBlocker[];
+	/** #510: saved drafts whose recorded calculation is old or stale. */
+	readonly stale_employees?: readonly {
+		readonly employee_id: number;
+		readonly employee_name: string;
+		readonly reason: string;
+	}[];
 	readonly stream_counts?: PayrollRunRosterReview['stream_counts'];
 	readonly partial_month_count?: number;
 }
@@ -113,6 +119,9 @@ export function PayrollRunRoster({
 		readiness.partial_month_count ??
 		roster?.partial_month_count ??
 		members.filter((member) => member.partial_month).length;
+	const staleEmployeeIds = new Set(
+		(readiness.stale_employees ?? []).map((employee) => employee.employee_id)
+	);
 
 	return (
 		<section
@@ -228,11 +237,13 @@ export function PayrollRunRoster({
 														: 'No covering agreement'}
 												</td>
 												<td className="px-2 py-2 text-gray-800">
-													{member.has_slip === true
-														? 'Generated'
-														: member.has_slip === false
-															? 'Missing'
-															: '—'}
+													{staleEmployeeIds.has(member.employee_id)
+														? 'Stale — regenerate'
+														: member.has_slip === true
+															? 'Generated'
+															: member.has_slip === false
+																? 'Missing'
+																: '—'}
 												</td>
 											</tr>
 										);

@@ -17,6 +17,7 @@ import {
 	salaryIssueLabel,
 	SALARY_ISSUE,
 } from '@/app/api/payroll/_lib/payroll-run';
+import { loadStalePayrollEmployees } from '@/server/payroll-drafts';
 import {
 	loadPayrollRunRoster,
 	savePayrollRunRoster,
@@ -53,8 +54,13 @@ const countLabel = (count, one, many) => `${count} ${count === 1 ? one : many}`;
  *  - competing Salary Profiles that make the month's salary ambiguous,
  *  - a Salary Profile with no usable explicit/legacy monthly CTC,
  *  - eligible employees with no Payroll Slip,
- *  - slips belonging to nobody the roster expects.
- * Every gap is named; none of them is silently dropped.
+ *  - slips belonging to nobody the roster expects,
+ *  - old or stale draft Payroll Slips (issue #510) whose recorded
+ *    calculation no longer matches the current terms/time evidence, or
+ *    that carry no calculation snapshot at all.
+ * Every gap is named; none of them is silently dropped. A stale draft is
+ * never finalized as it stands and never silently overwritten here either —
+ * HR regenerates that one employee's draft explicitly first.
  *
  * The whole write is one transaction holding `SELECT ... FOR UPDATE` on the
  * run row, then the shared sorted Employee locks and current salary reads, so
@@ -170,6 +176,18 @@ export async function POST(request) {
 				const unexpected = slips.filter(
 					(slip) => !rosterEmployeeIds.has(Number(slip.employee_id))
 				);
+				// Old or stale drafts (#510), rechecked here on the locked roster
+				// and the slips just read under the run lock — readiness is only
+				// a preflight, so a draft that went stale after the dashboard
+				// loaded still cannot finalize. The loader is the same one
+				// readiness uses, so both gates compare against the same
+				// current terms and time fingerprints.
+				const staleEmployees = await loadStalePayrollEmployees(
+					db,
+					period.month,
+					members,
+					slips
+				);
 
 				if (
 					eligible.length === 0 ||
@@ -178,7 +196,8 @@ export async function POST(request) {
 					ambiguousSalaries.length > 0 ||
 					unpricedSalaries.length > 0 ||
 					missing.length > 0 ||
-					unexpected.length > 0
+					unexpected.length > 0 ||
+					staleEmployees.length > 0
 				) {
 					const problems = [];
 					if (eligible.length === 0) {
@@ -256,6 +275,20 @@ export async function POST(request) {
 								.join(', ')}`
 						);
 					}
+					if (staleEmployees.length > 0) {
+						problems.push(
+							`${countLabel(
+								staleEmployees.length,
+								'Payroll Slip is',
+								'Payroll Slips are'
+							)} old or stale and must be regenerated explicitly before finalizing — ${staleEmployees
+								.map(
+									(employee) =>
+										`${employee.employee_name}: ${employee.reason}`
+								)
+								.join('; ')}`
+						);
+					}
 					if (unexpected.length > 0) {
 						problems.push(
 							`${countLabel(
@@ -318,6 +351,11 @@ export async function POST(request) {
 								employee_id: slip.employee_id,
 								employee_code: slip.employee_code ?? null,
 								name: slip.name ?? null,
+							})),
+							stale_employees: staleEmployees.map((employee) => ({
+								employee_id: employee.employee_id,
+								employee_name: employee.employee_name,
+								reason: employee.reason,
 							})),
 						},
 					};

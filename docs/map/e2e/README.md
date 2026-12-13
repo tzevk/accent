@@ -4,8 +4,8 @@
 
 ## Entry points
 
-- [specs/](specs/README.md) — family routing and file-specific constraints for all 48 specs.
-- [fixtures/](fixtures/README.md) — 27 disposable seeds, identity rules and cleanup anchors.
+- [specs/](specs/README.md) — family routing and file-specific constraints for all maintained specs.
+- [fixtures/](fixtures/README.md) — disposable seeds, identity rules and cleanup anchors.
 - [support/](support/README.md) — base test, runtime reader, real sign-in and journey helpers.
 - [support/salary-contention/](support/salary-contention/README.md) — browser-free salary transaction harness.
 - [support/salary-contention/scenarios/](support/salary-contention/scenarios/README.md) — the six contention scenarios.

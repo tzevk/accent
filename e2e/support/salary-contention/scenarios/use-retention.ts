@@ -19,6 +19,7 @@ import {
 	readUseRows,
 	recordFinalizationUseOn,
 	runCommittedCommand,
+	snapshotMonthlyEarnings,
 } from '../commands.ts';
 import {
 	beginContentionTransaction,
@@ -31,6 +32,7 @@ import {
 	commandDate,
 	insertLegacyAgreement,
 	readLegacyAgreement,
+	seedContentionTimeEvidence,
 } from '../fixture.ts';
 import {
 	commandContext,
@@ -51,6 +53,7 @@ export async function runSlipDeletionReopen(
 			const runId = fixture.runIds[0];
 			const agreementStart = addMonths(month, -2);
 			const now = commandDate(agreementStart);
+			await seedContentionTimeEvidence(setup, fixture, month);
 
 			const initial = await createInitialAgreement(db, fixture, {
 				effectiveFrom: agreementStart,
@@ -91,6 +94,7 @@ export async function runSlipDeletionReopen(
 
 			const slip = await readSlipForMonth(db, fixture.employeeId, month);
 			expect(slip).not.toBeNull();
+			expect(snapshotMonthlyEarnings(slip)).toBe(30_000);
 			await deleteDraftSlip(db, Number(slip?.id));
 			await finalizeThenReopenRun(db, runId, month, fixture.actorId);
 

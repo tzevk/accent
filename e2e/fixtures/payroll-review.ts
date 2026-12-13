@@ -271,6 +271,7 @@ export interface PayrollReviewSlipState {
 	plTotal: number | null;
 	plUsed: number | null;
 	plBalance: number | null;
+	calculationSnapshot: Record<string, unknown> | null;
 }
 
 export interface PayrollReviewState {
@@ -594,7 +595,7 @@ export async function readPayrollReviewState(
                 days_absent, days_leave, payable_days, lop_days,
                 lop_deduction, overtime_hours, full_month_gross, pl_total,
                 pl_used, pl_balance, payment_status, payment_date,
-                payment_reference
+                payment_reference, calculation_snapshot
            FROM payroll_slips
           WHERE id IN (${slipIds.map(() => '?').join(', ')})
           ORDER BY id`,
@@ -775,9 +776,11 @@ async function seedEmployee(
         call_allowance, other_allowances, pf_employee, esic_employee,
         pf_employer, esic_employer, total_earnings, total_deductions,
         net_pay, employer_cost, pt, mlwf, retention, bonus, incentive,
-        std_hours_per_day, std_working_days, da_year
+        std_hours_per_day, std_working_days, da_year,
+        pay_basis, monthly_earnings, hourly_wage, overtime_rate
       ) VALUES (?, ?, ?, ?, NULL, 1, 'monthly', ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 8.0, 26, ?)`,
+                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 8.0, 26, ?,
+                'monthly', ?, NULL, ?)`,
 		[
 			employeeId,
 			seed.money.gross,
@@ -804,6 +807,8 @@ async function seedEmployee(
 			seed.money.bonus,
 			seed.money.incentive,
 			run.year,
+			seed.money.gross,
+			seed.money.otRate,
 		]
 	);
 
@@ -1104,6 +1109,7 @@ function mapSlipState(row: PayrollSlipRow): PayrollReviewSlipState {
 		plTotal: nullableInteger(row.pl_total),
 		plUsed: nullableInteger(row.pl_used),
 		plBalance: nullableInteger(row.pl_balance),
+		calculationSnapshot: parseJsonObject(row.calculation_snapshot),
 	};
 }
 
@@ -1176,6 +1182,7 @@ interface PayrollSlipRow extends RowDataPacket {
 	pl_total: number | null;
 	pl_used: number | null;
 	pl_balance: number | null;
+	calculation_snapshot: unknown;
 	payment_status: string | null;
 	payment_date: string | Date | null;
 	payment_reference: string | null;
@@ -1213,6 +1220,22 @@ function isDuplicateKey(error: unknown): boolean {
 	return (
 		candidate.errno === 1062 || candidate.code === 'ER_DUP_ENTRY'
 	);
+}
+
+function parseJsonObject(value: unknown): Record<string, unknown> | null {
+	if (value === null || value === undefined) return null;
+	let parsed: unknown = value;
+	if (typeof value === 'string') {
+		try {
+			parsed = JSON.parse(value);
+		} catch {
+			return null;
+		}
+	}
+	if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+		return null;
+	}
+	return parsed as Record<string, unknown>;
 }
 
 function sha256(value: string): string {

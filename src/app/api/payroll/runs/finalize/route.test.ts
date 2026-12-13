@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
 	mockLoadFrozenPayrollRunRoster: vi.fn(),
 	mockRecordSalaryAgreementUse: vi.fn(),
 	mockFreezeMonthAllocations: vi.fn(),
+	mockLoadStalePayrollEmployees: vi.fn(),
 }));
 
 vi.mock('@/utils/database', () => ({
@@ -42,6 +43,11 @@ vi.mock('@/lib/salary-profile-store', () => ({
 }));
 vi.mock('@/lib/company-expenditure', () => ({
 	freezeMonthAllocations: mocks.mockFreezeMonthAllocations,
+}));
+// The stale-draft loader is shared with readiness (issue #510); Finalize owns
+// only the under-lock refusal, so the loader is stubbed here.
+vi.mock('@/server/payroll-drafts', () => ({
+	loadStalePayrollEmployees: mocks.mockLoadStalePayrollEmployees,
 }));
 
 const { POST } = await import('@/app/api/payroll/runs/finalize/route');
@@ -183,6 +189,7 @@ describe('payroll finalize API — roster completeness gate (issue #242)', () =>
 			ambiguous_prior: false,
 			timeline_version: 1,
 		});
+		mocks.mockLoadStalePayrollEmployees.mockResolvedValue([]);
 		mocks.mockEnsurePermission.mockImplementation(async () => ({
 			authorized: true,
 			user: { id: 9 },
@@ -370,6 +377,81 @@ describe('payroll finalize API — roster completeness gate (issue #242)', () =>
 				employee_id: 99,
 				employee_code: 'EMP099',
 				name: 'Off Roster',
+			},
+		]);
+		expect(
+			statements().some((sql) => sql.includes('UPDATE payroll_runs'))
+		).toBe(false);
+	});
+
+	it('refuses old or stale drafts under the run lock, naming each employee', async () => {
+		mocks.mockLoadStalePayrollEmployees.mockResolvedValue([
+			{
+				employee_id: 12,
+				employee_name: 'Ravi Kumar',
+				reason: 'missing_snapshot',
+			},
+		]);
+
+		const res = await POST(jsonRequest({ month: '2026-08-01' }));
+
+		expect(res.status).toBe(409);
+		const body = await res.json();
+		expect(body.success).toBe(false);
+		expect(body.error).toContain('Ravi Kumar');
+		expect(body.error).toMatch(/stale/i);
+		expect(body.error).toContain('missing_snapshot');
+		expect(body.stale_employees).toEqual([
+			{
+				employee_id: 12,
+				employee_name: 'Ravi Kumar',
+				reason: 'missing_snapshot',
+			},
+		]);
+		// Existing refusal fields are preserved alongside the new one.
+		expect(body.missing_employees).toEqual([]);
+		expect(body.employees_without_profiles).toEqual([]);
+		expect(body.employees_needing_review).toEqual([]);
+		expect(body.slips_outside_roster).toEqual([]);
+		// The comparison runs on the locked roster and the slips read under it.
+		expect(mocks.mockLoadStalePayrollEmployees).toHaveBeenCalledWith(
+			expect.objectContaining({ execute: mocks.mockExecute }),
+			'2026-08-01',
+			ELIGIBLE_MEMBERS,
+			MONTH_SLIPS
+		);
+		expect(
+			statements().some((sql) => sql.includes('UPDATE payroll_runs'))
+		).toBe(false);
+		expect(mocks.mockSavePayrollRunRoster).not.toHaveBeenCalled();
+		expect(mocks.mockFreezeMonthAllocations).not.toHaveBeenCalled();
+		expect(auditInsert()).toBeUndefined();
+	});
+
+	it('names stale drafts alongside the other completeness gaps', async () => {
+		state.slips = [MONTH_SLIPS[0]];
+		mocks.mockLoadStalePayrollEmployees.mockResolvedValue([
+			{
+				employee_id: 11,
+				employee_name: 'Asha Rao',
+				reason: 'terms_changed',
+			},
+		]);
+
+		const res = await POST(jsonRequest({ month: '2026-08-01' }));
+
+		expect(res.status).toBe(409);
+		const body = await res.json();
+		expect(body.error).toContain('Asha Rao');
+		expect(body.error).toContain('Ravi Kumar (EMP012)');
+		expect(body.missing_employees).toEqual([
+			{ employee_id: 12, employee_code: 'EMP012', name: 'Ravi Kumar' },
+		]);
+		expect(body.stale_employees).toEqual([
+			{
+				employee_id: 11,
+				employee_name: 'Asha Rao',
+				reason: 'terms_changed',
 			},
 		]);
 		expect(
@@ -710,6 +792,7 @@ describe('payroll finalize API — the transition is audited (issue #243)', () =
 			ambiguous_prior: false,
 			timeline_version: 1,
 		});
+		mocks.mockLoadStalePayrollEmployees.mockResolvedValue([]);
 		mocks.mockEnsurePermission.mockImplementation(async () => ({
 			authorized: true,
 			user: { id: 9 },

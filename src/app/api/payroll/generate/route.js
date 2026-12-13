@@ -30,6 +30,8 @@ const refusalResponse = (error) =>
 			error: error.message,
 			code: error.code,
 			review_reason: error.reviewReason,
+			employee_id: error.employeeId ?? null,
+			blockers: error.blockers ?? [],
 		},
 		{ status: error.status }
 	);
@@ -45,6 +47,11 @@ const memberLabel = (member) =>
  * 1. Generate for single employee: { employee_id: 123, month: '2025-12-01' }
  * 2. Generate for all employees: { month: '2025-12-01', all: true }
  * 3. Generate without saving: { employee_id: 123, month: '2025-12-01', preview: true }
+ * 4. Explicitly regenerate one draft slip: { employee_id: 123, month: '2025-12-01', regenerate: true }
+ *
+ * Write modes return per-employee `results.failures`
+ * ({employee_id, employee_name, message, code, reason}) beside the legacy
+ * `results.errors`; blocked employees never stop valid colleagues (#510).
  *
  * Generating creates the month's Payroll Run as `draft` on first use and
  * reuses it afterwards; a finalized run locks the month and refuses to
@@ -84,6 +91,7 @@ export async function POST(request) {
 			month,
 			all,
 			preview,
+			regenerate,
 			salary_type,
 			include_bonus,
 			bonus_employee_ids,
@@ -275,9 +283,12 @@ export async function POST(request) {
 					};
 				}
 
-				// Generate for single employee
+				// Generate for single employee. Explicit regeneration replaces
+				// an existing draft slip only when the new draft prices ready;
+				// all/batch generation still skips existing slips.
 				const slip = await generatePayrollSlip(employee_id, periodMonth, {
 					include_bonus: !!include_bonus,
+					regenerate: !!regenerate,
 					db,
 					payrollRunId: run.id,
 					actorId,
@@ -287,8 +298,11 @@ export async function POST(request) {
 					status: 201,
 					body: {
 						success: true,
-						message: 'Payroll slip generated successfully',
+						message: slip.regenerated
+							? 'Payroll slip regenerated successfully'
+							: 'Payroll slip generated successfully',
 						data: slip,
+						regenerated: slip.regenerated === true,
 						run,
 					},
 				};

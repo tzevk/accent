@@ -160,6 +160,40 @@ export interface StoredAgreement extends RowDataPacket {
 	employer_cost: number | string;
 	std_hours_per_day: number | string;
 	salary_type: string | null;
+	pay_basis: string | null;
+	monthly_earnings: number | string | null;
+	hourly_wage: number | string | null;
+	overtime_rate: number | string | null;
+}
+
+/** Parse a stored calculation_snapshot (MariaDB may return JSON or text). */
+export function parseCalculationSnapshot(
+	value: unknown
+): Record<string, unknown> | null {
+	if (value === null || value === undefined) return null;
+	let parsed: unknown = value;
+	if (typeof value === 'string') {
+		try {
+			parsed = JSON.parse(value);
+		} catch {
+			return null;
+		}
+	}
+	if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+		return null;
+	}
+	return parsed as Record<string, unknown>;
+}
+
+/** The explicit monthly earnings a generated slip was priced from. */
+export function snapshotMonthlyEarnings(
+	slip: StoredSlip | null | undefined
+): number | null {
+	const terms = slip?.calculationSnapshot?.pay_terms as
+		| Record<string, unknown>
+		| undefined;
+	const value = terms?.monthly_earnings;
+	return value === null || value === undefined ? null : Number(value);
 }
 
 export interface StoredSlip extends RowDataPacket {
@@ -173,6 +207,8 @@ export interface StoredSlip extends RowDataPacket {
 	salary_profile_id: number | string | null;
 	salary_profile_source: string | null;
 	salary_type: string | null;
+	calculation_snapshot: unknown;
+	calculationSnapshot: Record<string, unknown> | null;
 }
 
 export interface StoredUse extends RowDataPacket {
@@ -216,7 +252,8 @@ export async function readAgreement(
 	const [rows] = await connection.execute<StoredAgreement[]>(
 		`SELECT id, employee_id, effective_from, effective_to, is_active,
             cancelled_at, cancelled_reason, employer_cost,
-            std_hours_per_day, salary_type
+            std_hours_per_day, salary_type, pay_basis, monthly_earnings,
+            hourly_wage, overtime_rate
        FROM employee_salary_profile
       WHERE id = ?
       LIMIT 1`,
@@ -232,7 +269,8 @@ export async function readAgreements(
 	const [rows] = await connection.execute<StoredAgreement[]>(
 		`SELECT id, employee_id, effective_from, effective_to, is_active,
             cancelled_at, cancelled_reason, employer_cost,
-            std_hours_per_day, salary_type
+            std_hours_per_day, salary_type, pay_basis, monthly_earnings,
+            hourly_wage, overtime_rate
        FROM employee_salary_profile
       WHERE employee_id = ?
       ORDER BY effective_from, id`,
@@ -249,13 +287,19 @@ export async function readSlipForMonth(
 	const [rows] = await connection.execute<StoredSlip[]>(
 		`SELECT id, month, employee_id, ctc_used, gross, total_earnings,
             employer_cost, salary_profile_id, salary_profile_source,
-            salary_type
+            salary_type, calculation_snapshot
        FROM payroll_slips
       WHERE employee_id = ? AND month = ?
       LIMIT 1`,
 		[employeeId, month]
 	);
-	return rows[0] ?? null;
+	const slip = rows[0] ?? null;
+	if (slip !== null) {
+		slip.calculationSnapshot = parseCalculationSnapshot(
+			slip.calculation_snapshot
+		);
+	}
+	return slip;
 }
 
 export async function readSlipCount(

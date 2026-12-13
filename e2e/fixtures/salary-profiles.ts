@@ -30,7 +30,7 @@
  * Expected values are authored literals: CTCs, the logged-hours figure and the
  * leave usage are independent of the workspace UI and the payroll calculator.
  */
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import type {
 	Connection,
 	ExecuteValues,
@@ -38,6 +38,7 @@ import type {
 	RowDataPacket,
 } from 'mysql2/promise';
 import { hashFixturePassword } from '../../scripts/leads-integration/support.ts';
+import { seedPayrollTimeEvidence } from './payroll-generation.ts';
 
 export const SALARY_EDITOR_ROLE_CODE = 'e2e_salary_editor';
 export const SALARY_READER_ROLE_CODE = 'e2e_salary_reader';
@@ -56,7 +57,17 @@ export const CONTRACT_CTC = 45000;
 export const ZERO_CTC = 0;
 /** Recorded payroll use on a separate Employee, seeded with its use ledger. */
 export const USED_CTC = 48000;
-export const FIXTURE_LOGGED_HOURS = 160;
+/**
+ * Explicit Pay Basis terms (#510): generation prices these, never the CTC
+ * above. Monthly earnings deliberately differ from the CTC values.
+ */
+export const INITIAL_MONTHLY_EARNINGS = 42000;
+export const CORRECTED_MONTHLY_EARNINGS = 44000;
+export const REVISION_MONTHLY_EARNINGS = 51000;
+export const CONTRACT_MONTHLY_EARNINGS = 38000;
+export const ZERO_MONTHLY_EARNINGS = 0;
+export const USED_MONTHLY_EARNINGS = 40000;
+export const FIXTURE_OVERTIME_RATE = 300;
 export const FIXTURE_PL_ENTITLEMENT = 21;
 export const FIXTURE_PL_USED = 2;
 
@@ -133,6 +144,13 @@ export interface SalaryProfilesFixture {
 		contractCtc: number;
 		zeroCtc: number;
 		usedCtc: number;
+		initialMonthlyEarnings: number;
+		correctedMonthlyEarnings: number;
+		revisionMonthlyEarnings: number;
+		contractMonthlyEarnings: number;
+		usedMonthlyEarnings: number;
+		overtimeRate: number;
+		/** Project minutes seeded from the joining date: 8h per working day. */
 		loggedHours: number;
 		plEntitlement: number;
 		plUsed: number;
@@ -156,6 +174,10 @@ export interface SalaryAgreementRow {
 	stdHoursPerDay: number | null;
 	stdWorkingDays: number | null;
 	plTotal: number | null;
+	payBasis: string | null;
+	monthlyEarnings: number | null;
+	hourlyWage: number | null;
+	overtimeRate: number | null;
 }
 
 export interface SalaryUseRow {
@@ -198,6 +220,7 @@ export interface SalarySlipRow {
 	salaryProfileSource: string | null;
 	salaryType: string | null;
 	paymentStatus: string | null;
+	calculationSnapshot: Record<string, unknown> | null;
 }
 
 export interface SalaryTimelineRow {
@@ -388,6 +411,7 @@ export async function seedSalaryProfilesFixture(
 			effectiveFrom: monthDate,
 			salaryType: 'contract',
 			employerCost: CONTRACT_CTC,
+			monthlyEarnings: CONTRACT_MONTHLY_EARNINGS,
 			plTotal: 0,
 		});
 		const zeroAgreementId = await seedAgreement(connection, {
@@ -395,6 +419,7 @@ export async function seedSalaryProfilesFixture(
 			effectiveFrom: zeroMonth,
 			salaryType: 'monthly',
 			employerCost: ZERO_CTC,
+			monthlyEarnings: ZERO_MONTHLY_EARNINGS,
 			plTotal: 0,
 		});
 		const usedAgreementId = await seedAgreement(connection, {
@@ -402,6 +427,7 @@ export async function seedSalaryProfilesFixture(
 			effectiveFrom: monthDate,
 			salaryType: 'monthly',
 			employerCost: USED_CTC,
+			monthlyEarnings: USED_MONTHLY_EARNINGS,
 			plTotal: 0,
 		});
 		await seedPayrollUse(
@@ -412,7 +438,12 @@ export async function seedSalaryProfilesFixture(
 			monthDate
 		);
 
-		await seedLoggedHours(connection, editor.userId, noProfile.id, monthDate);
+		const timeDays = await seedPayrollTimeEvidence(connection, {
+			employeeId: noProfile.id,
+			userId: editor.userId,
+			monthDate,
+			fromDate: noProfile.joiningDate,
+		});
 		await seedLeaveSummary(connection, noProfile.id, monthSlug);
 
 		return {
@@ -446,7 +477,13 @@ export async function seedSalaryProfilesFixture(
 				contractCtc: CONTRACT_CTC,
 				zeroCtc: ZERO_CTC,
 				usedCtc: USED_CTC,
-				loggedHours: FIXTURE_LOGGED_HOURS,
+				initialMonthlyEarnings: INITIAL_MONTHLY_EARNINGS,
+				correctedMonthlyEarnings: CORRECTED_MONTHLY_EARNINGS,
+				revisionMonthlyEarnings: REVISION_MONTHLY_EARNINGS,
+				contractMonthlyEarnings: CONTRACT_MONTHLY_EARNINGS,
+				usedMonthlyEarnings: USED_MONTHLY_EARNINGS,
+				overtimeRate: FIXTURE_OVERTIME_RATE,
+				loggedHours: timeDays.length * 8,
 				plEntitlement: FIXTURE_PL_ENTITLEMENT,
 				plUsed: FIXTURE_PL_USED,
 			},
@@ -520,7 +557,8 @@ export async function readSalaryProfilesState(
 		`SELECT id, employee_id, salary_type, employer_cost, gross_salary,
             gross, contract_amount, effective_from, effective_to, is_active,
             cancelled_at, cancelled_by, cancelled_reason, std_hours_per_day,
-            std_working_days, pl_total
+            std_working_days, pl_total, pay_basis, monthly_earnings,
+            hourly_wage, overtime_rate
        FROM employee_salary_profile
       WHERE employee_id IN (${placeholders})
       ORDER BY employee_id, effective_from, id`,
@@ -549,7 +587,8 @@ export async function readSalaryProfilesState(
 		`SELECT id, employee_id, month, gross, ctc_used, basis_hours,
             hourly_rate, logged_hours, total_earnings, total_deductions,
             net_pay, employer_cost, salary_profile_id,
-            salary_profile_source, salary_type, payment_status
+            salary_profile_source, salary_type, payment_status,
+            calculation_snapshot
        FROM payroll_slips
       WHERE employee_id IN (${placeholders})
       ORDER BY employee_id, month, id`,
@@ -828,6 +867,7 @@ async function seedAgreement(
 		effectiveFrom: string;
 		salaryType: 'monthly' | 'contract';
 		employerCost: number;
+		monthlyEarnings: number;
 		plTotal: number;
 	}
 ): Promise<number> {
@@ -837,8 +877,9 @@ async function seedAgreement(
 		`INSERT INTO employee_salary_profile (
         employee_id, employer_cost, std_hours_per_day, std_working_days,
         da_year, effective_from, effective_to, is_active, salary_type, pl_total,
+        pay_basis, monthly_earnings, hourly_wage, overtime_rate,
         cancelled_at, cancelled_by, cancelled_reason
-      ) VALUES (?, ?, 8.0, 26, ?, ?, NULL, 1, ?, ?, NULL, NULL, NULL)`,
+      ) VALUES (?, ?, 8.0, 26, ?, ?, NULL, 1, ?, ?, 'monthly', ?, NULL, ?, NULL, NULL, NULL)`,
 		[
 			input.employeeId,
 			input.employerCost,
@@ -846,6 +887,8 @@ async function seedAgreement(
 			input.effectiveFrom,
 			input.salaryType,
 			input.plTotal,
+			input.monthlyEarnings,
+			FIXTURE_OVERTIME_RATE,
 		]
 	);
 }
@@ -864,29 +907,6 @@ async function seedPayrollUse(
       ) VALUES (?, ?, ?, 'employee_salary_profile', 'payroll_generation',
                 0, NULL, ?)`,
 		[employeeId, monthDate, agreementId, userId]
-	);
-}
-
-async function seedLoggedHours(
-	connection: Connection,
-	userId: number,
-	employeeId: number,
-	monthDate: string
-): Promise<void> {
-	const day = `${monthDate.slice(0, 8)}12`;
-	await connection.execute(
-		`INSERT INTO user_activity_assignments (
-        id, user_id, employee_id, project_id, activity_name, status,
-        daily_entries, start_date
-      ) VALUES (?, ?, ?, NULL, ?, 'In Progress', ?, ?)`,
-		[
-			randomUUID(),
-			userId,
-			employeeId,
-			`E2E434 salary fixture ${employeeId}`,
-			JSON.stringify([{ date: day, hours: FIXTURE_LOGGED_HOURS }]),
-			monthDate,
-		]
 	);
 }
 
@@ -1040,6 +1060,10 @@ function mapAgreement(row: AgreementReadRow): SalaryAgreementRow {
 		stdHoursPerDay: nullableNumber(row.std_hours_per_day),
 		stdWorkingDays: nullableInteger(row.std_working_days),
 		plTotal: nullableInteger(row.pl_total),
+		payBasis: textOrNull(row.pay_basis),
+		monthlyEarnings: nullableNumber(row.monthly_earnings),
+		hourlyWage: nullableNumber(row.hourly_wage),
+		overtimeRate: nullableNumber(row.overtime_rate),
 	};
 }
 
@@ -1088,6 +1112,7 @@ function mapSlip(row: SlipReadRow): SalarySlipRow {
 		salaryProfileSource: textOrNull(row.salary_profile_source),
 		salaryType: textOrNull(row.salary_type),
 		paymentStatus: textOrNull(row.payment_status),
+		calculationSnapshot: parseJsonObject(row.calculation_snapshot),
 	};
 }
 
@@ -1108,6 +1133,10 @@ interface AgreementReadRow extends RowDataPacket {
 	std_hours_per_day: string | number | null;
 	std_working_days: number | null;
 	pl_total: number | null;
+	pay_basis: string | null;
+	monthly_earnings: string | number | null;
+	hourly_wage: string | number | null;
+	overtime_rate: string | number | null;
 }
 
 interface UseReadRow extends RowDataPacket {
@@ -1150,6 +1179,7 @@ interface SlipReadRow extends RowDataPacket {
 	salary_profile_source: string | null;
 	salary_type: string | null;
 	payment_status: string | null;
+	calculation_snapshot: unknown;
 }
 
 interface TimelineReadRow extends RowDataPacket {

@@ -23,14 +23,17 @@ Queries: `GET /api/payroll/runs?month=` returns run, summary, and readiness (inc
 
 - A month with no run row reads "Not generated".
 - `paid` is derived from the slips, not stored on the run. It drops as soon as one slip leaves paid.
-- Generate posts `{ month, all: true, salary_type }` to `/api/payroll/generate`. It is disabled when the run is finalized.
+- Generate posts `{ month, all: true, salary_type }` to `/api/payroll/generate`. It is disabled when the run is finalized. The response's per-employee `results.failures` (`{ employee_id, employee_name, message }`; legacy `results.errors` read the same way) are shown by name with their message, so one blocked employee never hides behind the failed count.
 - Finalize re-reads the run, shows eligible count, headcount, gross, deductions, and net, then posts `/api/payroll/runs/finalize`. Finalizing freezes the validated roster and cost allocation and blocks further generation.
+- Stale drafts (`readiness.stale_employees`: `{ employee_id, employee_name, reason }`, reason a code such as `terms_changed` or `missing_snapshot`) are counted in Payroll completeness, listed with a humanized reason, and block Finalize in the page handler before any confirmation; Finalize re-checks under the run lock. Each stale employee regenerates only through the explicit per-employee action, which confirms and posts `{ employee_id, month, regenerate: true }` (single only, draft runs only — the button is disabled for a locked month). Ordinary Generate still skips saved slips.
+- Below the previews, a Payroll Slip picker inspects that slip's recorded `calculation_snapshot` (version 1) through `PayrollCalculationSnapshot`: pay basis, terms sections, and the full JSON. A slip with no snapshot or an older version is flagged as an older draft, never presented as current.
 - Mark month paid is available only for a finalized, not-yet-paid run. It posts every slip's payment date to `/api/payroll/runs/mark-paid`; each slip change is audit-logged.
 - Reopen is super-admin only, finalized-only, and allowed only while `summary.paid_slips === 0`. It returns the month to draft.
 - Completeness distinguishes live eligibility from a frozen roster. A historical `legacy` run has no saved roster and says coverage cannot be verified.
 - Exports use `/api/payroll/export-sheet` and `/api/payroll/bulk-pdf`, scoped by month and stream.
 - February PT is a flat `FEBRUARY_PT`; the column and totals substitute it, while deductions apply `ptAdjustmentFor`.
 - Below the roster, `MonthlyPayrollPreview` explains one roster employee's monthly earnings (issue #508): payable days and prorated explicit components from `/api/payroll/monthly-preview`, with blockers and overtime shown separately. It is a preview only; recorded slip figures above remain the snapshot.
+- Between the roster and the previews, `PayrollDraftReview` (#510) lists old/stale drafts (named, with reason and the explicit Regenerate action) and the last Generate's named failures. It renders nothing when both are empty and never reprices a slip itself.
 - Company-sheet rows must cover every Payroll-stream row. A mismatch raises a visible warning; amounts remain as recorded.
 
 ## Rates

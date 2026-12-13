@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
 	mockExecute: vi.fn(),
 	mockLoadPayrollRunRoster: vi.fn(),
 	mockLoadFrozenPayrollRunRoster: vi.fn(),
+	mockLoadStalePayrollEmployees: vi.fn(),
 }));
 
 vi.mock('@/utils/database', () => ({
@@ -23,6 +24,12 @@ vi.mock('@/utils/api-permissions', () => ({
 		UPDATE: 'update',
 		DELETE: 'delete',
 	},
+}));
+// Readiness compares saved drafts against current terms/time through the
+// shared stale loader (issue #510); stubbed here so this suite pins the
+// readiness contract, not the comparison itself.
+vi.mock('@/server/payroll-drafts', () => ({
+	loadStalePayrollEmployees: mocks.mockLoadStalePayrollEmployees,
 }));
 vi.mock('@/lib/payroll-run-roster', async () => {
 	const actual = await vi.importActual<typeof PayrollRunRosterModule>(
@@ -146,6 +153,7 @@ describe('payroll runs API — month status, totals and derived paid indicator (
 		});
 		mocks.mockLoadPayrollRunRoster.mockResolvedValue(roster());
 		mocks.mockLoadFrozenPayrollRunRoster.mockResolvedValue(null);
+		mocks.mockLoadStalePayrollEmployees.mockResolvedValue([]);
 	});
 
 	it('denies a caller without payroll:read', async () => {
@@ -340,6 +348,48 @@ describe('payroll runs API — month status, totals and derived paid indicator (
 			excluded_count: 0,
 			can_finalize: true,
 		});
+	});
+
+	it('names stale drafts and refuses readiness while any remains (#510)', async () => {
+		grant('payroll:read');
+		state = { run: DRAFT_RUN, slips: monthSlips([11, 12]) };
+		mocks.mockLoadStalePayrollEmployees.mockResolvedValue([
+			{
+				employee_id: 11,
+				employee_name: 'Asha Rao',
+				reason: 'terms_changed',
+			},
+		]);
+
+		const res = await GET(runRequest('2026-08-01'));
+
+		expect(res.status).toBe(200);
+		const body = await res.json();
+		expect(body.data.readiness.stale_employees).toEqual([
+			{
+				employee_id: 11,
+				employee_name: 'Asha Rao',
+				reason: 'terms_changed',
+			},
+		]);
+		expect(body.data.readiness.can_finalize).toBe(false);
+		expect(mocks.mockLoadStalePayrollEmployees).toHaveBeenCalledWith(
+			expect.anything(),
+			'2026-08-01',
+			ELIGIBLE_MEMBERS,
+			state.slips
+		);
+	});
+
+	it('reports an empty stale list when every draft is current (#510)', async () => {
+		grant('payroll:read');
+		state = { run: DRAFT_RUN, slips: monthSlips([11, 12]) };
+
+		const res = await GET(runRequest('2026-08-01'));
+
+		const body = await res.json();
+		expect(body.data.readiness.stale_employees).toEqual([]);
+		expect(body.data.readiness.can_finalize).toBe(true);
 	});
 
 	it('counts every live gap and refuses readiness while any remains', async () => {

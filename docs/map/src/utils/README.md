@@ -85,7 +85,7 @@ Actual mismatch: payroll working days exclude Sundays and `holiday_master` holid
 | ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
 | [`api-permissions.js`](../../../../src/utils/api-permissions.js)       | User cache is keyed by token hash and deduplicates cold reads.                            |
 | [`db-number-retry.ts`](../../../../src/utils/db-number-retry.ts)       | Retries only duplicate-key, deadlock, and lock-wait errors for generated numbers.         |
-| [`payroll-calculator.js`](../../../../src/utils/payroll-calculator.js) | Existing slips are skipped, not repriced. Use evidence writes share the slip transaction. |
+| [`payroll-calculator.js`](../../../../src/utils/payroll-calculator.js) | Existing slips are skipped, not repriced, except explicit single regeneration (#510) which replaces a draft only after the new draft prices ready. Use evidence writes share the slip transaction. |
 | [`leave-helpers.ts`](../../../../src/utils/leave-helpers.ts)           | Legacy audits cannot restore overwritten attendance fields.                               |
 | [`notifications.js`](../../../../src/utils/notifications.js)           | Recipients need both leave read and approve grants, or super admin.                       |
 | [`invoice-validation.ts`](../../../../src/utils/invoice-validation.ts) | Duplicate-key classification reads the SQL message for invoice and PO keys.               |
