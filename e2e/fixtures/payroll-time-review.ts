@@ -119,7 +119,7 @@ export async function seedPayrollTimeReviewFixture(
 		}
 
 		const rows: string[] = [];
-		const params: unknown[] = [];
+		const params: Array<number | string> = [];
 		for (const date of WORKING_DAYS) {
 			if (date === MISSING_DATE) continue;
 			const status = date === HALF_DAY_DATE ? 'HD' : 'P';
