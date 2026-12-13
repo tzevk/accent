@@ -104,8 +104,12 @@ _Avoid_: Hourly rate (when meaning the stored legacy reference), CTC-derived rat
 The full agreed rate for one overtime hour, recorded separately on the Salary Profile for either Pay Basis. Entered directly; never calculated from the Hourly wage, an OT multiplier, or CTC.
 _Avoid_: OT multiplier, Overtime premium (when meaning the full rate)
 
+**Daily Overtime**:
+Every Payable Hours minute past the first 480 minutes (8 hours) of a Timesheet day, priced at the full Overtime rate. Project minutes from all projects on the day are summed before the split. There is no two-hour gate and no netting across days, so a short day never cancels another day's overtime, and no Overtime rate is required when a day has no Daily Overtime. Monthly staff earn it on top of day-based earnings; hourly staff earn it instead of the Hourly wage for those minutes.
+_Avoid_: Payable OT (the legacy gate), Monthly netting, Overtime premium
+
 **Payable Hours**:
-Worked time, counted in minutes, that HR time review accepts for pricing: Logged Hours minutes from Effective Daily Entries, plus Attendance Record fallback minutes (present = the standard day, half day = half the standard day, plus recorded attendance overtime) that HR has confirmed. A missing or unavailable day has no Payable Hours (`null`) until HR records a Confirmed Zero; it is never silently zero. Payable Hours split per day at the standard day, with every excess minute as overtime. They may differ from unconfirmed Logged Hours and from customer-billable hours.
+Worked time, counted in minutes, that HR time review accepts for pricing: Logged Hours minutes from Effective Daily Entries, plus Attendance Record fallback minutes (present = the standard day, half day = half the standard day, plus recorded attendance overtime) that HR has confirmed. A missing or unavailable day has no Payable Hours (`null`) until HR records a Confirmed Zero; it is never silently zero. For payroll pricing, Payable Hours split per day at a fixed 480 minutes (8 hours) for both Pay Bases, with every excess minute as Daily Overtime; the Salary Profile standard daily hours do not move that split. They may differ from unconfirmed Logged Hours and from customer-billable hours.
 _Avoid_: Logged Hours (when meaning hours approved for pay), Billable hours, Submitted timesheet hours
 
 **Payroll Time Review**:
@@ -398,9 +402,9 @@ _Avoid_: Attendance (ambiguous), Attendance log (when meaning the cell), Punch (
 Attendance credit toward salary — `P` = 1, `HD` = 0.5, paid leave (`PL`/`CL`/`SL`/`EL`) = 1; `WO`/`H`/`A`/`LWP`/`UL` = 0.
 _Avoid_: Present day, Working day
 
-**Payable OT**:
-Overtime that clears the payability gate — daily excess over 8h only when it exceeds 2h. Coexists with worked-hours OT in the timesheet report, which counts every minute past 8.
-_Avoid_: OT (ambiguous), Overtime (ambiguous)
+**Payable OT** (legacy):
+The former attendance-grid payability gate — daily excess over 8h counted only when it exceeded 2h (ADR-0006). It no longer gates payroll pricing: payroll Daily Overtime counts every minute past 8 hours. Records created under the gate keep their historical meaning.
+_Avoid_: Daily Overtime (payroll pricing), OT (ambiguous)
 
 **Session**:
 One browser's authenticated login of one User — established by logging in, ended by logging out, a password change/reset, or deactivation. Ending a Session does not end the User's other Sessions, and a Session is the unit revocation acts on.

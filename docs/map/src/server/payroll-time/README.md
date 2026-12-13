@@ -6,15 +6,21 @@
 
 | File                                                                 | Responsibility                                                                                          |
 | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| [index.ts](../../../../../src/server/payroll-time/index.ts)         | `loadPayrollTime`, `confirmPayrollTime`, `clearPayrollTime`; composes Timesheet Report inputs, employment window, and confirmations |
+| [index.ts](../../../../../src/server/payroll-time/index.ts)         | `loadPayrollTime`, `confirmPayrollTime`, `clearPayrollTime`, `loadOvertimePreview`; composes Timesheet Report inputs, employment window, confirmations, and the covering agreement's explicit pay terms |
 | [classify.ts](../../../../../src/server/payroll-time/classify.ts)    | Pure day classification: sources, candidates, blockers, regular/overtime split, input fingerprints |
+| [overtime.ts](../../../../../src/server/payroll-time/overtime.ts)    | Pure overtime preview builder: fixed 480-minute daily split for both Pay Bases, per-day regular/overtime amounts at explicit rates, named blockers; reused by the hourly preview (#509) |
 | [reviews.ts](../../../../../src/server/payroll-time/reviews.ts)      | `payroll_time_reviews` reads/upserts/deletes; confirmation target selection                        |
 | [db-schema.ts](../../../../../src/server/payroll-time/db-schema.ts)  | Partial Drizzle mapping of `payroll_time_reviews` (forward migrations author the database)          |
 | [classify.test.ts](../../../../../src/server/payroll-time/classify.test.ts) | Day-source, blocker, stale-confirmation, and overtime-split rules                              |
 | [index.test.ts](../../../../../src/server/payroll-time/index.test.ts) | Loader composition: project evidence aggregation, employment window, invalid-date blocker      |
 | [reviews.test.ts](../../../../../src/server/payroll-time/reviews.test.ts) | Confirmation target selection: bulk scope, dated zero on fallback, refusal codes             |
+| [overtime.test.ts](../../../../../src/server/payroll-time/overtime.test.ts) | Fixed-480 split at 8h/8h01/10h/11h, split projects, no monthly netting, missing-rate and fallback blockers |
 
-Callers: `src/app/api/payroll/time-review/route.ts` (HR review API) and the Timesheet Report panel. Payroll generation siblings consume `totals.payable_minutes` from this loader.
+Callers: `src/app/api/payroll/time-review/route.ts` (HR review API), `src/app/api/payroll/overtime-preview/route.ts` (daily overtime preview), and the Timesheet Report panel. Payroll generation siblings consume `totals.payable_minutes` from this loader.
+
+## Overtime preview
+
+`loadOvertimePreview` (#507) reuses `loadPayrollTime` for the classified month, resolves the explicit Pay Basis terms of the one Salary Profile covering the month (`loadSalaryProfileResolution`; missing/ambiguous agreements become named blockers, never CTC-derived rates), and builds the preview with `buildOvertimePreview`. The preview split is fixed at 480 minutes for both Pay Bases regardless of the profile standard day — distinct from the classifier's standard-day split. Every minute past 480 earns the full Overtime rate; there is no two-hour gate and no monthly netting. Unreviewed fallback/missing days keep minute and amount totals `null` (candidate split shown for review). Day amounts are `minutes/60 × rate` rounded half-up to paise; month amounts sum the rounded day amounts. The hourly earnings preview (#509) reuses these days and totals.
 
 ## Day classification
 

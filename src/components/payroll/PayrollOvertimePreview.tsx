@@ -1,0 +1,348 @@
+/**
+ * PayrollOvertimePreview — the daily overtime preview for one employee in
+ * the selected month (issue #507), rendered from
+ * `GET /api/payroll/overtime-preview`.
+ *
+ * The first 480 minutes (8 hours) of each Timesheet day are regular time.
+ * Every minute after that is overtime at the full agreed Overtime rate:
+ * no two-hour gate, and a short day never cancels another day's overtime.
+ * Unreviewed attendance fallback and missing time stay flagged for HR
+ * review, and a missing Overtime rate is named instead of guessed — no
+ * rate is needed when a month has no overtime.
+ *
+ * This is a read-only preview. It never writes a Payroll Slip and never
+ * reprices a recorded one.
+ */
+
+'use client';
+
+import { useEffect, useState } from 'react';
+import { apiGet } from '@/lib/api-client';
+import { formatCurrency } from '@/lib/format';
+import type {
+	PayrollOvertimePreviewDay,
+	PayrollOvertimePreview as PayrollOvertimePreviewData,
+} from '@/server/payroll-time/overtime';
+
+export interface PayrollOvertimePreviewMember {
+	employee_id: number;
+	employee_code?: string;
+	name: string;
+}
+
+export interface PayrollOvertimePreviewProps {
+	/** YYYY-MM or YYYY-MM-01 for the month being previewed. */
+	month: string;
+	monthLabel?: string;
+	members: readonly PayrollOvertimePreviewMember[];
+	initialEmployeeId?: number | null;
+}
+
+const SOURCE_LABELS: Record<string, string> = {
+	project: 'Logged Hours',
+	attendance_fallback: 'Attendance fallback',
+	confirmed_zero: 'Confirmed zero',
+	attendance_zero: 'Attendance zero',
+	non_working: 'Non-working day',
+	missing: 'Missing time',
+	outside_employment: 'Outside employment',
+};
+
+function formatMinutes(minutes: number | null): string {
+	if (minutes === null) return '—';
+	const hours = Math.floor(minutes / 60);
+	const rest = minutes % 60;
+	return `${hours}h ${String(rest).padStart(2, '0')}m`;
+}
+
+function sourceLabel(day: PayrollOvertimePreviewDay): string {
+	const label = SOURCE_LABELS[day.source] ?? day.source;
+	return day.needs_review ? `${label} — needs review` : label;
+}
+
+function payBasisLabel(preview: PayrollOvertimePreviewData): string {
+	if (preview.pay_basis === 'monthly') return 'Monthly earnings';
+	if (preview.pay_basis === 'hourly') return 'Hourly wage';
+	return 'Pay Basis not recorded';
+}
+
+export function PayrollOvertimePreview({
+	month,
+	monthLabel,
+	members,
+	initialEmployeeId,
+}: PayrollOvertimePreviewProps) {
+	const monthSlug = month.slice(0, 7);
+	const [employeeId, setEmployeeId] = useState<number | null>(
+		initialEmployeeId ?? members[0]?.employee_id ?? null
+	);
+	const [preview, setPreview] = useState<PayrollOvertimePreviewData | null>(
+		null
+	);
+	const [loading, setLoading] = useState(false);
+	const [error, setError] = useState('');
+
+	// Keep a valid selection when the roster for the month changes around us
+	// (the readiness read may land after this component first renders).
+	useEffect(() => {
+		if (employeeId === null) {
+			if (members.length > 0) setEmployeeId(members[0].employee_id);
+			return;
+		}
+		if (!members.some((member) => member.employee_id === employeeId)) {
+			setEmployeeId(members[0]?.employee_id ?? null);
+		}
+	}, [employeeId, members]);
+
+	useEffect(() => {
+		if (employeeId === null) {
+			setPreview(null);
+			return;
+		}
+		let cancelled = false;
+		setLoading(true);
+		setError('');
+		apiGet<{ success: boolean; data?: PayrollOvertimePreviewData }>(
+			'/api/payroll/overtime-preview',
+			{ employee_id: employeeId, month: monthSlug }
+		)
+			.then((response) => {
+				if (cancelled) return;
+				if (!response.success || !response.data) {
+					throw new Error('Overtime preview could not be loaded');
+				}
+				setPreview(response.data);
+			})
+			.catch((err: unknown) => {
+				if (cancelled) return;
+				setPreview(null);
+				setError(
+					err instanceof Error
+						? err.message
+						: 'Overtime preview could not be loaded'
+				);
+			})
+			.finally(() => {
+				if (!cancelled) setLoading(false);
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, [employeeId, monthSlug]);
+
+	const overtimeRate = preview?.pay_terms.overtime_rate ?? null;
+
+	return (
+		<section
+			aria-labelledby="payroll-overtime-preview-heading"
+			className="mb-6 rounded-xl border border-gray-200 bg-white p-4"
+		>
+			<h3
+				id="payroll-overtime-preview-heading"
+				className="text-sm font-semibold text-gray-900"
+			>
+				Daily overtime preview{monthLabel ? ` — ${monthLabel}` : ''}
+			</h3>
+			<p className="mt-1 text-sm text-gray-600">
+				The first 8 hours of each day are regular time. Every minute
+				after 8 hours is overtime at the full Overtime rate — no
+				two-hour gate, and a short day never cancels another day's
+				overtime.
+			</p>
+
+			{members.length === 0 ? (
+				<p className="mt-3 text-sm text-gray-600">
+					No employees are expected in this month, so there is no
+					overtime to preview.
+				</p>
+			) : (
+				<>
+					<div className="mt-3">
+						<label
+							htmlFor="payroll-overtime-preview-employee"
+							className="text-sm text-gray-600"
+						>
+							Employee
+						</label>
+						<select
+							id="payroll-overtime-preview-employee"
+							aria-label="Employee for overtime preview"
+							className="mt-1 block rounded-md border border-gray-300 px-2 py-1.5 text-sm text-gray-900"
+							value={employeeId ?? ''}
+							onChange={(event) =>
+								setEmployeeId(Number(event.target.value) || null)
+							}
+						>
+							{members.map((member) => (
+								<option
+									key={member.employee_id}
+									value={member.employee_id}
+								>
+									{member.name}
+									{member.employee_code
+										? ` (${member.employee_code})`
+										: ''}
+								</option>
+							))}
+						</select>
+					</div>
+
+					{loading && (
+						<p role="status" className="mt-3 text-sm text-gray-600">
+							Loading overtime preview…
+						</p>
+					)}
+					{error && (
+						<p
+							role="alert"
+							className="mt-3 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-900"
+						>
+							{error}
+						</p>
+					)}
+
+					{!loading && !error && preview && (
+						<>
+							<p className="mt-3 text-sm text-gray-700">
+								<strong>{preview.employee?.name}</strong> —{' '}
+								{payBasisLabel(preview)}.{' '}
+								{overtimeRate !== null
+									? `Overtime rate ${formatCurrency(overtimeRate)}/hour.`
+									: 'Overtime rate missing.'}
+							</p>
+
+							<dl className="mt-3 flex flex-wrap gap-x-6 gap-y-3 text-sm">
+								<div>
+									<dt className="text-gray-600">Regular time</dt>
+									<dd className="font-semibold text-gray-900">
+										{formatMinutes(preview.totals.regular_minutes)}
+									</dd>
+								</div>
+								<div>
+									<dt className="text-gray-600">Overtime time</dt>
+									<dd className="font-semibold text-gray-900">
+										{formatMinutes(preview.totals.overtime_minutes)}
+									</dd>
+								</div>
+								{preview.pay_basis === 'hourly' && (
+									<div>
+										<dt className="text-gray-600">Regular pay</dt>
+										<dd className="font-semibold text-gray-900">
+											{preview.totals.regular_amount !== null
+												? formatCurrency(
+														preview.totals.regular_amount
+													)
+												: 'Not priced'}
+										</dd>
+									</div>
+								)}
+								<div>
+									<dt className="text-gray-600">Overtime pay</dt>
+									<dd className="font-semibold text-gray-900">
+										{preview.totals.overtime_amount !== null
+											? formatCurrency(
+													preview.totals.overtime_amount
+												)
+											: 'Not priced'}
+									</dd>
+								</div>
+							</dl>
+
+							{preview.blockers.length > 0 && (
+								<div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-3">
+									<h4 className="text-sm font-semibold text-amber-900">
+										Overtime preview blockers
+									</h4>
+									<ul className="mt-1 list-disc space-y-1 pl-5 text-sm text-amber-900">
+										{preview.blockers.map((blocker, index) => (
+											<li
+												key={`${blocker.code}-${blocker.date ?? 'month'}-${index}`}
+											>
+												{blocker.message}
+												{blocker.action && (
+													<> Action: {blocker.action}</>
+												)}
+											</li>
+										))}
+									</ul>
+								</div>
+							)}
+
+							{preview.days.length > 0 && (
+								<div className="mt-3 overflow-x-auto">
+									<table className="w-full text-sm">
+										<thead className="border-b border-gray-200 text-left text-gray-600">
+											<tr>
+												<th className="px-2 py-2 font-medium">Date</th>
+												<th className="px-2 py-2 font-medium">
+													Time source
+												</th>
+												<th className="px-2 py-2 font-medium">
+													Regular time
+												</th>
+												<th className="px-2 py-2 font-medium">
+													Overtime time
+												</th>
+												<th className="px-2 py-2 font-medium">
+													Overtime pay
+												</th>
+											</tr>
+										</thead>
+										<tbody>
+											{preview.days.map((day) => (
+												<tr
+													key={day.date}
+													className="border-b border-gray-100 align-top"
+												>
+													<td className="px-2 py-2 text-gray-800">
+														{day.date}
+													</td>
+													<td className="px-2 py-2 text-gray-800">
+														{sourceLabel(day)}
+													</td>
+													<td className="px-2 py-2 text-gray-800">
+														{formatMinutes(
+															day.regular_minutes ??
+																day.candidate_regular_minutes
+														)}
+														{day.needs_review &&
+															day.candidate_regular_minutes !==
+																null && (
+																<span className="block text-xs text-amber-800">
+																	Needs review
+																</span>
+															)}
+													</td>
+													<td className="px-2 py-2 text-gray-800">
+														{formatMinutes(
+															day.overtime_minutes ??
+																day.candidate_overtime_minutes
+														)}
+													</td>
+													<td className="px-2 py-2 text-gray-800">
+														{day.overtime_amount !== null
+															? formatCurrency(
+																	day.overtime_amount
+																)
+															: day.candidate_overtime_amount !==
+																	null
+																? `${formatCurrency(day.candidate_overtime_amount)} (unreviewed)`
+																: day.overtime_minutes !==
+																		null &&
+																		day.overtime_minutes > 0
+																	? 'Not priced'
+																	: '—'}
+													</td>
+												</tr>
+											))}
+										</tbody>
+									</table>
+								</div>
+							)}
+						</>
+					)}
+				</>
+			)}
+		</section>
+	);
+}
