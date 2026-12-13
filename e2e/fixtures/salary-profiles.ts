@@ -77,6 +77,10 @@ export const FIXTURE_PL_USED = 2;
  * PF-applicable profile with no Basic+DA wage base and a contract profile
  * with no TDS evidence by name (422), so blank statutory fields would
  * block the journey slip however valid the pay terms and time are.
+ * Seeded rows record the same decision (#511): every applicable flag is
+ * an explicit 0 and no EPS, disability or exemption flag is claimed, so
+ * no statutory evidence text (employment state, gender, date of birth, PF
+ * wage ceiling) is missing for a head that is never priced.
  */
 export const FIXTURE_TDS_PERCENTAGE = 0;
 
@@ -192,6 +196,22 @@ export interface SalaryAgreementRow {
 	pfApplicable: number | null;
 	tdsPercentage: number | null;
 	isManualOverride: number | null;
+	esicApplicable: number | null;
+	ptApplicable: number | null;
+	mlwfApplicable: number | null;
+	retentionApplicable: number | null;
+	insuranceApplicable: number | null;
+	bonusApplicable: number | null;
+	incentiveApplicable: number | null;
+	employmentState: string | null;
+	employeeGender: string | null;
+	dateOfBirth: string | null;
+	epsMember: number | null;
+	contributeOnActualPfWage: number | null;
+	isPersonWithDisability: number | null;
+	lwfExempted: number | null;
+	ptExempted: number | null;
+	pfWageCeiling: string | null;
 }
 
 export interface SalaryUseRow {
@@ -574,7 +594,11 @@ export async function readSalaryProfilesState(
             cancelled_at, cancelled_by, cancelled_reason, std_hours_per_day,
             std_working_days, pl_total, pay_basis, monthly_earnings,
             hourly_wage, overtime_rate, pf_applicable, tds_percentage,
-            is_manual_override
+            is_manual_override, esic_applicable, pt_applicable, mlwf_applicable,
+            retention_applicable, insurance_applicable, bonus_applicable,
+            incentive_applicable, employment_state, employee_gender,
+            date_of_birth, eps_member, contribute_on_actual_pf_wage,
+            is_person_with_disability, lwf_exempted, pt_exempted, pf_wage_ceiling
        FROM employee_salary_profile
       WHERE employee_id IN (${placeholders})
       ORDER BY employee_id, effective_from, id`,
@@ -888,6 +912,13 @@ async function seedAgreement(
 	}
 ): Promise<number> {
 	const daYear = Number(input.effectiveFrom.slice(0, 4));
+	// Value tail in column order: every applicable flag is an explicit 0
+	// (never NULL, never left to a column default — pf_applicable and
+	// esic_applicable default to 1), the TDS percentage is the fixture's
+	// explicit rate, and manual override stays off for seeded rows. The
+	// #511 EPS, disability and exemption flags are likewise explicit 0s;
+	// no evidence text is recorded because no head is applicable.
+	// 31 columns, 31 values.
 	return insertRow(
 		connection,
 		`INSERT INTO employee_salary_profile (
@@ -895,10 +926,11 @@ async function seedAgreement(
         da_year, effective_from, effective_to, is_active, salary_type, pl_total,
         pay_basis, monthly_earnings, hourly_wage, overtime_rate,
         pf_applicable, esic_applicable, pt_applicable, mlwf_applicable,
-        retention_applicable, insurance_applicable, tds_percentage,
-        is_manual_override,
+        retention_applicable, insurance_applicable, bonus_applicable,
+        incentive_applicable, tds_percentage, is_manual_override, eps_member,
+        is_person_with_disability, lwf_exempted, pt_exempted,
         cancelled_at, cancelled_by, cancelled_reason
-      ) VALUES (?, ?, 8.0, 26, ?, ?, NULL, 1, ?, ?, 'monthly', ?, NULL, ?, NULL, 0, 0, 0, 0, 0, 0, ?, 0, NULL, NULL, NULL)`,
+      ) VALUES (?, ?, 8.0, 26, ?, ?, NULL, 1, ?, ?, 'monthly', ?, NULL, ?, 0, 0, 0, 0, 0, 0, 0, 0, ?, 0, 0, 0, 0, 0, NULL, NULL, NULL)`,
 		[
 			input.employeeId,
 			input.employerCost,
@@ -1087,6 +1119,22 @@ function mapAgreement(row: AgreementReadRow): SalaryAgreementRow {
 		pfApplicable: nullableInteger(row.pf_applicable),
 		tdsPercentage: nullableNumber(row.tds_percentage),
 		isManualOverride: nullableInteger(row.is_manual_override),
+		esicApplicable: nullableInteger(row.esic_applicable),
+		ptApplicable: nullableInteger(row.pt_applicable),
+		mlwfApplicable: nullableInteger(row.mlwf_applicable),
+		retentionApplicable: nullableInteger(row.retention_applicable),
+		insuranceApplicable: nullableInteger(row.insurance_applicable),
+		bonusApplicable: nullableInteger(row.bonus_applicable),
+		incentiveApplicable: nullableInteger(row.incentive_applicable),
+		employmentState: textOrNull(row.employment_state),
+		employeeGender: textOrNull(row.employee_gender),
+		dateOfBirth: dateOnly(row.date_of_birth),
+		epsMember: nullableInteger(row.eps_member),
+		contributeOnActualPfWage: nullableInteger(row.contribute_on_actual_pf_wage),
+		isPersonWithDisability: nullableInteger(row.is_person_with_disability),
+		lwfExempted: nullableInteger(row.lwf_exempted),
+		ptExempted: nullableInteger(row.pt_exempted),
+		pfWageCeiling: textOrNull(row.pf_wage_ceiling),
 	};
 }
 
@@ -1163,6 +1211,22 @@ interface AgreementReadRow extends RowDataPacket {
 	pf_applicable: number | null;
 	tds_percentage: string | number | null;
 	is_manual_override: number | null;
+	esic_applicable: number | null;
+	pt_applicable: number | null;
+	mlwf_applicable: number | null;
+	retention_applicable: number | null;
+	insurance_applicable: number | null;
+	bonus_applicable: number | null;
+	incentive_applicable: number | null;
+	employment_state: string | null;
+	employee_gender: string | null;
+	date_of_birth: string | null;
+	eps_member: number | null;
+	contribute_on_actual_pf_wage: number | null;
+	is_person_with_disability: number | null;
+	lwf_exempted: number | null;
+	pt_exempted: number | null;
+	pf_wage_ceiling: string | null;
 }
 
 interface UseReadRow extends RowDataPacket {

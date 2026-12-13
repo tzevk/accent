@@ -37,8 +37,10 @@ test.setTimeout(300_000);
 // Proof: Exact persisted CTC, timeline version, audit, slip and used-month rows; recorded slip stays unchanged; used terms stay read-only.
 // The generated slip also proves the UI-recorded statutory terms: PF exempt
 // and an explicit 0% TDS rate, so every generated statutory amount is a
-// recorded zero and net pay equals the prorated monthly earnings. The
-// fixture month's attendance and project time are seeded complete from
+// recorded zero and net pay equals the prorated monthly earnings. No other
+// head is applicable and no #511 exemption or evidence is claimed, so
+// generation prices recorded zeros instead of blocking on missing evidence.
+// The fixture month's attendance and project time are seeded complete from
 // the joining date, so generation has no missing-evidence blocker to name.
 test('salary profiles support a real correction, payroll protection and revision', async ({
 	page,

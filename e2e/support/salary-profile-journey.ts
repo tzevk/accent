@@ -619,7 +619,10 @@ export async function createInitialSalaryAgreement(
 	// explicit 0% TDS rate instead of leaving either blank — a blank TDS
 	// rate is missing evidence, not a zero rate. The seeded month time
 	// (attendance + project minutes from the joining date) is already
-	// complete; only the statutory terms were unevidenced.
+	// complete; only the statutory terms were unevidenced. No #511 evidence
+	// is claimed either: every other applicable head starts unchecked and no
+	// exemption is ticked, so generation has no missing Professional Tax
+	// state or Labour Welfare evidence to block on.
 	const pf = page.getByRole('checkbox', { name: 'PF', exact: true });
 	await expect(pf).toBeChecked();
 	await pf.uncheck();
@@ -627,6 +630,18 @@ export async function createInitialSalaryAgreement(
 	await page
 		.getByLabel('TDS percentage override', { exact: true })
 		.fill(String(fixture.amounts.tdsPercentage));
+	await expect(
+		page.getByLabel('Employment state', { exact: true })
+	).toHaveValue('');
+	await expect(
+		page.getByRole('checkbox', {
+			name: 'Professional Tax exempt',
+			exact: true,
+		})
+	).not.toBeChecked();
+	await expect(
+		page.getByRole('checkbox', { name: 'Labour Welfare exempt', exact: true })
+	).not.toBeChecked();
 
 	await page
 		.getByRole('button', { name: 'Review new agreement', exact: true })
@@ -1302,6 +1317,36 @@ export async function expectDirtyNavigationGuard(
 /* ── independent DB assertions ─────────────────────────────────────── */
 
 /**
+ * The statutory decisions every agreement in this journey records, seeded
+ * or saved through the editor (#510/#511): no deduction or contribution head
+ * is applicable, no EPS, disability or exemption flag is claimed, and no
+ * evidence text (employment state, gender, date of birth, PF wage ceiling)
+ * is invented. With the explicit 0% TDS asserted beside each call, that is
+ * what lets generation price recorded zeros instead of blocking on missing
+ * evidence.
+ */
+function expectRecordedStatutoryDecisions(
+	agreement: SalaryAgreementRow
+): void {
+	expect(agreement.esicApplicable).toBe(0);
+	expect(agreement.ptApplicable).toBe(0);
+	expect(agreement.mlwfApplicable).toBe(0);
+	expect(agreement.retentionApplicable).toBe(0);
+	expect(agreement.insuranceApplicable).toBe(0);
+	expect(agreement.bonusApplicable).toBe(0);
+	expect(agreement.incentiveApplicable).toBe(0);
+	expect(agreement.epsMember).toBe(0);
+	expect(agreement.isPersonWithDisability).toBe(0);
+	expect(agreement.lwfExempted).toBe(0);
+	expect(agreement.ptExempted).toBe(0);
+	expect(agreement.contributeOnActualPfWage).toBeNull();
+	expect(agreement.employmentState).toBeNull();
+	expect(agreement.employeeGender).toBeNull();
+	expect(agreement.dateOfBirth).toBeNull();
+	expect(agreement.pfWageCeiling).toBeNull();
+}
+
+/**
  * The exact seeded "used" row: one current canonical agreement at the
  * fixture's CTC plus the durable use evidence for the fixture month. Tests use
  * these values, never a lookalike from the page or a second query.
@@ -1324,6 +1369,7 @@ export function expectSeededUsedAgreementState(
 	expect(agreement.gross).toBeNull();
 	expect(agreement.grossSalary).toBeNull();
 	expect(agreement.contractAmount).toBeNull();
+	expectRecordedStatutoryDecisions(agreement);
 	expect(agreement.effectiveFrom).toBe(fixture.month);
 	expect(agreement.effectiveTo).toBeNull();
 	expect(agreement.isActive).toBe(1);
@@ -1386,6 +1432,7 @@ export function expectInitialState(
 	expect(contract.pfApplicable).toBe(0);
 	expect(contract.tdsPercentage).toBe(fixture.amounts.tdsPercentage);
 	expect(contract.isManualOverride).toBe(0);
+	expectRecordedStatutoryDecisions(contract);
 	expect(contract.gross).toBeNull();
 	expect(contract.grossSalary).toBeNull();
 	const zero = agreementFor(state, fixture.agreements.zero);
@@ -1397,6 +1444,7 @@ export function expectInitialState(
 	expect(zero.pfApplicable).toBe(0);
 	expect(zero.tdsPercentage).toBe(fixture.amounts.tdsPercentage);
 	expect(zero.isManualOverride).toBe(0);
+	expectRecordedStatutoryDecisions(zero);
 	expect(zero.gross).toBeNull();
 	expect(zero.grossSalary).toBeNull();
 	expectSeededUsedAgreementState(state, fixture);
@@ -1438,6 +1486,7 @@ export function expectCreatedState(
 	expect(agreement.grossSalary).toBeNull();
 	expect(agreement.contractAmount).toBeNull();
 	expect(agreement.salaryType).toBe('monthly');
+	expectRecordedStatutoryDecisions(agreement);
 	expect(agreement.effectiveFrom).toBe(fixture.employees.noProfile.joiningDate);
 	expect(agreement.effectiveTo).toBeNull();
 	expect(agreement.isActive).toBe(1);
@@ -1481,6 +1530,7 @@ export function expectCorrectedState(
 	);
 	expect(agreement.pfApplicable).toBe(0);
 	expect(agreement.tdsPercentage).toBe(fixture.amounts.tdsPercentage);
+	expectRecordedStatutoryDecisions(agreement);
 	expect(agreement.isManualOverride).toBe(1);
 	expect(agreement.gross).toBeNull();
 	expect(agreement.grossSalary).toBeNull();
@@ -1522,6 +1572,7 @@ export function expectGeneratedState(
 	// The priced agreement is the corrected one, statutory terms included.
 	expect(agreement.pfApplicable).toBe(0);
 	expect(agreement.tdsPercentage).toBe(fixture.amounts.tdsPercentage);
+	expectRecordedStatutoryDecisions(agreement);
 	expect(agreement.isManualOverride).toBe(1);
 	const slips = state.slips.filter(
 		(row) => row.employeeId === fixture.employees.noProfile.id
@@ -1655,6 +1706,7 @@ export function expectRevisionState(
 	expect(successor.pfApplicable).toBe(0);
 	expect(successor.tdsPercentage).toBe(fixture.amounts.tdsPercentage);
 	expect(successor.isManualOverride).toBe(1);
+	expectRecordedStatutoryDecisions(successor);
 	expect(successor.gross).toBeNull();
 	expect(successor.grossSalary).toBeNull();
 	expect(successor.contractAmount).toBeNull();
@@ -1744,6 +1796,7 @@ export function expectZeroAgreementState(
 	expect(agreement.grossSalary).toBeNull();
 	expect(agreement.contractAmount).toBeNull();
 	expect(agreement.salaryType).toBe('monthly');
+	expectRecordedStatutoryDecisions(agreement);
 	expect(agreement.effectiveFrom).toBe(fixture.zeroMonth);
 	expect(
 		state.uses.filter((row) => row.employeeId === fixture.employees.zero.id)
