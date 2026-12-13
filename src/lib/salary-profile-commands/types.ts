@@ -41,6 +41,17 @@ export interface SalaryCommandSettingsInput {
 	monthly_bonus?: boolean | number | string | null;
 	incentive_applicable?: boolean | number | string | null;
 	insurance_applicable?: boolean | number | string | null;
+	/** India statutory evidence (#511); HR-recorded, copied on revision. */
+	employment_state?: string | null;
+	employee_gender?: string | null;
+	date_of_birth?: string | null;
+	eps_member?: boolean | number | string | null;
+	contribute_on_actual_pf_wage?: boolean | number | string | null;
+	is_person_with_disability?: boolean | number | string | null;
+	lwf_exempted?: boolean | number | string | null;
+	pt_exempted?: boolean | number | string | null;
+	/** `15000` = period statutory ceiling, `actual` = actual PF wage. */
+	pf_wage_ceiling?: string | null;
 	basic_plus_da?: number | string | null;
 	da?: number | string | null;
 	basic?: number | string | null;

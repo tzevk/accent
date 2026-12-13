@@ -477,6 +477,7 @@ describe('calculatePayrollDraft — statutory seam', () => {
 					pf_applicable: 1,
 					esic_applicable: 1,
 					pt_applicable: 1,
+					employment_state: 'Maharashtra',
 				},
 				monthlyComponents: [
 					{
@@ -507,24 +508,29 @@ describe('calculatePayrollDraft — statutory seam', () => {
 			})
 		);
 
-		// Recorded Basic+DA ₹18,900 capped at the ₹15,000 wage ceiling:
-		// employee and employer PF are both 12% = ₹1,800 (the employer
-		// total is rounded once, not as 551 + 1,250). ESIC: earnings
-		// ₹31,500 exceed the ₹21,000 ceiling, so zero. PT above ₹10,000 = ₹200.
+		// Pinned upstream India Payroll expectations (Feb 2026):
+		// PF wage is recorded Basic+DA ₹18,900 capped at the pre-revision
+		// ₹15,000 ceiling: employee and employer PF are both 12% = ₹1,800
+		// (employer total rounded once). ESI is levied on the Basic+DA wage,
+		// not gross earnings: ₹18,900 ≤ ₹21,000, so employee 0.75% = ₹141.75
+		// and employer 3.25% = ₹614.25 even though earnings are ₹31,500.
+		// Maharashtra PT in February above ₹10,000 is ₹300, not ₹200.
+		// Employer contributions never reduce net pay.
 		expect(draft.slip).toMatchObject({
 			pf_employee: 1800,
-			esic_employee: 0,
-			pt: 200,
-			total_deductions: 2000,
-			net_pay: 29500,
+			esic_employee: 141.75,
+			pt: 300,
+			total_deductions: 2241.75,
+			net_pay: 29258.25,
 			pf_employer: 1800,
+			esic_employer: 614.25,
 			pf_admin: 75,
 			edli: 75,
-			total_employer_contributions: 1950,
+			total_employer_contributions: 2564.25,
 		});
 		expect(draft.calculation_snapshot?.statutory).toMatchObject({
 			pf_employee: 1800,
-			pt: 200,
+			pt: 300,
 		});
 	});
 
@@ -541,6 +547,7 @@ describe('calculatePayrollDraft — statutory seam', () => {
 					pf_applicable: 1,
 					esic_applicable: 1,
 					pt_applicable: 1,
+					employment_state: 'Maharashtra',
 				},
 				monthlyComponents: [
 					{
@@ -561,22 +568,22 @@ describe('calculatePayrollDraft — statutory seam', () => {
 
 		// PF wage base is the recorded Basic ₹9,000 (no DA recorded):
 		// employee and employer PF are 12% = ₹1,080 — not 12% of the
-		// ₹12,000 earnings. ESIC and PT price from earnings: ESIC is
-		// within its ₹21,000 ceiling (employee 0.75% = ₹90, employer
-		// 3.25% = ₹390) and PT is ₹200. Gratuity stays on Basic:
-		// 4.81% of ₹9,000 = ₹433.
+		// ₹12,000 earnings. ESI is levied on that same wage (₹9,000):
+		// employee 0.75% = ₹67.50, employer 3.25% = ₹292.50. PT prices
+		// from earnings: February Maharashtra above ₹10,000 is ₹300.
+		// Gratuity stays on Basic: 4.81% of ₹9,000 rounded = ₹433.
 		expect(draft.status).toBe('ready');
 		expect(draft.slip).toMatchObject({
 			pf_employee: 1080,
-			esic_employee: 90,
-			pt: 200,
-			total_deductions: 1370,
-			net_pay: 10630,
+			esic_employee: 67.5,
+			pt: 300,
+			total_deductions: 1447.5,
+			net_pay: 10552.5,
 			pf_employer: 1080,
-			esic_employer: 390,
+			esic_employer: 292.5,
 			pf_admin: 45,
 			edli: 45,
-			total_employer_contributions: 1993,
+			total_employer_contributions: 1895.5,
 		});
 	});
 
@@ -716,6 +723,473 @@ describe('calculatePayrollDraft — statutory seam', () => {
 			tds: 3150,
 			tds_percentage: 10,
 		});
+	});
+});
+
+describe('calculatePayrollDraft — India statutory rules (#511 pinned)', () => {
+	// Independent expectations below are worked examples from the pinned
+	// upstream India Payroll source (india-payroll 16.3.0, 2026-12-04):
+	// test_epf.py, test_esi.py, test_professional_tax.py and test_lwf.py.
+	const basicWageDraft = (
+		monthKey: string,
+		wage: number,
+		profileExtra: Record<string, unknown> = {},
+		componentsExtra: Array<Record<string, unknown>> = []
+	) =>
+		calculatePayrollDraft(
+			baseInput({
+				month: `${monthKey}-01`,
+				days: monthDays(monthKey),
+				profile: {
+					pay_basis: 'monthly',
+					monthly_earnings: wage,
+					overtime_rate: 300,
+					is_manual_override: 1,
+					basic: wage,
+					employment_state: 'Maharashtra',
+					...profileExtra,
+				},
+				monthlyComponents: [
+					{
+						code: 'basic',
+						label: 'Basic',
+						amount: wage,
+						depends_on_payment_days: true,
+					},
+					...componentsExtra,
+				] as PayrollDraftInput['monthlyComponents'],
+			})
+		);
+
+	it('caps PF at ₹15,000 before the revision and at ₹25,000 from October 2026', () => {
+		// Upstream: Feb 2026 wage ₹25,000 capped ₹15,000 → ₹1,800;
+		// Oct 2026 wage ₹25,000 at the revised ceiling → ₹3,000;
+		// Oct 2026 wage ₹40,000 without actual-wage opt-in → ₹3,000.
+		const february = basicWageDraft('2026-02', 25000, { pf_applicable: 1 });
+		expect(february.slip?.pf_employee).toBe(1800);
+		const october = basicWageDraft('2026-10', 25000, { pf_applicable: 1 });
+		expect(october.slip?.pf_employee).toBe(3000);
+		const octoberAbove = basicWageDraft('2026-10', 40000, {
+			pf_applicable: 1,
+		});
+		expect(octoberAbove.slip?.pf_employee).toBe(3000);
+		// Employer PF is never subtracted from net pay.
+		expect(october.slip?.net_pay).toBe(25000 - 3000);
+	});
+
+	it('day-weights the September 2026 PF ceiling split and caps under each ceiling', () => {
+		// Upstream: September 2026 = 16 days at ₹15,000 + 14 days at ₹25,000.
+		// Wage ₹25,000 → capped ₹19,666.67 → 12% = ₹2,360.
+		// Wage ₹20,000 → capped ₹17,333.33 → ₹2,080; non-member EPS wage is
+		// only the 14 days under the ₹25,000 ceiling at the full wage:
+		// ₹9,333.33 × 8.33% = ₹777.47 → EPFO-rounds to ₹777.
+		const atRevision = basicWageDraft('2026-09', 25000, { pf_applicable: 1 });
+		expect(atRevision.slip?.pf_employee).toBe(2360);
+		const between = basicWageDraft('2026-09', 20000, { pf_applicable: 1 });
+		expect(between.slip?.pf_employee).toBe(2080);
+		expect(
+			between.calculation_snapshot?.statutory_evidence.pf
+		).toMatchObject({
+			wage_base_paid: 20000,
+			capped_wage: 17333.33,
+			employer_eps: 777,
+			employer_epf: 1303,
+		});
+	});
+
+	it('contributes PF on the actual wage only when HR records that election, with EDLI still capped', () => {
+		// Upstream: Feb 2026 wage ₹25,000 on actual → ₹3,000 employee PF;
+		// EDLI is 0.5% of the capped wage (₹15,000 → ₹75) while PF admin
+		// follows the elected base (0.5% × ₹25,000 = ₹125).
+		const draft = basicWageDraft('2026-02', 25000, {
+			pf_applicable: 1,
+			pf_wage_ceiling: 'actual',
+		});
+		expect(draft.slip).toMatchObject({
+			pf_employee: 3000,
+			edli: 75,
+			pf_admin: 125,
+		});
+	});
+
+	it('keeps EPS for a recorded EPS member above the ceiling and drops it after age 58', () => {
+		// Upstream: wage ₹30,000 in Feb 2026 — non-member EPS ₹0 (whole 12%
+		// to EPF); member EPS wage capped ₹15,000 × 8.33% = ₹1,250 (half-up)
+		// and EPF is the ₹550 residual of the ₹1,800 employer total.
+		const nonMember = basicWageDraft('2026-02', 30000, { pf_applicable: 1 });
+		expect(nonMember.calculation_snapshot?.statutory_evidence.pf).toMatchObject({
+			employer_eps: 0,
+			employer_epf: 1800,
+		});
+		const member = basicWageDraft('2026-02', 30000, {
+			pf_applicable: 1,
+			eps_member: 1,
+		});
+		expect(member.slip?.pf_employer).toBe(1800);
+		expect(member.calculation_snapshot?.statutory_evidence.pf).toMatchObject({
+			employer_eps: 1250,
+			employer_epf: 550,
+		});
+		// Born 1968-06-16: turns 58 on 2026-06-16, so June EPS runs on the
+		// first 15 of 30 days: EPS wage ₹7,500 × 8.33% = ₹625.
+		const turned58 = basicWageDraft('2026-06', 30000, {
+			pf_applicable: 1,
+			eps_member: 1,
+			date_of_birth: '1968-06-16',
+		});
+		expect(
+			turned58.calculation_snapshot?.statutory_evidence.pf
+		).toMatchObject({ employer_eps: 625 });
+	});
+
+	it('levies ESI on the Basic+DA wage, not on gross earnings crossing the ceiling', () => {
+		// Upstream: Basic ₹15,000 + HRA ₹10,000 (gross ₹25,000) still pays
+		// ESI on ₹15,000: employee ₹112.50, employer ₹487.50.
+		const draft = calculatePayrollDraft(
+			baseInput({
+				month: '2026-04-01',
+				days: monthDays('2026-04'),
+				profile: {
+					pay_basis: 'monthly',
+					monthly_earnings: 25000,
+					overtime_rate: 300,
+					is_manual_override: 1,
+					basic: 15000,
+					hra: 10000,
+					esic_applicable: 1,
+				},
+				monthlyComponents: [
+					{
+						code: 'basic',
+						label: 'Basic',
+						amount: 15000,
+						depends_on_payment_days: true,
+					},
+					{
+						code: 'hra',
+						label: 'HRA',
+						amount: 10000,
+						depends_on_payment_days: true,
+					},
+				],
+			})
+		);
+		expect(draft.slip).toMatchObject({
+			esic_employee: 112.5,
+			esic_employer: 487.5,
+			net_pay: 24887.5,
+		});
+	});
+
+	it('treats the ESI ceiling as inclusive and raises it for a recorded person with disability', () => {
+		// Upstream get_esi_split: ₹21,000 covered, ₹21,001 not; disability
+		// ceiling is ₹25,000 inclusive (₹24,000 → ₹180 / ₹780).
+		const atCeiling = basicWageDraft('2026-04', 21000, { esic_applicable: 1 });
+		expect(atCeiling.slip?.esic_employee).toBe(157.5);
+		const above = basicWageDraft('2026-04', 21001, { esic_applicable: 1 });
+		expect(above.slip?.esic_employee).toBe(0);
+		const disability = basicWageDraft('2026-04', 24000, {
+			esic_applicable: 1,
+			is_person_with_disability: 1,
+		});
+		expect(disability.slip).toMatchObject({
+			esic_employee: 180,
+			esic_employer: 780,
+		});
+	});
+
+	it('blocks ESI with no Basic/DA wage component instead of levying it on earnings', () => {
+		const draft = calculatePayrollDraft(
+			baseInput({
+				profile: {
+					pay_basis: 'monthly',
+					monthly_earnings: 31500,
+					overtime_rate: 300,
+					esic_applicable: 1,
+				},
+			})
+		);
+		expect(draft.status).toBe('blocked');
+		expect(draft.blockers).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ code: 'esi_wage_base_missing' }),
+			])
+		);
+	});
+
+	it('prices Maharashtra professional tax by slab, with ₹300 in February', () => {
+		// Upstream Maharashtra monthly slabs: ≤₹7,500 ₹0; ≤₹10,000 ₹175;
+		// above ₹10,000 ₹200, except February ₹300 (11×200 + 300 = ₹2,500 cap).
+		const ptDraft = (monthKey: string, earnings: number) =>
+			calculatePayrollDraft(
+				baseInput({
+					month: `${monthKey}-01`,
+					days: monthDays(monthKey),
+					profile: {
+						pay_basis: 'monthly',
+						monthly_earnings: earnings,
+						overtime_rate: 300,
+						pt_applicable: 1,
+						employment_state: 'Maharashtra',
+					},
+					monthlyComponents: [
+						{
+							code: 'monthly_earnings',
+							label: 'Monthly earnings',
+							amount: earnings,
+							depends_on_payment_days: true,
+						},
+					],
+				})
+			);
+		expect(ptDraft('2026-04', 7500).slip?.pt).toBe(0);
+		expect(ptDraft('2026-04', 10000).slip?.pt).toBe(175);
+		expect(ptDraft('2026-04', 10001).slip?.pt).toBe(200);
+		expect(ptDraft('2026-02', 31500).slip?.pt).toBe(300);
+	});
+
+	it('exempts Maharashtra women up to ₹25,000 and senior citizens from the recorded age, by period end', () => {
+		// Upstream: Female ≤₹25,000 exempt in Maharashtra (Jan ₹200 and
+		// Feb ₹300 both become ₹0; ₹25,000.01 is taxable again). Senior
+		// exemption (Maharashtra 65) is attained the day before the
+		// birthday: born 1961-05-01 attains 65 on 2026-04-30 (period end),
+		// born 1961-05-02 does not.
+		const ptDraft = (
+			monthKey: string,
+			earnings: number,
+			extra: Record<string, unknown>
+		) =>
+			calculatePayrollDraft(
+				baseInput({
+					month: `${monthKey}-01`,
+					days: monthDays(monthKey),
+					profile: {
+						pay_basis: 'monthly',
+						monthly_earnings: earnings,
+						overtime_rate: 300,
+						pt_applicable: 1,
+						employment_state: 'Maharashtra',
+						...extra,
+					},
+					monthlyComponents: [
+						{
+							code: 'monthly_earnings',
+							label: 'Monthly earnings',
+							amount: earnings,
+							depends_on_payment_days: true,
+						},
+					],
+				})
+			);
+		expect(ptDraft('2026-02', 25000, { employee_gender: 'Female' }).slip?.pt).toBe(0);
+		expect(ptDraft('2026-02', 25000.01, { employee_gender: 'Female' }).slip?.pt).toBe(300);
+		expect(ptDraft('2026-04', 20000, { date_of_birth: '1961-05-01' }).slip?.pt).toBe(0);
+		expect(ptDraft('2026-04', 20000, { date_of_birth: '1961-05-02' }).slip?.pt).toBe(200);
+	});
+
+	it('blocks professional tax without a recorded employment state and supports an explicit exemption', () => {
+		const missing = calculatePayrollDraft(
+			baseInput({
+				profile: {
+					pay_basis: 'monthly',
+					monthly_earnings: 31500,
+					overtime_rate: 300,
+					pt_applicable: 1,
+				},
+			})
+		);
+		expect(missing.status).toBe('blocked');
+		expect(missing.blockers).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ code: 'pt_state_missing' }),
+			])
+		);
+		const exempt = calculatePayrollDraft(
+			baseInput({
+				profile: {
+					pay_basis: 'monthly',
+					monthly_earnings: 31500,
+					overtime_rate: 300,
+					pt_applicable: 1,
+					pt_exempted: 1,
+				},
+			})
+		);
+		expect(exempt.status).toBe('ready');
+		expect(exempt.slip?.pt).toBe(0);
+	});
+
+	it('blocks half-yearly professional tax states until cumulative period evidence is supplied', () => {
+		// Tamil Nadu PT is half-yearly on cumulative period income; a
+		// single-month draft cannot price it from this month alone.
+		const draft = calculatePayrollDraft(
+			baseInput({
+				profile: {
+					pay_basis: 'monthly',
+					monthly_earnings: 31500,
+					overtime_rate: 300,
+					pt_applicable: 1,
+					employment_state: 'Tamil Nadu',
+				},
+			})
+		);
+		expect(draft.status).toBe('blocked');
+		expect(draft.blockers).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ code: 'pt_periodic_evidence_missing' }),
+			])
+		);
+	});
+
+	it('prices Maharashtra labour welfare in June and December only, unless explicitly exempt', () => {
+		// Upstream Maharashtra LWF: employee ₹25 / employer ₹75, half-yearly.
+		const lwfDraft = (monthKey: string, extra: Record<string, unknown> = {}) =>
+			calculatePayrollDraft(
+				baseInput({
+					month: `${monthKey}-01`,
+					days: monthDays(monthKey),
+					profile: {
+						pay_basis: 'monthly',
+						monthly_earnings: 20000,
+						overtime_rate: 300,
+						mlwf_applicable: 1,
+						employment_state: 'Maharashtra',
+						...extra,
+					},
+					monthlyComponents: [
+						{
+							code: 'monthly_earnings',
+							label: 'Monthly earnings',
+							amount: 20000,
+							depends_on_payment_days: true,
+						},
+					],
+				})
+			);
+		expect(lwfDraft('2026-06').slip).toMatchObject({
+			mlwf: 25,
+			mlwf_employer: 75,
+			net_pay: 19975,
+			total_employer_contributions: 75,
+		});
+		expect(lwfDraft('2026-07').slip?.mlwf).toBe(0);
+		expect(lwfDraft('2026-06', { lwf_exempted: 1 }).slip?.mlwf).toBe(0);
+	});
+
+	it('does not require evidence from explicitly exempt profiles', () => {
+		// Defaults/exemptions: an LWF-exempt June draft with no recorded
+		// state or amount prices ready at zero instead of blocking.
+		const draft = calculatePayrollDraft(
+			baseInput({
+				month: '2026-06-01',
+				days: monthDays('2026-06'),
+				profile: {
+					pay_basis: 'monthly',
+					monthly_earnings: 20000,
+					overtime_rate: 300,
+					mlwf_applicable: 1,
+					lwf_exempted: 1,
+				},
+				monthlyComponents: [
+					{
+						code: 'monthly_earnings',
+						label: 'Monthly earnings',
+						amount: 20000,
+						depends_on_payment_days: true,
+					},
+				],
+			})
+		);
+		expect(draft.status).toBe('ready');
+		expect(draft.slip?.mlwf).toBe(0);
+	});
+
+	it('prices monthly-state labour welfare every month with its employer share in the snapshot', () => {
+		// Upstream Haryana LWF: employee ₹34 / employer ₹68 monthly. The
+		// employee share reduces net pay; the employer share is recorded
+		// in the breakdown and employer totals, never in net pay.
+		const draft = calculatePayrollDraft(
+			baseInput({
+				profile: {
+					pay_basis: 'monthly',
+					monthly_earnings: 20000,
+					overtime_rate: 300,
+					mlwf_applicable: 1,
+					employment_state: 'Haryana',
+				},
+				monthlyComponents: [
+					{
+						code: 'monthly_earnings',
+						label: 'Monthly earnings',
+						amount: 20000,
+						depends_on_payment_days: true,
+					},
+				],
+			})
+		);
+		expect(draft.slip).toMatchObject({
+			lwf: 34,
+			mlwf: 0,
+			net_pay: 19966,
+			total_employer_contributions: 68,
+		});
+		expect(draft.calculation_snapshot?.statutory_evidence.lwf).toMatchObject({
+			state: 'Haryana',
+			frequency: 'monthly',
+			employee: 34,
+			employer: 68,
+		});
+	});
+
+	it('persists statutory evidence in the snapshot and flags drafts stale when it changes', () => {
+		const profile = {
+			pay_basis: 'monthly',
+			monthly_earnings: 31500,
+			overtime_rate: 300,
+			pt_applicable: 1,
+			employment_state: 'Maharashtra',
+			effective_from: '2026-01-01',
+			effective_to: null,
+		};
+		const draft = calculatePayrollDraft(baseInput({ profile }));
+		expect(draft.status).toBe('ready');
+		expect(draft.calculation_snapshot?.statutory_evidence).toMatchObject({
+			employment_state: 'Maharashtra',
+			fingerprint: expect.any(String),
+		});
+		const member = {
+			employee_id: 7,
+			name: 'Asha Rao',
+			profile_id: 3,
+			profile_source: 'employee_salary_profile',
+			salary_profile: profile,
+		};
+		expect(
+			staleReasonForSlip({
+				member,
+				slip: { calculation_snapshot: draft.calculation_snapshot },
+			})
+		).toBeNull();
+		expect(
+			staleReasonForSlip({
+				member: {
+					...member,
+					salary_profile: { ...profile, employment_state: 'Gujarat' },
+				},
+				slip: { calculation_snapshot: draft.calculation_snapshot },
+			})
+		).toBe('statutory_changed');
+		const legacy = { ...(draft.calculation_snapshot as object) } as Record<
+			string,
+			unknown
+		>;
+		delete legacy.statutory_evidence;
+		expect(
+			staleReasonForSlip({
+				member,
+				slip: { calculation_snapshot: legacy },
+			})
+		).toBe('statutory_changed');
 	});
 });
 

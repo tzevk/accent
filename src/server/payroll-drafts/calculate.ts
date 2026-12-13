@@ -12,9 +12,9 @@
  *   recoveries (loan, advance, other deductions) and signed adjustments
  *   supplied through the seam (#515);
  * - statutory deductions and employer contributions from the built-in
- *   rules below, replaceable wholesale by a supplied `statutory` result
- *   (#511), and income tax from an explicit percentage or a supplied
- *   result (#512).
+ *   India rules in `./statutory.ts` (#511), replaceable wholesale by a
+ *   supplied `statutory` result, and income tax from an explicit
+ *   percentage or a supplied result (#512) — each seam independent.
  *
  * No amount is ever inferred from CTC (`employer_cost`, legacy gross
  * fields): a profile without explicit Pay Basis terms blocks the draft by
@@ -22,9 +22,10 @@
  * never be written as if it were the month.
  *
  * The returned `calculation_snapshot` (version 1) persists the terms, time
- * evidence, components and totals the slip was priced from. Readers use the
- * slip's recorded columns; the snapshot exists so a later reader can tell
- * whether a saved draft still matches the current agreement and time
+ * evidence, statutory evidence, components and totals the slip was priced
+ * from. Readers use the slip's recorded columns; the snapshot exists so a
+ * later reader can tell whether a saved draft still matches the current
+ * agreement, terms, statutory evidence and time
  * (`findStalePayrollEmployees`) without repricing it.
  */
 
@@ -42,11 +43,11 @@ import {
 } from '@/server/payroll-time/overtime';
 import type { PayrollTimeDay } from '@/server/payroll-time/classify';
 import {
-	calculateESIC,
-	calculatePF,
-	calculateProfessionalTax,
-	PAYROLL_CONFIG,
-} from '@/utils/payroll-config';
+	calculateBuiltInStatutory,
+	statutoryEvidenceFingerprint,
+	statutoryEvidenceOf,
+	type PayrollStatutoryEvidenceSnapshot,
+} from './statutory';
 
 export interface PayrollDraftBlocker {
 	code: string;
@@ -74,6 +75,8 @@ export interface PayrollDraftStatutory {
 	gratuity: number;
 	pf_admin: number;
 	edli: number;
+	/** Employer LWF share for non-Maharashtra states; snapshot-only field. */
+	lwf_employer?: number;
 }
 
 export interface PayrollDraftIncomeTax {
@@ -116,6 +119,7 @@ export interface PayrollCalculationSnapshot {
 	allowances: PayrollDraftAmountItem[];
 	recoveries: PayrollDraftAmountItem[];
 	statutory: PayrollDraftStatutory;
+	statutory_evidence: PayrollStatutoryEvidenceSnapshot;
 	income_tax: PayrollDraftIncomeTax;
 	adjustments: PayrollDraftAmountItem[];
 	earnings: {
@@ -378,156 +382,42 @@ function dedupeBlockers(blockers: PayrollDraftBlocker[]): PayrollDraftBlocker[] 
 	});
 }
 
-const ZERO_STATUTORY: PayrollDraftStatutory = {
-	pf_employee: 0,
-	esic_employee: 0,
-	pt: 0,
-	mlwf: 0,
-	retention: 0,
-	lwf: 0,
-	pf_employer: 0,
-	esic_employer: 0,
-	mlwf_employer: 0,
-	insurance: 0,
-	gratuity: 0,
-	pf_admin: 0,
-	edli: 0,
-};
-
 interface StatutoryOutcome {
 	statutory: PayrollDraftStatutory;
 	blockers: PayrollDraftBlocker[];
+	evidence: PayrollStatutoryEvidenceSnapshot;
 }
 
 /**
- * Built-in statutory pricing (#510 placeholder rules, replaced by #511).
- *
- * Supported cases keep the established Accent rules: PF is priced from
- * the recorded Basic+DA wage base (the manual-override earning heads),
- * capped at the configured ceiling (or uncapped for `actual`); ESIC is
- * priced from total earnings only at or below its salary ceiling, and
- * PT from total earnings on the Maharashtra slab. The PF wage base is
- * never guessed from earnings or CTC. Explicit profile amounts count
- * only in manual-override mode, as before.
- *
- * Unsupported or unevidenced cases block by name instead of pricing zero:
- * PF applicable with no recorded Basic+DA component, an unknown PF wage
- * ceiling, MLWF due in June/December with no recorded amount, and
- * retention/insurance marked applicable with no amount.
+ * Built-in India statutory pricing (#511; rules, evidence model and
+ * pinned upstream examples live in `./statutory.ts`). A supplied
+ * `statutory` result replaces this stage wholesale at the call site.
  */
 function calculateStatutory(input: {
 	profile: Record<string, unknown>;
 	month: string;
+	employmentStart: string | null;
+	employmentEnd: string | null;
 	earningsBase: number;
 	basicPlusDa: number;
+	basicPlusDaFull: number;
 	basic: number;
 }): StatutoryOutcome {
-	const { profile, month, earningsBase, basicPlusDa, basic } = input;
-	const blockers: PayrollDraftBlocker[] = [];
-	const overrideMode = enabled(profile.is_manual_override);
-	const explicit = (field: string): number | null =>
-		overrideMode ? moneyOrNull(profile[field]) : null;
-
-	const pfApplicable = enabled(profile.pf_applicable);
-	const ceilingRaw = profile.pf_wage_ceiling;
-	const ceiling =
-		ceilingRaw === undefined || ceilingRaw === null || String(ceilingRaw) === ''
-			? '15000'
-			: String(ceilingRaw);
-	if (pfApplicable && ceiling !== '15000' && ceiling !== 'actual') {
-		blockers.push({
-			code: 'pf_wage_ceiling_unsupported',
-			message: `The Salary Profile records an unsupported PF wage ceiling (${ceiling}), so PF cannot be priced`,
-			action: 'Record the PF wage ceiling as 15000 or actual on the Salary Profile.',
-		});
-	}
-	if (pfApplicable && basicPlusDa <= 0) {
-		blockers.push({
-			code: 'pf_wage_base_missing',
-			message:
-				'PF is marked applicable but no Basic or DA earning component is recorded, so the PF wage base cannot be priced',
-			action:
-				'Record Basic and/or DA earning components on the Salary Profile, or supply the statutory result through the statutory seam.',
-		});
-	}
-	const pf = calculatePF(
-		basicPlusDa,
-		pfApplicable && blockers.length === 0,
-		ceiling === 'actual' ? 'actual' : '15000'
-	);
-	const statutory: PayrollDraftStatutory = {
-		...ZERO_STATUTORY,
-		pf_employee: pfApplicable
-			? (explicit('pf_employee') ?? pf.employeeContribution)
-			: 0,
-		pf_employer: pfApplicable
-			? (explicit('pf_employer') ?? pf.employerTotal)
-			: 0,
-		pf_admin: pfApplicable ? (explicit('pf_admin') ?? pf.pfAdmin) : 0,
-		edli: pfApplicable
-			? (explicit('edli') ?? round2(toNumber(pctOf(pf.wageBase, PAYROLL_CONFIG.EDLI_PERCENT, 0))))
-			: 0,
-		gratuity: round2(toNumber(pctOf(basic, PAYROLL_CONFIG.GRATUITY_PERCENT, 0))),
+	const outcome = calculateBuiltInStatutory({
+		profile: input.profile,
+		month: input.month,
+		employmentStart: input.employmentStart,
+		employmentEnd: input.employmentEnd,
+		earningsBase: input.earningsBase,
+		pfWagePaid: input.basicPlusDa,
+		pfWageFull: input.basicPlusDaFull,
+		basicPaid: input.basic,
+	});
+	return {
+		statutory: outcome.statutory,
+		blockers: outcome.blockers,
+		evidence: outcome.evidence,
 	};
-
-	const esic = calculateESIC(earningsBase, enabled(profile.esic_applicable));
-	statutory.esic_employee = esic.eligible
-		? (explicit('esic_employee') ?? esic.employeeContribution)
-		: 0;
-	statutory.esic_employer = esic.eligible
-		? (explicit('esic_employer') ?? esic.employerContribution)
-		: 0;
-
-	statutory.pt = enabled(profile.pt_applicable)
-		? (explicit('pt') ?? calculateProfessionalTax(earningsBase))
-		: 0;
-
-	const monthNumber = monthNumberOf(month);
-	if (enabled(profile.mlwf_applicable) && (monthNumber === 6 || monthNumber === 12)) {
-		const mlwf = explicit('mlwf');
-		if (mlwf === null) {
-			blockers.push({
-				code: 'mlwf_amount_missing',
-				message:
-					'MLWF is marked applicable for June/December but no MLWF amount is recorded, so MLWF cannot be priced',
-				action: 'Record the MLWF amount on the Salary Profile.',
-			});
-		} else {
-			statutory.mlwf = mlwf;
-			statutory.mlwf_employer = explicit('mlwf_employer') ?? 0;
-		}
-	}
-
-	if (enabled(profile.retention_applicable)) {
-		const retention = explicit('retention');
-		if (retention === null) {
-			blockers.push({
-				code: 'retention_amount_missing',
-				message:
-					'Retention is marked applicable but no retention amount is recorded, so it cannot be priced',
-				action: 'Record the retention amount on the Salary Profile.',
-			});
-		} else {
-			statutory.retention = retention;
-		}
-	}
-
-	if (enabled(profile.insurance_applicable)) {
-		const insurance = explicit('insurance');
-		if (insurance === null) {
-			blockers.push({
-				code: 'insurance_amount_missing',
-				message:
-					'Insurance is marked applicable but no insurance amount is recorded, so it cannot be priced',
-				action: 'Record the insurance amount on the Salary Profile.',
-			});
-		} else {
-			statutory.insurance = insurance;
-		}
-	}
-
-	statutory.lwf = moneyOrZero(profile.lwf);
-	return { statutory, blockers };
 }
 
 function calculateIncomeTax(input: {
@@ -749,6 +639,17 @@ export function calculatePayrollDraft(
 	const callAllowance = componentAmount('call_allowance');
 	const componentOtherAllowances = componentAmount('other_allowances');
 	const basicPlusDa = round2(toNumber(add(basic, da)));
+	const componentFullAmount = (code: string): number =>
+		monthlyPreview.components.find((candidate) => candidate.code === code)
+			?.full_amount ?? 0;
+	const basicPlusDaFull = round2(
+		toNumber(
+			add(
+				componentFullAmount('basic'),
+				componentFullAmount('da')
+			)
+		)
+	);
 
 	// Allowances, each once. The override `other_allowances` head is already
 	// inside the monthly components, so the profile amount is added only
@@ -873,7 +774,7 @@ export function calculatePayrollDraft(
 		)
 	);
 
-	const statutoryOutcome = input.statutory
+	const statutoryOutcome: StatutoryOutcome = input.statutory
 		? {
 				statutory: {
 					pf_employee: round2(input.statutory.pf_employee ?? 0),
@@ -889,14 +790,28 @@ export function calculatePayrollDraft(
 					gratuity: round2(input.statutory.gratuity ?? 0),
 					pf_admin: round2(input.statutory.pf_admin ?? 0),
 					edli: round2(input.statutory.edli ?? 0),
+					lwf_employer: round2(input.statutory.lwf_employer ?? 0),
 				} satisfies PayrollDraftStatutory,
 				blockers: [] as PayrollDraftBlocker[],
+				evidence: {
+					...statutoryEvidenceOf(profile),
+					fingerprint: statutoryEvidenceFingerprint(
+						statutoryEvidenceOf(profile)
+					),
+					pf: null,
+					esic: null,
+					pt: null,
+					lwf: null,
+				},
 			}
 		: calculateStatutory({
 				profile,
 				month,
+				employmentStart: input.employment_start,
+				employmentEnd: input.employment_end,
 				earningsBase: totalEarnings,
 				basicPlusDa,
+				basicPlusDaFull,
 				basic,
 			});
 	blockers.push(...statutoryOutcome.blockers);
@@ -947,7 +862,8 @@ export function calculatePayrollDraft(
 				statutory.insurance,
 				statutory.gratuity,
 				statutory.pf_admin,
-				statutory.edli
+				statutory.edli,
+				statutory.lwf_employer ?? 0
 			)
 		)
 	);
@@ -987,6 +903,7 @@ export function calculatePayrollDraft(
 		allowances,
 		recoveries,
 		statutory,
+		statutory_evidence: statutoryOutcome.evidence,
 		income_tax: incomeTax,
 		adjustments,
 		earnings: {
@@ -1135,6 +1052,7 @@ export type PayrollStaleReason =
 	| 'snapshot_version_unsupported'
 	| 'agreement_changed'
 	| 'terms_changed'
+	| 'statutory_changed'
 	| 'time_changed';
 
 export interface PayrollStaleEmployee {
@@ -1196,12 +1114,14 @@ function termsEqual(
 }
 
 /**
- * Why one saved slip no longer matches the current agreement/time, or null
- * when it is current. Reasons are checked in a fixed priority order:
- * missing snapshot, unsupported version, changed agreement, changed terms,
- * changed time. The time check runs only when a current fingerprint is
- * supplied (the async loader computes it); without one the pure check
- * still covers snapshot, agreement and terms.
+ * Why one saved slip no longer matches the current agreement/terms,
+ * statutory evidence or time, or null when it is current. Reasons are
+ * checked in a fixed priority order: missing snapshot, unsupported
+ * version, changed agreement, changed terms, changed statutory
+ * evidence, changed time. A snapshot without statutory evidence (pre-
+ * #511) counts as changed evidence. The time check runs only when a
+ * current fingerprint is supplied (the async loader computes it);
+ * without one the pure check still covers the earlier reasons.
  */
 export function staleReasonForSlip(input: {
 	member: PayrollStaleMember | null;
@@ -1235,6 +1155,17 @@ export function staleReasonForSlip(input: {
 		const savedTerms = (snapshot.pay_terms ?? {}) as Record<string, unknown>;
 		if (!termsEqual(savedTerms, payTermsOf(profile))) {
 			return 'terms_changed';
+		}
+		const savedEvidence = snapshot.statutory_evidence as
+			| Record<string, unknown>
+			| undefined;
+		if (
+			!savedEvidence ||
+			typeof savedEvidence.fingerprint !== 'string' ||
+			savedEvidence.fingerprint !==
+				statutoryEvidenceFingerprint(statutoryEvidenceOf(profile))
+		) {
+			return 'statutory_changed';
 		}
 	}
 

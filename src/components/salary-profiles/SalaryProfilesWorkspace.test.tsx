@@ -1001,6 +1001,40 @@ describe('SalaryProfileEditor', () => {
 		expect(body).not.toHaveProperty('pf_applicable');
 	});
 
+	it('records India statutory evidence on a correction (#511)', async () => {
+		await beginCorrection();
+
+		await userEvent.selectOptions(
+			screen.getByLabelText('Employment state'),
+			'Maharashtra'
+		);
+		await userEvent.selectOptions(screen.getByLabelText('Gender'), 'Female');
+		await userEvent.type(
+			screen.getByLabelText('Date of birth'),
+			'1961-05-01'
+		);
+		await userEvent.click(
+			screen.getByRole('checkbox', { name: 'EPS member' })
+		);
+
+		await userEvent.click(
+			screen.getByRole('button', { name: 'Review correction' })
+		);
+		const review = reviewRegion();
+		expect(within(review).getByText('Employment state')).toBeInTheDocument();
+		expect(within(review).getByText('EPS member')).toBeInTheDocument();
+
+		await userEvent.click(
+			screen.getByRole('button', { name: 'Save correction' })
+		);
+		await waitFor(() => expect(api.postCalls).toHaveLength(1));
+		const body = api.postCalls[0];
+		expect(body.employment_state).toBe('Maharashtra');
+		expect(body.employee_gender).toBe('Female');
+		expect(body.date_of_birth).toBe('1961-05-01');
+		expect(body.eps_member).toBe(true);
+	});
+
 	it('regression: shows an edited Basic override in Review and submits only the changed exception', async () => {
 		api.timeline = timeline({
 			agreements: [

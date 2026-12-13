@@ -1792,3 +1792,98 @@ describe('salary pay terms — explicit Pay Basis (#504)', () => {
 		});
 	});
 });
+
+describe('salary statutory evidence — India rules (#511)', () => {
+	it('saves the recorded statutory evidence HR uses to resolve blockers', async () => {
+		const state = createState();
+
+		const outcome = await runSalaryCommand(
+			fakeDb(state),
+			{
+				...correctionInput,
+				employment_state: 'Maharashtra',
+				employee_gender: 'Female',
+				date_of_birth: '1961-05-01',
+				eps_member: 1,
+				is_person_with_disability: 1,
+				lwf_exempted: 1,
+				pf_wage_ceiling: 'actual',
+			},
+			{ actorId: 9, now: NOW }
+		);
+
+		expect(outcome.ok).toBe(true);
+		if (!outcome.ok) throw new Error(outcome.message);
+		expect(state.canonical[0].employment_state).toBe('Maharashtra');
+		expect(state.canonical[0].employee_gender).toBe('Female');
+		expect(String(state.canonical[0].date_of_birth)).toContain('1961-05-01');
+		expect(Number(state.canonical[0].eps_member)).toBe(1);
+		expect(Number(state.canonical[0].is_person_with_disability)).toBe(1);
+		expect(Number(state.canonical[0].lwf_exempted)).toBe(1);
+		expect(state.canonical[0].pf_wage_ceiling).toBe('actual');
+		expect(state.audit[0].newValues?.employment_state).toBe('Maharashtra');
+	});
+
+	it('rejects an unsupported PF wage ceiling and an invalid date of birth without writing', async () => {
+		const badCeiling = createState();
+		const ceilingOutcome = await runSalaryCommand(
+			fakeDb(badCeiling),
+			{ ...correctionInput, pf_wage_ceiling: '20000' },
+			{ actorId: 9, now: NOW }
+		);
+		expect(ceilingOutcome.ok).toBe(false);
+		if (ceilingOutcome.ok) throw new Error('expected invalid input');
+		expect(ceilingOutcome.code).toBe('invalid_input');
+		expect(badCeiling.updates).toHaveLength(0);
+
+		const badDate = createState();
+		const dateOutcome = await runSalaryCommand(
+			fakeDb(badDate),
+			{ ...correctionInput, date_of_birth: 'not-a-date' },
+			{ actorId: 9, now: NOW }
+		);
+		expect(dateOutcome.ok).toBe(false);
+		if (dateOutcome.ok) throw new Error('expected invalid input');
+		expect(dateOutcome.code).toBe('invalid_input');
+		expect(badDate.updates).toHaveLength(0);
+	});
+
+	it('copies statutory evidence into a dated revision', async () => {
+		const state = createState({
+			canonical: [
+				unusedAgreement({
+					employment_state: 'Maharashtra',
+					employee_gender: 'Female',
+					date_of_birth: '1961-05-01',
+					eps_member: 1,
+					pf_wage_ceiling: 'actual',
+				}),
+			],
+		});
+
+		const outcome = await runSalaryCommand(
+			fakeDb(state),
+			{
+				operation: 'revise',
+				employee_id: EMPLOYEE_ID,
+				agreement_id: AGREEMENT_ID,
+				expected_timeline_version: 4,
+				effective_from: '2026-12-01',
+				salary_type: 'monthly',
+				employer_cost: 30000,
+				std_hours_per_day: 8,
+			},
+			{ actorId: 9, now: NOW }
+		);
+
+		expect(outcome.ok).toBe(true);
+		if (!outcome.ok) throw new Error(outcome.message);
+		const revision = state.canonical.find(
+			(row) => row.effective_from === '2026-12-01'
+		);
+		expect(revision?.employment_state).toBe('Maharashtra');
+		expect(revision?.employee_gender).toBe('Female');
+		expect(Number(revision?.eps_member)).toBe(1);
+		expect(revision?.pf_wage_ceiling).toBe('actual');
+	});
+});

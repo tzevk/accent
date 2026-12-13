@@ -56,6 +56,49 @@ export const PAY_BASIS_OPTIONS = [
 	{ value: 'hourly', label: 'Hourly wage' },
 ] as const;
 
+/**
+ * Employment states with India statutory Professional Tax / Labour
+ * Welfare rules (#511). Keep in step with the server statutory config
+ * in src/server/payroll-drafts/statutory.ts.
+ */
+export const EMPLOYMENT_STATE_OPTIONS = [
+	{ value: '', label: 'Not recorded' },
+	{ value: 'Andhra Pradesh', label: 'Andhra Pradesh' },
+	{ value: 'Assam', label: 'Assam' },
+	{ value: 'Bihar', label: 'Bihar' },
+	{ value: 'Chandigarh', label: 'Chandigarh' },
+	{ value: 'Chhattisgarh', label: 'Chhattisgarh' },
+	{ value: 'Delhi', label: 'Delhi' },
+	{ value: 'Goa', label: 'Goa' },
+	{ value: 'Gujarat', label: 'Gujarat' },
+	{ value: 'Haryana', label: 'Haryana' },
+	{ value: 'Jharkhand', label: 'Jharkhand' },
+	{ value: 'Karnataka', label: 'Karnataka' },
+	{ value: 'Kerala', label: 'Kerala' },
+	{ value: 'Madhya Pradesh', label: 'Madhya Pradesh' },
+	{ value: 'Maharashtra', label: 'Maharashtra' },
+	{ value: 'Meghalaya', label: 'Meghalaya' },
+	{ value: 'Odisha', label: 'Odisha' },
+	{ value: 'Punjab', label: 'Punjab' },
+	{ value: 'Sikkim', label: 'Sikkim' },
+	{ value: 'Tamil Nadu', label: 'Tamil Nadu' },
+	{ value: 'Telangana', label: 'Telangana' },
+	{ value: 'Tripura', label: 'Tripura' },
+	{ value: 'West Bengal', label: 'West Bengal' },
+] as const;
+
+export const EMPLOYEE_GENDER_OPTIONS = [
+	{ value: '', label: 'Not recorded' },
+	{ value: 'Female', label: 'Female' },
+	{ value: 'Male', label: 'Male' },
+	{ value: 'Other', label: 'Other' },
+] as const;
+
+export const PF_WAGE_CEILING_OPTIONS = [
+	{ value: '', label: 'Statutory ceiling for the period' },
+	{ value: 'actual', label: 'Actual PF wage' },
+] as const;
+
 export const PAY_TERM_FIELD_LABELS: Record<SalaryPayTermField, string> = {
 	pay_basis: 'Pay Basis',
 	monthly_earnings: 'Monthly earnings',
@@ -184,6 +227,14 @@ export interface SalaryDraft {
 	monthly_bonus: boolean;
 	incentive_applicable: boolean;
 	insurance_applicable: boolean;
+	employment_state: string;
+	employee_gender: string;
+	date_of_birth: string;
+	pf_wage_ceiling: string;
+	eps_member: boolean;
+	is_person_with_disability: boolean;
+	lwf_exempted: boolean;
+	pt_exempted: boolean;
 	overrides: Record<string, string>;
 }
 
@@ -480,6 +531,14 @@ export function createEmptyDraft(startDate: string): SalaryDraft {
 		monthly_bonus: false,
 		incentive_applicable: false,
 		insurance_applicable: false,
+		employment_state: '',
+		employee_gender: '',
+		date_of_birth: '',
+		pf_wage_ceiling: '',
+		eps_member: false,
+		is_person_with_disability: false,
+		lwf_exempted: false,
+		pt_exempted: false,
 		overrides: {},
 	};
 }
@@ -539,6 +598,15 @@ export function draftFromAgreement(
 		monthly_bonus: enabledFlag(settings.monthly_bonus),
 		incentive_applicable: enabledFlag(settings.incentive_applicable),
 		insurance_applicable: enabledFlag(settings.insurance_applicable),
+		employment_state: textValue(settings.employment_state),
+		employee_gender: textValue(settings.employee_gender),
+		date_of_birth: datePart(settings.date_of_birth),
+		pf_wage_ceiling:
+			textValue(settings.pf_wage_ceiling) === 'actual' ? 'actual' : '',
+		eps_member: enabledFlag(settings.eps_member),
+		is_person_with_disability: enabledFlag(settings.is_person_with_disability),
+		lwf_exempted: enabledFlag(settings.lwf_exempted),
+		pt_exempted: enabledFlag(settings.pt_exempted),
 		overrides: overridesFromSettings(settings),
 	};
 }
@@ -597,6 +665,14 @@ const DRAFT_VALUE_KEYS = [
 	'monthly_bonus',
 	'incentive_applicable',
 	'insurance_applicable',
+	'employment_state',
+	'employee_gender',
+	'date_of_birth',
+	'pf_wage_ceiling',
+	'eps_member',
+	'is_person_with_disability',
+	'lwf_exempted',
+	'pt_exempted',
 ] as const satisfies readonly Exclude<keyof SalaryDraft, 'overrides'>[];
 
 /**
@@ -765,6 +841,28 @@ const salaryDraftSchema = z.object({
 			? null
 			: 'Choose a valid contract end date'
 	),
+	employment_state: optionalTextField((value) =>
+		value.trim() === '' ||
+		EMPLOYMENT_STATE_OPTIONS.some((option) => option.value === value.trim())
+			? null
+			: 'Choose a supported employment state'
+	),
+	employee_gender: optionalTextField((value) =>
+		value.trim() === '' ||
+		EMPLOYEE_GENDER_OPTIONS.some((option) => option.value === value.trim())
+			? null
+			: 'Choose Female, Male or Other'
+	),
+	date_of_birth: optionalTextField((value) =>
+		value.trim() === '' || isCalendarDate(value.trim())
+			? null
+			: 'Choose a valid date of birth'
+	),
+	pf_wage_ceiling: optionalTextField((value) =>
+		value === '' || value === 'actual'
+			? null
+			: 'Choose the statutory ceiling or the actual PF wage'
+	),
 	overrides: z.record(z.string(), z.string()),
 });
 
@@ -914,6 +1012,39 @@ export function buildSalaryCommandInput({
 	if (daYear !== undefined) input.da_year = daYear;
 
 	for (const { key } of APPLICABILITY_FIELDS) {
+		if (creating || draft[key] !== baseDraft?.[key]) input[key] = draft[key];
+	}
+
+	const employmentState = clearedOptional(
+		draft.employment_state,
+		baseDraft?.employment_state,
+		operation
+	);
+	if (employmentState !== undefined) input.employment_state = employmentState;
+	const employeeGender = clearedOptional(
+		draft.employee_gender,
+		baseDraft?.employee_gender,
+		operation
+	);
+	if (employeeGender !== undefined) input.employee_gender = employeeGender;
+	const dateOfBirth = clearedOptional(
+		draft.date_of_birth,
+		baseDraft?.date_of_birth,
+		operation
+	);
+	if (dateOfBirth !== undefined) input.date_of_birth = dateOfBirth;
+	const pfWageCeiling = clearedOptional(
+		draft.pf_wage_ceiling,
+		baseDraft?.pf_wage_ceiling,
+		operation
+	);
+	if (pfWageCeiling !== undefined) input.pf_wage_ceiling = pfWageCeiling;
+	for (const key of [
+		'eps_member',
+		'is_person_with_disability',
+		'lwf_exempted',
+		'pt_exempted',
+	] as const) {
 		if (creating || draft[key] !== baseDraft?.[key]) input[key] = draft[key];
 	}
 
@@ -1083,6 +1214,14 @@ const REVIEW_FIELDS: ReadonlyArray<{
 	{ key: 'advance_amount', label: 'Advance amount', kind: 'money' },
 	{ key: 'contract_duration', label: 'Contract duration', kind: 'text' },
 	{ key: 'contract_end_date', label: 'Contract end date', kind: 'date' },
+	{ key: 'employment_state', label: 'Employment state', kind: 'text' },
+	{ key: 'employee_gender', label: 'Gender', kind: 'text' },
+	{ key: 'date_of_birth', label: 'Date of birth', kind: 'date' },
+	{ key: 'pf_wage_ceiling', label: 'PF wage', kind: 'text' },
+	{ key: 'eps_member', label: 'EPS member', kind: 'boolean' },
+	{ key: 'is_person_with_disability', label: 'Person with disability', kind: 'boolean' },
+	{ key: 'lwf_exempted', label: 'Labour Welfare exempt', kind: 'boolean' },
+	{ key: 'pt_exempted', label: 'Professional Tax exempt', kind: 'boolean' },
 	{ key: 'remarks', label: 'Remarks', kind: 'text' },
 	...APPLICABILITY_FIELDS.map(({ key, label }) => ({
 		key,
