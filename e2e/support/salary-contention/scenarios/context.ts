@@ -130,6 +130,19 @@ export async function createInitialAgreement(
 		monthly_earnings: employerCost,
 		overtime_rate: 300,
 		std_hours_per_day: 8,
+		// Explicit statutory eligibility (#510): every statutory flag off, so
+		// generation prices the explicit monthly terms above. Omitting these
+		// would inherit the column defaults (PF and ESIC applicable), and PF
+		// applicable with no Basic/DA earning component blocks generation at
+		// the PF wage-base guard instead of pricing a guessed base. Omitted
+		// flags are preserved/copied by later correct/revise commands, so the
+		// correction scenarios keep this eligibility too.
+		pf_applicable: false,
+		esic_applicable: false,
+		pt_applicable: false,
+		mlwf_applicable: false,
+		retention_applicable: false,
+		insurance_applicable: false,
 		...(input.includePayrollSettings === false
 			? {}
 			: { salary_type: 'monthly', pl_total: 20 }),

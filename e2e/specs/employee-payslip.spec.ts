@@ -6,6 +6,7 @@ import {
 	seedEmployeePayslipFixture,
 	type EmployeePayslipFixture,
 } from '../fixtures/payroll-operations.ts';
+import { expectStoredSlipsMatchAuthoredFixture } from '../support/payroll-operations-journey.ts';
 
 // The owned Next dev server compiles routes on first visit; every assertion
 // still waits for its observable result, this only bounds compilation time.
@@ -44,7 +45,7 @@ test.afterEach(async () => {
 // Actor: The current Employee, signed in with an ordinary account whose empty custom role grants no payroll permission.
 // Starting state: One finalized Payroll Run month whose only Payroll Slip belongs to that Employee and is already paid on its month-end date.
 // Action: Open My Payroll Slips, download the month's PDF, then reload the page.
-// Proof: The row shows the month, ₹45,000.00, paid and the payment date before and after reload; the downloaded file is named for this Employee and month, is a real PDF containing that same identity and month, and the independent database read keeps the slip paid on that date.
+// Proof: The row shows the month, ₹45,000.00, paid and the payment date before and after reload; the downloaded file is named for this Employee and month, is a real PDF containing that same identity and month, and the independent database read keeps the slip paid on that date with its version-1 calculation snapshot intact.
 test('an employee opens a paid Payslip and downloads the matching PDF', async ({
 	page,
 	db,
@@ -107,18 +108,8 @@ test('an employee opens a paid Payslip and downloads the matching PDF', async ({
 
 	const stored = await readPayrollRunState(db, seeded);
 	expect(stored.run?.status).toBe('finalized');
-	expect(stored.slips).toEqual([
-		{
-			id: seeded.slip.id,
-			employeeId: employee.employeeId,
-			month: run.month,
-			paymentStatus: 'paid',
-			paymentDate: seeded.paymentDate,
-			paymentReference: null,
-			totalEarnings: 50_000,
-			totalDeductions: 5_000,
-			netPay: 45_000,
-			employerCost: 50_000,
-		},
-	]);
+	expectStoredSlipsMatchAuthoredFixture(stored.slips, seeded, {
+		paymentStatus: 'paid',
+		paymentDate: seeded.paymentDate,
+	});
 });

@@ -50,8 +50,10 @@ function snapshotOf(slip: PayrollGenerationSlipRow | undefined): {
 
 // Actor: Payroll operator with payroll read/create/update (never super-admin).
 // Starting state: One month with a monthly-basis, an hourly-basis and a
-// CTC-only Employee, each with explicit profile terms (or none) and valid
-// attendance + project time evidence for every working day.
+// CTC-only Employee, each with explicit profile terms (or none), statutory
+// eligibility explicitly not applicable (no Basic/DA PF wage base is
+// recorded, so PF must not be marked applicable), and valid attendance +
+// project time evidence for every working day.
 // Action: Generate the whole month in one request.
 // Proof: The two explicit-terms employees get version-1 snapshot drafts
 // priced from those terms (never CTC); the CTC-only employee is named in

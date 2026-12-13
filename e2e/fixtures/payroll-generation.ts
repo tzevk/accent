@@ -17,6 +17,14 @@
  * minutes, so both the monthly preview (payable days) and the overtime
  * preview (project minutes) are ready without any confirmation step.
  *
+ * Every Salary Profile explicitly records statutory eligibility as not
+ * applicable (PF, ESIC, PT, MLWF, retention, insurance, bonus and incentive
+ * all off; TDS 0%), so generation prices the explicit Pay Basis terms
+ * without needing a Basic+DA PF wage base. The production PF guard blocks
+ * PF-applicable profiles with no Basic+DA component instead of guessing
+ * one from earnings or CTC, so these fixtures must not flip PF on without
+ * also recording Basic/DA earning components.
+ *
  * Money and minutes are authored literals. February, June and December are
  * excluded from the month pool (February professional-tax and June/December
  * MLWF rules are unit-owned; this journey proves generation, not slabs).
@@ -502,6 +510,11 @@ async function seedProfile(
 	const [year, monthNumber] = input.monthDate.slice(0, 7).split('-').map(Number);
 	const lastDay = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
 	const monthEnd = `${input.monthDate.slice(0, 7)}-${String(lastDay).padStart(2, '0')}`;
+	// Flag tail in column order: PF, ESIC, PT, MLWF, retention, insurance,
+	// bonus and incentive explicitly not applicable, then TDS 0% and manual
+	// override off. PF in particular must stay off: no Basic/DA earning
+	// component is recorded on these profiles, so an applicable PF would
+	// block generation at the PF wage-base guard.
 	const [result] = await connection.execute<ResultSetHeader>(
 		`INSERT INTO employee_salary_profile (
         employee_id, employer_cost, gross, gross_salary,
@@ -512,7 +525,7 @@ async function seedProfile(
         retention_applicable, insurance_applicable, bonus_applicable,
         incentive_applicable, tds_percentage, is_manual_override,
         cancelled_at, cancelled_by, cancelled_reason
-      ) VALUES (?, ?, ?, ?, 8.0, 26, ?, ?, ?, 1, ?, 21, ?, ?, ?, ?, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL, NULL, NULL)`,
+      ) VALUES (?, ?, ?, ?, 8.0, 26, ?, ?, ?, 1, ?, 21, ?, ?, ?, ?, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL, NULL, NULL)`,
 		[
 			input.employeeId,
 			input.employerCost,

@@ -398,10 +398,14 @@ export async function seedPayrollRunFixture(
 			operator.userId
 		);
 		const paymentDate = slot.monthEnd;
-		const calculationSnapshot =
-			status === 'draft'
-				? await authoredDraftSnapshot(connection, slot, employee)
-				: null;
+		// Every seeded slip carries the version-1 snapshot its recorded
+		// columns were priced from; a finalized slip without one is stale
+		// by definition (#510) and would not represent a generated slip.
+		const calculationSnapshot = await authoredSnapshot(
+			connection,
+			slot,
+			employee
+		);
 		const slip = await seedSlip(
 			connection,
 			fixtureNamespace,
@@ -463,7 +467,8 @@ export async function seedEmployeePayslipFixture(
 			connection,
 			fixtureNamespace,
 			slot,
-			owned
+			owned,
+			employeeUser.userId
 		);
 
 		await connection.execute('UPDATE users SET employee_id = ? WHERE id = ?', [
@@ -472,12 +477,18 @@ export async function seedEmployeePayslipFixture(
 		]);
 
 		const paymentDate = slot.monthEnd;
+		const calculationSnapshot = await authoredSnapshot(
+			connection,
+			slot,
+			employee
+		);
 		const slip = await seedSlip(
 			connection,
 			fixtureNamespace,
 			slot,
 			employee.employeeId,
-			{ paymentStatus: 'paid', paymentDate }
+			{ paymentStatus: 'paid', paymentDate },
+			calculationSnapshot
 		);
 		owned.slipId = slip.id;
 
@@ -928,12 +939,13 @@ async function seedEmployee(
 }
 
 /**
- * Version-1 snapshot for the seeded draft slip (#510). Totals mirror the
+ * Version-1 snapshot for every seeded slip (#510). Totals mirror the
  * authored money columns; the time fingerprint comes from the production
- * time loader over the seeded evidence, so readiness reads this draft as
- * current until its terms or time actually change.
+ * time loader over the seeded evidence, so readiness reads a seeded draft
+ * as current until its terms or time actually change, and a seeded
+ * finalized or paid slip carries the snapshot generation would have kept.
  */
-async function authoredDraftSnapshot(
+async function authoredSnapshot(
 	connection: Connection,
 	slot: MonthSlot,
 	employee: PayrollOperationsEmployee

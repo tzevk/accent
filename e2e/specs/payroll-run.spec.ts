@@ -6,6 +6,7 @@ import {
 	seedPayrollRunFixture,
 	type PayrollOperationsFixture,
 } from '../fixtures/payroll-operations.ts';
+import { expectStoredSlipsMatchAuthoredFixture } from '../support/payroll-operations-journey.ts';
 
 // The owned Next dev server compiles routes on first visit; every assertion
 // still waits for its observable result, this only bounds compilation time.
@@ -44,7 +45,7 @@ test.afterEach(async () => {
 // Actor: Payroll operator with payroll:read from the admin reference role and payroll:update directly on the user, never a super-admin.
 // Starting state: One owned draft Payroll Run month with one active Employee, a Salary Profile covering that month, and its recorded Payroll Slip; no saved roster.
 // Action: Open the month on the Payroll Run dashboard and choose Finalize Payroll Run, accepting the confirmation that names the eligible count and totals.
-// Proof: The header becomes Finalized, Generate is disabled, completeness switches from live eligibility to the saved-roster wording with 1.00 eligible, and the independent database read has a version-1 roster, frozen totals, salary use and employer-cost allocation for this Employee.
+// Proof: The header becomes Finalized, Generate is disabled, completeness switches from live eligibility to the saved-roster wording with 1.00 eligible, and the independent database read has a version-1 roster, frozen totals, salary use and employer-cost allocation for this Employee, with the slip's version-1 calculation snapshot still carrying the authored terms and totals.
 test('finalizing an eligible draft month locks the saved employee roster', async ({
 	page,
 	db,
@@ -156,20 +157,10 @@ test('finalizing an eligible draft month locks the saved employee roster', async
 		finalizedBy: operator.userId,
 	});
 	expect(stored.run?.finalizedAt).not.toBeNull();
-	expect(stored.slips).toEqual([
-		{
-			id: seeded.slip.id,
-			employeeId: employee.employeeId,
-			month: run.month,
-			paymentStatus: 'pending',
-			paymentDate: null,
-			paymentReference: null,
-			totalEarnings: 50_000,
-			totalDeductions: 5_000,
-			netPay: 45_000,
-			employerCost: 50_000,
-		},
-	]);
+	expectStoredSlipsMatchAuthoredFixture(stored.slips, seeded, {
+		paymentStatus: 'pending',
+		paymentDate: null,
+	});
 	expect(stored.rosters).toEqual([
 		{
 			runId: run.id,
@@ -320,20 +311,10 @@ test('marking a finalized month paid records the chosen payment date', async ({
 	expect(stored.run?.status).toBe('finalized');
 	expect(stored.run?.totalEmployees).toBe(1);
 	expect(stored.run?.totalNetPay).toBe(45_000);
-	expect(stored.slips).toEqual([
-		{
-			id: seeded.slip.id,
-			employeeId: employee.employeeId,
-			month: run.month,
-			paymentStatus: 'paid',
-			paymentDate,
-			paymentReference: null,
-			totalEarnings: 50_000,
-			totalDeductions: 5_000,
-			netPay: 45_000,
-			employerCost: 50_000,
-		},
-	]);
+	expectStoredSlipsMatchAuthoredFixture(stored.slips, seeded, {
+		paymentStatus: 'paid',
+		paymentDate,
+	});
 	expect(stored.audits).toContainEqual({
 		entityType: 'payroll_slip',
 		entityId: seeded.slip.id,

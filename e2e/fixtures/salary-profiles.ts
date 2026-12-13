@@ -70,6 +70,15 @@ export const USED_MONTHLY_EARNINGS = 40000;
 export const FIXTURE_OVERTIME_RATE = 300;
 export const FIXTURE_PL_ENTITLEMENT = 21;
 export const FIXTURE_PL_USED = 2;
+/**
+ * Statutory evidence for every agreement this fixture prices (#510):
+ * PF is exempt (pf_applicable = 0, also unchecked through the editor) and
+ * TDS is an explicit 0% — never a missing rate. Generation refuses a
+ * PF-applicable profile with no Basic+DA wage base and a contract profile
+ * with no TDS evidence by name (422), so blank statutory fields would
+ * block the journey slip however valid the pay terms and time are.
+ */
+export const FIXTURE_TDS_PERCENTAGE = 0;
 
 const EDITOR_ROLE_NAME = 'E2E 434 Salary Editor';
 const READER_ROLE_NAME = 'E2E 434 Salary Reader';
@@ -150,6 +159,8 @@ export interface SalaryProfilesFixture {
 		contractMonthlyEarnings: number;
 		usedMonthlyEarnings: number;
 		overtimeRate: number;
+		/** Explicit TDS percentage recorded on every priced agreement. */
+		tdsPercentage: number;
 		/** Project minutes seeded from the joining date: 8h per working day. */
 		loggedHours: number;
 		plEntitlement: number;
@@ -178,6 +189,9 @@ export interface SalaryAgreementRow {
 	monthlyEarnings: number | null;
 	hourlyWage: number | null;
 	overtimeRate: number | null;
+	pfApplicable: number | null;
+	tdsPercentage: number | null;
+	isManualOverride: number | null;
 }
 
 export interface SalaryUseRow {
@@ -483,6 +497,7 @@ export async function seedSalaryProfilesFixture(
 				contractMonthlyEarnings: CONTRACT_MONTHLY_EARNINGS,
 				usedMonthlyEarnings: USED_MONTHLY_EARNINGS,
 				overtimeRate: FIXTURE_OVERTIME_RATE,
+				tdsPercentage: FIXTURE_TDS_PERCENTAGE,
 				loggedHours: timeDays.length * 8,
 				plEntitlement: FIXTURE_PL_ENTITLEMENT,
 				plUsed: FIXTURE_PL_USED,
@@ -558,7 +573,8 @@ export async function readSalaryProfilesState(
             gross, contract_amount, effective_from, effective_to, is_active,
             cancelled_at, cancelled_by, cancelled_reason, std_hours_per_day,
             std_working_days, pl_total, pay_basis, monthly_earnings,
-            hourly_wage, overtime_rate
+            hourly_wage, overtime_rate, pf_applicable, tds_percentage,
+            is_manual_override
        FROM employee_salary_profile
       WHERE employee_id IN (${placeholders})
       ORDER BY employee_id, effective_from, id`,
@@ -878,8 +894,11 @@ async function seedAgreement(
         employee_id, employer_cost, std_hours_per_day, std_working_days,
         da_year, effective_from, effective_to, is_active, salary_type, pl_total,
         pay_basis, monthly_earnings, hourly_wage, overtime_rate,
+        pf_applicable, esic_applicable, pt_applicable, mlwf_applicable,
+        retention_applicable, insurance_applicable, tds_percentage,
+        is_manual_override,
         cancelled_at, cancelled_by, cancelled_reason
-      ) VALUES (?, ?, 8.0, 26, ?, ?, NULL, 1, ?, ?, 'monthly', ?, NULL, ?, NULL, NULL, NULL)`,
+      ) VALUES (?, ?, 8.0, 26, ?, ?, NULL, 1, ?, ?, 'monthly', ?, NULL, ?, NULL, 0, 0, 0, 0, 0, 0, ?, 0, NULL, NULL, NULL)`,
 		[
 			input.employeeId,
 			input.employerCost,
@@ -889,6 +908,7 @@ async function seedAgreement(
 			input.plTotal,
 			input.monthlyEarnings,
 			FIXTURE_OVERTIME_RATE,
+			FIXTURE_TDS_PERCENTAGE,
 		]
 	);
 }
@@ -1064,6 +1084,9 @@ function mapAgreement(row: AgreementReadRow): SalaryAgreementRow {
 		monthlyEarnings: nullableNumber(row.monthly_earnings),
 		hourlyWage: nullableNumber(row.hourly_wage),
 		overtimeRate: nullableNumber(row.overtime_rate),
+		pfApplicable: nullableInteger(row.pf_applicable),
+		tdsPercentage: nullableNumber(row.tds_percentage),
+		isManualOverride: nullableInteger(row.is_manual_override),
 	};
 }
 
@@ -1137,6 +1160,9 @@ interface AgreementReadRow extends RowDataPacket {
 	monthly_earnings: string | number | null;
 	hourly_wage: string | number | null;
 	overtime_rate: string | number | null;
+	pf_applicable: number | null;
+	tds_percentage: string | number | null;
+	is_manual_override: number | null;
 }
 
 interface UseReadRow extends RowDataPacket {
