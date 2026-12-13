@@ -50,7 +50,12 @@ export interface SalaryCommandSettingsInput {
 	is_person_with_disability?: boolean | number | string | null;
 	lwf_exempted?: boolean | number | string | null;
 	pt_exempted?: boolean | number | string | null;
-	/** `15000` = period statutory ceiling, `actual` = actual PF wage. */
+	/**
+	 * `15000` = period statutory ceiling, `actual` = actual PF wage.
+	 * Stored on canonical agreements as `contribute_on_actual_pf_wage`
+	 * (1 for `actual`, 0 for `15000`); there is no canonical
+	 * `pf_wage_ceiling` column.
+	 */
 	pf_wage_ceiling?: string | null;
 	basic_plus_da?: number | string | null;
 	da?: number | string | null;

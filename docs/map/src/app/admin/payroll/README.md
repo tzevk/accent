@@ -28,6 +28,7 @@ Queries: `GET /api/payroll/runs?month=` returns run, summary, and readiness (inc
 - Stale drafts (`readiness.stale_employees`: `{ employee_id, employee_name, reason }`, reason a code such as `terms_changed` or `missing_snapshot`) are counted in Payroll completeness, listed with a humanized reason, and block Finalize in the page handler before any confirmation; Finalize re-checks under the run lock. Each stale employee regenerates only through the explicit per-employee action, which confirms and posts `{ employee_id, month, regenerate: true }` (single only, draft runs only — the button is disabled for a locked month). Ordinary Generate still skips saved slips.
 - Below the previews, a Payroll Slip picker inspects that slip's recorded `calculation_snapshot` (version 1) through `PayrollCalculationSnapshot`: pay basis, terms sections, and the full JSON. A slip with no snapshot or an older version is flagged as an older draft, never presented as current.
 - Mark month paid is available only for a finalized, not-yet-paid run. It posts every slip's payment date to `/api/payroll/runs/mark-paid`; each slip change is audit-logged.
+- On a locked month, `PayrollIndividualPayment` (#514) records one slip's dated payment ahead of the bulk batch (whole-month unpaid picker, posts `PUT /api/payroll/slips`); the page refetches run and slips on success. Readiness counts agreements without explicit pay terms, never CTC (#514).
 - Reopen is super-admin only, finalized-only, and allowed only while `summary.paid_slips === 0`. It returns the month to draft.
 - Completeness distinguishes live eligibility from a frozen roster. A historical `legacy` run has no saved roster and says coverage cannot be verified.
 - Exports use `/api/payroll/export-sheet` and `/api/payroll/bulk-pdf`, scoped by month and stream.
@@ -54,8 +55,9 @@ The shared layout gate is the one permission check for both pages.
 
 ## Workarounds and traps
 
-- Do not recompute Basic, DA, Gross, Deductions, or Net from profile fields on the run page; use `normalizedSlipFigures` plus the February PT adjustment. ADR-0009 owns the snapshot rule.
-- A finalized month is locked; corrections require the super-admin reopen, and reopen is refused once any slip is paid.
+- Do not recompute Basic, DA, Gross, Deductions, or Net from profile fields on the run page; use `normalizedSlipFigures`. February PT is read as stored — there is no February PT adjustment anywhere (ADR-0009, #513).
+- A finalized month is locked; unpaid corrections use the super-admin reopen (refused once any slip is paid) then delete/Regenerate. Paid corrections are signed Payroll Adjustments into a later month (#515), never a reopen or a rewrite.
+
 - `readRun` treats a failed response as three nulls; a read error is surfaced separately by React Query.
 - The Contract stream uses its own table and never reads company-sheet projections.
 - Slip detail queries the listing endpoint with `id=`; an empty 200 means "not found", which the page states itself.

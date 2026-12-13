@@ -75,7 +75,11 @@ const member = (
 	employment_start: '2026-01-01',
 	employment_end: null,
 	profile_date: '2026-08-01',
-	salary_profile: { employer_cost: 26_000 },
+	salary_profile: {
+		employer_cost: 26_000,
+		pay_basis: 'monthly',
+		monthly_earnings: 26_000,
+	},
 	profile_source: 'employee_salary_profile',
 	profile_id: employeeId,
 	salary_type: 'monthly',
@@ -593,6 +597,8 @@ describe('payroll finalize API — roster completeness gate (issue #242)', () =>
 					salary_conflict_ids: [21, 22],
 				}),
 				member(13, 'EMP013', 'Meera Nair', {
+					salary_profile: { employer_cost: 26_000 },
+					pay_terms_issue: 'pay_basis_missing',
 					salary_issue: 'salary_ctc_missing',
 					salary_ctc_source: 'none',
 				}),
@@ -607,7 +613,7 @@ describe('payroll finalize API — roster completeness gate (issue #242)', () =>
 		expect(body.error).toContain('Ravi Kumar (EMP012)');
 		expect(body.error).toContain('agreement ids 21, 22');
 		expect(body.error).toContain('Meera Nair (EMP013)');
-		expect(body.error).toMatch(/no monthly CTC/);
+		expect(body.error).toMatch(/explicit Pay Basis terms/);
 		expect(body.error).not.toMatch(/employment-date review/);
 		expect(body.employees_needing_review).toEqual([]);
 		expect(body.employees_with_ambiguous_salaries).toEqual([
@@ -623,7 +629,7 @@ describe('payroll finalize API — roster completeness gate (issue #242)', () =>
 				employee_id: 13,
 				employee_code: 'EMP013',
 				name: 'Meera Nair',
-				reason: 'salary_ctc_missing',
+				reason: 'pay_basis_missing',
 			},
 		]);
 		// Ambiguous and unpriced members are salary refusals, not missing slips.
@@ -632,6 +638,26 @@ describe('payroll finalize API — roster completeness gate (issue #242)', () =>
 		expect(
 			statements().some((sql) => sql.includes('UPDATE payroll_runs'))
 		).toBe(false);
+	});
+
+	it('finalizes an explicit-terms agreement whose legacy CTC fields are empty (#514)', async () => {
+		mocks.mockLoadPayrollRunRoster.mockResolvedValue(
+			roster([
+				member(11, 'EMP011', 'Asha Rao', {
+					salary_issue: 'salary_ctc_missing',
+					salary_ctc_source: 'none',
+					pay_terms_issue: null,
+				}),
+				ELIGIBLE_MEMBERS[1],
+			])
+		);
+
+		const res = await POST(jsonRequest({ month: '2026-08-01' }));
+
+		expect(res.status).toBe(200);
+		expect(
+			statements().some((sql) => sql.includes('UPDATE payroll_runs'))
+		).toBe(true);
 	});
 
 	it('records durable source-qualified finalization use for every frozen member', async () => {

@@ -444,8 +444,12 @@ test('a later correction from an existing paid slip lands once in the mixed mont
 		expect(generated.status).toBe(201);
 
 		const state = await readPayrollGenerationState(db, fixture);
+		// The paid previous-month slip shares this employee; the generated
+		// slip is the one in the fixture month.
 		const monthlySlip = state.slips.find(
-			(slip) => slip.employeeId === fixture.monthly.id
+			(slip) =>
+				slip.employeeId === fixture.monthly.id &&
+				slip.month === fixture.month
 		);
 		expect(monthlySlip?.adjustmentAmount).toBe(1000);
 		expect(monthlySlip?.totalEarnings).toBe(GENERATION_MONTHLY_EARNINGS + 1000);
@@ -503,7 +507,9 @@ test('a later correction from an existing paid slip lands once in the mixed mont
 
 		const afterRegenerate = await readPayrollGenerationState(db, fixture);
 		const regeneratedSlips = afterRegenerate.slips.filter(
-			(slip) => slip.employeeId === fixture.monthly.id
+			(slip) =>
+				slip.employeeId === fixture.monthly.id &&
+				slip.month === fixture.month
 		);
 		expect(regeneratedSlips).toHaveLength(1);
 		expect(regeneratedSlips[0].adjustmentAmount).toBe(750);

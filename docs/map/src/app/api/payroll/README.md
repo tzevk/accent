@@ -43,8 +43,8 @@ Do not copy the session check as a resource grant. The manual super-admin check 
 ## Month lifecycle
 
 1. **Generate** creates the month's `payroll_runs` row as `draft` on first use, then re-reads it with `FOR UPDATE`. Generate, finalize, and reopen serialize on that row.
-2. **Finalize** validates the shared monthly roster, names every gap, flips `draft → finalized` with a guarded update, saves the validated roster, freezes employer-cost allocations, records payroll use, and audits the transition in one transaction.
-3. **Mark paid** is allowed only on a finalized run. It updates every unpaid/differently-paid slip and audits each changed slip. The run's paid state is derived from its slips, never stored.
+2. **Finalize** validates the shared monthly roster under the run lock across both streams, names every gap (explicit Pay Basis terms missing/conflicting — never CTC — stale drafts, unresolved inputs, missing/unexpected slips), flips `draft → finalized` with a guarded update, saves the validated roster, freezes employer-cost allocations, records payroll use, and audits the transition in one transaction.
+3. **Mark paid** is allowed only on a finalized run, in one transaction under the run lock. It updates every unpaid/differently-paid slip and audits each changed slip. The run's paid state is derived from its slips, never stored. An individual dated payment goes through `PUT /api/payroll/slips` under the same run lock: paid requires a locked run, and a paid slip can never return to unpaid or be deleted.
 4. **Reopen** is super-admin-only and refused while any slip is paid. It clears the signed-off totals and returns the run to `draft`; saved rosters remain as history.
 
 Locked statuses are `finalized` and `paid`. A locked month refuses slip generation and slip deletion until reopened.
@@ -133,7 +133,8 @@ There is no payroll import route in this subtree. The PDF and Excel downloads ar
 - Generate, finalize, and salary writes use `withTransaction` with `SALARY_WRITE_ISOLATION` (READ COMMITTED). The reason is documented in [salary write isolation](../../../../../../src/lib/salary-write-isolation.ts) and ADR-0036.
 - `payrollPeriod` accepts `YYYY-MM` and `YYYY-MM-01` and normalizes to the first of the month. `payroll_slips.month` is a DATE; comparing a short string would miss.
 - Route tests mock `@/utils/database` and import the route dynamically. Mock hoisting order matters; DB mocks return `[rows, fields]`.
-- The operator guide's status banner is historical. Current code contains the Salary Profiles routes, commands, and schema migration; do not infer "not implemented" from the banner alone.
+- The operator guide's status banner was refreshed 2026-12-13 (#503). Its pre-#503 CTC-hours section is labelled historical; do not infer current pricing from that section.
+
 
 ## Existing proof
 

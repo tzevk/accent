@@ -47,6 +47,8 @@ function profile(
 		is_active: 1,
 		gross_salary: 30_000,
 		salary_type: 'monthly',
+		pay_basis: 'monthly',
+		monthly_earnings: 30_000,
 		...overrides,
 	};
 }
@@ -495,6 +497,54 @@ describe('Salary Profile selection', () => {
 		expect(member.salary_profile).not.toBeNull();
 		expect(member.salary_issue).toBe('salary_ctc_missing');
 		expect(member.salary_ctc_source).toBe('none');
+		// Explicit terms price the month even when legacy CTC fields are empty:
+		// the CTC issue stays disclosed for cost reporting, but pay-terms
+		// readiness is complete (#514).
+		expect(member.pay_terms_issue).toBeNull();
+	});
+
+	it('reports a CTC-only agreement as missing explicit Pay Basis terms (#514)', () => {
+		const member = onlyMember(
+			build({
+				employees: [employee()],
+				canonical_profiles: [
+					profile({ pay_basis: null, monthly_earnings: null, hourly_wage: null }),
+				],
+			})
+		);
+
+		expect(member.salary_issue).toBeNull();
+		expect(member.pay_terms_issue).toBe('pay_basis_missing');
+	});
+
+	it('names the missing explicit amount and conflicting terms per basis (#514)', () => {
+		const monthly = onlyMember(
+			build({
+				employees: [employee()],
+				canonical_profiles: [
+					profile({ monthly_earnings: null }),
+				],
+			})
+		);
+		expect(monthly.pay_terms_issue).toBe('monthly_earnings_missing');
+
+		const hourly = onlyMember(
+			build({
+				employees: [employee()],
+				canonical_profiles: [
+					profile({ pay_basis: 'hourly', monthly_earnings: null }),
+				],
+			})
+		);
+		expect(hourly.pay_terms_issue).toBe('hourly_wage_missing');
+
+		const conflicting = onlyMember(
+			build({
+				employees: [employee()],
+				canonical_profiles: [profile({ hourly_wage: 200 })],
+			})
+		);
+		expect(conflicting.pay_terms_issue).toBe('pay_basis_conflicting');
 	});
 
 	it('reports an invalid canonical CTC instead of falling through to legacy gross', () => {
@@ -763,7 +813,21 @@ describe('freezePayrollRunMembers', () => {
 		);
 	});
 
-	it('refuses a covering agreement with no usable CTC, not as an employment problem', () => {
+	it('refuses a covering agreement without explicit pay terms, not as an employment problem (#514)', () => {
+		const roster = build({
+			employees: [employee()],
+			canonical_profiles: [
+				profile({ pay_basis: null, monthly_earnings: null, hourly_wage: null }),
+			],
+		});
+
+		expect(() => freezePayrollRunMembers(roster)).toThrow(
+			/Asha Rao \(EMP-1\).*without explicit pay terms/s
+		);
+		expect(() => freezePayrollRunMembers(roster)).not.toThrow(/employment/i);
+	});
+
+	it('freezes an explicit-terms agreement even when its legacy CTC fields are empty (#514)', () => {
 		const roster = build({
 			employees: [employee()],
 			canonical_profiles: [
@@ -771,10 +835,7 @@ describe('freezePayrollRunMembers', () => {
 			],
 		});
 
-		expect(() => freezePayrollRunMembers(roster)).toThrow(
-			/Asha Rao \(EMP-1\).*no monthly CTC/s
-		);
-		expect(() => freezePayrollRunMembers(roster)).not.toThrow(/employment/i);
+		expect(() => freezePayrollRunMembers(roster)).not.toThrow();
 	});
 });
 
@@ -1444,12 +1505,22 @@ describe('payroll run roster review (issue #506)', () => {
 				}),
 			],
 			canonical_profiles: [
-				profile({ id: 10, employee_id: 1, employer_cost: null, gross_salary: null, gross: null }),
+				profile({
+					id: 10,
+					employee_id: 1,
+					employer_cost: null,
+					gross_salary: null,
+					gross: null,
+					pay_basis: null,
+					monthly_earnings: null,
+					hourly_wage: null,
+				}),
 				profile({
 					id: 20,
 					employee_id: 2,
 					salary_type: 'contract',
 					employer_cost: -1,
+					monthly_earnings: null,
 				}),
 			],
 		});
@@ -1460,24 +1531,27 @@ describe('payroll run roster review (issue #506)', () => {
 			pay_stream: 'payroll',
 			profile_id: 10,
 		});
+		// #514: payroll readiness names the missing explicit Pay Basis terms,
+		// never the legacy CTC fields generation no longer consults.
 		expect(review.blockers).toEqual(
 			expect.arrayContaining([
 				expect.objectContaining({
 					name: 'Asha Rao',
-					code: 'salary_ctc_missing',
+					code: 'pay_basis_missing',
 				}),
 				expect.objectContaining({
 					name: 'Ravi Kumar',
-					code: 'salary_ctc_invalid',
+					code: 'monthly_earnings_missing',
 					pay_stream: 'contract',
 				}),
 			])
 		);
 		expect(
-			review.blockers.find((b) => b.code === 'salary_ctc_missing')?.action
+			review.blockers.find((b) => b.code === 'pay_basis_missing')?.action
 		).toContain('Salary Profile 10');
 		expect(
-			review.blockers.find((b) => b.code === 'salary_ctc_invalid')?.action
+			review.blockers.find((b) => b.code === 'monthly_earnings_missing')
+				?.action
 		).toContain('Salary Profile 20');
 	});
 

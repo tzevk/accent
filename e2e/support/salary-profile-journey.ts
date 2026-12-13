@@ -1320,9 +1320,10 @@ export async function expectDirtyNavigationGuard(
  * The statutory decisions every agreement in this journey records, seeded
  * or saved through the editor (#510/#511): no deduction or contribution head
  * is applicable, no EPS, disability or exemption flag is claimed, and no
- * evidence text (employment state, gender, date of birth, PF wage ceiling)
- * is invented. With the explicit 0% TDS asserted beside each call, that is
- * what lets generation price recorded zeros instead of blocking on missing
+ * evidence text (employment state, gender, date of birth) is invented and
+ * no actual-PF-wage election is recorded. With the explicit 0% TDS asserted
+ * beside each call, that is what lets generation price recorded zeros
+ * instead of blocking on missing
  * evidence.
  */
 function expectRecordedStatutoryDecisions(
@@ -1343,7 +1344,6 @@ function expectRecordedStatutoryDecisions(
 	expect(agreement.employmentState).toBeNull();
 	expect(agreement.employeeGender).toBeNull();
 	expect(agreement.dateOfBirth).toBeNull();
-	expect(agreement.pfWageCeiling).toBeNull();
 }
 
 /**

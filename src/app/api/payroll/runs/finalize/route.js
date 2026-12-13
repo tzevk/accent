@@ -15,6 +15,7 @@ import {
 	summarizeSlipRows,
 	salaryIssueOf,
 	salaryIssueLabel,
+	payTermsIssueOf,
 	SALARY_ISSUE,
 } from '@/app/api/payroll/_lib/payroll-run';
 import { loadStalePayrollEmployees } from '@/server/payroll-drafts';
@@ -52,7 +53,8 @@ const countLabel = (count, one, many) => `${count} ${count === 1 ? one : many}`;
  *  - employment-date issues that make a person's month ambiguous,
  *  - employees without a Salary Profile for the month,
  *  - competing Salary Profiles that make the month's salary ambiguous,
- *  - a Salary Profile with no usable explicit/legacy monthly CTC,
+ *  - a Salary Profile without explicit Pay Basis terms (#514; CTC is never
+ *    consulted, so a CTC-only agreement blocks here by name),
  *  - eligible employees with no Payroll Slip,
  *  - slips belonging to nobody the roster expects,
  *  - old or stale draft Payroll Slips (issue #510) whose recorded
@@ -74,8 +76,9 @@ const countLabel = (count, one, many) => `${count} ${count === 1 ? one : many}`;
  *
  * Completeness separates employment-date review from salary readiness: a
  * missing covering agreement, competing covering agreements and an agreement
- * with no usable CTC are distinct refusals and are never reported as an
- * employment-date problem.
+ * without explicit Pay Basis terms are distinct refusals and are never
+ * reported as an employment-date problem. The whole roster is rechecked
+ * under the run lock across both pay streams — no stream filter exists here.
  */
 export async function POST(request) {
 	// RBAC check
@@ -151,17 +154,21 @@ export async function POST(request) {
 				const ambiguousSalaries = salaryReady.filter(
 					(member) => salaryIssueOf(member) === SALARY_ISSUE.AMBIGUOUS_PROFILE
 				);
-				// A covering agreement whose explicit/legacy CTC is missing or invalid.
-				const unpricedSalaries = salaryReady.filter((member) => {
+				// A covering agreement without explicit Pay Basis terms (#514):
+				// generation prices only Monthly earnings/Hourly wage, never
+				// CTC, so a CTC-only agreement cannot finalize. A terms-complete
+				// agreement is eligible even when its legacy CTC fields are empty.
+				const unpricedSalaries = salaryReady.filter(
+					(member) => payTermsIssueOf(member) !== null
+				);
+				const eligible = salaryReady.filter((member) => {
 					const issue = salaryIssueOf(member);
 					return (
-						issue === SALARY_ISSUE.MISSING_CTC ||
-						issue === SALARY_ISSUE.INVALID_CTC
+						issue !== SALARY_ISSUE.MISSING_PROFILE &&
+						issue !== SALARY_ISSUE.AMBIGUOUS_PROFILE &&
+						payTermsIssueOf(member) === null
 					);
 				});
-				const eligible = salaryReady.filter(
-					(member) => salaryIssueOf(member) === null
-				);
 
 				const slips = await findMonthSlips(db, period.month);
 				const slipEmployeeIds = new Set(
@@ -249,11 +256,11 @@ export async function POST(request) {
 								unpricedSalaries.length,
 								'employee has',
 								'employees have'
-							)} a Salary Profile without a usable monthly CTC — ${unpricedSalaries
+							)} a Salary Profile without explicit Pay Basis terms — ${unpricedSalaries
 								.map(
 									(member) =>
 										`${member.name} (${member.employee_code}): ${salaryIssueLabel(
-											salaryIssueOf(member)
+											payTermsIssueOf(member)
 										)}`
 								)
 								.join(', ')}`
@@ -337,7 +344,7 @@ export async function POST(request) {
 									employee_id: member.employee_id,
 									employee_code: member.employee_code,
 									name: member.name,
-									reason: salaryIssueOf(member),
+									reason: payTermsIssueOf(member),
 								})
 							),
 							employees_needing_review: review.map((member) => ({

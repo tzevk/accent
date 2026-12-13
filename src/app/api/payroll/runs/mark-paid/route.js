@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { dbConnect } from '@/utils/database';
+import { withTransaction } from '@/utils/database';
 import {
 	ensurePermission,
 	RESOURCES,
@@ -35,6 +35,11 @@ import {
  * Deliberately writes nothing to `payroll_runs`: the run-level paid state is
  * derived from its slips (100% paid), never stored, so the run header cannot
  * disagree with per-slip truth.
+ *
+ * The batch runs in one transaction holding `SELECT ... FOR UPDATE` on the
+ * run row (#514), so it serialises with Reopen and individual slip payments:
+ * the month is locked before its slips are read, and the payment writes and
+ * their audit entries commit — or roll back — together.
  */
 
 /** `YYYY-MM-DD` that is a real calendar date, or null when it is not. */
@@ -85,7 +90,6 @@ export async function POST(request) {
 	if (authResult instanceof Response) return authResult;
 	if (!authResult.authorized) return authResult.response;
 
-	let db;
 	try {
 		const { month, payment_date, payment_reference } = await request
 			.json()
@@ -115,30 +119,33 @@ export async function POST(request) {
 				? null
 				: String(payment_reference).trim();
 
-		db = await dbConnect();
+		const outcome = await withTransaction(async (db) => {
+			// The run row lock serialises this batch with Reopen and with
+			// individual slip payments (#514): the finalized check, the slip
+			// read, the payment write and its audits are one atomic unit.
+			const run = await findPayrollRun(db, period, { forUpdate: true });
+			if (!run) {
+				return {
+					status: 404,
+					body: {
+						success: false,
+						error: `No Payroll Run exists for ${formatMonth(period.month)}.`,
+					},
+				};
+			}
 
-		const run = await findPayrollRun(db, period);
-		if (!run) {
-			return NextResponse.json(
-				{
-					success: false,
-					error: `No Payroll Run exists for ${formatMonth(period.month)}.`,
-				},
-				{ status: 404 }
-			);
-		}
-
-		if (run.status !== 'finalized') {
-			return NextResponse.json(
-				{
-					success: false,
-					error: `Cannot mark ${formatMonth(
-						period.month
-					)} paid: its Payroll Run is not finalized.`,
-				},
-				{ status: 409 }
-			);
-		}
+			if (run.status !== 'finalized') {
+				return {
+					status: 409,
+					body: {
+						success: false,
+						error: `Cannot mark ${formatMonth(
+							period.month
+						)} paid: its Payroll Run is not finalized.`,
+						code: 'payroll_run_not_finalized',
+					},
+				};
+			}
 
 		// The whole month, both Employee Type streams — one run pays both.
 		const slips = await findMonthSlips(db, period.month);
@@ -175,15 +182,16 @@ export async function POST(request) {
 			if (result.affectedRows === 0) {
 				// Nothing landed, so nothing is attributed either: the run stopped
 				// being finalized between the check above and this write.
-				return NextResponse.json(
-					{
+				return {
+					status: 409,
+					body: {
 						success: false,
 						error: `Cannot mark ${formatMonth(
 							period.month
 						)} paid: its Payroll Run is not finalized.`,
+						code: 'payroll_run_not_finalized',
 					},
-					{ status: 409 }
-				);
+				};
 			}
 
 			for (const slip of changed) {
@@ -209,21 +217,27 @@ export async function POST(request) {
 			}
 		}
 
-		return NextResponse.json({
-			success: true,
-			message: markedMessage(
-				slips.length,
-				changed.length,
-				formatMonth(period.month),
-				paidOn
-			),
-			data: {
-				updated: changed.length,
-				already_paid: slips.length - changed.length,
-				total_slips: slips.length,
-				is_paid: slips.length > 0,
+		return {
+			status: 200,
+			body: {
+				success: true,
+				message: markedMessage(
+					slips.length,
+					changed.length,
+					formatMonth(period.month),
+					paidOn
+				),
+				data: {
+					updated: changed.length,
+					already_paid: slips.length - changed.length,
+					total_slips: slips.length,
+					is_paid: slips.length > 0,
+				},
 			},
-		});
+		};
+	});
+
+	return NextResponse.json(outcome.body, { status: outcome.status });
 	} catch (error) {
 		console.error('POST /api/payroll/runs/mark-paid error:', error);
 		return NextResponse.json(
@@ -234,13 +248,5 @@ export async function POST(request) {
 			},
 			{ status: 500 }
 		);
-	} finally {
-		if (db) {
-			try {
-				db.release();
-			} catch {
-				// Ignore release errors
-			}
-		}
 	}
 }

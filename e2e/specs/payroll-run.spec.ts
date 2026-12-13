@@ -99,6 +99,14 @@ test('finalizing an eligible draft month locks the saved employee roster', async
 	).toBeVisible();
 	await expect(definitionValue('Eligible employees')).toContainText('1.00');
 	await expect(definitionValue('Payroll Slips')).toContainText('1.00');
+	// The authored snapshot carries current statutory/tax evidence
+	// (#511/#512) and explicit pay terms (#514), so the seeded draft must
+	// read as current and priced — otherwise `can_finalize` stays off and
+	// the ready text below never appears.
+	await expect(definitionValue('Old or stale drafts')).toContainText('0.00');
+	await expect(
+		definitionValue('Agreements without explicit pay terms')
+	).toContainText('0.00');
 	await expect(
 		completeness.getByText(
 			'Every eligible employee has a covering Salary Profile and Payroll Slip. The run is ready for final review.',
@@ -390,8 +398,10 @@ test('a February slip whose stored PT is not ₹300 reconciles stored across the
 		.getByRole('button', { name: 'Export Excel', exact: true })
 		.click();
 	const excelDownload = await excelDownloadPromise;
+	// The dashboard downloads the sheet under its stream-run name; the
+	// export route's own Salary_Sheet header does not rename the download.
 	expect(excelDownload.suggestedFilename()).toBe(
-		`Salary_Sheet_${run.monthSlug}.xlsx`
+		`Payroll_Run_${run.monthSlug}.xlsx`
 	);
 	const excelPath = testInfo.outputPath('february-salary-sheet.xlsx');
 	await excelDownload.saveAs(excelPath);

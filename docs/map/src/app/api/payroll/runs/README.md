@@ -44,7 +44,7 @@ Order of operations, all in one transaction:
    - employment-date `review`,
    - `MISSING_PROFILE`,
    - `AMBIGUOUS_PROFILE`,
-   - `MISSING_CTC` / `INVALID_CTC`,
+   - explicit Pay Basis terms missing/conflicting (`pay_basis_missing`, `monthly_earnings_missing`, `hourly_wage_missing`, `pay_basis_conflicting`, #514; CTC never gates),
    - fully eligible.
 4. Read the month's slips. Compute members without a slip and slips outside the roster, and recheck old/stale drafts (#510) with `loadStalePayrollEmployees(db, month, members, slips)` — the same loader readiness uses, now on the locked roster and slips.
 5. Refuse with `409` when the eligible set is empty or any gap exists, stale drafts included. The body names each person in `missing_employees`, `employees_without_profiles`, `employees_with_ambiguous_salaries`, `employees_with_unpriced_salaries`, `employees_needing_review`, `slips_outside_roster`, and `stale_employees`. A stale draft is never finalized as it stands and never overwritten here; HR regenerates that employee explicitly first.
@@ -64,6 +64,7 @@ Permission: `payroll:update`.
 - `payment_date` must be a real `YYYY-MM-DD`; `2026-02-31` is rejected.
 - The run must exist and be exactly `finalized`. A `paid` or draft run is refused.
 - The changed set is every slip that is not paid, has a different date, or (when a reference is supplied) a different reference.
+- The batch runs in one transaction holding the run row `FOR UPDATE` (#514), serialising with Reopen and individual slip payments.
 - One `UPDATE` covers the whole month and includes `EXISTS (... status = 'finalized')`. A concurrent reopen cannot leave a draft month holding paid slips.
 - Each changed slip gets its own audit entry, so a batch is traceable slip by slip.
 - An omitted reference binds `NULL`, and `COALESCE` preserves each slip's own reference.
@@ -87,7 +88,7 @@ Permission: `payroll:update` **and** `session.user.is_super_admin`.
 - Finalize refuses an empty eligible roster. It does not create a locked run with an empty snapshot.
 - A locked legacy run has no saved roster. Readiness discloses that; finalize cannot reopen it without the paid-slip gate.
 - The finalize audit's `newValues` records the summary and roster version. The old value is `{ status: 'draft' }`.
-- Mark-paid does not use one transaction around the read and update. It relies on the guarded `UPDATE ... EXISTS`; audits happen after the write and are best effort.
+- Mark-paid runs in one transaction under the run lock and relies on the guarded `UPDATE ... EXISTS` as a belt-and-braces check; its per-slip audits are still best effort inside that transaction.
 - Reopen uses the default transaction isolation, unlike finalize and salary writes. Do not add salary writes to this transaction without reviewing the isolation contract.
 - The `paid` run status is only a legacy stored value; current code derives paid from slips.
 - `run_number > 1` is not supported. One run pays both streams.

@@ -29,7 +29,12 @@
  * `salary_structures` agreement supply the identity, with legacy fields still
  * available as the read-only field fallback. The monthly CTC is resolved by
  * the shared presence-based resolver, so an explicit canonical zero is a real
- * salary and a missing/invalid CTC is reported without inventing a gross. The
+ * salary and a missing/invalid CTC is reported without inventing a gross;
+ * `salary_issue` keeps that CTC disclosure for cost reporting. Payroll
+ * readiness additionally requires explicit Pay Basis terms (#514,
+ * `pay_terms_issue`): pay is priced only from Monthly earnings or an Hourly
+ * wage, never inferred from CTC, so a terms-complete agreement is ready even
+ * when its legacy CTC fields are empty. The
  * anchor is `max(month first day, employment start)`, so a mid-month new hire
  * is priced from their joining date without repricing an established employee
  * for a mid-month rate edit.
@@ -47,6 +52,7 @@ import {
 } from '@/lib/logged-hours';
 import { resolveLoggedHoursEmployeeId } from '@/lib/logged-hours-source';
 import { resolveSalaryCtc, type SalaryCtcSource } from '@/lib/salary-ctc';
+import { payTermsOf } from '@/lib/salary-pay-terms';
 import {
 	resolveSalaryAgreementAt,
 	salaryMonthAnchor,
@@ -74,6 +80,36 @@ export type PayrollRunSalaryIssue =
 	| 'salary_profile_ambiguous'
 	| 'salary_ctc_missing'
 	| 'salary_ctc_invalid';
+
+/**
+ * Explicit Pay Basis readiness (#514), separate from the CTC `salary_issue`
+ * above. Generation prices only Monthly earnings or an Hourly wage, so a
+ * selected agreement whose terms are missing or conflicting cannot finalize
+ * even when its CTC resolves. The overtime rate is deliberately excluded:
+ * it is required only when overtime exists, which draft pricing checks.
+ */
+export type PayrollRunPayTermsIssue =
+	| 'pay_basis_missing'
+	| 'monthly_earnings_missing'
+	| 'hourly_wage_missing'
+	| 'pay_basis_conflicting';
+
+/** The explicit-terms gap of one selected agreement, or null when it can price. */
+export function payrollRunPayTermsIssue(
+	profile: Record<string, unknown> | null | undefined
+): PayrollRunPayTermsIssue | null {
+	if (!profile) return null;
+	const terms = payTermsOf(profile);
+	if (terms.conflicting_fields.length > 0) return 'pay_basis_conflicting';
+	if (terms.pay_basis === null) return 'pay_basis_missing';
+	if (terms.pay_basis === 'monthly' && terms.monthly_earnings === null) {
+		return 'monthly_earnings_missing';
+	}
+	if (terms.pay_basis === 'hourly' && terms.hourly_wage === null) {
+		return 'hourly_wage_missing';
+	}
+	return null;
+}
 
 /**
  * The pay stream a Salary Type selects (issue #506): `contract` selects the
@@ -151,6 +187,12 @@ export interface PayrollRunMember {
 	salary_type: string | null;
 	/** Salary readiness; `issue` remains employment-date-only. */
 	salary_issue: PayrollRunSalaryIssue | null;
+	/**
+	 * Explicit Pay Basis readiness (#514); null for unresolved agreements.
+	 * Optional so older/hand-built roster shapes stay readable; readers derive
+	 * it from `salary_profile` when absent.
+	 */
+	pay_terms_issue?: PayrollRunPayTermsIssue | null;
 	/**
 	 * Derived for the roster review (issue #506). Optional so older/hand-built
 	 * roster shapes stay readable; the review recomputes them from the salary
@@ -581,6 +623,7 @@ interface SelectedProfile {
 	profile_id: number | null;
 	salary_type: string | null;
 	salary_issue: PayrollRunSalaryIssue | null;
+	pay_terms_issue: PayrollRunPayTermsIssue | null;
 	salary_conflict_ids: number[];
 	salary_ctc_source: SalaryCtcSource;
 }
@@ -596,6 +639,7 @@ function unresolvedProfile(
 		profile_id: null,
 		salary_type: null,
 		salary_issue: issue,
+		pay_terms_issue: null,
 		salary_conflict_ids: [...conflictIds].sort((left, right) => left - right),
 		salary_ctc_source: 'none',
 	};
@@ -625,6 +669,7 @@ function selectedProfile(
 				: ctc.status === 'invalid'
 					? 'salary_ctc_invalid'
 					: null,
+		pay_terms_issue: payrollRunPayTermsIssue(normalized),
 		salary_conflict_ids: [],
 		salary_ctc_source: ctc.status === 'resolved' ? ctc.source : 'none',
 	};
@@ -770,6 +815,7 @@ interface ReviewSourceMember {
 	employment_end: string | null;
 	issue: PayrollRunMemberIssue | null;
 	salary_issue: PayrollRunSalaryIssue | null;
+	pay_terms_issue: PayrollRunPayTermsIssue | null;
 	salary_conflict_ids: number[];
 }
 
@@ -822,17 +868,29 @@ function reviewBlockers(
 			action:
 				'End-date or cancel the duplicate agreements so exactly one Salary Profile covers this date.',
 		});
-	} else if (member.salary_issue === 'salary_ctc_missing') {
+	} else if (member.pay_terms_issue === 'pay_basis_missing') {
 		blockers.push({
-			code: member.salary_issue,
-			message: `Salary Profile ${member.profile_id ?? 'unknown'} has no monthly CTC`,
-			action: `Add the agreed monthly CTC to Salary Profile ${member.profile_id ?? '(unknown)'}.`,
+			code: member.pay_terms_issue,
+			message: `Salary Profile ${member.profile_id ?? 'unknown'} has no explicit Pay Basis`,
+			action: `Record Monthly earnings or an Hourly wage on Salary Profile ${member.profile_id ?? '(unknown)'} — payroll never infers pay from CTC.`,
 		});
-	} else if (member.salary_issue === 'salary_ctc_invalid') {
+	} else if (member.pay_terms_issue === 'monthly_earnings_missing') {
 		blockers.push({
-			code: member.salary_issue,
-			message: `Salary Profile ${member.profile_id ?? 'unknown'} has an invalid monthly CTC`,
-			action: `Correct the monthly CTC on Salary Profile ${member.profile_id ?? '(unknown)'} — payroll will not guess an amount.`,
+			code: member.pay_terms_issue,
+			message: `Salary Profile ${member.profile_id ?? 'unknown'} has no explicit Monthly earnings`,
+			action: `Enter the agreed Monthly earnings on Salary Profile ${member.profile_id ?? '(unknown)'}.`,
+		});
+	} else if (member.pay_terms_issue === 'hourly_wage_missing') {
+		blockers.push({
+			code: member.pay_terms_issue,
+			message: `Salary Profile ${member.profile_id ?? 'unknown'} has no explicit Hourly wage`,
+			action: `Enter the agreed Hourly wage on Salary Profile ${member.profile_id ?? '(unknown)'}.`,
+		});
+	} else if (member.pay_terms_issue === 'pay_basis_conflicting') {
+		blockers.push({
+			code: member.pay_terms_issue,
+			message: `Salary Profile ${member.profile_id ?? 'unknown'} has conflicting pay terms`,
+			action: `Correct Salary Profile ${member.profile_id ?? '(unknown)'} so only the chosen Pay Basis amount is recorded.`,
 		});
 	}
 	if (blockers.length === 0 && hasSlip === false) {
@@ -943,6 +1001,9 @@ export function buildPayrollRunRosterReview(
 				(member.salary_profile === null || member.salary_profile === undefined
 					? 'salary_profile_missing'
 					: null),
+			pay_terms_issue:
+				member.pay_terms_issue ??
+				payrollRunPayTermsIssue(member.salary_profile ?? null),
 			salary_conflict_ids: member.salary_conflict_ids ?? [],
 		})),
 		roster.excluded ?? [],
@@ -974,6 +1035,7 @@ export function buildFrozenPayrollRunRosterReview(
 			employment_end: member.employment_end,
 			issue: null,
 			salary_issue: null,
+			pay_terms_issue: null,
 			salary_conflict_ids: [],
 		})),
 		[],
@@ -1099,6 +1161,7 @@ export function buildPayrollRunRoster(
 			profile_id: profile.profile_id,
 			salary_type: profile.salary_type,
 			salary_issue: profile.salary_issue,
+			pay_terms_issue: profile.pay_terms_issue,
 			...employmentInMonth(dates.start, dates.end, monthStart, monthEnd),
 			pay_stream: payrollRunPayStream(profile.salary_type),
 			salary_conflict_ids: profile.salary_conflict_ids,
@@ -1369,16 +1432,28 @@ function freezeBlockers(roster: PayrollRunRoster): string[] {
 					ids ? ` (ids ${ids})` : ''
 				} — review the salary timeline`
 			);
-		} else if (salaryIssue === 'salary_ctc_missing') {
-			blockers.push(`${label} has a Salary Profile with no monthly CTC`);
-		} else if (salaryIssue === 'salary_ctc_invalid') {
+		}
+		// #514: the frozen roster must be priceable from explicit Pay Basis
+		// terms. The CTC `salary_issue` codes above stay disclosed for cost
+		// reporting but no longer gate freezing — a terms-complete agreement
+		// freezes even when its legacy CTC fields are empty.
+		const payTermsIssue =
+			member.pay_terms_issue ??
+			payrollRunPayTermsIssue(member.salary_profile ?? null);
+		if (
+			payTermsIssue !== null &&
+			salaryIssue !== 'salary_profile_missing' &&
+			salaryIssue !== 'salary_profile_ambiguous'
+		) {
 			blockers.push(
-				`${label} has an invalid monthly CTC on Salary Profile ${
-					member.profile_id ?? 'unknown'
-				}`
+				`${label} has a Salary Profile without explicit pay terms (${payTermsIssue})`
 			);
 		}
-		if (salaryIssue === null) {
+		if (
+			salaryIssue === null ||
+			salaryIssue === 'salary_ctc_missing' ||
+			salaryIssue === 'salary_ctc_invalid'
+		) {
 			if (member.salary_profile === null) {
 				blockers.push(`${label} has no Salary Profile`);
 			}

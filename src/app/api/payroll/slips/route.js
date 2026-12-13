@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { dbConnect } from '@/utils/database';
+import { dbConnect, withTransaction } from '@/utils/database';
 import {
 	ensurePermission,
 	RESOURCES,
@@ -236,9 +236,45 @@ export async function GET(request) {
 	}
 }
 
+/** Payment statuses a slip may carry; anything else is refused (#514). */
+const PAYMENT_STATUSES = ['pending', 'processed', 'paid', 'hold'];
+
+/** `YYYY-MM-DD` that is a real calendar date, or null when it is not. */
+function paymentDateOrNull(value) {
+	const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value ?? '').trim());
+	if (!match) return null;
+	const [date] = match;
+	const parsed = new Date(`${date}T00:00:00Z`);
+	return Number.isNaN(parsed.getTime()) ||
+		parsed.toISOString().slice(0, 10) !== date
+		? null
+		: date;
+}
+
+/** A DATE column as `YYYY-MM-DD`, or '' when it was never set. */
+function dateOnly(value) {
+	if (value == null) return '';
+	const match = /^(\d{4}-\d{2}-\d{2})/.exec(String(value));
+	return match ? match[1] : '';
+}
+
 /**
- * PUT - Update payroll slip payment status
+ * PUT - Update payroll slip payment fields (individual dated payment, #514)
  * Note: Other fields are immutable (snapshot history)
+ *
+ * The write runs in one transaction holding the month's Payroll Run row lock
+ * (`FOR UPDATE`), then the slip row lock, so it serialises with Finalize,
+ * Reopen and the bulk mark-paid batch. Safeguards:
+ *  - an unknown payment status or an unreal payment date is refused (400)
+ *    before any write;
+ *  - a slip may become (or stay) `paid` only while its Payroll Run is locked
+ *    (finalized/paid) — payment belongs to a locked month, exactly like the
+ *    bulk batch (409 `payroll_run_not_finalized`);
+ *  - a paid slip cannot return to an unpaid status (409 `payroll_slip_paid`):
+ *    once money is recorded as paid, the month stays locked and corrections
+ *    flow as traced adjustments (#515), never by un-paying history.
+ * A payment with no supplied or recorded date is dated with the action date,
+ * so every paid slip carries a real payment date.
  */
 export async function PUT(request) {
 	// RBAC check
@@ -250,10 +286,9 @@ export async function PUT(request) {
 	if (authResult instanceof Response) return authResult;
 	if (!authResult.authorized) return authResult.response;
 
-	let db;
 	try {
 		const { id, payment_status, payment_date, payment_reference, remarks } =
-			await request.json();
+			await request.json().catch(() => ({}));
 
 		if (!id) {
 			return NextResponse.json(
@@ -262,75 +297,174 @@ export async function PUT(request) {
 			);
 		}
 
-		db = await dbConnect();
+		// Shape refusals happen before any database work (#514).
+		const hasStatus =
+			payment_status !== undefined &&
+			payment_status !== null &&
+			payment_status !== '';
+		if (hasStatus && !PAYMENT_STATUSES.includes(payment_status)) {
+			return NextResponse.json(
+				{
+					success: false,
+					code: 'invalid_payment_status',
+					error: `Invalid payment status "${payment_status}" — expected one of ${PAYMENT_STATUSES.join(', ')}.`,
+				},
+				{ status: 400 }
+			);
+		}
+		const hasDate =
+			payment_date !== undefined &&
+			payment_date !== null &&
+			String(payment_date).trim() !== '';
+		const requestedDate = hasDate ? paymentDateOrNull(payment_date) : null;
+		if (hasDate && !requestedDate) {
+			return NextResponse.json(
+				{
+					success: false,
+					code: 'invalid_payment_date',
+					error: 'A payment date must be a real calendar date (format: YYYY-MM-DD).',
+				},
+				{ status: 400 }
+			);
+		}
 
-		// Read the row before the write: the audit trail has to hold the payment
-		// state this change displaced, not what the caller claims it was.
-		const [priorRows] = await db.execute(
-			`SELECT id, employee_id, month, payment_status, payment_date,
+		const outcome = await withTransaction(async (db) => {
+			// Read the row before the write: the audit trail has to hold the payment
+			// state this change displaced, not what the caller claims it was.
+			const [priorRows] = await db.execute(
+				`SELECT id, employee_id, month, payment_status, payment_date,
               payment_reference, remarks
          FROM payroll_slips
         WHERE id = ?
         LIMIT 1`,
-			[id]
-		);
-		const slip = priorRows[0] || null;
+				[id]
+			);
+			const slip = priorRows[0] || null;
 
-		// Only allow updating payment-related fields (slip data is immutable).
-		//
-		// Every column is COALESCEd and every binding is `?? null`, because BOTH
-		// halves of that are load-bearing:
-		//   - mysql2's execute() throws "Bind parameters must not contain
-		//     undefined" on a single undefined binding, so an omitted field used to
-		//     fail the whole request with a 500 instead of updating the rest.
-		//   - the COALESCE is what makes an omitted field mean "leave it alone".
-		//     Binding NULL without it would wipe a recorded payment_date every time
-		//     someone only changed the status.
-		// The admin Reports edit form is the only caller and sends exactly
-		// { id, payment_status, remarks }.
-		const [result] = await db.execute(
-			`UPDATE payroll_slips 
+			// A slip id that matched nothing changed nothing: keep the
+			// established no-op success contract, with no audit entry.
+			if (!slip) {
+				return {
+					status: 200,
+					body: {
+						success: true,
+						message: 'Payroll slip updated successfully',
+					},
+				};
+			}
+
+			const period = payrollPeriod(slip.month);
+			// Lock order matches Finalize/Reopen: run row first, then the slip.
+			const run = period
+				? await findPayrollRun(db, period, { forUpdate: true })
+				: null;
+			const [lockedRows] = await db.execute(
+				`SELECT id, employee_id, month, payment_status, payment_date,
+              payment_reference, remarks
+         FROM payroll_slips
+        WHERE id = ?
+        LIMIT 1 FOR UPDATE`,
+				[id]
+			);
+			const current = lockedRows[0] || slip;
+
+			if (
+				current.payment_status === 'paid' &&
+				hasStatus &&
+				payment_status !== 'paid'
+			) {
+				return {
+					status: 409,
+					body: {
+						success: false,
+						code: 'payroll_slip_paid',
+						error: 'A paid Payroll Slip cannot return to unpaid — corrections to a paid slip are recorded as adjustments in a later month.',
+					},
+				};
+			}
+
+			const nextStatus = hasStatus
+				? payment_status
+				: current.payment_status;
+			// The date binding stays null (COALESCE keeps the recorded date)
+			// unless the caller supplied one, or this payment needs one (#514).
+			let dateBinding = requestedDate;
+			if (nextStatus === 'paid') {
+				if (!isRunLocked(run)) {
+					return {
+						status: 409,
+						body: {
+							success: false,
+							code: 'payroll_run_not_finalized',
+							error: `Cannot mark this Payroll Slip paid: its Payroll Run for ${period ? formatMonth(period.month) : 'the month'} is not finalized.`,
+						},
+					};
+				}
+				if (!dateBinding) {
+					const recorded = dateOnly(current.payment_date);
+					if (!paymentDateOrNull(recorded)) {
+						dateBinding = new Date().toISOString().slice(0, 10);
+					}
+				}
+			}
+
+			// Only allow updating payment-related fields (slip data is immutable).
+			//
+			// Every column is COALESCEd and every binding is `?? null`, because BOTH
+			// halves of that are load-bearing:
+			//   - mysql2's execute() throws "Bind parameters must not contain
+			//     undefined" on a single undefined binding, so an omitted field used to
+			//     fail the whole request with a 500 instead of updating the rest.
+			//   - the COALESCE is what makes an omitted field mean "leave it alone".
+			//     Binding NULL without it would wipe a recorded payment_date every time
+			//     someone only changed the status.
+			const [result] = await db.execute(
+				`UPDATE payroll_slips 
        SET payment_status = COALESCE(?, payment_status),
            payment_date = COALESCE(?, payment_date),
            payment_reference = COALESCE(?, payment_reference),
            remarks = COALESCE(?, remarks)
        WHERE id = ?`,
-			[
-				payment_status ?? null,
-				payment_date ?? null,
-				payment_reference ?? null,
-				remarks ?? null,
-				id,
-			]
-		);
+				[
+					hasStatus ? payment_status : null,
+					dateBinding,
+					payment_reference ?? null,
+					remarks ?? null,
+					id,
+				]
+			);
 
-		// A slip id that matched nothing changed nothing, so there is nobody to
-		// attribute. Payment is tracked per slip, so this is the entry that says
-		// who marked it paid and when.
-		if (result.affectedRows > 0 && slip) {
-			const period = payrollPeriod(slip.month);
-			await recordPayrollAudit(db, {
-				entityType: PAYROLL_AUDIT_ENTITY.PAYROLL_SLIP,
-				entityId: slip.id,
-				action: PAYROLL_AUDIT_ACTION.UPDATE,
-				employeeId: slip.employee_id,
-				month: period ? period.monthNumber : null,
-				year: period ? period.year : null,
-				performedBy: authResult.user?.id,
-				oldValues: auditSnapshot(slip),
-				newValues: auditSnapshot({
-					payment_status,
-					payment_date,
-					payment_reference,
-					remarks,
-				}),
-			});
-		}
+			// Payment is tracked per slip, so this is the entry that says
+			// who marked it paid and when.
+			if (result.affectedRows > 0) {
+				await recordPayrollAudit(db, {
+					entityType: PAYROLL_AUDIT_ENTITY.PAYROLL_SLIP,
+					entityId: current.id,
+					action: PAYROLL_AUDIT_ACTION.UPDATE,
+					employeeId: current.employee_id,
+					month: period ? period.monthNumber : null,
+					year: period ? period.year : null,
+					performedBy: authResult.user?.id,
+					oldValues: auditSnapshot(current),
+					newValues: auditSnapshot({
+						payment_status: hasStatus ? payment_status : undefined,
+						payment_date: dateBinding ?? undefined,
+						payment_reference,
+						remarks,
+					}),
+				});
+			}
 
-		return NextResponse.json({
-			success: true,
-			message: 'Payroll slip updated successfully',
+			return {
+				status: 200,
+				body: {
+					success: true,
+					message: 'Payroll slip updated successfully',
+				},
+			};
 		});
+
+		return NextResponse.json(outcome.body, { status: outcome.status });
 	} catch (error) {
 		console.error('PUT /api/payroll/slips error:', error);
 		return NextResponse.json(
@@ -341,8 +475,6 @@ export async function PUT(request) {
 			},
 			{ status: 500 }
 		);
-	} finally {
-		if (db) db.release();
 	}
 }
 
@@ -392,6 +524,22 @@ export async function DELETE(request) {
 				`SELECT id, employee_id, month, payment_status, payment_date, payment_reference
            FROM payroll_slips`
 			);
+
+			// A paid slip is payment history: wiping it would leave no record
+			// that the money was paid (#514). Refuse while any slip is paid.
+			if (doomed.some((slip) => slip.payment_status === 'paid')) {
+				const paidCount = doomed.filter(
+					(slip) => slip.payment_status === 'paid'
+				).length;
+				return NextResponse.json(
+					{
+						success: false,
+						code: 'payroll_slip_paid',
+						error: `Cannot delete all Payroll Slips: ${paidCount} Payroll Slip${paidCount === 1 ? ' is' : 's are'} already paid.`,
+					},
+					{ status: 409 }
+				);
+			}
 
 			// Traced adjustments applied to the doomed slips return to
 			// pending first (#515): the applied FK is RESTRICT and pairs
@@ -464,6 +612,19 @@ export async function DELETE(request) {
 					error: `Cannot delete this Payroll Slip: ${formatMonth(
 						period.month
 					)} is locked by its finalized Payroll Run.`,
+				},
+				{ status: 409 }
+			);
+		}
+
+		// A paid slip is payment history and cannot be deleted (#514) — even
+		// in a draft month, deleting it would erase the payment record.
+		if (slips[0].payment_status === 'paid') {
+			return NextResponse.json(
+				{
+					success: false,
+					code: 'payroll_slip_paid',
+					error: 'Cannot delete this Payroll Slip: it is already paid.',
 				},
 				{ status: 409 }
 			);

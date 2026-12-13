@@ -1820,7 +1820,8 @@ describe('salary statutory evidence — India rules (#511)', () => {
 		expect(Number(state.canonical[0].eps_member)).toBe(1);
 		expect(Number(state.canonical[0].is_person_with_disability)).toBe(1);
 		expect(Number(state.canonical[0].lwf_exempted)).toBe(1);
-		expect(state.canonical[0].pf_wage_ceiling).toBe('actual');
+		expect(Number(state.canonical[0].contribute_on_actual_pf_wage)).toBe(1);
+		expect(state.canonical[0].pf_wage_ceiling).toBeUndefined();
 		expect(state.audit[0].newValues?.employment_state).toBe('Maharashtra');
 	});
 
@@ -1856,7 +1857,7 @@ describe('salary statutory evidence — India rules (#511)', () => {
 					employee_gender: 'Female',
 					date_of_birth: '1961-05-01',
 					eps_member: 1,
-					pf_wage_ceiling: 'actual',
+					contribute_on_actual_pf_wage: 1,
 				}),
 			],
 		});
@@ -1884,6 +1885,7 @@ describe('salary statutory evidence — India rules (#511)', () => {
 		expect(revision?.employment_state).toBe('Maharashtra');
 		expect(revision?.employee_gender).toBe('Female');
 		expect(Number(revision?.eps_member)).toBe(1);
-		expect(revision?.pf_wage_ceiling).toBe('actual');
+		expect(Number(revision?.contribute_on_actual_pf_wage)).toBe(1);
+		expect(revision?.pf_wage_ceiling).toBeUndefined();
 	});
 });

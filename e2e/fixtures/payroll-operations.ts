@@ -36,7 +36,14 @@ import {
 	loadPayrollTime,
 	type PayrollTimeExecutor,
 } from '@/server/payroll-time';
-import { payrollTimeFingerprint } from '@/server/payroll-drafts';
+import {
+	incomeTaxEvidenceFingerprint,
+	payrollTimeFingerprint,
+} from '@/server/payroll-drafts';
+import {
+	statutoryEvidenceFingerprint,
+	statutoryEvidenceOf,
+} from '@/server/payroll-drafts/statutory';
 import { fitIdentifier } from '../../scripts/e2e/contracts.ts';
 import { createJourneyUser, type JourneyUser } from './journey-user.ts';
 import { seedPayrollTimeEvidence } from './payroll-generation.ts';
@@ -698,6 +705,152 @@ export async function readPayrollRunState(
 }
 
 /**
+ * Read one whole month's persisted run state for a roster of Employees:
+ * the run row (by id), every slip of those Employees (real generation or
+ * authored), its frozen rosters, salary-use rows, employer-cost allocations
+ * and audits. This is the mixed-roster companion to `readPayrollRunState`,
+ * which reads the single authored slip of the operations fixtures.
+ */
+export async function readPayrollMonthState(
+	connection: Connection,
+	input: { runId: number; employeeIds: readonly number[] }
+): Promise<PayrollRunState> {
+	if (input.employeeIds.length === 0) {
+		throw new Error('[payroll-operations] month state needs an employee.');
+	}
+	const placeholders = input.employeeIds.map(() => '?').join(', ');
+	const [runRows] = await connection.execute<PayrollRunRow[]>(
+		`SELECT id, status, total_employees, total_gross, total_deductions,
+            total_net_pay, total_employer_contribution, finalized_by, finalized_at
+       FROM payroll_runs
+      WHERE id = ?
+      LIMIT 1`,
+		[input.runId]
+	);
+	const [slipRows] = await connection.execute<PayrollSlipRow[]>(
+		`SELECT id, employee_id, month, payment_status, payment_date,
+            payment_reference, total_earnings, total_deductions, net_pay,
+            employer_cost, calculation_snapshot
+       FROM payroll_slips
+      WHERE employee_id IN (${placeholders})
+      ORDER BY employee_id, id`,
+		[...input.employeeIds]
+	);
+	const [rosterRows] = await connection.execute<PayrollRosterRow[]>(
+		`SELECT run_id, month, version, frozen_by, members
+       FROM payroll_run_rosters
+      WHERE run_id = ? AND isDelete = 0
+      ORDER BY version`,
+		[input.runId]
+	);
+	const [useRows] = await connection.execute<PayrollUseRow[]>(
+		`SELECT employee_id, month, agreement_id, agreement_source, evidence
+       FROM employee_salary_payroll_use
+      WHERE employee_id IN (${placeholders})
+      ORDER BY id`,
+		[...input.employeeIds]
+	);
+	const slipIds = slipRows.map((row) => Number(row.id));
+	const allocationRows: PayrollAllocationRow[] = [];
+	if (slipIds.length > 0) {
+		const [rows] = await connection.execute<PayrollAllocationRow[]>(
+			`SELECT payroll_slip_id, version, recorded_employer_cost, pay_stream
+       FROM payroll_employee_allocations
+      WHERE payroll_slip_id IN (${slipIds.map(() => '?').join(', ')})
+      ORDER BY version, payroll_slip_id`,
+			slipIds
+		);
+		allocationRows.push(...rows);
+	}
+	const [auditRows] = await connection.execute<PayrollAuditRow[]>(
+		`SELECT entity_type, entity_id, action, employee_id, payroll_run_id
+       FROM payroll_audit_logs
+      WHERE payroll_run_id = ? OR employee_id IN (${placeholders})
+      ORDER BY id`,
+		[input.runId, ...input.employeeIds]
+	);
+
+	const run = runRows[0];
+	return {
+		run: run
+			? {
+					id: Number(run.id),
+					status: String(run.status),
+					totalEmployees: nullableInteger(run.total_employees),
+					totalGross: nullableNumber(run.total_gross),
+					totalDeductions: nullableNumber(run.total_deductions),
+					totalNetPay: nullableNumber(run.total_net_pay),
+					totalEmployerContribution: nullableNumber(
+						run.total_employer_contribution
+					),
+					finalizedBy: nullableInteger(run.finalized_by),
+					finalizedAt: textOrNull(run.finalized_at),
+				}
+			: null,
+		slips: slipRows.map((row) => ({
+			id: Number(row.id),
+			employeeId: Number(row.employee_id),
+			month: dateOnly(row.month),
+			paymentStatus: textOrNull(row.payment_status),
+			paymentDate: dateOnly(row.payment_date),
+			paymentReference: textOrNull(row.payment_reference),
+			totalEarnings: nullableNumber(row.total_earnings),
+			totalDeductions: nullableNumber(row.total_deductions),
+			netPay: nullableNumber(row.net_pay),
+			employerCost: nullableNumber(row.employer_cost),
+			calculationSnapshot: parseJsonObject(row.calculation_snapshot),
+		})),
+		rosters: rosterRows.map((row) => ({
+			runId: Number(row.run_id),
+			month: dateOnly(row.month),
+			version: Number(row.version),
+			frozenBy: nullableInteger(row.frozen_by),
+			members: parseRosterMembers(row.members),
+		})),
+		uses: useRows.map((row) => ({
+			employeeId: Number(row.employee_id),
+			month: dateOnly(row.month),
+			agreementId: nullableInteger(row.agreement_id),
+			agreementSource: textOrNull(row.agreement_source),
+			evidence: String(row.evidence),
+		})),
+		allocations: allocationRows.map((row) => ({
+			payrollSlipId: Number(row.payroll_slip_id),
+			version: Number(row.version),
+			recordedEmployerCost: Number(row.recorded_employer_cost),
+			payStream: String(row.pay_stream),
+		})),
+		audits: auditRows.map((row) => ({
+			entityType: String(row.entity_type),
+			entityId: Number(row.entity_id),
+			action: String(row.action),
+			employeeId: nullableInteger(row.employee_id),
+			payrollRunId: nullableInteger(row.payroll_run_id),
+		})),
+	};
+}
+
+/**
+ * Record explicit monthly Pay Basis terms on one Salary Profile directly
+ * (the input change HR makes in the Salary Profile workspace): the mixed
+ * roster journey resolves its CTC-only Employee this way, then generates
+ * the draft for real instead of seeding its slip.
+ */
+export async function setExplicitMonthlyTerms(
+	connection: Connection,
+	profileId: number,
+	terms: { monthlyEarnings: number; overtimeRate: number }
+): Promise<void> {
+	await connection.execute(
+		`UPDATE employee_salary_profile
+        SET pay_basis = 'monthly', monthly_earnings = ?, hourly_wage = NULL,
+            overtime_rate = ?
+      WHERE id = ?`,
+		[terms.monthlyEarnings, terms.overtimeRate, profileId]
+	);
+}
+
+/**
  * Read the one persisted rate row matching the authored period and value, with
  * its Component Rate audit entries. A missing row is null, never an exception.
  */
@@ -977,6 +1130,17 @@ async function authoredSnapshot(
 			employmentEnd: null,
 		}
 	);
+	// Current-evidence fingerprints (#511/#512), computed with the
+	// production helpers over the recorded profile row: without the
+	// statutory-evidence block (or with a stale tax fingerprint) the
+	// readiness/finalize stale check flags this authored draft
+	// `statutory_changed`/`income_tax_changed` even though nothing changed.
+	const [profileRows] = await connection.execute<RowDataPacket[]>(
+		'SELECT * FROM employee_salary_profile WHERE id = ? LIMIT 1',
+		[employee.salaryProfileId]
+	);
+	const profileRow = (profileRows[0] ?? {}) as Record<string, unknown>;
+	const statutoryEvidence = statutoryEvidenceOf(profileRow);
 	return {
 		version: 1,
 		month: slot.monthDate,
@@ -1035,7 +1199,24 @@ async function authoredSnapshot(
 			pf_admin: money.pfAdmin,
 			edli: money.edli,
 		},
-		income_tax: { tds: money.tds, tds_percentage: null },
+		statutory_evidence: {
+			...statutoryEvidence,
+			fingerprint: statutoryEvidenceFingerprint(statutoryEvidence),
+			pf: null,
+			esic: null,
+			pt: null,
+			lwf: null,
+		},
+		income_tax: {
+			tds: money.tds,
+			tds_percentage: 0,
+			method: 'percentage',
+			evidence_fingerprint: incomeTaxEvidenceFingerprint({
+				month: slot.monthDate,
+				profile: profileRow,
+				salaryType: 'monthly',
+			}),
+		},
 		adjustments: [],
 		earnings: {
 			monthly_earnings_prorated: money.monthlyEarnings,
@@ -1077,6 +1258,7 @@ async function authoredSnapshot(
 			net_pay: money.netPay,
 			total_employer_contributions: money.totalEmployerContributions,
 			employer_cost: money.employerCost,
+			adjustment_amount: 0,
 		},
 	};
 }

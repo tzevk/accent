@@ -497,6 +497,67 @@ describe('loadStalePayrollEmployees', () => {
 		]);
 	});
 
+	it('flags a slip stale when classified time cannot be loaded (#514)', async () => {
+		const current = await loadPayrollDraftCalculation(
+			executor as never,
+			monthlyMember,
+			'2026-02-01'
+		);
+		mocks.loadPayrollTime.mockRejectedValue(new Error('time unavailable'));
+
+		const stale = await loadStalePayrollEmployees(
+			executor as never,
+			'2026-02-01',
+			[monthlyMember],
+			[
+				{
+					employee_id: 7,
+					name: 'Asha Rao',
+					calculation_snapshot: current.calculation_snapshot,
+				},
+			]
+		);
+
+		expect(stale).toEqual([
+			{ employee_id: 7, employee_name: 'Asha Rao', reason: 'time_changed' },
+		]);
+	});
+
+	it('flags a slip stale when pending adjustments cannot be loaded (#514)', async () => {
+		const current = await loadPayrollDraftCalculation(
+			executor as never,
+			monthlyMember,
+			'2026-02-01',
+			{ adjustments: [] }
+		);
+		const failingExecutor = {
+			execute: vi.fn(async (sql: string) => {
+				if (String(sql).includes('FROM payroll_adjustments')) {
+					throw new Error('adjustments unavailable');
+				}
+				return [[], undefined];
+			}),
+			query: vi.fn(async () => [[], undefined]),
+		};
+
+		const stale = await loadStalePayrollEmployees(
+			failingExecutor as never,
+			'2026-02-01',
+			[monthlyMember],
+			[
+				{
+					employee_id: 7,
+					name: 'Asha Rao',
+					calculation_snapshot: current.calculation_snapshot,
+				},
+			]
+		);
+
+		expect(stale).toEqual([
+			{ employee_id: 7, employee_name: 'Asha Rao', reason: 'adjustments_changed' },
+		]);
+	});
+
 	it('flags a slip when the recorded tax opening figure changes (#512)', async () => {
 		const opening = {
 			tax_slab_name: null,

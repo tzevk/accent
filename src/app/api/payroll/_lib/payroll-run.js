@@ -18,6 +18,7 @@ import {
 	loadFrozenPayrollRunRoster,
 	loadPayrollRunRoster,
 } from '@/lib/payroll-run-roster';
+import { payTermsOf } from '@/lib/salary-pay-terms';
 import {
 	findStalePayrollEmployees,
 	loadStalePayrollEmployees,
@@ -37,6 +38,13 @@ export const SALARY_ISSUE = Object.freeze({
 	AMBIGUOUS_PROFILE: 'salary_profile_ambiguous',
 	MISSING_CTC: 'salary_ctc_missing',
 	INVALID_CTC: 'salary_ctc_invalid',
+	// Explicit Pay Basis readiness (#514): the codes generation refuses on.
+	// The CTC codes above stay for cost reporting; payroll readiness and
+	// finalization gate on these instead.
+	PAY_BASIS_MISSING: 'pay_basis_missing',
+	MONTHLY_EARNINGS_MISSING: 'monthly_earnings_missing',
+	HOURLY_WAGE_MISSING: 'hourly_wage_missing',
+	PAY_BASIS_CONFLICTING: 'pay_basis_conflicting',
 });
 
 /**
@@ -47,6 +55,35 @@ export const SALARY_ISSUE = Object.freeze({
 export function salaryIssueOf(member) {
 	if (member.salary_issue) return member.salary_issue;
 	return member.salary_profile ? null : SALARY_ISSUE.MISSING_PROFILE;
+}
+
+/**
+ * The member's explicit Pay Basis issue (#514), or null when its selected
+ * agreement prices the month. `pay_terms_issue` wins when the roster carries
+ * it; older/hand-built shapes derive it from the selected profile, so a
+ * CTC-only agreement reads as missing terms instead of ready. Unresolved
+ * agreements (missing/ambiguous) return null here — they are named by
+ * `salaryIssueOf`, never double-counted as unpriced.
+ */
+export function payTermsIssueOf(member) {
+	if (!member) return null;
+	if (member.pay_terms_issue !== undefined) return member.pay_terms_issue;
+	// Same derivation as the roster's `payrollRunPayTermsIssue`, kept on the
+	// pure terms projection so hand-built/older members agree with the loader.
+	const profile = member.salary_profile ?? null;
+	if (!profile) return null;
+	const terms = payTermsOf(profile);
+	if (terms.conflicting_fields.length > 0) {
+		return SALARY_ISSUE.PAY_BASIS_CONFLICTING;
+	}
+	if (terms.pay_basis === null) return SALARY_ISSUE.PAY_BASIS_MISSING;
+	if (terms.pay_basis === 'monthly' && terms.monthly_earnings === null) {
+		return SALARY_ISSUE.MONTHLY_EARNINGS_MISSING;
+	}
+	if (terms.pay_basis === 'hourly' && terms.hourly_wage === null) {
+		return SALARY_ISSUE.HOURLY_WAGE_MISSING;
+	}
+	return null;
 }
 
 /** The roster's salary issue code as a sentence a route can return. */
@@ -60,6 +97,14 @@ export function salaryIssueLabel(issue) {
 			return 'the Salary Profile has no monthly CTC';
 		case SALARY_ISSUE.INVALID_CTC:
 			return 'the Salary Profile monthly CTC is invalid';
+		case SALARY_ISSUE.PAY_BASIS_MISSING:
+			return 'no explicit Pay Basis is recorded — payroll never infers pay from CTC';
+		case SALARY_ISSUE.MONTHLY_EARNINGS_MISSING:
+			return 'no explicit Monthly earnings amount is recorded';
+		case SALARY_ISSUE.HOURLY_WAGE_MISSING:
+			return 'no explicit Hourly wage amount is recorded';
+		case SALARY_ISSUE.PAY_BASIS_CONFLICTING:
+			return 'conflicting pay terms are recorded';
 		default:
 			return 'the Salary Profile cannot price the month';
 	}
@@ -337,9 +382,9 @@ export async function summarizeMonthSlips(db, month) {
  *
  * Salary gaps are counted apart from `employment_issue_count`: a missing
  * agreement (`missing_profile_count`), competing covering agreements
- * (`ambiguous_salary_count`) and an existing agreement with no usable CTC
- * (`unpriced_salary_count`). Salary ambiguity is never reported as an
- * employment-date problem.
+ * (`ambiguous_salary_count`) and an existing agreement without explicit Pay
+ * Basis terms (`unpriced_salary_count`, #514 — never inferred from CTC).
+ * Salary ambiguity is never reported as an employment-date problem.
  *
  * Issue #506 adds the whole-month roster review beside the counts: `roster`
  * (both streams, employment dates, partial months, excluded employees),
@@ -440,15 +485,20 @@ export async function loadPayrollRunReadiness(db, period, run, slips) {
 	const ambiguousSalaryCount = salaryReady.filter(
 		(member) => salaryIssueOf(member) === SALARY_ISSUE.AMBIGUOUS_PROFILE
 	).length;
-	const unpricedSalaryCount = salaryReady.filter((member) => {
+	// #514: readiness prices from explicit Pay Basis terms only. A
+	// terms-complete agreement is eligible even when its legacy CTC fields
+	// are empty; a CTC-only agreement is unpriced, named by its terms gap.
+	const unpricedSalaryCount = salaryReady.filter(
+		(member) => payTermsIssueOf(member) !== null
+	).length;
+	const eligible = salaryReady.filter((member) => {
 		const issue = salaryIssueOf(member);
 		return (
-			issue === SALARY_ISSUE.MISSING_CTC || issue === SALARY_ISSUE.INVALID_CTC
+			issue !== SALARY_ISSUE.MISSING_PROFILE &&
+			issue !== SALARY_ISSUE.AMBIGUOUS_PROFILE &&
+			payTermsIssueOf(member) === null
 		);
-	}).length;
-	const eligible = salaryReady.filter(
-		(member) => salaryIssueOf(member) === null
-	);
+	});
 	const memberIds = new Set(
 		members.map((member) => Number(member.employee_id))
 	);

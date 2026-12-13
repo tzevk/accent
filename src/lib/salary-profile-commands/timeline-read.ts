@@ -146,6 +146,19 @@ function settingsOf(row: SalaryProfileRow): Record<string, unknown> {
 	) {
 		settings.std_hours_per_day = row.standard_hours_per_day;
 	}
+	// Canonical rows record the PF-wage election only as the
+	// `contribute_on_actual_pf_wage` flag; legacy rows carry the
+	// `pf_wage_ceiling` enum column. Surface the flag as the alias so
+	// DTO consumers see one `actual` election either way.
+	if (
+		(settings.pf_wage_ceiling === undefined ||
+			settings.pf_wage_ceiling === null) &&
+		(row.contribute_on_actual_pf_wage === 1 ||
+			row.contribute_on_actual_pf_wage === '1' ||
+			row.contribute_on_actual_pf_wage === true)
+	) {
+		settings.pf_wage_ceiling = 'actual';
+	}
 	return settings;
 }
 

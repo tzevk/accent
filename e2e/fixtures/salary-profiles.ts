@@ -211,7 +211,6 @@ export interface SalaryAgreementRow {
 	isPersonWithDisability: number | null;
 	lwfExempted: number | null;
 	ptExempted: number | null;
-	pfWageCeiling: string | null;
 }
 
 export interface SalaryUseRow {
@@ -598,7 +597,7 @@ export async function readSalaryProfilesState(
             retention_applicable, insurance_applicable, bonus_applicable,
             incentive_applicable, employment_state, employee_gender,
             date_of_birth, eps_member, contribute_on_actual_pf_wage,
-            is_person_with_disability, lwf_exempted, pt_exempted, pf_wage_ceiling
+            is_person_with_disability, lwf_exempted, pt_exempted
        FROM employee_salary_profile
       WHERE employee_id IN (${placeholders})
       ORDER BY employee_id, effective_from, id`,
@@ -1134,7 +1133,6 @@ function mapAgreement(row: AgreementReadRow): SalaryAgreementRow {
 		isPersonWithDisability: nullableInteger(row.is_person_with_disability),
 		lwfExempted: nullableInteger(row.lwf_exempted),
 		ptExempted: nullableInteger(row.pt_exempted),
-		pfWageCeiling: textOrNull(row.pf_wage_ceiling),
 	};
 }
 
@@ -1226,7 +1224,6 @@ interface AgreementReadRow extends RowDataPacket {
 	is_person_with_disability: number | null;
 	lwf_exempted: number | null;
 	pt_exempted: number | null;
-	pf_wage_ceiling: string | null;
 }
 
 interface UseReadRow extends RowDataPacket {

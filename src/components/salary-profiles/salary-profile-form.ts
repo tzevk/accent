@@ -602,7 +602,10 @@ export function draftFromAgreement(
 		employee_gender: textValue(settings.employee_gender),
 		date_of_birth: datePart(settings.date_of_birth),
 		pf_wage_ceiling:
-			textValue(settings.pf_wage_ceiling) === 'actual' ? 'actual' : '',
+			textValue(settings.pf_wage_ceiling) === 'actual' ||
+			enabledFlag(settings.contribute_on_actual_pf_wage)
+				? 'actual'
+				: '',
 		eps_member: enabledFlag(settings.eps_member),
 		is_person_with_disability: enabledFlag(settings.is_person_with_disability),
 		lwf_exempted: enabledFlag(settings.lwf_exempted),

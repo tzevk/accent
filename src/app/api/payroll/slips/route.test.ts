@@ -4,13 +4,14 @@ import { payrollAuditRows } from '../audit-rows';
 
 const mocks = vi.hoisted(() => ({
 	mockDbConnect: vi.fn(),
+	mockWithTransaction: vi.fn(),
 	mockEnsurePermission: vi.fn(),
 	mockExecute: vi.fn(),
 }));
 
 vi.mock('@/utils/database', () => ({
 	dbConnect: mocks.mockDbConnect,
-	withTransaction: vi.fn(),
+	withTransaction: mocks.mockWithTransaction,
 }));
 vi.mock('@/utils/api-permissions', () => ({
 	ensurePermission: mocks.mockEnsurePermission,
@@ -285,7 +286,7 @@ describe('payroll slips API — deletion cannot strip a locked month (issue #242
 						id: 2,
 						employee_id: 12,
 						month: '2026-08-01',
-						payment_status: 'paid',
+						payment_status: 'processed',
 					},
 				])
 			)
@@ -313,6 +314,61 @@ describe('payroll slips API — deletion cannot strip a locked month (issue #242
 		expect(audits.map(([, params]) => params[1])).toEqual([1, 2]);
 		expect(audits.map(([, params]) => params[3])).toEqual(['delete', 'delete']);
 		expect(audits[0][1][9]).toBe(9);
+	});
+
+	it('refuses to wipe every slip while any slip is paid (#514)', async () => {
+		mocks.mockEnsurePermission.mockResolvedValue({
+			authorized: true,
+			user: { id: 9 },
+		});
+		mocks.mockExecute
+			.mockResolvedValueOnce(slipped([])) // no locked run anywhere
+			.mockResolvedValueOnce(
+				slipped([
+					{
+						id: 2,
+						employee_id: 12,
+						month: '2026-08-01',
+						payment_status: 'paid',
+						payment_date: '2026-09-05',
+					},
+				])
+			);
+
+		const res = await DELETE(deleteRequest('?all=true'));
+
+		expect(res.status).toBe(409);
+		expect(
+			statements().some((sql) => sql.includes('DELETE FROM payroll_slips'))
+		).toBe(false);
+	});
+
+	it('refuses to delete a paid slip even in a draft month (#514)', async () => {
+		mocks.mockEnsurePermission.mockResolvedValue({
+			authorized: true,
+			user: { id: 9 },
+		});
+		mocks.mockExecute
+			.mockResolvedValueOnce(
+				slipped([
+					{
+						id: 42,
+						employee_id: 7,
+						month: '2026-08-01',
+						payment_status: 'paid',
+						payment_date: '2026-09-05',
+						payment_reference: null,
+					},
+				])
+			)
+			.mockResolvedValueOnce(slipped([DRAFT_RUN]));
+
+		const res = await DELETE(deleteRequest('?id=42'));
+
+		expect(res.status).toBe(409);
+		expect(
+			statements().some((sql) => sql.includes('DELETE FROM payroll_slips'))
+		).toBe(false);
 	});
 
 	it('audits the slip it deleted, with the row it displaced', async () => {
@@ -385,13 +441,53 @@ describe('payroll slips API — payment changes are audited (issue #243)', () =>
 			user: { id },
 		}));
 
+	/** Mutable PUT dispatch state: the slip/run the mocks hand back (#514). */
+	const putState: {
+		slip: Record<string, unknown> | null;
+		runStatus: string;
+		auditFails: boolean;
+	} = { slip: null, runStatus: 'finalized', auditFails: false };
+
 	beforeEach(() => {
 		vi.resetAllMocks();
+		putState.slip = null;
+		putState.runStatus = 'finalized';
+		putState.auditFails = false;
 		mocks.mockDbConnect.mockResolvedValue({
 			execute: mocks.mockExecute,
 			release: vi.fn(),
 		});
-		mocks.mockExecute.mockResolvedValue([[], undefined]);
+		mocks.mockWithTransaction.mockImplementation(
+			async (fn: (db: unknown) => Promise<unknown>) =>
+				fn(await mocks.mockDbConnect())
+		);
+		mocks.mockExecute.mockImplementation(async (sql: string) => {
+			const text = String(sql);
+			if (text.includes('INSERT INTO payroll_audit_logs')) {
+				if (putState.auditFails)
+					throw new Error('payroll_audit_logs is missing');
+				return [{ insertId: 1 }, undefined];
+			}
+			if (text.includes('UPDATE payroll_slips')) return affected(1);
+			if (text.includes('FROM payroll_runs')) {
+				return [
+					[
+						{
+							id: 7,
+							month: 8,
+							year: 2026,
+							run_number: 1,
+							status: putState.runStatus,
+						},
+					],
+					undefined,
+				];
+			}
+			if (text.includes('FROM payroll_slips')) {
+				return [putState.slip ? [putState.slip] : [], undefined];
+			}
+			return [[], undefined];
+		});
 	});
 
 	const putRequest = (body: unknown) =>
@@ -417,9 +513,7 @@ describe('payroll slips API — payment changes are audited (issue #243)', () =>
 	it('records who marked a slip paid, and the payment state it displaced', async () => {
 		grant('payroll:update');
 		signedInAs(12);
-		mocks.mockExecute
-			.mockResolvedValueOnce(slipped([PENDING_SLIP]))
-			.mockResolvedValueOnce(affected(1));
+		putState.slip = PENDING_SLIP;
 
 		const res = await PUT(
 			putRequest({
@@ -461,9 +555,6 @@ describe('payroll slips API — payment changes are audited (issue #243)', () =>
 
 	it('writes nothing when the slip id matched no row', async () => {
 		grant('payroll:update');
-		mocks.mockExecute
-			.mockResolvedValueOnce(slipped([]))
-			.mockResolvedValueOnce(affected(0));
 
 		const res = await PUT(putRequest({ id: 999, payment_status: 'paid' }));
 
@@ -473,22 +564,25 @@ describe('payroll slips API — payment changes are audited (issue #243)', () =>
 		const body = await res.json();
 		expect(body.success).toBe(true);
 		expect(auditRows()).toHaveLength(0);
+		expect(
+			statements().some((sql) => sql.includes('UPDATE payroll_slips'))
+		).toBe(false);
 	});
 
 	it('still updates the slip when the audit write fails', async () => {
 		grant('payroll:update');
 		signedInAs(12);
-		mocks.mockExecute
-			.mockResolvedValueOnce(slipped([PENDING_SLIP]))
-			.mockResolvedValueOnce(affected(1));
+		putState.slip = PENDING_SLIP;
+		putState.auditFails = true;
 		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		mocks.mockExecute.mockImplementation(async (sql: string) =>
-			String(sql).includes('INSERT INTO payroll_audit_logs')
-				? Promise.reject(new Error('payroll_audit_logs is missing'))
-				: [[], undefined]
-		);
 
-		const res = await PUT(putRequest({ id: 42, payment_status: 'paid' }));
+		const res = await PUT(
+			putRequest({
+				id: 42,
+				payment_status: 'paid',
+				payment_date: '2026-09-05',
+			})
+		);
 
 		const body = await res.json();
 		expect(res.status).toBe(200);
@@ -510,12 +604,10 @@ describe('payroll slips API — payment changes are audited (issue #243)', () =>
 	it('accepts the edit form body, whose omitted payment fields are not undefined bindings', async () => {
 		grant('payroll:update');
 		signedInAs(12);
-		mocks.mockExecute
-			.mockResolvedValueOnce(slipped([PENDING_SLIP]))
-			.mockResolvedValueOnce(affected(1));
+		putState.slip = PENDING_SLIP;
 
 		const res = await PUT(
-			putRequest({ id: 42, payment_status: 'paid', remarks: 'paid by NEFT' })
+			putRequest({ id: 42, payment_status: 'processed', remarks: 'in bank' })
 		);
 
 		expect(res.status).toBe(200);
@@ -541,6 +633,97 @@ describe('payroll slips API — payment changes are audited (issue #243)', () =>
 
 		// And the entry the criterion is about does fire for that body.
 		expect(auditRows()).toHaveLength(1);
+	});
+
+	it('refuses to mark a slip paid before its month is finalized (#514)', async () => {
+		grant('payroll:update');
+		signedInAs(12);
+		putState.slip = PENDING_SLIP;
+		putState.runStatus = 'draft';
+
+		const res = await PUT(
+			putRequest({
+				id: 42,
+				payment_status: 'paid',
+				payment_date: '2026-09-05',
+			})
+		);
+
+		expect(res.status).toBe(409);
+		const body = await res.json();
+		expect(body.code).toBe('payroll_run_not_finalized');
+		expect(
+			statements().some((sql) => sql.includes('UPDATE payroll_slips'))
+		).toBe(false);
+		expect(auditRows()).toHaveLength(0);
+	});
+
+	it('dates a paid slip with the action date when no date was recorded (#514)', async () => {
+		grant('payroll:update');
+		signedInAs(12);
+		putState.slip = PENDING_SLIP;
+
+		const res = await PUT(
+			putRequest({ id: 42, payment_status: 'paid', remarks: 'paid by NEFT' })
+		);
+
+		expect(res.status).toBe(200);
+		const update = mocks.mockExecute.mock.calls.find(([sql]) =>
+			String(sql).includes('UPDATE payroll_slips')
+		);
+		const params = update![1] as unknown[];
+		expect(params[1]).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+		const [audit] = auditRows();
+		expect(audit.newValues).toMatchObject({
+			payment_status: 'paid',
+			payment_date: params[1],
+		});
+	});
+
+	it('refuses to un-pay a paid slip, and allows a remarks-only edit on one (#514)', async () => {
+		grant('payroll:update');
+		signedInAs(12);
+		putState.slip = {
+			...PENDING_SLIP,
+			payment_status: 'paid',
+			payment_date: '2026-09-05',
+		};
+
+		const unpay = await PUT(
+			putRequest({ id: 42, payment_status: 'pending' })
+		);
+		expect(unpay.status).toBe(409);
+		expect((await unpay.json()).code).toBe('payroll_slip_paid');
+		expect(
+			statements().some((sql) => sql.includes('UPDATE payroll_slips'))
+		).toBe(false);
+
+		const remarksOnly = await PUT(
+			putRequest({ id: 42, remarks: 'reference corrected' })
+		);
+		expect(remarksOnly.status).toBe(200);
+	});
+
+	it('rejects an unknown payment status and an unreal payment date (#514)', async () => {
+		grant('payroll:update');
+		signedInAs(12);
+
+		const badStatus = await PUT(
+			putRequest({ id: 42, payment_status: 'banana' })
+		);
+		expect(badStatus.status).toBe(400);
+		expect((await badStatus.json()).code).toBe('invalid_payment_status');
+
+		const badDate = await PUT(
+			putRequest({
+				id: 42,
+				payment_status: 'paid',
+				payment_date: '2026-02-31',
+			})
+		);
+		expect(badDate.status).toBe(400);
+		expect((await badDate.json()).code).toBe('invalid_payment_date');
+		expect(statements()).toHaveLength(0);
 	});
 });
 

@@ -141,8 +141,10 @@ export async function runSameVersionDifferentMonths(
 			const predecessor = agreements[0];
 			const successor = agreements[1];
 			expect(Number(predecessor.employer_cost)).toBe(35_000);
+			expect(Number(predecessor.tds_percentage ?? -1)).toBe(0);
 			expect(predecessor.effective_to).toBe(dayBeforeMonth(nextMonth));
 			expect(Number(successor.employer_cost)).toBe(32_000);
+			expect(Number(successor.tds_percentage ?? -1)).toBe(0);
 			expect(Number(successor.is_active)).toBe(1);
 			expect(successor.cancelled_at).toBeNull();
 			expect(
@@ -306,6 +308,12 @@ export async function runFailureRollback(
 			expect(snapshotMonthlyEarnings(slip)).toBe(45_000);
 			expect(await readUseRows(db, fixture.employeeId)).toHaveLength(1);
 			expect(await readTimelineVersion(db, fixture.employeeId)).toBe(3);
+			expect(
+				Number(
+					(await readAgreement(db, initial.agreement_id))
+						?.tds_percentage ?? -1
+				)
+			).toBe(0);
 			expect(
 				(await readSalaryAudits(db, fixture.employeeId)).map(
 					(row) => row.action

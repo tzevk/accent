@@ -42,19 +42,21 @@ Permission: `payroll:update`.
 
 - Only payment fields are writable: `payment_status`, `payment_date`, `payment_reference`, `remarks`.
 - Every field uses `COALESCE(?, column)` and `?? null`. The `?? null` prevents mysql2's "Bind parameters must not contain undefined"; the `COALESCE` preserves an omitted field.
+- The write runs in one transaction locking the month's Payroll Run row, then the slip row (#514), serialising with Finalize, Reopen, and bulk mark-paid.
+- Unknown statuses (`invalid_payment_status`) and unreal dates (`invalid_payment_date`) are refused `400` before any write. A slip may become/stay `paid` only while its run is locked (`409 payroll_run_not_finalized`); a paid slip cannot return to unpaid (`409 payroll_slip_paid`). A paid slip with no supplied/recorded date is dated with the action date.
 - The prior row is read before the write, so the audit entry holds what the change displaced.
 - An id that matched no row returns success and writes no audit entry.
 - Audit failure is best effort; the payment update survives.
 
-The admin Reports edit form sends `{ id, payment_status, remarks }` only. That is the contract the omitted-field test pins.
+The admin Reports edit form sends `{ id, payment_status, remarks }` only; a non-paid edit of that shape is the omitted-field contract the test pins.
 
 ## `DELETE`
 
 Permission: `payroll:delete`.
 
-- `?all=true` first checks `findAnyLockedRun`. If any month is finalized/paid, it refuses rather than strip a signed-off month.
+- `?all=true` first checks `findAnyLockedRun`. If any month is finalized/paid, it refuses rather than strip a signed-off month. It also refuses while any slip anywhere is paid (#514).
 - If no month is locked, it reads every slip before deleting, deletes all, and audits each deleted row.
-- `?id=` reads the slip, resolves its month's run, and refuses with `409` if the run is locked. A missing slip is `404`.
+- `?id=` reads the slip, resolves its month's run, and refuses with `409` if the run is locked or the slip is paid. A missing slip is `404`.
 - Single deletion reads the row before deleting; the audit snapshot is the only remaining record.
 - The delete itself is physical. `payroll_slips` has no soft-delete column in this path.
 
@@ -62,8 +64,8 @@ Permission: `payroll:delete`.
 
 - The company-sheet projection is not a general listing mode. `include=company-sheet` without a month is `400`, even though an ordinary listing allows an omitted month.
 - `basic_plus_da_source` is the normalized Basic+DA the reader should use. Do not re-derive it from the raw row after normalization.
-- The route does not use a transaction around `PUT` or `DELETE`. Concurrency protection comes from the locked-run read and the row's own state, not a row lock across read and write.
-- Bulk delete is destructive and guarded only by "no locked month anywhere". If a month is unlocked but a run exists as draft, the delete is allowed.
+- `PUT` uses one transaction with run-then-slip locks (#514). `DELETE` still has no transaction; its protection is the locked-run and paid-slip checks before the write.
+- Bulk delete is destructive and guarded by "no locked month anywhere and no paid slip anywhere". If a month is unlocked but a run exists as draft, the delete is allowed.
 - Audit records are best effort. A failed audit does not roll back the payment or deletion.
 - `salary_type` filtering happens in memory after the read. It is not an SQL `EXISTS` subquery.
 

@@ -143,6 +143,7 @@ export async function runCorrectionBeforeGeneration(
 
 			const agreement = await readAgreement(db, initial.agreement_id);
 			expect(Number(agreement?.employer_cost)).toBe(45_000);
+			expect(Number(agreement?.tds_percentage ?? -1)).toBe(0);
 
 			const uses = await readUseRows(db, fixture.employeeId);
 			expect(uses).toHaveLength(1);
@@ -266,6 +267,12 @@ export async function runGenerationBeforeCorrection(
 			expect(
 				Number((await readAgreement(db, initial.agreement_id))?.employer_cost)
 			).toBe(30_000);
+			expect(
+				Number(
+					(await readAgreement(db, initial.agreement_id))
+						?.tds_percentage ?? -1
+				)
+			).toBe(0);
 
 			const uses = await readUseRows(db, fixture.employeeId);
 			expect(uses).toHaveLength(1);

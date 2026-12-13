@@ -694,8 +694,13 @@ export async function loadStalePayrollEmployees(
 					}
 				)
 			);
-		} catch {
-			// Time is unchecked for this slip; snapshot/agreement/terms still compare.
+		} catch (error) {
+			// #514: evidence that cannot be loaded cannot prove the draft
+			// current. Fingerprint the failure so the comparison names the
+			// slip `time_changed` instead of silently passing it.
+			const message =
+				error instanceof Error ? error.message : 'Payroll time unavailable';
+			timeFingerprints.set(employeeId, `unavailable:${message}`);
 		}
 	}
 
@@ -737,7 +742,14 @@ export async function loadStalePayrollEmployees(
 				})
 			);
 		} catch {
-			// Tax evidence is unchecked for this slip.
+			// #514: a failed evidence read fingerprints as unavailable, so the
+			// draft reads `income_tax_changed` instead of silently passing.
+			// (The resolver normally returns unavailable evidence itself; this
+			// covers a throw before it can.)
+			incomeTaxFingerprints.set(
+				employeeId,
+				'payroll_tax_evidence_unavailable'
+			);
 		}
 	}
 
@@ -770,7 +782,10 @@ export async function loadStalePayrollEmployees(
 						.filter((id) => Number.isInteger(id) && id > 0)
 				);
 			} catch {
-				// Adjustments are unchecked for this slip; snapshot/agreement/time still compare.
+				// #514: a failed adjustment read cannot prove the traced items
+				// current — the sentinel id matches no priced item, so the
+				// draft reads `adjustments_changed` (paid slips stay exempt).
+				pendingAdjustmentIdsByEmployee.set(employeeId, [-1]);
 			}
 		}
 	}

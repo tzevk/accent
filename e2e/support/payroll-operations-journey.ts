@@ -8,7 +8,7 @@
  * snapshot must carry the seeded time evidence — without pinning the
  * production-computed per-day fingerprints to literal hashes.
  */
-import { expect } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
 import {
 	PAYROLL_OPERATIONS_MONEY,
 	type PayrollStoredSlipState,
@@ -53,6 +53,7 @@ const SNAPSHOT_KEYS = [
 	'recoveries',
 	'salary_profile',
 	'statutory',
+	'statutory_evidence',
 	'time_evidence',
 	'totals',
 	'version',
@@ -160,7 +161,11 @@ export function expectStoredSlipsMatchAuthoredFixture(
 			pf_admin: money.pfAdmin,
 			edli: money.edli,
 		},
-		income_tax: { tds: money.tds, tds_percentage: null },
+		income_tax: {
+			tds: money.tds,
+			tds_percentage: 0,
+			method: 'percentage',
+		},
 		adjustments: [],
 		earnings: {
 			monthly_earnings_prorated: money.monthlyEarnings,
@@ -202,8 +207,21 @@ export function expectStoredSlipsMatchAuthoredFixture(
 			net_pay: money.netPay,
 			total_employer_contributions: money.totalEmployerContributions,
 			employer_cost: money.employerCost,
+			adjustment_amount: 0,
 		},
 	});
+
+	// Current-evidence fingerprints (#511/#512): the snapshot must carry the
+	// production fingerprints of the recorded statutory evidence and income
+	// tax evidence, or readiness/finalize would flag the draft stale.
+	const statutoryEvidence = snapshot.statutory_evidence as
+		| { fingerprint?: unknown }
+		| undefined;
+	expect(statutoryEvidence?.fingerprint).toMatch(/^[0-9a-f]{64}$/);
+	const incomeTax = snapshot.income_tax as
+		| { evidence_fingerprint?: unknown }
+		| undefined;
+	expect(incomeTax?.evidence_fingerprint).toMatch(/^[0-9a-f]{64}$/);
 
 	const evidence = snapshot.time_evidence as SnapshotTimeEvidence | undefined;
 	expect(evidence?.fingerprint).toMatch(/^[0-9a-f]{64}$/);
@@ -225,4 +243,195 @@ export function expectStoredSlipsMatchAuthoredFixture(
 		if (isProjectDay) projectDays += 1;
 	}
 	expect(projectDays).toBeGreaterThan(0);
+}
+
+/* ── run lifecycle requests (#514) ─────────────────────────────────── */
+
+/** Response body of the run lifecycle routes (finalize, mark-paid, reopen). */
+export interface PayrollLifecycleBody {
+	success: boolean;
+	message?: string;
+	error?: string;
+	code?: string;
+	data?: {
+		updated?: number;
+		already_paid?: number;
+		total_slips?: number;
+		is_paid?: boolean;
+		[key: string]: unknown;
+	};
+	missing_employees?: Array<{ employee_id: number; name: string }>;
+	employees_with_unpriced_salaries?: Array<{
+		employee_id: number;
+		reason: string;
+	}>;
+	paid_slips?: number;
+	[key: string]: unknown;
+}
+
+export interface PayrollReadinessBody {
+	success: boolean;
+	data?: {
+		readiness?: {
+			can_finalize?: boolean;
+			stale_employees?: Array<{
+				employee_id: number;
+				employee_name: string | null;
+				reason: string;
+			}>;
+			unpriced_salary_count?: number;
+			roster?: {
+				blockers?: Array<{
+					employee_id: number;
+					employee_code: string;
+					name: string;
+					code: string;
+					message: string;
+				}>;
+				stream_counts?: {
+					payroll: number;
+					contract: number;
+					unresolved: number;
+				};
+			};
+		};
+	};
+}
+
+/*
+ * Every evaluate callback below inlines the same body parse as the
+ * generation journey: an empty or non-JSON body reads as a failed body
+ * carrying the raw text, so the caller's status assertion names the real
+ * HTTP result instead of a SyntaxError.
+ */
+async function postLifecycle(
+	page: Page,
+	path: string,
+	body: Record<string, unknown>
+): Promise<{ status: number; body: PayrollLifecycleBody }> {
+	return page.evaluate(
+		async (input: { path: string; payload: Record<string, unknown> }) => {
+			const response = await fetch(input.path, {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify(input.payload),
+			});
+			const text = await response.text();
+			let parsed: PayrollLifecycleBody;
+			try {
+				parsed =
+					text.trim() === ''
+						? { success: false, error: 'Empty response body' }
+						: (JSON.parse(text) as PayrollLifecycleBody);
+			} catch {
+				parsed = { success: false, error: text.slice(0, 500) };
+			}
+			return { status: response.status, body: parsed };
+		},
+		{ path, payload: body }
+	);
+}
+
+/** POST /api/payroll/runs/finalize through the signed-in browser session. */
+export async function postFinalize(
+	page: Page,
+	month: string
+): Promise<{ status: number; body: PayrollLifecycleBody }> {
+	return postLifecycle(page, '/api/payroll/runs/finalize', { month });
+}
+
+/** Fire two finalizations at once: exactly one may publish the month. */
+export async function postFinalizeConcurrently(
+	page: Page,
+	month: string
+): Promise<Array<{ status: number; body: PayrollLifecycleBody }>> {
+	return page.evaluate(async (monthDate: string) => {
+		const fire = () =>
+			fetch('/api/payroll/runs/finalize', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ month: monthDate }),
+			}).then(async (response) => {
+				const text = await response.text();
+				let parsed: PayrollLifecycleBody;
+				try {
+					parsed =
+						text.trim() === ''
+							? { success: false, error: 'Empty response body' }
+							: (JSON.parse(text) as PayrollLifecycleBody);
+				} catch {
+					parsed = { success: false, error: text.slice(0, 500) };
+				}
+				return { status: response.status, body: parsed };
+			});
+		return Promise.all([fire(), fire()]);
+	}, month);
+}
+
+/** POST /api/payroll/runs/mark-paid (dated bulk payment) for one month. */
+export async function postMarkPaid(
+	page: Page,
+	body: { month: string; payment_date: string; payment_reference?: string }
+): Promise<{ status: number; body: PayrollLifecycleBody }> {
+	return postLifecycle(page, '/api/payroll/runs/mark-paid', { ...body });
+}
+
+/** POST /api/payroll/runs/reopen (super-admin only) for one month. */
+export async function postReopen(
+	page: Page,
+	month: string
+): Promise<{ status: number; body: PayrollLifecycleBody }> {
+	return postLifecycle(page, '/api/payroll/runs/reopen', { month });
+}
+
+/**
+ * PUT /api/payroll/slips through the signed-in browser session: the dated
+ * individual payment the run page's payment recorder posts.
+ */
+export async function putSlipPayment(
+	page: Page,
+	body: {
+		id: number;
+		payment_status: string;
+		payment_date?: string;
+		payment_reference?: string;
+	}
+): Promise<{ status: number; body: PayrollLifecycleBody }> {
+	return page.evaluate(async (payload: Record<string, unknown>) => {
+		const response = await fetch('/api/payroll/slips', {
+			method: 'PUT',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(payload),
+		});
+		const text = await response.text();
+		let parsed: PayrollLifecycleBody;
+		try {
+			parsed =
+				text.trim() === ''
+					? { success: false, error: 'Empty response body' }
+					: (JSON.parse(text) as PayrollLifecycleBody);
+		} catch {
+			parsed = { success: false, error: text.slice(0, 500) };
+		}
+		return { status: response.status, body: parsed };
+	}, { ...body });
+}
+
+/** GET the readiness contract (runs route) for one month. */
+export async function readOperationsReadiness(
+	page: Page,
+	month: string
+): Promise<PayrollReadinessBody> {
+	return page.evaluate(async (monthDate: string) => {
+		const response = await fetch(
+			`/api/payroll/runs?month=${encodeURIComponent(monthDate)}`
+		);
+		const text = await response.text();
+		if (text.trim() === '') return { success: false } as PayrollReadinessBody;
+		try {
+			return JSON.parse(text) as PayrollReadinessBody;
+		} catch {
+			return { success: false } as PayrollReadinessBody;
+		}
+	}, month);
 }

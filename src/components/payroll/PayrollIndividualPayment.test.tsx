@@ -1,0 +1,97 @@
+// @vitest-environment jsdom
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mocks = vi.hoisted(() => ({
+	apiGet: vi.fn(),
+	apiPut: vi.fn(),
+}));
+
+vi.mock('@/lib/api-client', () => ({
+	apiGet: mocks.apiGet,
+	apiPut: mocks.apiPut,
+}));
+
+const { PayrollIndividualPayment } =
+	await import('./PayrollIndividualPayment');
+
+const SLIPS = [
+	{
+		id: 42,
+		employee_id: 7,
+		employee_name: 'Asha Rao',
+		employee_code: 'EMP007',
+		month: '2026-08-01',
+		payment_status: 'pending',
+		payment_date: null,
+	},
+	{
+		id: 43,
+		employee_id: 8,
+		employee_name: 'Ravi Kumar',
+		employee_code: 'EMP008',
+		month: '2026-08-01',
+		payment_status: 'paid',
+		payment_date: '2026-09-01',
+	},
+];
+
+beforeEach(() => {
+	vi.resetAllMocks();
+	mocks.apiGet.mockResolvedValue({ success: true, data: SLIPS });
+});
+
+describe('PayrollIndividualPayment — dated payment for one slip (#514)', () => {
+	it('records a dated payment for the picked unpaid slip only', async () => {
+		mocks.apiPut.mockResolvedValue({ success: true });
+		const onRecorded = vi.fn();
+		render(
+			<PayrollIndividualPayment month="2026-08-01" onRecorded={onRecorded} />
+		);
+
+		await screen.findByRole('option', { name: /Asha Rao/ });
+		// The already-paid colleague is not offered for a second payment.
+		expect(screen.queryByRole('option', { name: /Ravi Kumar/ })).toBeNull();
+
+		await userEvent.selectOptions(
+			screen.getByLabelText('Employee to mark paid'),
+			'42'
+		);
+		await userEvent.clear(screen.getByLabelText('Payment date'));
+		await userEvent.type(screen.getByLabelText('Payment date'), '2026-09-05');
+		await userEvent.click(
+			screen.getByRole('button', { name: 'Record individual payment' })
+		);
+
+		await waitFor(() => expect(mocks.apiPut).toHaveBeenCalledTimes(1));
+		expect(mocks.apiPut).toHaveBeenCalledWith('/api/payroll/slips', {
+			id: 42,
+			payment_status: 'paid',
+			payment_date: '2026-09-05',
+		});
+		expect(onRecorded).toHaveBeenCalledTimes(1);
+		expect(await screen.findByText(/Asha Rao/i)).toBeTruthy();
+	});
+
+	it('shows the server refusal and keeps the slip payable', async () => {
+		mocks.apiPut.mockRejectedValue(
+			new Error('Payroll Run is not finalized')
+		);
+		render(<PayrollIndividualPayment month="2026-08-01" />);
+
+		await screen.findByRole('option', { name: /Asha Rao/ });
+		await userEvent.selectOptions(
+			screen.getByLabelText('Employee to mark paid'),
+			'42'
+		);
+		await userEvent.click(
+			screen.getByRole('button', { name: 'Record individual payment' })
+		);
+
+		expect(
+			await screen.findByText(/Payroll Run is not finalized/)
+		).toBeTruthy();
+		expect(screen.getByLabelText('Employee to mark paid')).toBeTruthy();
+	});
+});

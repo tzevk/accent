@@ -259,6 +259,15 @@ export const FULL_SUITE_GROUPS: readonly E2EGroupDefinition[] = [
 			{ file: 'e2e/specs/payroll-generation.spec.ts', plannedLogins: 3 },
 		],
 	},
+	// The #514 operations proof runs the generation roster (2042-2044)
+	// through publication and payment; keep it apart from the other payroll
+	// groups whose fixtures share the Payroll population per month.
+	{
+		name: 'payroll-operations',
+		specs: [
+			{ file: 'e2e/specs/payroll-operations.spec.ts', plannedLogins: 2 },
+		],
+	},
 	{
 		name: 'project-workspace',
 		specs: [{ file: 'e2e/specs/project-workspace.spec.ts', plannedLogins: 4 }],

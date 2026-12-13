@@ -3,54 +3,112 @@
 The month's payroll in one page: what must be true before a run, how a run is
 started, locked and paid, and what to check when a number looks wrong.
 
-> **Status (2026-11-16):** the Salary Profiles workspace (#434) is implemented
-> on `integration/434-salary-profiles`. PR #454 is open for human review; no
-> production migration, deployment or merge has been performed. The
-> migration/cutover procedure and its current verification state are in
-> [Salary Profiles migration and rollout](salary-profiles-rollout.md).
+> **Status (2026-12-13):** the Salary Profiles workspace (#434) and the
+> explicit-Pay-Basis payroll workflow (#503, delivered as #504–#515) are
+> implemented in source on `integration/503-payroll`. No production
+> migration, deployment or rollout is claimed by this guide; the #434
+> migration/cutover procedure and its verification state are in
+> [Salary Profiles migration and rollout](salary-profiles-rollout.md), and
+> [ADR-0039](../../adr/0039-payroll-uses-agreed-pay-bases.md) /
+> [ADR-0040](../../adr/0040-frappe-payroll-calculation-on-accent-data.md)
+> record what was delivered and what was narrowed.
 
-The money is **hours-based**
-([ADR-0010](../../adr/0010-hours-logged-pay-basis.md)): a Payroll Slip pays the
-Salary Profile's CTC apportioned over the month's working hours, at the hours
-the employee logged on project activities.
+New slips are priced from the **explicit Pay Basis** on the dated Salary
+Profile ([ADR-0039](../../adr/0039-payroll-uses-agreed-pay-bases.md),
+[ADR-0040](../../adr/0040-frappe-payroll-calculation-on-accent-data.md);
+monthly/hourly amendments to [ADR-0010](../../adr/0010-hours-logged-pay-basis.md),
+#508–#510). HR chooses Monthly earnings or an Hourly wage independently of
+Salary Type. Neither amount — nor the Overtime rate — is ever inferred from
+CTC or a legacy amount; a missing term blocks that Employee's new slip by
+name, never a colleague's.
+
+- **Monthly basis:** each earning component with `depends_on_payment_days`
+  prorates as `amount × Payable Days ÷ total working days` for the full month
+  (Timesheet Report calendar: weekly offs + active holidays). Payable Days
+  count present days, paid leave and the worked half of a half day inside the
+  clipped employment window; unpaid leave, authored absence and the
+  non-worked half do not — each day counted once, so no second loss-of-pay
+  deduction follows. Low project time never reduces monthly earnings. A
+  working day inside employment with no Attendance Record has no Payable
+  Days (`null`) and blocks the draft until attendance is recorded — it is
+  never assumed present or absent.
+- **Hourly basis:** reviewed **Payable Hours** per Timesheet day, split at a
+  fixed 480 minutes: regular minutes × Hourly wage, overtime minutes × the
+  full explicit Overtime rate, each minute priced exactly once. At ₹200
+  regular and ₹300 overtime, a 10-hour day is ₹1,600 + ₹600 = ₹2,200. Monthly
+  staff earn the same Daily Overtime on top of day-based earnings. Every
+  minute past eight hours counts — no two-hour gate, no netting across days —
+  and a missing Overtime rate blocks pricing only when overtime exists.
+- **Time review first:** project Logged Hours minutes are accepted directly;
+  attendance-fallback minutes and missing time price nothing until HR
+  confirms them or records a **Confirmed Zero** (Payroll Time Review on the
+  Timesheet Report page, #505). Changed inputs stale the confirmation.
+  Totals stay unavailable while any day is blocked.
+- **Statutory amounts and income tax (#511/#512):** PF, ESI, Professional
+  Tax, Labour Welfare and income tax are calculated from recorded
+  eligibility and evidence on the Salary Profile (employment state, EPS
+  membership, exemptions, PF wage election) and, for tax, the HR opening
+  row / explicit TDS percentage / reviewed exemption for the Tax Period.
+  Missing evidence blocks that draft by name; an explicit zero is evidence
+  and prices. Employer contributions are recorded on the slip and never
+  deducted from net pay. Accent generates no statutory filing files and
+  makes no bank transfers.
+- **Drafts (#510):** generation saves a version-1 calculation snapshot
+  (terms, time/statutory/tax evidence, components, totals). Valid Employees
+  still generate when a colleague is blocked — failures are named.
+  Inputs changing after generation flag the draft **stale**; fix the input
+  and use that Employee's explicit **Regenerate** action. Saved amounts
+  never change silently, and a paid or finalized slip is never regenerated
+  or overwritten.
+
+#### Historical slips (pre-#503, ADR-0010 as originally decided)
+
+Slips recorded before the explicit Pay Basis workflow keep their stored
+figures forever ([ADR-0009](../../adr/0009-payroll-slip-figures-are-the-snapshot.md));
+every reader shows them as stored, February Professional Tax included. They
+were priced hours-based:
 
 ```
 Gross (base)  = Hourly Rate × Logged Hours
 Hourly Rate   = CTC ÷ Basis Hours
 Basis Hours   = month's working days × std_hours_per_day (legacy default 8)
-Logged Hours  = Σ user_activity_assignments.daily_entries.hours, that calendar month
+Logged Hours  = Σ Effective Daily Entries hours, that calendar month
 ```
 
-- **CTC** = the agreement's explicit monthly `employer_cost`. A present zero is
-  a real agreed CTC, not a request to fall back. Only when canonical CTC is
-  absent do readers use the established legacy `gross_salary`, then `gross`
-  chain, and they disclose that legacy basis. An invalid canonical value is
-  reported as unusable; it is never replaced by a legacy amount. The legacy
-  fallback is positive-only, so a stored legacy zero is treated as absent, not
-  as an agreed zero. The same presence-based rule is used by payroll, the
-  workspace, the utilization report and the cost reports.
-- **Working days** exclude Sundays and active `holiday_master` holidays
-  (`getWorkingDaysForMonth`), so Basis Hours change month to month and the
-  rate with them. New agreements require a positive standard daily hours value;
-  an older agreement without one keeps the calculation's 8-hour default.
-- **Attendance** (`employee_attendance`) is printed on the slip (Total/Present
-  days, PL used, absent days) but no longer adds or subtracts money: no
-  overtime premium, no absence pro-rata. Unpaid absence costs pay only because
-  those hours were never logged.
-- **Zero logged hours = no hours-based pay.** Every component of the base
-  (basic, da, hra, conveyance, call allowance) is computed from the logged
-  hours, so a month with no logs pays nothing for hours worked; Other
-  Allowances, bonus and incentive configured on the profile still print and
-  pay on top. This is the single most important operational consequence.
-- Rounding: the slip stores the rate at 2 dp (`hourly_rate`) while the money
-  math uses the unrounded rate, so a fully logged month pays exactly the CTC —
-  ₹25,000 CTC over 208 h pays ₹25,000 for 208 h, not ₹24,999.52 (which the
-  2 dp rate 120.19 would produce). Gross rounds to whole rupees like every
-  other payroll figure.
-- The dashboard/slip **Gross column is the slip's total earnings** — basic, da,
-  hra, conveyance, call allowance, other allowances, bonus and incentive. The
-  profile's **Other Allowances** sit outside the hours-based base and are added
-  on top of it.
+- **CTC** there is the agreement's explicit monthly `employer_cost`. A
+  present zero is a real agreed CTC, not a request to fall back. Only when
+  canonical CTC is absent do readers use the established legacy
+  `gross_salary`, then `gross` chain, and they disclose that legacy basis.
+  An invalid canonical value is reported as unusable; it is never replaced
+  by a legacy amount. The legacy fallback is positive-only, so a stored
+  legacy zero is treated as absent, not as an agreed zero. The same
+  presence-based rule is used by payroll, the workspace, the utilization
+  report and the cost reports. CTC still prices utilization/cost reports;
+  it never prices a new explicit-Pay-Basis slip.
+- **Working days** there exclude Sundays and active `holiday_master`
+  holidays (`getWorkingDaysForMonth`), so Basis Hours changed month to
+  month and the rate with them. New agreements require a positive standard
+  daily hours value; an older agreement without one keeps the calculation's
+  8-hour default. Basis Hours are not the Payable Days denominator above.
+- **Attendance** (`employee_attendance`) is printed on the slip
+  (Total/Present days, PL used, absent days) but added or subtracted no
+  money on those slips: no overtime premium, no absence pro-rata. Unpaid
+  absence cost pay only because those hours were never logged.
+- **Zero logged hours = no hours-based pay** on those slips. Every component
+  of the base (basic, da, hra, conveyance, call allowance) was computed from
+  the logged hours, so a month with no logs paid nothing for hours worked;
+  Other Allowances, bonus and incentive configured on the profile still
+  printed and paid on top.
+- Rounding there: the slip stored the rate at 2 dp (`hourly_rate`) while the
+  money math used the unrounded rate, so a fully logged month paid exactly
+  the CTC — ₹25,000 CTC over 208 h paid ₹25,000 for 208 h, not ₹24,999.52
+  (which the 2 dp rate 120.19 would produce). Gross rounds to whole rupees
+  like every other payroll figure.
+- The dashboard/slip **Gross column is the slip's total earnings** — basic,
+  da, hra, conveyance, call allowance, other allowances, bonus and
+  incentive. The profile's **Other Allowances** sit outside the hours-based
+  base on historical slips and are added on top of it; on new slips every
+  allowance is priced once through its recorded component.
 - **Bonus is earnings, never an employer contribution.** The slip's
   `employer_cost` is total earnings + genuine employer contributions (PF/ESIC/
   MLWF employer, insurance, gratuity, PF admin, EDLI). A ₹1,000 bonus raises
@@ -58,21 +116,21 @@ Logged Hours  = Σ user_activity_assignments.daily_entries.hours, that calendar 
   employer-contribution total as well. Payroll lists Bonus under Earnings for
   the same reason.
 
-### Worked example
+### Worked examples (new slips)
 
-| Input                                    | Value              |
-| ---------------------------------------- | ------------------ |
-| CTC (`employer_cost`)                    | ₹26,000            |
-| Month working days × `std_hours_per_day` | 26 × 8 = **208 h** |
-| Hours logged on activities               | **104 h**          |
+Monthly, joining mid-month: 15 Payable Days of 22 working days, on ₹44,000
+Monthly earnings whose components all depend on payment days →
+₹44,000 × 15/22 = ₹30,000 earnings, before overtime, allowances,
+deductions and any signed Payroll Adjustment.
 
-| Output                               | Value                                                            |
-| ------------------------------------ | ---------------------------------------------------------------- |
-| Hourly Rate                          | ₹125.00                                                          |
-| Gross (base)                         | ₹13,000 (104 × 125)                                              |
-| Basic + DA (60 %)                    | ₹7,800                                                           |
-| HRA / Conveyance / Call (20/10/10 %) | ₹2,600 / ₹1,300 / ₹1,300                                         |
-| Net Pay                              | Gross base + Other Allowances − PF/ESIC/PT/MLWF/TDS/loan/advance |
+Hourly, one 10-hour day at ₹200 regular / ₹300 overtime: 480 regular
+minutes (₹1,600) + 120 overtime minutes (₹600) = ₹2,200 for the day,
+before other components. A missing Overtime rate blocks that day's pricing
+by name; a Confirmed Zero day prices at zero and blocks nothing.
+
+Historical ADR-0010 worked example (₹26,000 CTC over 208 Basis Hours,
+104 Logged Hours → ₹13,000 gross base) describes those slips only; see
+"Historical slips" above.
 
 ### Salary Profiles workspace
 
@@ -170,9 +228,25 @@ silently rounded. Standard daily hours must be finite and positive.
 
 `gross`, `gross_salary` and `contract_amount` are retained only as read-only
 legacy references. They are not alternative CTC inputs, are never recalculated
-from an estimate, and new CTC-first agreements leave them unset. Contract pay
-still uses monthly CTC ÷ Basis Hours × Logged Hours; a stored Contract amount
-is not an alternative pay base.
+from an estimate, and new CTC-first agreements leave them unset. Contract is
+a Salary Type (the Contract pay stream), not a pay basis: a contract-stream
+agreement uses its own explicit Pay Basis like any other, and a stored
+Contract amount is not an alternative pay base. Monthly CTC ÷ Basis Hours ×
+Logged Hours prices only historical ADR-0010 slips.
+
+**Explicit Pay Basis terms (#504).** The dated agreement also records
+`pay_basis`, `monthly_earnings` or `hourly_wage`, and the full
+`overtime_rate` — additively on the same `employee_salary_profile` table, for
+the existing rows as well as new ones; nothing is backfilled or inferred.
+An agreement with no Pay Basis is legacy: its terms stay missing until HR
+records them (correct the unused agreement, or a new Revision once payroll
+has used it), and a missing term blocks only that Employee's new slip.
+Statutory eligibility evidence (employment state, EPS membership,
+disability/exemption flags, PF wage election, date of birth/gender where a
+rule needs it) is likewise recorded on the dated agreement (#511); the
+income-tax opening figures for a Tax Period are recorded in the HR panel on
+the Payroll Run page (#512), where an explicit zero is evidence and a
+missing figure blocks by name.
 
 The editor groups the supported terms by agreement dates and monthly CTC,
 pay components and their amount overrides, applicability flags, leave
@@ -187,8 +261,11 @@ saving salary terms never writes that usage.
 **The saved Payroll Slip is the recorded snapshot.** Saving salary terms never
 regenerates or reprices an existing slip, including a draft. A slip keeps the
 amounts recorded when it was generated. The editor shows no hourly estimate;
-payroll pricing happens in the Payroll run, and use the explicit reopen →
-delete → generate flow when recorded pay must change.
+payroll pricing happens in the Payroll run. To change recorded pay: fix the
+terms, then use the stale draft's explicit **Regenerate** action; for an
+unpaid finalized month, super-admin Reopen → delete the affected slip(s) →
+Generate again; for a paid slip, record a signed Payroll Adjustment into a
+later open month — the paid slip itself is never rewritten.
 
 **Payroll-use protection is permanent.** Committed generation (including a
 draft slip) and committed finalization record durable Employee/month/agreement
@@ -238,7 +315,7 @@ shows the salary summary, and employee access never grants salary write.
 
 ```mermaid
 flowchart LR
-  M[Master data<br/>profiles, rates, holidays] --> H[Staff log daily hours]
+  M[Master data<br/>profiles, rates, holidays] --> H[HR reviews time<br/>Payable Hours / Payable Days]
   H --> G[Generate<br/>creates draft run]
   G --> R[Review slips<br/>dashboard + slip document]
   R --> F{Finalize<br/>completeness gate}
@@ -247,9 +324,11 @@ flowchart LR
   F -. super-admin Reopen, blocked if any slip paid .-> G
 ```
 
-One Payroll Run covers the whole month, both Employee Type streams. There are
-no off-cycle runs: a correction after payment flows into the next month's run
-as arrears ([ADR-0008](../../adr/0008-payroll-run-lock-and-route-tree.md)).
+One Payroll Run covers the whole month, both pay streams. There are no
+off-cycle runs: a correction after payment flows into a later month's slip
+as a signed Payroll Adjustment (#515), never as a rewrite of the paid slip
+([ADR-0008](../../adr/0008-payroll-run-lock-and-route-tree.md)).
+
 
 ## Entry points
 
@@ -263,7 +342,9 @@ as arrears ([ADR-0008](../../adr/0008-payroll-run-lock-and-route-tree.md)).
 | Contract Pay view                              | `/admin/payroll/salary-profiles?stream=contract`  | `payroll:read`             | the same workspace filtered to Salary Type `contract`                                                             |
 | Salary-slip table (per-slip payment + remarks) | `/reports`                                        | payroll-permissioned users | `PUT /api/payroll/slips` per slip                                                                                 |
 | My Payroll Slips                               | `/user/payslips`                                  | employee                   | own finalized slips + PDF                                                                                         |
-| Daily hours entry                              | project → Edit → **My Activities** tab            | employee / PM              | the pay numerator (`daily_entries`)                                                                               |
+| Daily hours entry                              | project → Edit → **My Activities** tab            | employee / PM              | project minutes behind Payable Hours (`daily_entries` / Work Periods)                                           |
+| Payroll time review                            | Timesheet Report page → HR review panel           | `payroll:update`           | confirm attendance-fallback minutes or a Confirmed Zero per day (#505); no Employee submission                  |
+| Payroll adjustments                            | Payroll Run page → **Payroll adjustments** form   | `payroll:create`           | record a signed correction from a paid slip into a later open month (#515); lists unavailable destinations      |
 
 > **Status (2026-10-06):** the **Payroll Slips** card on `/user/dashboard` is
 > hidden because the feature is not final
@@ -281,12 +362,13 @@ every payroll API additionally checks `RESOURCES.PAYROLL` (generate needs
 | Prerequisite                                                                                       | Where                                                                                     | If missing                                                                                                                                                                                                                                                                                                                                                                                                  |
 | -------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Joining Date (or Hire Date), plus Exit Date for a leaver                                           | `/employees` — employment details                                                         | Missing or inconsistent dates require review. Do not use the date the record was entered as the joining date.                                                                                                                                                                                                                                                                                               |
-| Salary Profile with monthly CTC and `std_hours_per_day`                                            | `/admin/payroll/salary-profiles` — the Employee's editor                                  | Finalize blocks and names the employee: neither a covering canonical agreement nor a period-effective legacy `salary_structures` row → nothing to compute (ADR-0001). A present canonical CTC, including zero, prices the month; only an absent canonical value falls back to the legacy gross and discloses that basis. Competing covering agreements block pricing as ambiguous rather than choosing one. |
-| Component Rates for the month                                                                      | `/admin/payroll/rates`                                                                    | DA falls back to the frozen config default (0 fixed); PT uses the statutory slab                                                                                                                                                                                                                                                                                                                            |
-| Holidays published                                                                                 | Attendance → Holiday Master                                                               | Basis Hours count a holiday as a working day                                                                                                                                                                                                                                                                                                                                                                |
-| Attendance entered                                                                                 | Attendance module                                                                         | Slip shows the standard working days as present and 0 absent — money is unaffected                                                                                                                                                                                                                                                                                                                          |
+| Salary Profile with explicit Pay Basis terms and statutory eligibility evidence                    | `/admin/payroll/salary-profiles` — the Employee's editor                                  | A missing or conflicting term (Pay Basis, Monthly earnings/Hourly wage, Overtime rate when overtime exists, statutory evidence) blocks that Employee's new slip by name; CTC and legacy amounts never supply it. No covering canonical agreement → nothing to price; the legacy `salary_structures` fallback does not price new explicit-basis slips. Competing covering agreements block as ambiguous rather than choosing one. |
+| Component Rates for the month                                                                      | `/admin/payroll/rates`                                                                    | DA reads the month's Component Rate. PF/ESI/PT/LWF price from the built-in statutory rules against recorded eligibility (#511); a rate row never substitutes for missing evidence.                                                                                                                                                                                                                                        |
+| Holidays published                                                                                 | Attendance → Holiday Master                                                               | Weekly offs + active holidays form the Timesheet Report calendar behind Payable Days; an unpublished holiday counts as a working day there.                                                                                                                                                                                                                                                                                   |
+| Attendance entered                                                                                 | Attendance module                                                                         | Monthly basis: a working day inside employment with no Attendance Record blocks Payable Days (`null`) by name until recorded. Company-grid attendance counts are current records for display; they never reprice a slip.                                                                                                                                                                                                               |
 | Login account linked to the employee (`users.employee_id`), or `employee_id` on the assignment row | User Master / employee record                                                             | Assignment rows resolve by `employee_id`, then the linked user's employee. An unresolvable row cannot establish payroll ownership.                                                                                                                                                                                                                                                                          |
-| Daily hours logged by staff                                                                        | project → Edit → **My Activities** (nudged by the dashboard's "Activity Update Required") | No hours-based pay (allowance-only at best) — HR's main pre-finalize check                                                                                                                                                                                                                                                                                                                                  |
+| Payable Hours reviewed                                                                             | project → Edit → **My Activities**, then HR time review on the Timesheet Report page      | Project minutes are accepted directly; attendance-fallback or missing time prices nothing until HR confirms it or records a Confirmed Zero. Unreviewed time blocks that Employee's pricing (totals unavailable); valid colleagues still generate. Missing time is never silently zero.                                                                                          |
+| Income-tax evidence for the Tax Period                                                           | Payroll Run page → income-tax evidence panel (#512)                                       | Explicit TDS percentage (zero valid), reviewed exemption, or opening figures + prior slips in the period. Missing/unavailable figures block that draft by name (`income_tax_evidence_missing` / `income_tax_history_missing`); nothing defaults to zero tax.                                                                                                              |
 
 ## Running the month
 
@@ -294,21 +376,31 @@ every payroll API additionally checks `RESOURCES.PAYROLL` (generate needs
    stream.
 2. **Generate Payroll Slips** (`POST /api/payroll/generate`) — creates the month's Payroll Run as `draft` on first use.
    It generates slips for eligible Employees in the selected pay stream using the shared monthly employment rule.
-   The covering canonical Salary Profile takes precedence over the legacy `salary_structures` fallback (ADR-0001).
-   **Employees who already have a slip are skipped** (`results.skipped`).
-   To recompute, reopen an unpaid finalized run if needed, then delete the affected draft slip and generate again.
+   The covering canonical Salary Profile supplies the terms; a legacy
+   `salary_structures` row never supplies missing explicit Pay Basis terms
+   for a new slip (ADR-0001/ADR-0040).
+   **Employees who already have a slip are skipped** (`results.skipped`) — generation never silently overwrites one.
+   Blocked Employees return as named failures beside the generated slips; fixing a colleague never waits on them.
+   To recompute a draft, use that Employee's explicit **Regenerate** action on the dashboard
+   (`{ employee_id, month, regenerate: true }`): it replaces the draft only after the new
+   calculation prices ready, in the same transaction. For an unpaid finalized month, reopen first.
    `{ employee_id, preview: true }` checks the same eligibility and calculates one slip without saving it.
    A committed generation writes each slip's exact source-qualified agreement
    identity and durable Employee/month use in the same transaction. A preview
    writes neither, and a failed generation rolls both back. Competing covering
-   agreements, a missing agreement or a missing/invalid CTC refuse the Employee
-   with a named reason instead of choosing a row or inventing an amount.
+   agreements, missing/conflicting explicit Pay Basis terms, unreviewed time,
+   a missing overtime rate when overtime exists, and missing statutory or
+   income-tax evidence refuse that Employee with a named blocker and
+   corrective action — never by choosing a row, inferring from CTC, or
+   silently pricing zero.
 3. **Review**: the **Payroll** stream opens the company sheet grid described
    below; the **Contract** stream keeps its existing
    `Days / Present / Hrs Logged / Rate/Hr / Basic … Gross / PF … Deductions /
 Net Pay / Status` table, totals and Payment tile. Click a Full Name or
-   Employee name for the slip document. This is where a ₹0 or short month must
-   be caught — after Finalize it is frozen.
+   Employee name for the slip document. The monthly/hourly previews and the
+   calculation-snapshot inspector on the same page explain each Employee's
+   basis, terms, time source and evidence. This is where a ₹0 or short month
+   must be caught — after Finalize it is frozen.
 4. **Finalize Payroll Run** — review the **Payroll completeness** section before confirming.
    Eligibility follows employment dates for the selected month, across both pay streams.
    A November joiner is excluded from October, even with a backdated Salary Profile.
@@ -318,14 +410,20 @@ Net Pay / Status` table, totals and Payment tile. Click a Full Name or
    Slips outside the eligible set also require correction.
    Joining Date takes precedence over Hire Date; Exit Date includes the final employed day.
    Select the Salary Profile covering the later of employment start and the month's first day.
-   The pay formula and full-month Basis Hours do not change; Logged Hours determine hours-based pay.
+   Under the run lock, finalization rechecks both streams once more — stale
+   drafts, unresolved inputs and missing slips included — names every blocker
+   (`stale_employees` included), then freezes the roster and publishes the
+   whole month once. A stale draft refuses finalization as it stands:
+   regenerate that Employee explicitly first.
    Finalization saves the validated employee roster and freezes Project allocations atomically.
    It also records durable source-qualified use for every member of the frozen
    roster, retained after those slips are deleted or the run is reopened.
    If any step fails, the run lock, snapshots and use evidence all roll back.
 5. **Pay** — per-slip `pending/processed/paid/hold` + date + reference from
    `/reports`, or the dashboard's **Mark month paid** with a payment date for
-   the whole month. The run badge reads `paid` automatically only when 100 % of
+   the whole month. Accent records the payment and its date; it makes no bank
+   transfers. The moment any slip is paid the month can no longer be reopened.
+   The run badge reads `paid` automatically only when 100 % of
    the month's slips are paid (derived, never stored).
    Payment does not establish roster completeness for a historical run without a saved roster.
 6. **Export** — **Export Excel** (`/api/payroll/export-sheet`, payroll grid or
@@ -335,17 +433,30 @@ Net Pay / Status` table, totals and Payment tile. Click a Full Name or
    all show the same recorded amounts, February included: a February slip
    whose stored Professional Tax is not ₹300 still reads at its stored PT,
    deductions and net in every output.
-7. **Correct a locked month** — super-admin **Reopen** returns the run to
-   `draft` (refused while any slip in the month is paid), then delete the
-   affected slip(s) on `/reports` (**Delete** per row, or **Delete all**), then
-   **Generate Payroll Slips** again. Slip deletion is refused while the month's
-   run is locked. Deletion does not remove the durable use evidence, so the
-   month stays protected against current-month salary rewrites. A Salary
-   Correction or Salary Revision never regenerates existing slips, including
-   drafts; use this explicit regenerate flow when recorded pay must change.
+7. **Correcting pay** — two different corrections, never mixed up:
+   - **Unpaid month:** super-admin **Reopen** returns the run to `draft`
+     (refused while any slip in the month is paid), then delete the affected
+     slip(s) on `/reports` (**Delete** per row, or **Delete all**), then
+     **Generate Payroll Slips** again — or, while the run is still a draft,
+     use the affected Employee's explicit **Regenerate** action. Slip
+     deletion is refused while the month's run is locked. Deletion does not
+     remove the durable use evidence, so the month stays protected against
+     current-month salary rewrites. A Salary Correction or Salary Revision
+     never regenerates existing slips, including drafts.
+   - **Paid slip:** the month is never reopened and the paid slip is never
+     rewritten. On `/admin/payroll`, record a **Payroll Adjustment**: pick
+     the original paid slip, enter the signed amount (+ adds pay, − recovers
+     pay), the reason and a later target month. It prices exactly once into
+     that later slip, shown separately with its source slip and reason;
+     retrying the same submission replays the same record instead of paying
+     twice. If the target month cannot receive it (Employee departed or not
+     yet joined, target month locked or its slip already paid), the
+     adjustment stays listed as **unavailable** for resolution — it is never
+     dropped and never priced into anyone else's slip.
    Every run transition, payment change, slip deletion, salary creation,
    correction, revision, cancellation and Component Rate edit is written to
-   `payroll_audit_logs` with performer and old → new values.
+   `payroll_audit_logs` with performer and old → new values; a Payroll
+   Adjustment records its actor, reason and source slip with it.
 8. **Employees** see their slips at `/user/payslips` once the month's run is
    finalized (months with no run row — historical slips — stay visible).
 
@@ -403,19 +514,22 @@ Historical finalized runs without a saved roster show **roster unavailable**.
 The application does not invent original eligibility from today's employee records.
 Recorded slips and frozen allocations remain intact.
 Late-discovered work outside a saved roster remains visible in the cost report with unknown employee cost.
-Review it with the payroll owner; paid runs cannot reopen, so pay corrections belong in a later run.
+Review it with the payroll owner; paid runs cannot reopen, so a correction to an already-paid slip belongs in a later open slip as a signed Payroll Adjustment — never by repricing the paid slip.
 
 ## When a number looks wrong
 
 | Symptom                                    | Cause                                                                                           | Fix                                                                                                                                                |
 | ------------------------------------------ | ----------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ₹0 net pay                                 | No `daily_entries` hours in that month, or the login/employee link is missing                   | Have the hours logged, then Reopen → delete the slip on `/reports` → Generate                                                                      |
-| Rate differs from last month               | Basis Hours follow the month's working days                                                     | Expected; compare `Hrs Logged × Rate/Hr` against Gross                                                                                             |
+| ₹0 net pay                                 | Hourly: confirmed zero / no reviewed Payable Hours. Monthly: every day unpaid, or Payable Days blocked. Historical hours-based slips: no logged hours | Review/confirm the time (or record attendance), then Regenerate the draft; for an unpaid finalized month Reopen → delete on `/reports` → Generate. Never treat missing time as zero |
+| Rate differs from last month               | Explicit Hourly wage / Overtime rate changed, or the slip is a historical CTC÷Basis Hours slip (rate follows the month's working days) | Compare against the agreement's recorded terms on the snapshot inspector; a changed term flags the draft stale — Regenerate explicitly                                                                 |
+| Draft blocked by name                     | Missing/conflicting Pay Basis term, unreviewed fallback or missing time, missing overtime rate when overtime exists, or missing statutory/income-tax evidence | Fix the named input (terms, time review, eligibility evidence, or tax opening/exemption). Only that Employee is blocked; valid colleagues still generate                                                                 |
+| Draft flagged stale                        | Terms, time, statutory/tax evidence or a pending Payroll Adjustment changed after generation, or the slip predates snapshot v1 | Review the reason, then that Employee's explicit **Regenerate** — never finalize a stale draft as it stands                                                                                                       |
+| Adjustment shows unavailable               | Target month locked or its slip paid, or the Employee had left/joined outside the target month | Resolve the destination (a later eligible open month); the traced record stays listed — never drop it, never price it into another Employee's slip                                                                 |
 | `Hrs Logged 0` / `Rate —` on an old slip   | Slip generated before the hours basis existed (columns NULL)                                    | Historical snapshot — leave it, or regenerate a draft month                                                                                        |
-| Gross ≠ CTC                                | Pay follows logged hours; CTC is the _full month_ equivalent (`full_month_gross`)               | Expected                                                                                                                                           |
+| Gross ≠ CTC                                | New slips: Gross is the priced explicit components — CTC is not a pay input. Historical slips: pay followed logged hours; CTC was the _full month_ equivalent (`full_month_gross`) | Expected either way; check the basis named on the slip's snapshot                                                                                                                                 |
 | Employer cost counts a bonus twice         | A slip generated before the #305 correction stored the double count in its snapshot             | Historical snapshot — correct it only via Reopen → delete the slip on `/reports` → Generate                                                        |
 | Finalize refuses                           | Missing profiles/slips, employment-date issues, or slips outside monthly eligibility            | Review the named employees. Correct dates/profiles, then generate missing slips or remove incorrect draft slips.                                   |
-| Reopen refused                             | A slip in the month is paid, or you are not a super-admin                                       | Corrections become next month's arrears                                                                                                            |
+| Reopen refused                             | A slip in the month is paid, or you are not a super-admin                                       | Unpaid corrections: super-admin Reopen → delete → Generate/Regenerate. Paid corrections: signed Payroll Adjustment into a later month (#515)                                                                 |
 | Slip deletion refused                      | The month's run is finalized/paid                                                               | Reopen first (super-admin)                                                                                                                         |
 | Edit agreement is unavailable              | Payroll used the agreement or its month, it is Previous/Cancelled, or it is a Legacy structure  | Read-only by design. Use **New Salary Revision** on the latest active agreement in a later unused month; do not delete history                     |
 | New Salary Revision is refused             | Earlier month, used target month, a Scheduled successor would be skipped, or a stale timeline   | Choose an unused later month; revise the latest agreement; reload latest terms before retrying                                                     |
@@ -423,7 +537,7 @@ Review it with the payroll owner; paid runs cannot reopen, so pay corrections be
 | Salary summary says unavailable            | No covering canonical or legacy agreement exists for that Employee and date                     | Open the workspace and review the gap; add an agreement only from a permitted date, and never infer today's pay                                    |
 | Salary summary says ambiguous              | Two or more active agreements cover the same date                                               | Review the conflicting agreement history; new writes in the affected range are refused until it is resolved                                        |
 | CTC reads not recorded or invalid          | No explicit canonical CTC exists, or the stored canonical value is unusable                     | Record an explicit monthly CTC. A labelled legacy gross is reference only; never treat missing as zero                                             |
-| Salary terms differ from a saved slip      | The slip is a recorded snapshot; the editor shows the latest agreement terms                    | Expected. Generate or regenerate explicitly when recorded pay must change                                                                          |
+| Salary terms differ from a saved slip      | The slip is a recorded snapshot; the editor shows the latest agreement terms                    | Expected. Regenerate a draft explicitly, reopen→delete→Generate an unpaid finalized month, or record a Payroll Adjustment for a paid slip                                                                         |
 | Utilization range says Mixed salary causes | The range's unpriced months have different salary causes                                        | The range is counted incomplete and excluded from priced totals; read each month's cause. A single month never reads mixed, and no cause is a zero |
 | Company column shows `Not available`       | No recorded value or confirmed company mapping exists for that field                            | Expected. It is not a zero; do not infer a value from a similar field or current profile                                                           |
 | Attendance counts differ from the slip     | The grid shows current Attendance Records; the Payroll Slip keeps its frozen snapshot           | Expected. Pay follows the recorded Payroll Slip; attendance display changes do not reprice it                                                      |
@@ -433,8 +547,12 @@ Review it with the payroll owner; paid runs cannot reopen, so pay corrections be
 
 | Concern                                                     | File                                                                                     |
 | ----------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| Pay formula, earnings split, statutory math                 | `src/utils/payroll-calculation.js`                                                       |
-| Server orchestration: hours fetch, batch/insert, generation | `src/utils/payroll-calculator.js`                                                        |
+| Historical pay formula, earnings split (pre-#503 slips)     | `src/utils/payroll-calculation.js`                                                       |
+| Explicit-Pay-Basis draft pricing, statutory + tax, snapshot | `src/server/payroll-drafts/` (`calculate.ts`, `statutory.ts`, `india-income-tax.ts`)     |
+| Monthly Payable Days preview | `src/server/payroll-monthly/` |
+| Payable Hours classification, HR time review, daily overtime split | `src/server/payroll-time/`, `src/app/api/payroll/time-review/route.ts` |
+| Signed Payroll Adjustments from paid slips (#515) | `src/app/api/payroll/adjustments/route.ts`, `src/components/payroll/PayrollAdjustmentForm.tsx` |
+| Server orchestration: generation, batch/insert, regeneration | `src/utils/payroll-calculator.js`, `src/app/api/payroll/generate/route.js` |
 | Run lock, completeness gates, paid derivation               | `src/app/api/payroll/_lib/payroll-run.js`, `runs/{finalize,reopen,mark-paid}/route.js`   |
 | Monthly employment eligibility and saved Payroll Run Roster | `src/lib/payroll-run-roster.ts`, `drizzle/history/20261109120000_payroll_run_rosters.ts` |
 | Generate / preview API                                      | `src/app/api/payroll/generate/route.js`                                                  |
@@ -474,8 +592,17 @@ cutover order and rollback limitations.
 
 ## Related
 
-- [ADR-0010](../../adr/0010-hours-logged-pay-basis.md) — pay is the month's CTC
-  over its hours, paid at the hours logged.
+- [ADR-0010](../../adr/0010-hours-logged-pay-basis.md) — historical CTC-hours
+  formula, as amended 2026-12-13 for explicit monthly/hourly pricing,
+  statutory amounts, tax evidence and paid corrections in new drafts.
+- [ADR-0039](../../adr/0039-payroll-uses-agreed-pay-bases.md) — agreed Pay
+  Bases; delivered as amended 2026-12-13 (whole-month finalization, HR time
+  review, Payroll Adjustments; no submitted Timesheets or bank entry).
+- [ADR-0040](../../adr/0040-frappe-payroll-calculation-on-accent-data.md) —
+  Frappe payroll rules on Accent data; statutory filing files narrowed out
+  2026-12-13.
+- [ADR-0006](../../adr/0006-payable-ot-gate-coexists-with-timesheet.md) — the
+  >2h Payable OT gate is attendance-display only; it never prices a slip.
 - [ADR-0009](../../adr/0009-payroll-slip-figures-are-the-snapshot.md) — a slip's
   figures are its snapshot; readers never re-price it.
 - [ADR-0008](../../adr/0008-payroll-run-lock-and-route-tree.md) — Payroll Run

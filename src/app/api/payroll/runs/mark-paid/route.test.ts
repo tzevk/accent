@@ -4,13 +4,14 @@ import { payrollAuditRows } from '../../audit-rows';
 
 const mocks = vi.hoisted(() => ({
 	mockDbConnect: vi.fn(),
+	mockWithTransaction: vi.fn(),
 	mockEnsurePermission: vi.fn(),
 	mockExecute: vi.fn(),
 }));
 
 vi.mock('@/utils/database', () => ({
 	dbConnect: mocks.mockDbConnect,
-	withTransaction: vi.fn(),
+	withTransaction: mocks.mockWithTransaction,
 }));
 vi.mock('@/utils/api-permissions', () => ({
 	ensurePermission: mocks.mockEnsurePermission,
@@ -77,6 +78,11 @@ describe('payroll mark-paid API — bulk payment for a finalized month (issue #2
 			execute: mocks.mockExecute,
 			release: vi.fn(),
 		});
+		// The batch runs in one transaction on the pooled connection (#514).
+		mocks.mockWithTransaction.mockImplementation(
+			async (fn: (db: unknown) => Promise<unknown>) =>
+				fn(await mocks.mockDbConnect())
+		);
 		mocks.mockExecute.mockResolvedValue([[], undefined]);
 		// The performer the audit entries are attributed to.
 		mocks.mockEnsurePermission.mockResolvedValue({
@@ -119,6 +125,10 @@ describe('payroll mark-paid API — bulk payment for a finalized month (issue #2
 				execute: mocks.mockExecute,
 				release: vi.fn(),
 			});
+			mocks.mockWithTransaction.mockImplementation(
+				async (fn: (db: unknown) => Promise<unknown>) =>
+					fn(await mocks.mockDbConnect())
+			);
 			mocks.mockEnsurePermission.mockResolvedValue({
 				authorized: true,
 				user: { id: 5, is_super_admin: true },
@@ -159,6 +169,21 @@ describe('payroll mark-paid API — bulk payment for a finalized month (issue #2
 		expect(body.error).toMatch(/not finalized/i);
 		expect(updates()).toHaveLength(0);
 		expect(auditRows()).toHaveLength(0);
+	});
+
+	it('locks the run row inside the payment transaction (#514)', async () => {
+		monthOf(FINALIZED_RUN, [slip({})]);
+
+		const res = await POST(
+			jsonRequest({ month: '2026-08-01', payment_date: '2026-08-31' })
+		);
+
+		expect(res.status).toBe(200);
+		expect(mocks.mockWithTransaction).toHaveBeenCalledTimes(1);
+		const runLookup = statements().find((sql) =>
+			sql.includes('FROM payroll_runs')
+		);
+		expect(runLookup).toContain('FOR UPDATE');
 	});
 
 	it('marks every slip of the month paid in one action, auditing each one', async () => {

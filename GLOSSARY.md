@@ -161,11 +161,15 @@ An earlier 25-column pay agreement in `salary_structures` (+ `salary_structure_c
 _Avoid_: Salary Profile (when meaning the legacy table)
 
 **Payroll Slip**:
-A computed monthly instance for one employee and month (YYYY-MM-01) — earnings, deductions, net pay, employer cost, attendance snapshot, and the hours basis it was priced with (CTC, Basis Hours, Hourly Rate, Logged Hours). New slips also record the source-qualified Salary Profile agreement identity and Salary Type they were priced from; committed generation or finalization records Salary Use Protection. Stored in `payroll_slips` (UNIQUE month+employee), produced by `computePayroll`/`generatePayrollSlip`. The employee's own view of them is "My Payroll Slips". It is a snapshot: every reader shows its stored figures (`slipFigures`), a later Salary Profile revision never re-prices a past month, and only the month's DA Component Rate stays authoritative (ADR-0009).
+A computed monthly instance for one employee and month (YYYY-MM-01) — earnings, deductions, net pay, employer cost, attendance snapshot, and the basis it was priced with: CTC, Basis Hours, Hourly Rate and Logged Hours on historical slips; explicit Pay Basis terms, Payable Days or reviewed Payable Hours, statutory and tax evidence, and any signed Payroll Adjustment included once on new slips (calculation snapshot version 1). New slips also record the source-qualified Salary Profile agreement identity and Salary Type they were priced from; committed generation or finalization records Salary Use Protection. Stored in `payroll_slips` (UNIQUE month+employee), produced by `computePayroll`/`generatePayrollSlip`. The employee's own view of them is "My Payroll Slips". It is a snapshot: every reader shows its stored figures — including a February Professional Tax that is not ₹300 — (`slipFigures`), a later Salary Profile revision never re-prices a past month, and only the month's DA Component Rate stays authoritative (ADR-0009).
 _Avoid_: Payslip, Salary Slip, Payroll Record — the self-service path segment `/api/me/payslips` is a kept exception (a URL, not a name for the entity)
 
+**Payroll Adjustment**:
+A signed, traced correction recorded against one existing paid Payroll Slip for the same Employee, with a reason, an actor and a later target month. It prices once into that Employee's Payroll Slip for the target month, shown separately with its source slip and reason; the original paid slip is never rewritten. A target month that cannot receive it (departed or not-yet-joined Employee, locked or already-paid month) stays visible as unavailable for resolution instead of being dropped or priced twice on a retry.
+_Avoid_: Payroll Correction (when meaning the traced signed record), Arrears (unrecorded), Slip edit
+
 **Payroll Run**:
-The month-level lifecycle record for one pay period (month/year) — starts `draft`, becomes `finalized`, which locks its slips against regeneration; only a super-admin can reopen a finalized run, and only while no slip in the month is `paid`. Payment is tracked per-slip, not on the run: the run's `paid` state is derived (every slip of the month paid), never a stored transition. Canonical table `payroll_runs`.
+The month-level lifecycle record for one pay period (month/year) — starts `draft`, becomes `finalized`, which locks its slips against regeneration; finalization rechecks both pay streams, stale drafts, unresolved inputs and missing slips under the run lock, names each blocker, then freezes the roster and publishes the whole month once. Payment is recorded per slip with a date, individually or for the whole month; Accent records payment and makes no bank transfers. Only a super-admin can reopen a finalized run, and only while no slip in the month is `paid`. Payment is tracked per-slip, not on the run: the run's `paid` state is derived (every slip of the month paid), never a stored transition. Canonical table `payroll_runs`.
 _Avoid_: Month (ambiguous), Pay cycle, Batch
 
 **Payroll Run Roster**:
@@ -181,9 +185,14 @@ The inflation-linked component of Basic+DA, read from `payroll_schedules` (compo
 \_Avoid*: Allowance without qualifier
 
 **Gross**:
-The month's earnings before deductions — Hourly Rate × Logged Hours, from which
+The month's earnings before deductions. On a historical (pre-#503) Payroll Slip
+it is Hourly Rate × Logged Hours, from which
 basic+da+hra+conveyance+call*allowance+other_allowances+bonus+incentive are
-derived. Never the Salary Profile's agreed `gross_salary`, and never CTC itself.
+derived. On a new explicit-Pay-Basis slip it is the sum of its priced components:
+prorated Monthly earnings (monthly basis) or Hourly wage × regular Payable Hours
+(hourly basis), plus Daily Overtime and other priced allowances, with any signed
+Payroll Adjustment included once. Never the Salary Profile's agreed
+`gross_salary`, and never CTC itself.
 \_Avoid*: CTC, Basic, Salary (ambiguous)
 
 **CTC**:
@@ -192,22 +201,29 @@ Cost to company — the agreement's explicit monthly
 not a request to fall back. Only when canonical CTC is absent do readers use the
 established positive-only `gross_salary`, then `gross` fallback and disclose
 that legacy basis; an invalid canonical value is never replaced by a legacy
-amount. Apportioned over the month's Basis Hours to give the Hourly Rate
-(ADR-0010); the employer contributions it adds (PF/ESIC employer, gratuity,
-insurance) stay display-only.
+amount. On historical Payroll Slips priced under ADR-0010 it was apportioned
+over the month's Basis Hours to give the Hourly Rate. It never supplies a
+missing Monthly earnings amount, Hourly wage or Overtime rate on a new
+explicit-Pay-Basis slip, and no reader re-prices a recorded slip from it.
+Employer contributions on new slips are calculated from recorded statutory
+eligibility and recorded on the slip; they never reduce net pay (ADR-0040, #511).
 _Avoid_: Gross, Package
 
 **Basis Hours**:
 The payroll month's payable hours — working days (Sundays and active
 `holiday_master` dates excluded) × the agreement's standard daily hours. New
 agreements require a positive `std_hours_per_day`; an older agreement without
-one keeps the calculation's 8-hour default. The divisor that turns the month's
-CTC into its Hourly Rate.
+one keeps the calculation's 8-hour default. The divisor that turned a month's
+CTC into its Hourly Rate on historical ADR-0010 slips. It is not the Payable
+Days denominator for new monthly slips, which uses the full month's working
+days on the Timesheet Report calendar (see Payable Days).
 _Avoid_: Standard hours, Capacity (that is net of leave)
 
 **Hourly Rate**:
-CTC ÷ Basis Hours. Gross is Hourly Rate × Logged Hours; the slip stores the
-two-decimal rate it printed while the money math uses the unrounded value.
+Legacy rate on historical ADR-0010 slips: CTC ÷ Basis Hours. Gross there is
+Hourly Rate × Logged Hours; the slip stores the two-decimal rate it printed
+while the money math uses the unrounded value. New explicit-Pay-Basis slips do
+not use it (see Hourly wage).
 _Avoid_: Rate (unqualified)
 
 **Leave Application**:
@@ -235,7 +251,8 @@ The shared read-only daily attribution used by Logged Hours consumers: historica
 _Avoid_: Canonical Work Period, Raw legacy history (when entries are merged)
 
 **Logged Hours**:
-The uncapped sum of hours in Effective Daily Entries for an Employee and period, including overtime. It is actual Project effort used by Timesheet, utilization, billing, Project-cost readers, and the current payroll numerator: Gross = Hourly Rate × Logged Hours (ADR-0010). It is never planned or estimated effort, Attendance Record hours, or Payable Hours approval; correcting a Work Period does not reprice a recorded Payroll Slip.
+The uncapped sum of hours in Effective Daily Entries for an Employee and period, including overtime. It is actual Project effort used by Timesheet, utilization, billing and Project-cost readers, and, on historical ADR-0010 slips, the payroll numerator (Gross = Hourly Rate × Logged Hours). New hourly slips price reviewed Payable Hours, not raw Logged Hours.
+ It is never planned or estimated effort, Attendance Record hours, or Payable Hours approval; correcting a Work Period does not reprice a recorded Payroll Slip.
 _Avoid_: Manhours (ambiguous), Planned hours, Assigned hours, Payable Hours
 
 **Utilization**:

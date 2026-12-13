@@ -22,6 +22,7 @@ import {
 import { PayrollCalculationSnapshot } from '@/components/payroll/PayrollCalculationSnapshot';
 import { PayrollIncomeTaxEvidence } from '@/components/payroll/PayrollIncomeTaxEvidence';
 import { PayrollAdjustmentForm } from '@/components/payroll/PayrollAdjustmentForm';
+import { PayrollIndividualPayment } from '@/components/payroll/PayrollIndividualPayment';
 import { PayrollOvertimePreview } from '@/components/payroll/PayrollOvertimePreview';
 import { MonthlyPayrollPreview } from '@/components/payroll/MonthlyPayrollPreview';
 import {
@@ -823,7 +824,7 @@ export default function PayrollRunDashboard() {
 										</div>
 										<div>
 											<dt className="text-gray-600">
-												Agreements without usable CTC
+												Agreements without explicit pay terms
 											</dt>
 											<dd className="font-semibold text-gray-900">
 												{formatNumber(
@@ -936,6 +937,16 @@ export default function PayrollRunDashboard() {
 						name: member.name,
 					}))}
 				/>
+				{/* Individual dated payment (issue #514): only a locked month can
+				    pay, one slip at a time ahead of the bulk batch. The server
+				    owns the run-lock and paid-slip safeguards. */}
+				{isLocked && (
+					<PayrollIndividualPayment
+						month={month}
+						onRecorded={() => invalidateRunAndSlips(month)}
+					/>
+				)}
+
 				{/* Signed adjustment from an existing paid slip into this open
 				    month (issue #515): recorded here, priced once into the
 				    target slip at generation; the original is never rewritten. */}

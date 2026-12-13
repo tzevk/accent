@@ -95,6 +95,8 @@ export const SETTING_SPECS: readonly SettingSpec[] = [
 	{ column: 'is_manual_override', kind: 'flag' },
 	{ column: 'da_year', kind: 'int', min: 1900, max: 2100 },
 	{ column: 'pf_applicable', kind: 'flag' },
+	// API alias for the canonical `contribute_on_actual_pf_wage` flag;
+	// `pf_wage_ceiling` is a column only on legacy `salary_structures`.
 	{ column: 'pf_wage_ceiling', kind: 'text', maxLength: 20 },
 	{ column: 'employment_state', kind: 'text', maxLength: 64 },
 	{ column: 'employee_gender', kind: 'text', maxLength: 20 },
@@ -465,6 +467,23 @@ export function parseProvidedSettings(
 		}
 		values[spec.column] = parsed.value;
 	}
+	// `employee_salary_profile` has no `pf_wage_ceiling` column; the
+	// canonical election is `contribute_on_actual_pf_wage`. Translate the
+	// alias here so no writer emits the legacy column. An explicitly
+	// provided flag wins over the alias.
+	if (Object.prototype.hasOwnProperty.call(values, 'pf_wage_ceiling')) {
+		const ceiling = values.pf_wage_ceiling;
+		delete values.pf_wage_ceiling;
+		if (
+			!Object.prototype.hasOwnProperty.call(
+				values,
+				'contribute_on_actual_pf_wage'
+			)
+		) {
+			values.contribute_on_actual_pf_wage =
+				ceiling === 'actual' ? 1 : ceiling === '15000' ? 0 : null;
+		}
+	}
 	return { values, errors };
 }
 
@@ -475,6 +494,9 @@ export function copiedSettings(
 ): Record<string, string | number | boolean | null> {
 	const copied: Record<string, string | number | boolean | null> = {};
 	for (const spec of SETTING_SPECS) {
+		// Canonical rows carry no `pf_wage_ceiling` column; its election
+		// copies through the `contribute_on_actual_pf_wage` flag spec.
+		if (spec.column === 'pf_wage_ceiling') continue;
 		if (Object.prototype.hasOwnProperty.call(overrides, spec.column)) continue;
 		const value = row[spec.column];
 		if (value === undefined) continue;

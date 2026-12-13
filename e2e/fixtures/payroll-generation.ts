@@ -730,13 +730,13 @@ export async function seedPaidPreviousMonthSlip(
 	};
 	const [result] = await connection.execute<ResultSetHeader>(
 		`INSERT INTO payroll_slips (
-        month, employee_id, gross, ctc_used, basic,
-        total_earnings, total_deductions, net_pay, employer_cost,
-        pf_employee, esic_employee, pt, mlwf, retention, lwf, tds,
-        adjustment_amount, payment_status,
-        salary_profile_id, salary_profile_source, salary_type,
-        calculation_snapshot
-      ) VALUES (?, ?, ?, 0, 0, ?, 0, ?, ?, 0, 0, 0, 0, 0, 0, 0, 0, 'paid', ?, 'employee_salary_profile', 'monthly', ?)`,
+        month, employee_id, gross, ctc_used, basic, hra, conveyance,
+        call_allowance, total_earnings, total_deductions, net_pay,
+        employer_cost, pf_employee, esic_employee, pt, mlwf, retention,
+        lwf, tds, adjustment_amount, payment_status, salary_profile_id,
+        salary_profile_source, salary_type, calculation_snapshot
+      ) VALUES (?, ?, ?, 0, 0, 0, 0, 0, ?, 0, ?, ?, 0, 0, 0, 0, 0, 0, 0, 0,
+                'paid', ?, 'employee_salary_profile', 'monthly', ?)`,
 		[
 			previousMonth,
 			monthly.id,

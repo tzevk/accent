@@ -152,3 +152,40 @@ including fractional hours, and intentionally differs on overtime:
 Historical Payroll Slips keep their stored ADR-0010 figures (ADR-0009);
 this amendment prices only new hourly-basis previews and, from #510, new
 drafts generated under the explicit Pay Basis rules.
+
+## Amendment: statutory pricing, tax evidence and paid corrections in new drafts (#511/#512/#515, 2026-12-13)
+
+New drafts (#510) priced under ADR-0039/ADR-0040 now also carry:
+
+- **Statutory amounts from recorded eligibility (#511):** PF, ESI,
+  Professional Tax and Labour Welfare employee deductions and the matching
+  employer contributions (PF employer split, ESI employer, EDLI, PF admin,
+  gratuity provision, insurance, MLWF/LWF employer) are calculated by the
+  built-in India Payroll rules pinned in `src/server/payroll-drafts/` and
+  recorded on the slip; employer contributions never reduce net pay.
+  Evidence is recorded on the dated Salary Profile by HR (employment state,
+  date of birth/gender where a rule needs it, EPS membership, disability and
+  exemption flags, PF wage election). Missing evidence blocks only that
+  Employee's draft by name (`pf_wage_base_missing`, `pt_state_missing`,
+  `pt_periodic_evidence_missing` for cumulative half-yearly/yearly states,
+  and the like) — it is never inferred from earnings or CTC, and explicit
+  manual-override amounts on the profile still win for their own field.
+- **Income tax evidence (#512):** in order, an explicit profile TDS
+  percentage (zero is valid evidence), a reviewed Tax Period exemption (a
+  selected slab overrides it), or the pinned slab engine over resolved
+  evidence — the HR opening row for the Tax Period plus recorded Payroll
+  Slips in the period. With none of those decisions the draft blocks as
+  `income_tax_evidence_missing`; missing or unavailable opening figures
+  block as `income_tax_history_missing`. Missing tax evidence therefore
+  blocks the affected draft, never prices a guessed zero deduction.
+- **Paid corrections (#515):** a signed Payroll Adjustment recorded against
+  a paid slip (reason, actor, later target month, idempotency key) prices
+  exactly once as a separate signed line into the target month's slip at
+  generation or explicit Regeneration; the original paid slip is never
+  rewritten, retries replay instead of duplicating, and a target month that
+  cannot receive it stays visible as unavailable rather than being dropped.
+
+Readers of every recorded slip — dashboard, employee view, single and bulk
+PDFs, Excel — show the stored figures with no repricing from CTC or current
+terms, February Professional Tax included (ADR-0009, #513). Historical
+Payroll Slips keep their stored ADR-0010 figures unchanged.

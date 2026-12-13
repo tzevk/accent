@@ -143,6 +143,11 @@ export async function createInitialAgreement(
 		mlwf_applicable: false,
 		retention_applicable: false,
 		insurance_applicable: false,
+		// Explicit zero TDS decision (#512): generation refuses to price
+		// income tax from a missing rate or a default zero, so record 0%
+		// explicitly. Like the flags above, an omitted tds_percentage is
+		// preserved by correct and copied by revise.
+		tds_percentage: 0,
 		...(input.includePayrollSettings === false
 			? {}
 			: { salary_type: 'monthly', pl_total: 20 }),

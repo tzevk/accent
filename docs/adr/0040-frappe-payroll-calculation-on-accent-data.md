@@ -102,3 +102,29 @@ This decision replaces the calculation design in
 activation. It takes a narrower approach than
 [ADR-0039](0039-payroll-uses-agreed-pay-bases.md): it changes calculation and
 inputs without adding a Payroll Run workflow or cutover panel.
+
+## Amendment: statutory scope narrowed; delivery recorded (2026-12-13, #503)
+
+The section "Prepare statutory files for review" above is superseded for the
+delivered workflow. Accent calculates statutory deductions and employer
+contributions from recorded eligibility and records them on the Payroll
+Slip (#511: PF, ESI, Professional Tax, Labour Welfare; #512: income tax —
+see the ADR-0010 amendment of the same date). It generates no statutory
+reports or filing-ready files, and filing submission and remittance stay
+outside Accent (#503 out of scope). Where the rules need evidence one
+monthly draft cannot supply — half-yearly/yearly Professional Tax states,
+missing employment state or wage base, missing income-tax history — the
+draft blocks by name instead of guessing; an explicit zero is evidence and
+prices, a missing figure never silently prices zero.
+
+Delivery recorded at this date: explicit terms on the preserved, writable
+Salary Profiles table (#504); HR time review (#505); whole-month roster
+readiness (#506); monthly and hourly/Daily Overtime previews (#508/#509);
+draft generation with calculation snapshot v1, stale-draft flagging and
+explicit Regenerate (#510); statutory pricing (#511) and income-tax
+evidence (#512); recorded-slip readers and exports with no CTC or February
+repricing (#513); whole-month finalization under the existing run lock
+(#514 — integration with ADR-0008's run, not a new workflow, per the closing
+paragraph above); and signed Payroll Adjustments pricing once into a later
+slip (#515). Historical Payroll Slips keep their ADR-0010 figures.
+

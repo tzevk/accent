@@ -18,7 +18,7 @@ Callers: `src/app/api/payroll/monthly-preview/route.ts` (authorized read) and th
 - Denominator is the full month's working days on the Timesheet Report calendar (weekly offs + active holidays). Numerator is payable days inside the clipped employment window: present, paid leave and the worked half of `HD` count; `LWP`/`UL`, `A` and the non-worked half of `HD` do not. Each day counts once from its authored Attendance Record.
 - A working day inside employment with no Attendance Record blocks the preview (`payable_days: null`); it is never assumed present or absent. Legacy, hourly, conflicting or component-mismatched agreements block with named corrective actions. Blocked previews price nothing (`prorated_amount: null`).
 - Components with `depends_on_payment_days` prorate as `amount × payable_days / total_working_days`, rounded to two decimals (half-up) per component; the total sums the rounded components. Other components keep their full amount.
-- Project minutes and overtime minutes are informational only: low Logged Hours never reduce monthly earnings, and overtime is reported separately for #509 (a missing overtime rate does not block monthly earnings).
+- Project minutes and overtime minutes are informational only in this preview: low Logged Hours never reduce monthly earnings, and overtime is reported separately for #509 (a missing overtime rate does not block the monthly preview). Draft generation (#510) prices overtime on top of monthly earnings and requires the Overtime rate when overtime minutes exist.
 
 ## Boundaries and traps
 

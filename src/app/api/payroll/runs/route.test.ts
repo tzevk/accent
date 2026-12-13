@@ -72,7 +72,11 @@ const member = (
 	employment_start: '2026-01-01',
 	employment_end: null,
 	profile_date: '2026-08-01',
-	salary_profile: { employer_cost: 26_000 },
+	salary_profile: {
+		employer_cost: 26_000,
+		pay_basis: 'monthly',
+		monthly_earnings: 26_000,
+	},
 	profile_source: 'employee_salary_profile',
 	profile_id: employeeId,
 	salary_type: 'monthly',
@@ -455,6 +459,8 @@ describe('payroll runs API — month status, totals and derived paid indicator (
 					salary_conflict_ids: [21, 22],
 				}),
 				member(13, 'EMP013', 'Meera Nair', {
+					salary_profile: { employer_cost: 26_000 },
+					pay_terms_issue: 'pay_basis_missing',
 					salary_issue: 'salary_ctc_missing',
 					salary_ctc_source: 'none',
 				}),
