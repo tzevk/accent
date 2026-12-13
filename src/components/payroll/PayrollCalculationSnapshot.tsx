@@ -182,6 +182,36 @@ export function PayrollCalculationSnapshot({
 					{parsed.recoveries.length} recoveries recorded.
 				</p>
 			)}
+			{Array.isArray(parsed.adjustments) && parsed.adjustments.length > 0 && (
+				<div className="mt-3">
+					<h5 className="text-xs font-semibold uppercase tracking-wide text-gray-500">
+						Payroll adjustments
+					</h5>
+					<ul className="mt-2 space-y-1 text-sm text-gray-700">
+						{(parsed.adjustments as SnapshotRecord[]).map(
+							(item, index) => {
+								const originalSlipId = item.original_slip_id;
+								const reason = item.reason;
+								const createdBy = item.created_by;
+								return (
+									<li key={index}>
+										<span className="font-medium">
+											{scalarText(item.label)} {scalarText(item.amount)}
+										</span>
+										{originalSlipId != null && (
+											<> · Original slip #{scalarText(originalSlipId)}</>
+										)}
+										{reason != null && <> · {scalarText(reason)}</>}
+										{createdBy != null && (
+											<> · Recorded by #{scalarText(createdBy)}</>
+										)}
+									</li>
+								);
+							}
+						)}
+					</ul>
+				</div>
+			)}
 
 			<details className="mt-3">
 				<summary className="cursor-pointer text-sm font-medium text-[#64126D]">

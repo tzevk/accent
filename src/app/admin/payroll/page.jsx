@@ -21,6 +21,7 @@ import {
 } from '@/components/payroll/PayrollDraftReview';
 import { PayrollCalculationSnapshot } from '@/components/payroll/PayrollCalculationSnapshot';
 import { PayrollIncomeTaxEvidence } from '@/components/payroll/PayrollIncomeTaxEvidence';
+import { PayrollAdjustmentForm } from '@/components/payroll/PayrollAdjustmentForm';
 import { PayrollOvertimePreview } from '@/components/payroll/PayrollOvertimePreview';
 import { MonthlyPayrollPreview } from '@/components/payroll/MonthlyPayrollPreview';
 import {
@@ -935,6 +936,10 @@ export default function PayrollRunDashboard() {
 						name: member.name,
 					}))}
 				/>
+				{/* Signed adjustment from an existing paid slip into this open
+				    month (issue #515): recorded here, priced once into the
+				    target slip at generation; the original is never rewritten. */}
+				<PayrollAdjustmentForm targetMonth={month} />
 
 				{/* Calculation snapshot inspection (issue #510): the recorded
 				    terms, time evidence, components and totals one Payroll Slip

@@ -131,6 +131,84 @@ describe('loadPayrollDraftCalculation', () => {
 		expect(draft.calculation_snapshot?.monthly_preview).toBeNull();
 	});
 
+	it('resolves pending traced adjustments from the executor when none are supplied (#515)', async () => {
+		const adjustmentExecutor = {
+			execute: vi.fn(async (sql: string) => {
+				if (String(sql).includes('FROM payroll_adjustments')) {
+					return [
+						[
+							{
+								id: 41,
+								original_slip_id: 99,
+								target_month: '2026-02-01',
+								amount: '1000.00',
+								reason: 'January overtime missed',
+								created_by: 5,
+							},
+						],
+						undefined,
+					];
+				}
+				return [[], undefined];
+			}),
+		};
+		const draft = await loadPayrollDraftCalculation(
+			adjustmentExecutor as never,
+			monthlyMember,
+			'2026-02-01'
+		);
+
+		expect(draft.status).toBe('ready');
+		expect(draft.slip?.adjustment_amount).toBe(1000);
+		expect(draft.slip?.total_earnings).toBe(32500);
+		expect(draft.calculation_snapshot?.adjustments).toEqual([
+			{
+				code: 'payroll_adjustment',
+				label: 'Payroll adjustment',
+				amount: 1000,
+				adjustment_id: 41,
+				original_slip_id: 99,
+				target_month: '2026-02-01',
+				reason: 'January overtime missed',
+				created_by: 5,
+			},
+		]);
+	});
+
+	it('keeps explicitly supplied adjustments and never reads the table (#515)', async () => {
+		const adjustmentExecutor = {
+			execute: vi.fn(async () => [
+				[
+					{
+						id: 41,
+						original_slip_id: 99,
+						target_month: '2026-02-01',
+						amount: '1000.00',
+						reason: 'January overtime missed',
+						created_by: 5,
+					},
+				],
+				undefined,
+			]),
+			query: vi.fn(async () => [[], undefined]),
+		};
+
+		const draft = await loadPayrollDraftCalculation(
+			adjustmentExecutor as never,
+			monthlyMember,
+			'2026-02-01',
+			{ adjustments: [] }
+		);
+
+		expect(draft.status).toBe('ready');
+		expect(draft.slip?.adjustment_amount).toBe(0);
+		expect(
+			adjustmentExecutor.execute.mock.calls.some(([sql]) =>
+				String(sql).includes('payroll_adjustments')
+			)
+		).toBe(false);
+	});
+
 	it('resolves period tax evidence from the executor and prices the slab (#512)', async () => {
 		// HR opening through September 2026 plus ₹180000 monthly earnings
 		// reproduces the pinned midyear case: TDS ₹23120 for October.
@@ -289,6 +367,41 @@ describe('loadStalePayrollEmployees', () => {
 
 		expect(stale).toEqual([
 			{ employee_id: 8, employee_name: 'Legacy Person', reason: 'missing_snapshot' },
+		]);
+	});
+
+	it('flags a priced draft stale when a pending adjustment lands afterwards (#515)', async () => {
+		const current = await loadPayrollDraftCalculation(
+			executor as never,
+			monthlyMember,
+			'2026-02-01',
+			{ adjustments: [] }
+		);
+		const adjustmentExecutor = {
+			execute: vi.fn(async (sql: string) => {
+				if (String(sql).includes('FROM payroll_adjustments')) {
+					return [[{ id: 41 }], undefined];
+				}
+				return [[], undefined];
+			}),
+			query: vi.fn(async () => [[], undefined]),
+		};
+
+		const stale = await loadStalePayrollEmployees(
+			adjustmentExecutor as never,
+			'2026-02-01',
+			[monthlyMember],
+			[
+				{
+					employee_id: 7,
+					name: 'Asha Rao',
+					calculation_snapshot: current.calculation_snapshot,
+				},
+			]
+		);
+
+		expect(stale).toEqual([
+			{ employee_id: 7, employee_name: 'Asha Rao', reason: 'adjustments_changed' },
 		]);
 	});
 

@@ -1,4 +1,5 @@
 import { test, expect } from '../support/test.ts';
+import type { ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import {
 	readPayrollGenerationState,
 	seedPayrollGenerationFixture,
@@ -43,7 +44,13 @@ function snapshotOf(slip: PayrollGenerationSlipRow | undefined): {
 		hourly_overtime_amount?: number | null;
 		hourly_total_amount?: number | null;
 	};
-	totals?: { total_earnings?: number };
+	adjustments?: Array<{
+		amount?: number;
+		adjustment_id?: number | null;
+		original_slip_id?: number | null;
+		reason?: string | null;
+	}>;
+	totals?: { total_earnings?: number; adjustment_amount?: number };
 } {
 	return (slip?.calculationSnapshot ?? {}) as never;
 }
@@ -324,6 +331,221 @@ test('stale drafts are flagged and only explicit regeneration replaces them', as
 			)
 		).toEqual(regeneratedSlips);
 	} finally {
+		await fixture.dispose();
+	}
+});
+
+interface AdjustmentPostBody {
+	success: boolean;
+	replayed?: boolean;
+	data?: {
+		id?: number;
+		amount?: number;
+		applied_slip_id?: number | null;
+		destination?: { status?: string; code?: string | null };
+	};
+	error?: string;
+	code?: string;
+}
+
+/** POST /api/payroll/adjustments through the signed-in browser session. */
+async function postAdjustment(
+	page: Parameters<typeof postGenerate>[0],
+	body: Record<string, unknown>
+): Promise<{ status: number; body: AdjustmentPostBody }> {
+	return page.evaluate(async (payload: Record<string, unknown>) => {
+		const response = await fetch('/api/payroll/adjustments', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(payload),
+		});
+		return {
+			status: response.status,
+			body: (await response.json()) as AdjustmentPostBody,
+		};
+	}, body);
+}
+
+// Actor: Payroll operator with payroll read/create/update (never super-admin).
+// Starting state: The mixed month above, plus one existing PAID Payroll Slip
+// for the monthly Employee in the month before it (arranged directly, the way
+// a settled earlier month exists in MariaDB).
+// Action: Record a signed correction from that paid slip into this later open
+// month (replaying the same idempotency key once), generate the monthly slip,
+// then record a second opposite-sign correction, read readiness, and
+// explicitly regenerate.
+// Proof: The later slip carries each adjustmentAmount once inside its recorded
+// earnings with the trace on its snapshot; replay creates no second row;
+// regeneration re-prices both adjustments once (never twice) and marks them
+// applied to the replacement slip; the original paid slip is byte-unchanged.
+test('a later correction from an existing paid slip lands once in the mixed month (#515)', async ({
+	page,
+	db,
+	namespace,
+}) => {
+	const fixture: PayrollGenerationFixture =
+		await seedPayrollGenerationFixture(db, namespace);
+	let originalSlipId: number | null = null;
+	try {
+		page.setDefaultNavigationTimeout(60_000);
+
+		const [year, monthNumber] = fixture.month.slice(0, 7).split('-').map(Number);
+		const previous = new Date(Date.UTC(year, monthNumber - 2, 1));
+		const previousMonth = `${previous.getUTCFullYear()}-${String(
+			previous.getUTCMonth() + 1
+		).padStart(2, '0')}-01`;
+		const [insertResult] = await db.execute<ResultSetHeader>(
+			`INSERT INTO payroll_slips (
+				month, employee_id, gross, basic, total_earnings, total_deductions,
+				net_pay, employer_cost, payment_status
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'paid')`,
+			[
+				previousMonth,
+				fixture.monthly.id,
+				GENERATION_MONTHLY_EARNINGS,
+				GENERATION_MONTHLY_EARNINGS,
+				GENERATION_MONTHLY_EARNINGS,
+				0,
+				GENERATION_MONTHLY_EARNINGS,
+				GENERATION_MONTHLY_EARNINGS,
+			]
+		);
+		originalSlipId = Number(insertResult.insertId);
+
+		await signInAsGenerationOperator(page, fixture);
+
+		const firstKey = `payroll-adjustment-${namespace}`;
+		const correction = {
+			original_slip_id: originalSlipId,
+			target_month: fixture.month,
+			amount: 1000,
+			reason: 'Overtime missed in the paid month',
+			idempotency_key: firstKey,
+		};
+		const created = await postAdjustment(page, correction);
+		expect(created.status).toBe(201);
+		expect(created.body.data?.destination?.status).toBe('available');
+		expect(created.body.data?.applied_slip_id ?? null).toBeNull();
+		const adjustmentId = created.body.data?.id;
+		expect(adjustmentId).toBeGreaterThan(0);
+
+		// A retry with the same key returns the same row, never a second one.
+		const replay = await postAdjustment(page, correction);
+		expect(replay.status).toBe(200);
+		expect(replay.body.replayed).toBe(true);
+		expect(replay.body.data?.id).toBe(adjustmentId);
+
+		const generated = await postGenerate(page, {
+			employee_id: fixture.monthly.id,
+			month: fixture.month,
+		});
+		expect(generated.status).toBe(201);
+
+		const state = await readPayrollGenerationState(db, fixture);
+		const monthlySlip = state.slips.find(
+			(slip) => slip.employeeId === fixture.monthly.id
+		);
+		expect(monthlySlip?.adjustmentAmount).toBe(1000);
+		expect(monthlySlip?.totalEarnings).toBe(
+			GENERATION_MONTHLY_EARNINGS + 1000
+		);
+		const snapshot = snapshotOf(monthlySlip);
+		expect(snapshot.adjustments).toHaveLength(1);
+		expect(snapshot.adjustments?.[0]).toMatchObject({
+			adjustment_id: adjustmentId,
+			original_slip_id: originalSlipId,
+			amount: 1000,
+		});
+		expect(snapshot.totals?.adjustment_amount).toBe(1000);
+
+		interface AdjustmentReadRow extends RowDataPacket {
+			id: number;
+			amount: string | number | null;
+			applied_slip_id: number | null;
+		}
+		const readAdjustments = async () => {
+			const [rows] = await db.execute<AdjustmentReadRow[]>(
+				`SELECT id, amount, applied_slip_id FROM payroll_adjustments
+				  WHERE employee_id = ? ORDER BY id`,
+				[fixture.monthly.id]
+			);
+			return rows;
+		};
+		const applied = await readAdjustments();
+		expect(applied).toHaveLength(1);
+		expect(Number(applied[0].amount)).toBe(1000);
+		expect(applied[0].applied_slip_id).toBe(monthlySlip?.id);
+
+		// A second, opposite-sign correction for the same later month makes
+		// the priced draft stale until it is explicitly regenerated.
+		const second = await postAdjustment(page, {
+			...correction,
+			amount: -250,
+			reason: 'Advance recovered twice in the paid month',
+			idempotency_key: `${firstKey}-second`,
+		});
+		expect(second.status).toBe(201);
+
+		const staleReadiness = await readReadiness(page, fixture.month);
+		expect(staleReadiness.data?.readiness?.stale_employees).toContainEqual({
+			employee_id: fixture.monthly.id,
+			employee_name: fixture.monthly.name,
+			reason: 'adjustments_changed',
+		});
+
+		const regenerated = await postGenerate(page, {
+			employee_id: fixture.monthly.id,
+			month: fixture.month,
+			regenerate: true,
+		});
+		expect(regenerated.status).toBe(201);
+		expect(regenerated.body.regenerated).toBe(true);
+
+		const afterRegenerate = await readPayrollGenerationState(db, fixture);
+		const regeneratedSlips = afterRegenerate.slips.filter(
+			(slip) => slip.employeeId === fixture.monthly.id
+		);
+		expect(regeneratedSlips).toHaveLength(1);
+		expect(regeneratedSlips[0].adjustmentAmount).toBe(750);
+		expect(regeneratedSlips[0].totalEarnings).toBe(
+			GENERATION_MONTHLY_EARNINGS + 750
+		);
+		const regeneratedSnapshot = snapshotOf(regeneratedSlips[0]);
+		expect(
+			(regeneratedSnapshot.adjustments ?? []).map((item) => item.amount)
+		).toEqual([1000, -250]);
+
+		const rowsAfterRegenerate = await readAdjustments();
+		expect(rowsAfterRegenerate).toHaveLength(2);
+		expect(
+			rowsAfterRegenerate.every(
+				(row) => row.applied_slip_id === regeneratedSlips[0].id
+			)
+		).toBe(true);
+
+		// The original paid slip was never rewritten.
+		interface OriginalReadRow extends RowDataPacket {
+			payment_status: string | null;
+			net_pay: string | number | null;
+		}
+		const [originalRows] = await db.execute<OriginalReadRow[]>(
+			`SELECT payment_status, net_pay FROM payroll_slips WHERE id = ?`,
+			[originalSlipId]
+		);
+		expect(originalRows).toHaveLength(1);
+		expect(originalRows[0].payment_status).toBe('paid');
+		expect(Number(originalRows[0].net_pay)).toBe(GENERATION_MONTHLY_EARNINGS);
+
+		await expectSlipListedOnPayrollRun(page, fixture, fixture.monthly.name);
+	} finally {
+		if (originalSlipId !== null) {
+			await db.execute(`DELETE FROM payroll_adjustments WHERE employee_id = ?`, [
+				fixture.monthly.id,
+			]);
+			await db.execute(`DELETE FROM payroll_slips WHERE id = ?`, [
+				originalSlipId,
+			]);
+		}
 		await fixture.dispose();
 	}
 });
