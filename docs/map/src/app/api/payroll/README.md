@@ -18,6 +18,7 @@ Read [ADR-0008](../../../../../../docs/adr/0008-payroll-run-lock-and-route-tree.
 | Generate/preview a month                             | [generate/route.js](../../../../../../src/app/api/payroll/generate/route.js)                                                               |
 | HR time review: day minutes, evidence, confirmations | [time-review/route.ts](../../../../../../src/app/api/payroll/time-review/route.ts)                                                     |
 | Daily overtime preview: fixed-480 split at explicit rates | [overtime-preview/route.ts](../../../../../../src/app/api/payroll/overtime-preview/route.ts)                                   |
+| Monthly earnings preview: payable days, prorated components | [monthly-preview/route.ts](../../../../../../src/app/api/payroll/monthly-preview/route.ts)                                           |
 | Bulk slip PDF                                        | [bulk-pdf/route.js](../../../../../../src/app/api/payroll/bulk-pdf/route.js)                                                               |
 | Excel pay sheet                                      | [export-sheet/route.js](../../../../../../src/app/api/payroll/export-sheet/route.js)                                                       |
 | Salary Profile directory projection                  | [employees-with-profiles/route.js](../../../../../../src/app/api/payroll/employees-with-profiles/route.js)                                 |
@@ -106,6 +107,10 @@ There is no payroll import route in this subtree. The PDF and Excel downloads ar
 
 [overtime-preview/route.ts](../../../../../../src/app/api/payroll/overtime-preview/route.ts) serves the Daily Overtime Preview panel on the Payroll Run page. GET (`payroll:read`, `employee_id` + `month`) returns one employee/month from `loadOvertimePreview` in `@/server/payroll-time`: Payable Hours summed per Timesheet day and split at a fixed 480 minutes for both Pay Bases, regular and overtime minutes/amounts priced from the covering Salary Profile's explicit terms, and named blockers as data (`fallback_unconfirmed`, `missing_time`, `overtime_rate_missing`, `pay_basis_missing`, `salary_agreement_missing`, …). No Overtime rate is required when the month has no overtime. The read-only preview writes nothing and never reprices a recorded slip; the hourly earnings preview (#509) reuses the same loader.
 
+## Monthly preview
+
+[monthly-preview/route.ts](../../../../../../src/app/api/payroll/monthly-preview/route.ts) serves one employee/month from `@/server/payroll-monthly` under `payroll:read`: payable days from the work calendar and attendance/leave inside clipped employment, explicit earning components prorated by payment days, and named blockers (missing attendance, missing/conflicting pay terms, component mismatch). It writes nothing and prices no overtime (reported separately, #509); recorded slips keep their ADR-0010/ADR-0009 figures. Refusals carry stable codes (`invalid_input`, `invalid_month`, `employee_not_in_month_roster`).
+
 ## Test helpers
 
 - [test-perms.ts](../../../../../../src/app/api/payroll/test-perms.ts) builds a fake `ensurePermission` that authorizes only listed `resource:permission` keys and returns `403` otherwise. Use it to pin which resource a route consults.
@@ -133,6 +138,7 @@ This subtree has the densest route tests in the API:
 - [slip-figures.test.ts](../../../../../../src/app/api/payroll/slip-figures.test.ts)
 - [time-review/route.test.ts](../../../../../../src/app/api/payroll/time-review/route.test.ts)
 - [overtime-preview/route.test.ts](../../../../../../src/app/api/payroll/overtime-preview/route.test.ts)
+- [monthly-preview/route.test.ts](../../../../../../src/app/api/payroll/monthly-preview/route.test.ts)
 - Rate, salary-profile, PDF, export, and directory suites linked from their folder guides.
 
 The suites prove response contracts, permission branches, fixture-driven calculations, and some SQL-shape assertions with a mocked database.

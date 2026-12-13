@@ -112,6 +112,10 @@ _Avoid_: Payable OT (the legacy gate), Monthly netting, Overtime premium
 Worked time, counted in minutes, that HR time review accepts for pricing: Logged Hours minutes from Effective Daily Entries, plus Attendance Record fallback minutes (present = the standard day, half day = half the standard day, plus recorded attendance overtime) that HR has confirmed. A missing or unavailable day has no Payable Hours (`null`) until HR records a Confirmed Zero; it is never silently zero. For payroll pricing, Payable Hours split per day at a fixed 480 minutes (8 hours) for both Pay Bases, with every excess minute as Daily Overtime; the Salary Profile standard daily hours do not move that split. They may differ from unconfirmed Logged Hours and from customer-billable hours.
 _Avoid_: Logged Hours (when meaning hours approved for pay), Billable hours, Submitted timesheet hours
 
+**Payable Days**:
+Working days inside the clipped employment window that count toward monthly earnings: present days, paid leave and the worked half of a half day count; unpaid leave, authored absence and the non-worked half of a half day do not. The denominator is the full month's working days on the applicable work calendar. A working day with no Attendance Record has no Payable Days (`null`) until attendance is recorded; low project hours alone never reduce Payable Days. Overtime minutes are not Payable Days.
+_Avoid_: Present days (when meaning the payable denominator), Logged Hours, CTC days
+
 **Payroll Time Review**:
 HR's per-day confirmation of uncertain time before pricing — accepting attendance fallback minutes or recording a genuine zero. Each confirmation stamps the confirmer, the time, the accepted minutes, and a fingerprint of the underlying attendance and project inputs (`payroll_time_reviews`); when those inputs change, the confirmation is stale and the day needs review again. There is no Employee submission step: review is an HR-side payroll readiness action under payroll permissions (ADR-0040).
 _Avoid_: Timesheet submission, Timesheet approval, Employee sign-off

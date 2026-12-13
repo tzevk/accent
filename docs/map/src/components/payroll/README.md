@@ -1,6 +1,6 @@
 # src/components/payroll
 
-**Scope:** the company payroll grid, the printable Payroll Slip document, the whole-month Payroll Run Roster review, and the daily overtime preview.
+**Scope:** the company payroll grid, the printable Payroll Slip document, the whole-month Payroll Run Roster review, the daily overtime preview, and the monthly earnings preview.
 
 These components render server-produced payroll facts. None calculates pay, and none writes payroll state.
 
@@ -15,12 +15,15 @@ These components render server-produced payroll facts. None calculates pay, and 
 | [PayrollRunRoster.test.tsx](../../../../../src/components/payroll/PayrollRunRoster.test.tsx)               | Proves both streams, partial months, named blockers, frozen-snapshot presentation, and the legacy no-roster case.                                       |
 | [PayrollOvertimePreview.tsx](../../../../../src/components/payroll/PayrollOvertimePreview.tsx)             | The daily overtime preview (#507): employee picker over the roster members, per-day regular/overtime split at 8 hours and named blockers, fetched from the overtime-preview endpoint. Read-only; never reprices a slip. |
 | [PayrollOvertimePreview.test.tsx](../../../../../src/components/payroll/PayrollOvertimePreview.test.tsx)   | Proves the 10h monthly ₹600 overtime display, hourly regular pay, unreviewed-fallback and missing-rate flags, employee-switch refetch, and the empty month.   |
+| [MonthlyPayrollPreview.tsx](../../../../../src/components/payroll/MonthlyPayrollPreview.tsx)               | Monthly earnings preview for one roster employee: payable days, prorated components, blockers, and overtime shown separately. Fetches its own preview.   |
+| [MonthlyPayrollPreview.test.tsx](../../../../../src/components/payroll/MonthlyPayrollPreview.test.tsx)     | Proves the employee picker, ready/blocked rendering, and the empty-roster state.                                                                       |
 
 ## Boundaries and decisions
 
 - [src/lib/payroll-company-sheet.ts](../../../../../src/lib/payroll-company-sheet.ts) owns the captions, order, cell states, attendance buckets, deduction details, issues, and unavailable reasons. This folder only lays them out.
 - `PayrollRunRoster` only lays out the `readiness.roster`/`blockers` payload from `GET /api/payroll/runs` (built by `src/lib/payroll-run-roster.ts`). It receives no stream filter, so the dashboard's Payroll/Contract slips toggle cannot hide a whole-month blocker. Frozen runs render the saved snapshot; legacy runs state that no roster was saved.
 - `PayrollOvertimePreview` is independent of the slips table: it takes the selected month and the roster members, fetches `GET /api/payroll/overtime-preview` for the chosen employee, and only formats the server's per-day minutes and amounts. Blockers arrive as data and are listed with their actions; unreviewed candidate time is labelled, never priced as settled pay.
+- `MonthlyPayrollPreview` fetches `GET /api/payroll/monthly-preview` for the picked roster member and only lays out that preview; it never recalculates pay or writes slips. Its failure is local to the section.
 - Money cells are the recorded Payroll Slip snapshot. Attendance in the expanded row is current evidence and is labelled as such; it must never be presented as a recomputation of the slip.
 - Payment state and payment date are shown as recorded metadata and do not change amounts.
 - The footer totals only the supported monetary columns listed in `TOTAL_COLUMNS`. A missing row value makes that column show "Not available"; it does not hide totals for other columns.

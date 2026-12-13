@@ -20,6 +20,7 @@ import { InlineSpinner } from '@/components/LoadingSpinner';
 import { PayrollCompanySheetGrid } from '@/components/payroll/PayrollCompanySheetGrid';
 import { PayrollRunRoster } from '@/components/payroll/PayrollRunRoster';
 import { PayrollOvertimePreview } from '@/components/payroll/PayrollOvertimePreview';
+import { MonthlyPayrollPreview } from '@/components/payroll/MonthlyPayrollPreview';
 import {
 	ArrowDownTrayIcon,
 	ArrowPathIcon,
@@ -785,6 +786,19 @@ export default function PayrollRunDashboard() {
 					month={monthSlug}
 					monthLabel={formatMonth(month)}
 					members={readiness?.roster?.members ?? []}
+				/>
+
+				{/* Monthly earnings preview (issue #508): payable days and
+				    prorated explicit components for one roster employee. It
+				    fetches its own preview, so a failure here never breaks
+				    the run dashboard, and overtime stays separate. */}
+				<MonthlyPayrollPreview
+					month={month}
+					members={(readiness?.roster?.members || []).map((member) => ({
+						employee_id: member.employee_id,
+						employee_code: member.employee_code,
+						name: member.name,
+					}))}
 				/>
 
 				{/* Stats Cards */}

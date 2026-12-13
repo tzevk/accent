@@ -15,6 +15,7 @@ The server layer holds domain rules, SQL, and transaction boundaries. Routes aut
 | [users](users/README.md)               | Permission-editor write and audit                                                  | `src/app/api/users/**`                            |
 | [work-periods](work-periods/README.md) | Work Period commands, persistence, and delete archive                              | `src/app/api/work-periods`                        |
 | [payroll-time](payroll-time/README.md) | Payroll day-minutes loader, HR time-review classification and confirmations        | `src/app/api/payroll/time-review`, Timesheet Report |
+| [payroll-monthly](payroll-monthly/README.md) | Monthly earnings preview: payable days and prorated explicit components            | `src/app/api/payroll/monthly-preview`, admin payroll page |
 
 ## Boundaries and ownership
 
