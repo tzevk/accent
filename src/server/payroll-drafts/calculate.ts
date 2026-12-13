@@ -395,10 +395,6 @@ function monthKeyOf(month: string): string {
 	return month.slice(0, 7);
 }
 
-function monthNumberOf(month: string): number {
-	return Number(month.slice(5, 7));
-}
-
 function integerOr(value: unknown, fallback: number): number {
 	const parsed = Number(value);
 	return Number.isInteger(parsed) && parsed >= 0 ? parsed : fallback;

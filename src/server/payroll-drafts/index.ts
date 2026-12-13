@@ -442,6 +442,8 @@ export async function savePayrollTaxOpening(
 	} else {
 		await poolQuery(sql, params);
 	}
+}
+
 type AdjustmentExecutor = {
 	execute?: (sql: string, params?: unknown[]) => Promise<unknown>;
 	query?: (sql: string, params?: unknown[]) => Promise<unknown>;
