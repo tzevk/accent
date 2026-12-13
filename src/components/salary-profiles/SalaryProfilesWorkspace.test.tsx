@@ -76,6 +76,16 @@ function directoryAgreement(
 		classification: 'current',
 		used: false,
 		ctc: ctc(50000),
+		pay_terms: {
+			pay_basis: 'monthly',
+			monthly_earnings: 45000,
+			hourly_wage: null,
+			overtime_rate: 300,
+			legacy: false,
+			complete: true,
+			missing_fields: [],
+			conflicting_fields: [],
+		},
 		...overrides,
 	};
 }
@@ -163,6 +173,16 @@ function agreement(
 			legacy_fallback: false,
 			reason: null,
 		},
+		pay_terms: {
+			pay_basis: 'monthly',
+			monthly_earnings: 45000,
+			hourly_wage: null,
+			overtime_rate: 300,
+			legacy: false,
+			complete: true,
+			missing_fields: [],
+			conflicting_fields: [],
+		},
 		settings: {
 			employer_cost: 50000,
 			std_hours_per_day: 8,
@@ -170,6 +190,8 @@ function agreement(
 			std_in_time: '09:00',
 			std_out_time: '17:30',
 			ot_multiplier: 1.5,
+			monthly_earnings: 45000,
+			overtime_rate: 300,
 			std_working_days: 26,
 			pl_total: 21,
 			pf_applicable: true,
@@ -1804,6 +1826,98 @@ describe('SalaryProfileEditor', () => {
 		);
 		expect(window.history.state).toEqual({ page: 'list' });
 		expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+	});
+
+	it('shows missing pay terms with corrective actions in the agreement history', async () => {
+		api.timeline = timeline({
+			agreements: [
+				agreement({
+					pay_terms: {
+						pay_basis: null,
+						monthly_earnings: null,
+						hourly_wage: null,
+						overtime_rate: null,
+						legacy: true,
+						complete: false,
+						missing_fields: ['pay_basis', 'overtime_rate'],
+						conflicting_fields: [],
+					},
+					settings: {
+						employer_cost: 50000,
+						std_hours_per_day: 8,
+						salary_type: 'monthly',
+					},
+				}),
+			],
+		});
+
+		await openEditor();
+
+		expect(await screen.findByText(/Missing: Pay Basis/)).toBeInTheDocument();
+		expect(
+			screen.getByText(/Choose Monthly earnings or Hourly wage in the agreement terms/)
+		).toBeInTheDocument();
+		expect(screen.getByText(/Enter the full overtime rate/)).toBeInTheDocument();
+	});
+
+	it('saves an hourly Pay Basis with its wage and overtime rate, whichever the Salary Type', async () => {
+		await beginCorrection();
+
+		fireEvent.change(screen.getByLabelText('Pay Basis'), {
+			target: { value: 'hourly' },
+		});
+		expect(screen.queryByLabelText('Monthly earnings')).not.toBeInTheDocument();
+		fireEvent.change(screen.getByLabelText('Hourly wage'), {
+			target: { value: '200' },
+		});
+		fireEvent.change(screen.getByLabelText('Overtime rate'), {
+			target: { value: '350' },
+		});
+
+		await userEvent.click(
+			screen.getByRole('button', { name: 'Review correction' })
+		);
+		const review = reviewRegion();
+		// "Hourly wage" is both a row label and the Pay Basis row's new value,
+		// so assert inside the row whose term (`dt`) carries each label.
+		const reviewRowFor = (label: string) => {
+			const term = within(review).getByText(label, { selector: 'dt' });
+			const row = term.closest('div');
+			if (row === null) throw new Error(`Review row for ${label} not found`);
+			return within(row);
+		};
+		expect(reviewRowFor('Hourly wage').getByText('Not recorded')).toBeInTheDocument();
+		expect(reviewRowFor('Hourly wage').getByText(/₹200\.00/)).toBeInTheDocument();
+		expect(reviewRowFor('Overtime rate').getByText(/₹300\.00/)).toBeInTheDocument();
+		expect(reviewRowFor('Overtime rate').getByText(/₹350\.00/)).toBeInTheDocument();
+		expect(reviewRowFor('Pay Basis').getByText('Hourly wage')).toBeInTheDocument();
+
+		await userEvent.click(
+			screen.getByRole('button', { name: 'Save correction' })
+		);
+		await waitFor(() => expect(api.postCalls).toHaveLength(1));
+		const body = api.postCalls[0];
+		expect(body.operation).toBe('correct');
+		expect(body.pay_basis).toBe('hourly');
+		expect(body.hourly_wage).toBe('200');
+		expect(body.overtime_rate).toBe('350');
+		expect(body.monthly_earnings).toBeNull();
+	});
+
+	it('requires the amount belonging to the chosen Pay Basis', async () => {
+		await beginCorrection();
+
+		fireEvent.change(screen.getByLabelText('Pay Basis'), {
+			target: { value: 'hourly' },
+		});
+		await userEvent.click(
+			screen.getByRole('button', { name: 'Review correction' })
+		);
+
+		expect(
+			await screen.findByText('Enter the hourly wage')
+		).toBeInTheDocument();
+		expect(api.postCalls).toHaveLength(0);
 	});
 
 	it('removes its sentinel after the draft is saved', async () => {

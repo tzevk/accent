@@ -30,6 +30,10 @@ import {
 	validateDailyHours,
 	validateSalaryCtc,
 } from '@/lib/salary-ctc';
+import {
+	salaryPayTermsMessage,
+	salaryPayTermsProblem,
+} from '@/lib/salary-pay-terms';
 import type {
 	SalaryCommandDb,
 	SalaryCommandFailure,
@@ -62,7 +66,8 @@ type SettingKind =
 	| 'text'
 	| 'date'
 	| 'time'
-	| 'decimal';
+	| 'decimal'
+	| 'basis';
 
 export interface SettingSpec {
 	column: string;
@@ -81,6 +86,10 @@ export interface SettingSpec {
  * computed totals (total_earnings/total_deductions/net_pay).
  */
 export const SETTING_SPECS: readonly SettingSpec[] = [
+	{ column: 'pay_basis', kind: 'basis' },
+	{ column: 'monthly_earnings', kind: 'money' },
+	{ column: 'hourly_wage', kind: 'money' },
+	{ column: 'overtime_rate', kind: 'money' },
 	{ column: 'other_allowances', kind: 'money', max: 99_999_999.99 },
 	{ column: 'remarks', kind: 'text' },
 	{ column: 'is_manual_override', kind: 'flag' },
@@ -324,6 +333,16 @@ function parseSettingValue(
 	spec: SettingSpec,
 	value: unknown
 ): { ok: true; value: string | number | boolean | null } | { ok: false } {
+	if (spec.kind === 'basis') {
+		if (value === null || value === undefined || value === '') {
+			return { ok: true, value: null };
+		}
+		if (typeof value !== 'string') return { ok: false };
+		const basis = value.trim();
+		if (basis !== 'monthly' && basis !== 'hourly') return { ok: false };
+		return { ok: true, value: basis };
+	}
+
 	if (spec.kind === 'flag') {
 		if (value === null || value === undefined || value === '') {
 			return { ok: true, value: 0 };
@@ -447,6 +466,76 @@ export function copiedSettings(
 		copied[spec.column] = value as string | number | boolean | null;
 	}
 	return { ...copied, ...overrides };
+}
+
+export interface ResolvedPayTerms {
+	pay_basis: string | null;
+	monthly_earnings: string | null;
+	hourly_wage: string | null;
+	overtime_rate: string | null;
+}
+
+function storedMoneyText(value: unknown): string | null {
+	if (value === undefined || value === null || String(value).trim() === '') {
+		return null;
+	}
+	try {
+		const amount = new Decimal(String(value));
+		return amount.isFinite() && !amount.isNegative()
+			? amount.toFixed(2)
+			: null;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Merge provided Pay Basis fields over the target agreement and enforce the
+ * cross-field rule (#504). An omitted field preserves the stored value; an
+ * explicit clear is sent as null. The amount belonging to the other basis is
+ * written as null so a stored row never carries two applicable-looking
+ * amounts. Amounts are normalized only; they are never inferred from CTC,
+ * a legacy gross, or a legacy hourly rate.
+ */
+export function resolveProvidedPayTerms(
+	provided: Record<string, unknown>,
+	existing: Record<string, unknown> | null
+): {
+	ok: true;
+	values: ResolvedPayTerms;
+} | { ok: false; failure: SalaryCommandFailure } {
+	const pick = (key: string): unknown =>
+		Object.prototype.hasOwnProperty.call(provided, key)
+			? provided[key]
+			: existing?.[key];
+	const basis = textValue(pick('pay_basis'));
+	const monthly = pick('monthly_earnings');
+	const hourly = pick('hourly_wage');
+	const problem = salaryPayTermsProblem({
+		pay_basis: basis,
+		monthly_earnings: monthly,
+		hourly_wage: hourly,
+	});
+	if (problem !== null) {
+		return {
+			ok: false,
+			failure: sqlFailure(
+				'invalid_input',
+				400,
+				salaryPayTermsMessage(problem),
+				{ field: problem.field }
+			),
+		};
+	}
+	return {
+		ok: true,
+		values: {
+			pay_basis: basis,
+			monthly_earnings: basis === 'monthly' ? storedMoneyText(monthly) : null,
+			hourly_wage: basis === 'hourly' ? storedMoneyText(hourly) : null,
+			overtime_rate: storedMoneyText(pick('overtime_rate')),
+		},
+	};
 }
 
 export function validateSalaryType(

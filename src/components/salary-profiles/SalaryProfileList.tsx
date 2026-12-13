@@ -12,6 +12,7 @@ import type {
 } from '@/lib/salary-profile-directory';
 import { useSalaryProfileDirectory } from '@/hooks/useSalaryProfiles';
 import {
+	PAY_TERM_FIELD_LABELS,
 	displayDate,
 	statusLabel,
 } from '@/components/salary-profiles/salary-profile-form';
@@ -153,6 +154,16 @@ function AgreementCell({ row }: { row: SalaryDirectoryRow }) {
 				{agreement.salary_type}
 			</p>
 			<CtcText ctc={agreement.ctc} />
+			{agreement.pay_terms !== undefined &&
+				!agreement.pay_terms.complete &&
+				agreement.pay_terms.missing_fields.length > 0 && (
+					<p className="text-xs font-medium text-amber-900">
+						Pay terms missing:{' '}
+						{agreement.pay_terms.missing_fields
+							.map((field) => PAY_TERM_FIELD_LABELS[field])
+							.join(', ')}
+					</p>
+				)}
 		</div>
 	);
 }

@@ -10,19 +10,31 @@ rounding, and India Payroll rules.
 
 ## Preserve the existing Salary Profiles table
 
-Keep `employee_salary_profile` under its current name. This work treats the table
-as read-only. Do not change its schema or insert, update, delete, or backfill its
-rows.
+Keep `employee_salary_profile` under its current name, with every existing row
+and the writable Salary Profiles workspace. Extend the table additively with
+nullable `pay_basis`, `monthly_earnings`, `hourly_wage` and `overtime_rate`
+columns. Do not copy agreements into a separate table, backfill the new
+columns, or require blanket re-entry: an existing agreement with no Pay Basis
+stays readable as a legacy agreement whose pay terms are missing.
 
-Create a separate Salary Profiles table for the new calculation. Copy existing
-agreements into it as unreviewed records. Preserve the recorded terms and leave
-missing terms blank. Review the copied agreements and enter explicit pay terms
-before using them. Derive payroll CTC from the applicable components. Legacy CTC
-does not supply missing monthly earnings or an hourly wage.
+The dated revisions and Salary Use Protection of
+[ADR-0001](0001-payroll-salary-profile-canonical.md) and
+[ADR-0036](0036-effective-dated-salary-revisions.md) govern the new terms.
+An unused agreement may be corrected in place; payroll-used, Previous and
+Cancelled agreements stay read-only, and a genuine pay change is a new dated
+Revision. Salary writes never regenerate recorded Payroll Slips.
 
-Once the new calculation applies, a missing or unreviewed agreement blocks the
-Employee's new Payroll Slip. The calculation does not fall back to a legacy
-Salary Profile. Previously recorded Payroll Slips keep their stored figures.
+Choose Monthly earnings or an Hourly wage independently of Salary Type, and
+record the full overtime rate separately. Recorded terms are explicit only:
+legacy CTC (`employer_cost`), gross amounts and stored hourly rates never
+supply a missing Monthly earnings amount, Hourly wage or overtime rate.
+
+The workspace names each missing term and its corrective action (correct the
+unused agreement, or record a new Revision once payroll has used it). Once
+the new calculation applies, a missing term blocks that Employee's new
+Payroll Slip, not unrelated Employees. The calculation does not fall back to
+a legacy Salary Profile for the new rules. Previously recorded Payroll Slips
+keep their stored figures.
 
 ## Use submitted Payable Hours
 

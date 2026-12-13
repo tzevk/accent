@@ -17,6 +17,7 @@
 
 import { normalizeSalaryProfile } from '@/utils/payroll-calculation';
 import { toNumber } from './money';
+import { payTermsOf, type SalaryPayTerms } from './salary-pay-terms';
 import {
 	resolveSalaryCtc,
 	type SalaryCtcInvalidReason,
@@ -119,6 +120,7 @@ export interface SalaryDirectoryAgreement {
 	/** Durable use evidence for this exact source-qualified agreement. */
 	used: boolean;
 	ctc: SalaryCtcProjection;
+	pay_terms: SalaryPayTerms;
 }
 
 export interface SalaryDirectoryRow extends SalaryEmployeeIdentity {
@@ -187,6 +189,7 @@ export interface SalaryProfileBatchEntry {
 	effective_to: string | null;
 	classification: SalaryAgreementClassification | null;
 	ctc: SalaryCtcProjection;
+	pay_terms: SalaryPayTerms;
 	timeline_version: number;
 	used: boolean;
 	use_ambiguous: boolean;
@@ -817,6 +820,10 @@ function batchProfile(
 		'salary_type',
 		'effective_from',
 		'effective_to',
+		'pay_basis',
+		'monthly_earnings',
+		'hourly_wage',
+		'overtime_rate',
 	]) {
 		if (key in profile) lightweight[key] = profile[key];
 	}
@@ -860,6 +867,7 @@ function batchEntry(
 		effective_to: resolution.effective_to,
 		classification: resolution.classification,
 		ctc: projectSalaryCtc(profile),
+		pay_terms: payTermsOf(profile),
 		timeline_version: timelineVersion,
 		used: use.used,
 		use_ambiguous: use.ambiguous,
@@ -911,6 +919,7 @@ export function buildSalaryDirectory(
 						classification: entry.classification,
 						used: entry.used,
 						ctc: entry.ctc,
+						pay_terms: entry.pay_terms,
 					}
 				: null;
 		return {
