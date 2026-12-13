@@ -146,8 +146,8 @@ export function PayrollOvertimePreview({
 			<p className="mt-1 text-sm text-gray-600">
 				The first 8 hours of each day are regular time. Every minute
 				after 8 hours is overtime at the full Overtime rate — no
-				two-hour gate, and a short day never cancels another day's
-				overtime.
+				two-hour gate, and a short day never cancels overtime
+				from another day.
 			</p>
 
 			{members.length === 0 ? (

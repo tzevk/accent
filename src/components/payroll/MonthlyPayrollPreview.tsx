@@ -58,14 +58,17 @@ export function MonthlyPayrollPreview({
 		queryKey: ['payroll', 'monthly-preview', month, selected?.employee_id],
 		enabled: selected !== null,
 		queryFn: async (): Promise<MonthlyPreviewData> => {
-			const data = await apiGet('/api/payroll/monthly-preview', {
+			const data = await apiGet<{
+				success: boolean;
+				data?: MonthlyPreviewData;
+			}>('/api/payroll/monthly-preview', {
 				employee_id: selected!.employee_id,
 				month,
 			});
-			if (!data.success) {
-				throw new Error(data.error || 'Monthly preview failed to load');
+			if (!data.success || !data.data) {
+				throw new Error('Monthly preview failed to load');
 			}
-			return data.data as MonthlyPreviewData;
+			return data.data;
 		},
 	});
 

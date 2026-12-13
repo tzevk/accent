@@ -1,5 +1,4 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { NextResponse } from 'next/server';
 import { grantFor } from '../test-perms';
 
 const mocks = vi.hoisted(() => ({
