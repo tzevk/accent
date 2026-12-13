@@ -18,6 +18,7 @@ import TimesheetGrid, {
 	type TimesheetGridData,
 	type TsEmployee,
 } from './timesheet-grid';
+import { PayrollTimeReviewPanel } from './time-review-panel';
 
 /**
  * The admin Timesheet report: one employee, one month, behind the report
@@ -59,8 +60,8 @@ function TimesheetReportPageInner() {
 			field_permissions?: unknown;
 		} | null;
 		can: (resource: string, permission: string) => boolean;
-		RESOURCES: { REPORTS: string };
-		PERMISSIONS: { READ: string };
+		RESOURCES: { REPORTS: string; PAYROLL: string };
+		PERMISSIONS: { READ: string; UPDATE: string };
 	};
 
 	const searchParams = useSearchParams();
@@ -138,6 +139,12 @@ function TimesheetReportPageInner() {
 		can(RESOURCES.REPORTS, PERMISSIONS.READ);
 	const hasFieldPermission = hasProjectActivitiesFieldPermission(user);
 	const hasAccess = isSuperAdmin || hasReportsPermission || hasFieldPermission;
+	const canReviewPayrollTime =
+		isSuperAdmin ||
+		(!!can &&
+			!!RESOURCES &&
+			!!PERMISSIONS &&
+			can(RESOURCES.PAYROLL, PERMISSIONS.UPDATE));
 
 	const error =
 		dataQuery.error?.message || dataQuery.data?.error || metaQuery.data?.error;
@@ -254,6 +261,15 @@ function TimesheetReportPageInner() {
 						</div>
 					</div>
 					<div className="p-4 @lg/report:p-6 print:p-0">
+						{employeeId && month ? (
+							<div className="print:hidden">
+								<PayrollTimeReviewPanel
+									employeeId={employeeId}
+									month={month}
+									canReview={canReviewPayrollTime}
+								/>
+							</div>
+						) : null}
 						{error ? (
 							<div className="rounded-lg border border-red-300 bg-red-50 p-4 text-center text-sm text-red-700 wrap-anywhere">
 								<p className="font-semibold">Couldn&apos;t load the report</p>

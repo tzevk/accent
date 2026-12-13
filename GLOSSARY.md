@@ -93,8 +93,16 @@ The agreed method for earning pay, such as monthly salary or pay per payable hou
 _Avoid_: Employee Type, Contract (when meaning a pay formula)
 
 **Payable Hours**:
-Hours that earn pay under the person's agreement after the required review. They may differ from Logged Hours and customer-billable hours.
-_Avoid_: Logged Hours (when meaning hours approved for pay), Billable hours
+Worked time, counted in minutes, that HR time review accepts for pricing: Logged Hours minutes from Effective Daily Entries, plus Attendance Record fallback minutes (present = the standard day, half day = half the standard day, plus recorded attendance overtime) that HR has confirmed. A missing or unavailable day has no Payable Hours (`null`) until HR records a Confirmed Zero; it is never silently zero. Payable Hours split per day at the standard day, with every excess minute as overtime. They may differ from unconfirmed Logged Hours and from customer-billable hours.
+_Avoid_: Logged Hours (when meaning hours approved for pay), Billable hours, Submitted timesheet hours
+
+**Payroll Time Review**:
+HR's per-day confirmation of uncertain time before pricing — accepting attendance fallback minutes or recording a genuine zero. Each confirmation stamps the confirmer, the time, the accepted minutes, and a fingerprint of the underlying attendance and project inputs (`payroll_time_reviews`); when those inputs change, the confirmation is stale and the day needs review again. There is no Employee submission step: review is an HR-side payroll readiness action under payroll permissions (ADR-0040).
+_Avoid_: Timesheet submission, Timesheet approval, Employee sign-off
+
+**Confirmed Zero**:
+An HR-recorded decision that a day with missing or unavailable time genuinely has no payable worked minutes, so the day prices at zero with evidence instead of blocking the month. An unrecorded absence of data is missing time, never a Confirmed Zero.
+_Avoid_: Missing time, Zero hours (when unrecorded), Default zero
 
 **Employment Term**:
 Whether employment is ongoing or limited to an agreed period. A fixed term does not determine the Pay Basis.

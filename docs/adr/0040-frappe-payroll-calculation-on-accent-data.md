@@ -1,6 +1,6 @@
 # Apply Frappe payroll rules to Accent data
 
-**Status: accepted. No implementation or rollout.**
+**Status: accepted. Implemented incrementally under #503; no production rollout yet.**
 
 Accent uses Frappe HR as the reference for payroll calculation. It maps Accent's
 pay agreements and time records into those rules and stores the results in
@@ -24,12 +24,47 @@ Once the new calculation applies, a missing or unreviewed agreement blocks the
 Employee's new Payroll Slip. The calculation does not fall back to a legacy
 Salary Profile. Previously recorded Payroll Slips keep their stored figures.
 
-## Use submitted Payable Hours
+## Confirm payroll time in Accent — no employee submission
 
-Hourly pay uses Payable Hours from a submitted Timesheet. A submitted zero is
-valid. A missing submission blocks the Employee's draft Payroll Slip. Keep the
-Timesheet Report's monthly grid and Excel format. Show the submitted Payable
-Hours separately from live Logged Hours for comparison.
+Payroll time is confirmed by HR inside Accent; employees do not submit
+Timesheets for payroll. This replaces the submitted-Timesheet design this
+section previously stated (Payable Hours from a submitted Timesheet) and
+narrows the Payable OT gate for newly priced slips.
+
+Time comes from the Timesheet Report's own days for one employee/month
+(`src/server/payroll-time/`): the attendance matrix plus Effective Daily
+Entries project minutes, split at IST midnight, with the employment window
+applied. Each day is classified by source:
+
+- **Project Logged Hours** minutes are accepted directly.
+- **Attendance fallback** minutes are candidates only: the Timesheet Report's
+  attendance mode (a month with no project time prices from status hours —
+  present = standard day, half day = half standard day, plus the attendance
+  overtime column), and, inside a project month, a present mark with no
+  logged project time. HR confirms the fallback minutes, or a genuine zero,
+  before affected work is priced.
+- **Missing or unavailable** time (no project time and no usable attendance
+  record on a working day) is `null`, never zero. HR may record a
+  **Confirmed Zero** with the underlying inputs kept as evidence; the day
+  then prices at zero instead of blocking.
+- Calendar non-working days and days outside employment carry zero worked
+  minutes with evidence and need no review. An authored absent/leave status
+  is evidence-backed zero worked minutes.
+
+Every confirmation records who confirmed it, when, the outcome, the minutes
+accepted, an optional note, and a fingerprint of the underlying inputs
+(attendance status, leave fraction, overtime column, weekly-off/holiday
+flags and names, project entries, employment window, standard day). Changed
+inputs invalidate the confirmation: the day becomes stale, needs review
+again, and blocks pricing until re-confirmed. Payroll totals are unavailable
+while any day is blocked — a partial sum is never priced as the month.
+
+Accepted minutes split per day at the standard day: every minute beyond it
+is overtime, with no two-hour threshold and no netting across days. This is
+the Timesheet Report's worked-hours overtime; the attendance grid's Payable
+OT gate (ADR-0006) remains a display rule there only. The employee
+self-service timesheet stays a view of recorded time; it gains no submission
+workflow, and review actions require payroll permissions.
 
 ## Prepare statutory files for review
 

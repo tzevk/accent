@@ -8,7 +8,8 @@ Render one employee's month as the company's timesheet matrix: every calendar da
 
 ## Entry points
 
-- [page.tsx](../../../../../../src/app/reports/timesheet-report/page.tsx) is the admin page: employee/month pickers, requested `?employee_id=&month=` defaults, access gate, and Excel download.
+- [page.tsx](../../../../../../src/app/reports/timesheet-report/page.tsx) is the admin page: employee/month pickers, requested `?employee_id=&month=` defaults, access gate, Excel download, and the HR payroll time review panel above the grid.
+- [time-review-panel.tsx](../../../../../../src/app/reports/timesheet-report/time-review-panel.tsx) is the client panel for HR time review: it reads `/api/payroll/time-review`, shows per-day sources/evidence/blockers, and confirms fallback or zero when the user holds `payroll:update`. It never appears on the self-service page, which renders the bare grid.
 - [timesheet-grid.tsx](../../../../../../src/app/reports/timesheet-report/timesheet-grid.tsx) is presentation-only and also imported by [src/app/user/timesheet/page.tsx](../../../../../../src/app/user/timesheet/page.tsx).
 - [data-source.ts](../../../../../../src/app/reports/timesheet-report/data-source.ts) is server-only. It exports day/summary/project-hour transforms plus `fetchTimesheetMeta` and `fetchTimesheetData`.
 - [excel-template.ts](../../../../../../src/app/reports/timesheet-report/excel-template.ts) builds the server workbook; ExcelJS is a server external package.
@@ -25,7 +26,8 @@ Render one employee's month as the company's timesheet matrix: every calendar da
 | Project rows        | `buildProjectRows` reads effective `daily_entries` (historical entries plus Work Period slices), keeps the selected month, sums duplicate dates, and re-derives all-time `actual_hours` because the stored aggregate can be stale. `qty_completed` credits `qty_done` within the month.                                                                                                                                         |
 | Monthly hours       | If any project has hours, project time is preferred: each day is normal up to the configured standard, and the excess becomes overtime. Otherwise attendance statuses supply 8h/4h plus the attendance overtime column. This is worked-hours overtime, not the payable gate in [ADR-0006](../../../../../../docs/adr/0006-payable-ot-gate-coexists-with-timesheet.md).                                                          |
 | Project display cap | `capProjectDays` scales each day across projects so their cells sum to at most the standard day; the excess remains in the overtime row. The grid and Excel share this helper.                                                                                                                                                                                                                                                  |
-| Shared rendering    | The grid owns no fetch and no report figures. It receives `TimesheetGridData`; both pages must keep that payload contract in sync with the data source.                                                                                                                                                                                                                                                                         |
+| Shared rendering    | The grid owns no fetch and no report figures. It receives `TimesheetGridData`; both pages must keep that payload contract in sync with the data source.                                                                                                                                                                                                                                                                                                                                          |
+| Payroll time review | The admin page (not the self-service page) mounts `PayrollTimeReviewPanel` for the selected employee/month. The panel classifies days via `@/server/payroll-time` (which reuses this data source), so review minutes cannot disagree with the grid. Confirm/clear actions need `payroll:update`; a reports-only user sees figures only when they also hold `payroll:read` (403 otherwise). See [ADR-0040](../../../../../../docs/adr/0040-frappe-payroll-calculation-on-accent-data.md). |
 
 ## Presentation and traps
 
@@ -46,7 +48,9 @@ Render one employee's month as the company's timesheet matrix: every calendar da
 | [data-source.ts](../../../../../../src/app/reports/timesheet-report/data-source.ts)           | Server fetches and pure day/summary/project-hour transforms         |
 | [timesheet-grid.tsx](../../../../../../src/app/reports/timesheet-report/timesheet-grid.tsx)   | Shared client grid, per-day clocks, capped project rows, signatures |
 | [excel-template.ts](../../../../../../src/app/reports/timesheet-report/excel-template.ts)     | Company-shaped workbook, totals, summary strip, signatures          |
-| [page.tsx](../../../../../../src/app/reports/timesheet-report/page.tsx)                       | Admin filters, query states, deep links, export                     |
+| [page.tsx](../../../../../../src/app/reports/timesheet-report/page.tsx)                       | Admin filters, query states, deep links, export, review panel     |
+| [time-review-panel.tsx](../../../../../../src/app/reports/timesheet-report/time-review-panel.tsx) | HR payroll time review: blockers, evidence, confirm/clear actions |
+| [time-review-panel.test.tsx](../../../../../../src/app/reports/timesheet-report/time-review-panel.test.tsx) | Panel fallback/missing/permission/ready rendering               |
 | [data-source.test.ts](../../../../../../src/app/reports/timesheet-report/data-source.test.ts) | Day rules, summary arithmetic, metadata, project-hour edge cases    |
 
 ## Related context
