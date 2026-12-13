@@ -5,11 +5,16 @@
  * india_payroll/india_payroll/{epf,esi,professional_tax,lwf}.py and
  * their tests). Accent departures, intentional and documented here:
  *
- * - The PF/ESI wage is Accent's recorded Basic+DA earning components
+ * - The PF/ESI wage (`pfWagePaid`/`pfWageFull`) is supplied by the
+ *   caller: recorded Basic+DA for monthly agreements, or hourly regular
+ *   pay / prorated Monthly earnings where no Basic+DA head exists
  *   (Accent has no Retaining Allowance earning head and no per-component
  *   statutory flag, so upstream's name heuristic has no Accent analogue).
- *   Amounts are the prorated amounts actually paid; the full-cycle wage
- *   is used only to judge ESI coverage, as upstream does.
+ *   Amounts are the amounts actually paid; the full-cycle wage is used
+ *   only to judge ESI coverage, as upstream does. The gratuity provision
+ *   alone prices on `basicPaid` — prorated recorded Basic only, ₹0 when
+ *   no Basic was recorded — never on the PF/ESI wage, so hourly regular
+ *   pay cannot invent a Basic for it.
  * - Professional tax for half-yearly/yearly states (Tamil Nadu, Kerala,
  *   Bihar) prices on cumulative period income across slips, which one
  *   monthly draft cannot know; those drafts block with
@@ -652,11 +657,15 @@ export function calculateBuiltInStatutory(input: {
 	employmentEnd: string | null;
 	/** Total earnings the PT slab prices from (gross before deductions). */
 	earningsBase: number;
-	/** Prorated Basic+DA actually paid: the PF/ESI wage base. */
+	/** Wage actually paid: the PF/ESI wage base (see header). */
 	pfWagePaid: number;
-	/** Full-cycle Basic+DA before proration: the ESI coverage wage. */
+	/** Full-cycle wage before proration: the ESI coverage wage. */
 	pfWageFull: number;
-	/** Prorated Basic alone, for the gratuity provision. */
+	/**
+	 * Prorated recorded Basic alone, for the gratuity provision only.
+	 * Never the PF/ESI wage: hourly regular pay and the Monthly
+	 * earnings fallback must not be passed here.
+	 */
 	basicPaid: number;
 }): {
 	statutory: BuiltInStatutoryAmounts;

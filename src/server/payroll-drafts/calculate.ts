@@ -1195,6 +1195,10 @@ export function calculatePayrollDraft(
 	// otherwise the prorated Monthly earnings that were actually paid.
 	// Unknown monthly components stay blocked by the preview blockers
 	// above, so this fallback never prices an unpriced month.
+	// Gratuity is not part of this wage base: the statutory stage
+	// receives `basic` alone (prorated recorded Basic, ₹0 when no Basic
+	// component was priced), so hourly regular pay never invents a
+	// Basic for the gratuity provision.
 	const pfWagePaidBase =
 		payTerms.pay_basis === 'hourly'
 			? (hourlyRegular ?? 0)
@@ -1207,8 +1211,6 @@ export function calculatePayrollDraft(
 			: basicPlusDaFull > 0
 				? basicPlusDaFull
 				: (monthlyPreview.monthly_earnings_full ?? 0);
-	const basicForStatutory =
-		payTerms.pay_basis === 'hourly' ? (hourlyRegular ?? 0) : basic;
 
 	const statutoryOutcome: StatutoryOutcome = input.statutory
 		? {
@@ -1248,7 +1250,7 @@ export function calculatePayrollDraft(
 				earningsBase: totalEarnings,
 				basicPlusDa: pfWagePaidBase,
 				basicPlusDaFull: pfWageFullBase,
-				basic: basicForStatutory,
+				basic,
 			});
 	blockers.push(...statutoryOutcome.blockers);
 

@@ -353,6 +353,10 @@ describe('calculatePayrollDraft — hourly basis', () => {
 			pf_employer: 1800,
 			pf_admin: 75,
 			edli: 75,
+			// No recorded Basic: hourly regular pay prices PF above but
+			// invents no gratuity provision.
+			gratuity: 0,
+			total_employer_contributions: 1950,
 		});
 		expect(pfDraft.calculation_snapshot?.statutory_evidence.pf).toMatchObject({
 			wage_base_paid: 38400,
@@ -379,6 +383,8 @@ describe('calculatePayrollDraft — hourly basis', () => {
 		expect(esiDraft.slip).toMatchObject({
 			esic_employee: 72,
 			esic_employer: 312,
+			gratuity: 0,
+			total_employer_contributions: 312,
 		});
 		expect(
 			esiDraft.calculation_snapshot?.statutory_evidence.esic
@@ -386,6 +392,55 @@ describe('calculatePayrollDraft — hourly basis', () => {
 			wage_paid: 9600,
 			wage_full: 9600,
 			covered: true,
+		});
+	});
+
+	it('prices no employer contributions for an hourly exempt employee with no recorded Basic', () => {
+		const draft = calculatePayrollDraft(
+			baseInput({
+				salary_type: 'hourly',
+				profile: {
+					pay_basis: 'hourly',
+					hourly_wage: 200,
+					overtime_rate: 300,
+					pf_applicable: 0,
+					esic_applicable: 0,
+					pt_applicable: 0,
+					mlwf_applicable: 0,
+					retention_applicable: 0,
+					insurance_applicable: 0,
+				},
+				monthlyComponents: [],
+				days: monthDays('2026-02'),
+			})
+		);
+
+		// Regular pay is ₹200 × 192h = ₹38,400, but no Basic component is
+		// recorded and every statutory head is exempt, so no gratuity
+		// provision (or any other employer contribution) is invented
+		// from the hourly wage.
+		expect(draft.status).toBe('ready');
+		expect(draft.slip).toMatchObject({
+			basic: 0,
+			gratuity: 0,
+			pf_employer: 0,
+			esic_employer: 0,
+			mlwf_employer: 0,
+			insurance: 0,
+			pf_admin: 0,
+			edli: 0,
+			total_employer_contributions: 0,
+			total_earnings: 38400,
+			employer_cost: 38400,
+			net_pay: 38400,
+		});
+		expect(draft.calculation_snapshot?.employer_contributions).toMatchObject({
+			gratuity: 0,
+			total_employer_contributions: 0,
+		});
+		expect(draft.calculation_snapshot?.totals).toMatchObject({
+			total_employer_contributions: 0,
+			employer_cost: 38400,
 		});
 	});
 
