@@ -867,10 +867,11 @@ async function seedEmployee(
         pf_employer, esic_employer, total_earnings, total_deductions,
         net_pay, employer_cost, pt, mlwf, retention, bonus, incentive,
         std_hours_per_day, std_working_days, da_year,
-        pay_basis, monthly_earnings, hourly_wage, overtime_rate
+        pay_basis, monthly_earnings, hourly_wage, overtime_rate,
+        tds_percentage
       ) VALUES (?, ?, ?, ?, ?, 1, 'monthly', ?, ?, ?, ?, ?, ?, ?, ?, ?,
                 ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 8.0, 26, ?,
-                'monthly', ?, NULL, ?)`,
+                'monthly', ?, NULL, ?, 0)`,
 		[
 			employeeId,
 			money.contractualGross,

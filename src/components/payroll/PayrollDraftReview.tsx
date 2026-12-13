@@ -77,6 +77,8 @@ const STALE_REASON_LABELS: Record<string, string> = {
 		'Salary agreement changed after this draft was generated',
 	terms_changed:
 		'Pay terms changed after this draft was generated',
+	income_tax_changed:
+		'Income tax evidence changed after this draft was generated',
 	time_changed:
 		'Timesheet or attendance evidence changed after this draft was generated',
 };

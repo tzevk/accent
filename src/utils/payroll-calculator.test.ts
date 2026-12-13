@@ -166,6 +166,8 @@ function makeProfile(gross: number, overrides: Record<string, unknown> = {}) {
 		monthly_bonus: 0,
 		incentive_applicable: 0,
 		insurance_applicable: 0,
+		// Explicit zero TDS decision (#512): missing evidence blocks drafts.
+		tds_percentage: 0,
 		// No saved breakdown — falls back to percentage calc
 		basic: null,
 		da: null,
@@ -484,6 +486,7 @@ describe('calculateEmployeePayroll — explicit monthly terms (#510)', () => {
 						pay_basis: 'monthly',
 						monthly_earnings: 26_000,
 						overtime_rate: 300,
+						tds_percentage: 0,
 					},
 					profile_source: 'employee_salary_profile',
 					profile_id: 3,
@@ -937,6 +940,7 @@ describe('payroll generation — locked terms, recorded provenance and durable u
 			retention_applicable: 0,
 			insurance_applicable: 0,
 			other_allowances: 0,
+			tds_percentage: 0,
 		},
 		profile_source: 'employee_salary_profile',
 		profile_id: employeeId,
@@ -1237,6 +1241,7 @@ describe('payroll generation — locked terms, recorded provenance and durable u
 						monthly_earnings: 0,
 						overtime_rate: 0,
 						is_manual_override: 0,
+						tds_percentage: 0,
 					},
 				}),
 			],

@@ -23,12 +23,18 @@ import {
 } from '@/server/payroll-time';
 import { monthlyEarningComponentsOf } from '@/server/payroll-monthly';
 import { payTermsOf } from '@/lib/salary-pay-terms';
+import { R, add, toNumber } from '@/lib/money';
+import { query as poolQuery } from '@/utils/database';
 import {
 	calculatePayrollDraft,
 	findStalePayrollEmployees,
+	incomeTaxEvidenceFingerprint,
 	payrollTimeFingerprint,
+	taxPeriodStartOf,
+	type ExplicitTaxAmount,
 	type PayrollDraftInput,
 	type PayrollDraftResult,
+	type PayrollIncomeTaxEvidence,
 	type PayrollStaleEmployee,
 	type PayrollStaleMember,
 	type PayrollStaleSlip,
@@ -53,6 +59,388 @@ function monthKeyOf(month: string): string {
 	return month.slice(0, 7);
 }
 
+type DbRow = Record<string, unknown>;
+
+type TaxExecutor = PayrollTimeExecutor & {
+	execute?: (
+		sql: string,
+		params?: unknown[]
+	) => Promise<[unknown, unknown]>;
+};
+
+/** The HR-reviewed opening row for one tax period (`payroll_tax_openings`). */
+export interface PayrollTaxOpeningRow {
+	tax_slab_name: string | null;
+	opening_taxable_earnings: number | null;
+	opening_tax_deducted: number | null;
+	other_incomes: number | null;
+	/** Reviewed exemption from income tax for this period. */
+	tds_exempt: boolean;
+	opening_through_month: string | null;
+	note: string | null;
+	recorded_by: number | null;
+}
+
+export interface ResolvedPayrollIncomeTaxEvidence {
+	/** Slab evidence to price, or null when no tax evidence is engaged. */
+	evidence: PayrollIncomeTaxEvidence | null;
+	opening: PayrollTaxOpeningRow | null;
+	priorSlips: Array<{
+		month: string;
+		tds: number | null;
+		taxable_earnings: number | null;
+		method: string | null;
+	}>;
+	taxPeriodStart: string;
+	missingHistoryMonths: string[];
+	/** True when the evidence tables could not be read at all. */
+	unavailable: boolean;
+}
+
+function amountOrNull(value: unknown): number | null {
+	if (value === null || value === undefined || String(value).trim() === '') {
+		return null;
+	}
+	const parsed = Number(value);
+	if (!Number.isFinite(parsed) || parsed < 0) return null;
+	return toNumber(R(parsed).toDecimalPlaces(2));
+}
+
+function figureFrom(value: unknown): ExplicitTaxAmount {
+	if (value === null || value === undefined || String(value).trim() === '') {
+		return { state: 'missing' };
+	}
+	const amount = amountOrNull(value);
+	return amount === null
+		? { state: 'unavailable' }
+		: { state: 'explicit', amount };
+}
+
+function monthKeyOrNull(value: unknown): string | null {
+	if (value === null || value === undefined) return null;
+	const text =
+		value instanceof Date
+			? value.toISOString().slice(0, 7)
+			: String(value).slice(0, 7);
+	return /^\d{4}-\d{2}$/.test(text) ? text : null;
+}
+
+function nextMonthKey(monthKey: string): string {
+	const year = Number(monthKey.slice(0, 4));
+	const month = Number(monthKey.slice(5, 7));
+	const nextYear = month === 12 ? year + 1 : year;
+	const nextMonth = month === 12 ? 1 : month + 1;
+	return `${nextYear}-${String(nextMonth).padStart(2, '0')}`;
+}
+
+async function runSelect(
+	executor: PayrollTimeExecutor | null | undefined,
+	sql: string,
+	params: unknown[]
+): Promise<DbRow[]> {
+	const taxExecutor = executor as TaxExecutor | null | undefined;
+	const run = taxExecutor?.execute ?? taxExecutor?.query;
+	const [rows] = run
+		? await run.call(taxExecutor, sql, params)
+		: await poolQuery(sql, params);
+	return Array.isArray(rows) ? (rows as DbRow[]) : [];
+}
+
+function hasExplicitTaxPercentage(
+	profile: Record<string, unknown> | null | undefined
+): boolean {
+	const rate = profile?.tds_percentage;
+	return rate !== undefined && rate !== null && String(rate).trim() !== '';
+}
+
+/**
+ * Resolve the income-tax evidence for one employee/month (#512): the
+ * HR-reviewed opening row for the tax period plus every recorded Payroll
+ * Slip in that period before this month. The opening row covers months
+ * through `opening_through_month`; slips after it are summed into the
+ * opening taxable earnings and tax deducted. A month in the period before
+ * this draft with neither a slip nor opening cover is missing history.
+ *
+ * Evidence engages the slab method only when an opening row exists or a
+ * prior slip was slab-priced or actually deducted tax. With no engagement
+ * the pure core keeps its existing behaviour (explicit percentage, the
+ * contract blocker, or no tax for a monthly agreement), so recording
+ * evidence is always an explicit HR act — never inferred from history
+ * alone. Query failures report `unavailable` instead of pricing zero.
+ */
+export async function resolvePayrollIncomeTaxEvidence(
+	executor: PayrollTimeExecutor | null | undefined,
+	employeeId: number,
+	month: string,
+	employmentStart?: string | null
+): Promise<ResolvedPayrollIncomeTaxEvidence> {
+	const monthKey = monthKeyOf(month);
+	const taxPeriodStart = taxPeriodStartOf(`${monthKey}-01`);
+	const periodMonth = monthKeyOf(taxPeriodStart);
+	try {
+		const openingRows = await runSelect(
+			executor,
+			`SELECT tax_slab_name,
+			        opening_taxable_earnings, opening_tax_deducted,
+			        other_incomes, tds_exempt,
+			        DATE_FORMAT(opening_through_month, '%Y-%m-01') AS opening_through_month,
+			        note, recorded_by
+			 FROM payroll_tax_openings
+			 WHERE employee_id = ? AND tax_period_start = ?`,
+			[employeeId, taxPeriodStart]
+		);
+		const slipRows = await runSelect(
+			executor,
+			`SELECT DATE_FORMAT(month, '%Y-%m-01') AS month, tds,
+			        calculation_snapshot
+			 FROM payroll_slips
+			 WHERE employee_id = ? AND month >= ? AND month < ?
+			 ORDER BY month`,
+			[employeeId, taxPeriodStart, `${monthKey}-01`]
+		);
+
+		const opening: PayrollTaxOpeningRow | null = openingRows[0]
+			? {
+					tax_slab_name:
+						typeof openingRows[0].tax_slab_name === 'string' &&
+						openingRows[0].tax_slab_name.trim() !== ''
+							? openingRows[0].tax_slab_name
+							: null,
+					opening_taxable_earnings: amountOrNull(
+						openingRows[0].opening_taxable_earnings
+					),
+					opening_tax_deducted: amountOrNull(
+						openingRows[0].opening_tax_deducted
+					),
+					other_incomes: amountOrNull(openingRows[0].other_incomes),
+					tds_exempt:
+						openingRows[0].tds_exempt === true ||
+						openingRows[0].tds_exempt === 1 ||
+						openingRows[0].tds_exempt === '1',
+					opening_through_month: monthKeyOrNull(
+						openingRows[0].opening_through_month
+					),
+					note:
+						typeof openingRows[0].note === 'string'
+							? openingRows[0].note
+							: null,
+					recorded_by:
+						openingRows[0].recorded_by === null ||
+						openingRows[0].recorded_by === undefined
+							? null
+							: Number(openingRows[0].recorded_by),
+				}
+			: null;
+
+		const priorSlips = slipRows.flatMap((row) => {
+			const slipMonth = monthKeyOrNull(row.month);
+			if (!slipMonth || slipMonth < periodMonth || slipMonth >= monthKey) {
+				return [];
+			}
+			let snapshotTax: Record<string, unknown> | null = null;
+			const raw = row.calculation_snapshot;
+			if (typeof raw === 'string' && raw.trim() !== '') {
+				try {
+					const parsed = JSON.parse(raw) as Record<string, unknown>;
+					snapshotTax = (parsed?.income_tax ?? null) as Record<
+						string,
+						unknown
+					> | null;
+				} catch {
+					snapshotTax = null;
+				}
+			} else if (raw && typeof raw === 'object') {
+				snapshotTax = ((raw as Record<string, unknown>).income_tax ??
+					null) as Record<string, unknown> | null;
+			}
+			return [
+				{
+					month: slipMonth,
+					tds: amountOrNull(row.tds),
+					taxable_earnings: amountOrNull(
+						snapshotTax?.current_taxable_earnings
+					),
+					method:
+						typeof snapshotTax?.method === 'string'
+							? snapshotTax.method
+							: null,
+				},
+			];
+		});
+
+		const through = opening?.opening_through_month;
+		const summedSlips = priorSlips.filter(
+			(slip) => !through || slip.month > through
+		);
+		const engaged =
+			opening !== null ||
+			summedSlips.some(
+				(slip) => slip.method === 'slab' || (slip.tds ?? 0) > 0
+			);
+		if (!engaged) {
+			return {
+				evidence: null,
+				opening,
+				priorSlips,
+				taxPeriodStart,
+				missingHistoryMonths: [],
+				unavailable: false,
+			};
+		}
+
+		const employmentMonth = employmentStart
+			? monthKeyOrNull(employmentStart)
+			: null;
+		const historyStart =
+			employmentMonth && employmentMonth > periodMonth
+				? employmentMonth
+				: periodMonth;
+		const coveredMonths = new Set(priorSlips.map((slip) => slip.month));
+		const missingHistoryMonths: string[] = [];
+		for (
+			let cursor = historyStart;
+			cursor < monthKey;
+			cursor = nextMonthKey(cursor)
+		) {
+			if (through && cursor <= through) continue;
+			if (!coveredMonths.has(cursor)) missingHistoryMonths.push(cursor);
+		}
+
+		const openingFigure = (
+			openingFigureValue: number | null,
+			slipFigure: (slip: (typeof priorSlips)[number]) => number | null
+		): ExplicitTaxAmount => {
+			if (opening && openingFigureValue === null) {
+				// A null stored amount with a non-null raw value is invalid;
+				// amountOrNull already collapsed both, and the API validates
+				// writes, so the stored-null case is the missing figure.
+				return { state: 'missing' };
+			}
+			let total = R(openingFigureValue ?? 0);
+			for (const slip of summedSlips) {
+				const value = slipFigure(slip);
+				if (value === null) return { state: 'unavailable' };
+				total = add(total, value);
+			}
+			return {
+				state: 'explicit',
+				amount: toNumber(total.toDecimalPlaces(2)),
+			};
+		};
+
+		const evidence: PayrollIncomeTaxEvidence = {
+			openingTaxableEarnings: openingFigure(
+				opening?.opening_taxable_earnings ?? null,
+				(slip) => slip.taxable_earnings
+			),
+			openingTaxDeducted: openingFigure(
+				opening?.opening_tax_deducted ?? null,
+				(slip) => slip.tds
+			),
+			otherIncomes: opening
+				? figureFrom(opening.other_incomes)
+				: { state: 'explicit', amount: 0 },
+			exempt: opening?.tds_exempt ?? false,
+			taxSlabName: opening?.tax_slab_name ?? null,
+			missingHistoryMonths,
+			priorSlipMonths: summedSlips.map((slip) => slip.month),
+		};
+		return {
+			evidence,
+			opening,
+			priorSlips,
+			taxPeriodStart,
+			missingHistoryMonths,
+			unavailable: false,
+		};
+	} catch {
+		return {
+			evidence: {
+				openingTaxableEarnings: { state: 'unavailable' },
+				openingTaxDeducted: { state: 'unavailable' },
+				otherIncomes: { state: 'explicit', amount: 0 },
+			},
+			opening: null,
+			priorSlips: [],
+			taxPeriodStart,
+			missingHistoryMonths: [],
+			unavailable: true,
+		};
+	}
+}
+
+export interface PayrollTaxOpeningInput {
+	employee_id: number;
+	tax_period_start: string;
+	tax_slab_name: string | null;
+	opening_taxable_earnings: number | null;
+	opening_tax_deducted: number | null;
+	other_incomes: number | null;
+	tds_exempt: boolean;
+	opening_through_month: string | null;
+	note: string | null;
+}
+
+/** The stored HR opening row for one tax period, or null when none exists. */
+export async function readPayrollTaxOpening(
+	executor: PayrollTimeExecutor | null | undefined,
+	employeeId: number,
+	taxPeriodStart: string
+): Promise<PayrollTaxOpeningRow | null> {
+	const resolved = await resolvePayrollIncomeTaxEvidence(
+		executor,
+		employeeId,
+		`${taxPeriodStart.slice(0, 4)}-04-01`,
+		null
+	);
+	return resolved.opening;
+}
+
+/**
+ * Upsert the HR opening row for one tax period. Amounts are full column
+ * values: null stores a missing figure, explicit zero stores evidence.
+ * The caller merges omitted fields with the stored row first.
+ */
+export async function savePayrollTaxOpening(
+	executor: PayrollTimeExecutor,
+	input: PayrollTaxOpeningInput,
+	actorUserId: number
+): Promise<void> {
+	const sql = `INSERT INTO payroll_tax_openings
+		(employee_id, tax_period_start, tax_slab_name,
+		 opening_taxable_earnings, opening_tax_deducted, other_incomes,
+		 tds_exempt, opening_through_month, note, recorded_by)
+	 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	 ON DUPLICATE KEY UPDATE
+		 tax_slab_name = VALUES(tax_slab_name),
+		 opening_taxable_earnings = VALUES(opening_taxable_earnings),
+		 opening_tax_deducted = VALUES(opening_tax_deducted),
+		 other_incomes = VALUES(other_incomes),
+		 tds_exempt = VALUES(tds_exempt),
+		 opening_through_month = VALUES(opening_through_month),
+		 note = VALUES(note),
+		 recorded_by = VALUES(recorded_by)`;
+	const params = [
+		input.employee_id,
+		input.tax_period_start,
+		input.tax_slab_name,
+		input.opening_taxable_earnings,
+		input.opening_tax_deducted,
+		input.other_incomes,
+		input.tds_exempt ? 1 : 0,
+		input.opening_through_month,
+		input.note,
+		actorUserId,
+	];
+	const taxExecutor = executor as TaxExecutor;
+	const run = taxExecutor.execute ?? taxExecutor.query;
+	if (run) {
+		await run.call(taxExecutor, sql, params);
+	} else {
+		await poolQuery(sql, params);
+	}
+}
+
 /**
  * Load and price one employee's draft for a month. `member` is the locked
  * roster member; `executor` is the caller's generation transaction (or
@@ -67,6 +455,8 @@ export async function loadPayrollDraftCalculation(
 		includeBonus?: boolean;
 		statutory?: PayrollDraftInput['statutory'];
 		incomeTax?: PayrollDraftInput['incomeTax'];
+		income_tax?: PayrollDraftInput['income_tax'];
+		incomeTaxEvidence?: PayrollDraftInput['incomeTaxEvidence'];
 		adjustments?: PayrollDraftInput['adjustments'];
 	} = {}
 ): Promise<PayrollDraftResult> {
@@ -94,6 +484,28 @@ export async function loadPayrollDraftCalculation(
 		};
 	}
 
+	// Income-tax evidence (#512), resolved independently through the
+	// supplied options: a supplied `incomeTax`/`income_tax` result wins
+	// untouched, supplied `incomeTaxEvidence` is used as given, and only
+	// otherwise is period evidence resolved from the executor's recorded
+	// slips plus the HR opening row. An explicit profile percentage needs
+	// no DB read (the pure core prices it ahead of slab evidence).
+	const suppliedIncomeTax = options.incomeTax ?? options.income_tax;
+	let incomeTaxEvidence = options.incomeTaxEvidence ?? null;
+	if (
+		suppliedIncomeTax === undefined &&
+		incomeTaxEvidence === null &&
+		!hasExplicitTaxPercentage(member.salary_profile)
+	) {
+		const resolved = await resolvePayrollIncomeTaxEvidence(
+			executor,
+			member.employee_id,
+			monthKey,
+			member.employment_start ?? null
+		);
+		incomeTaxEvidence = resolved.evidence;
+	}
+
 	return calculatePayrollDraft({
 		month: `${monthKey}-01`,
 		employee_id: member.employee_id,
@@ -110,7 +522,8 @@ export async function loadPayrollDraftCalculation(
 		days: time.days,
 		includeBonus: options.includeBonus === true,
 		statutory: options.statutory ?? null,
-		incomeTax: options.incomeTax ?? null,
+		incomeTax: suppliedIncomeTax ?? null,
+		incomeTaxEvidence,
 		adjustments: options.adjustments ?? [],
 	});
 }
@@ -131,6 +544,7 @@ export async function loadStalePayrollEmployees(
 		members.map((member) => [Number(member.employee_id), member])
 	);
 	const timeFingerprints = new Map<number, string>();
+	const incomeTaxFingerprints = new Map<number, string>();
 
 	for (const slip of slips) {
 		const employeeId = Number(slip.employee_id);
@@ -164,5 +578,52 @@ export async function loadStalePayrollEmployees(
 		}
 	}
 
-	return findStalePayrollEmployees({ members, slips, timeFingerprints });
+	// Current income-tax evidence fingerprints (#512): resolved per slip
+	// employee on the same executor. Employees outside the roster members
+	// keep only the snapshot checks. A failed evidence read is itself
+	// evidence: its unavailable fingerprint differs from any priced
+	// snapshot, so the draft reads stale instead of silently passing.
+	for (const slip of slips) {
+		const employeeId = Number(slip.employee_id);
+		if (
+			!Number.isInteger(employeeId) ||
+			incomeTaxFingerprints.has(employeeId)
+		) {
+			continue;
+		}
+		const member = memberById.get(employeeId) as
+			| PayrollDraftMember
+			| undefined;
+		if (!member) continue;
+		try {
+			let evidence: PayrollIncomeTaxEvidence | null = null;
+			if (!hasExplicitTaxPercentage(member.salary_profile)) {
+				const resolved = await resolvePayrollIncomeTaxEvidence(
+					executor,
+					employeeId,
+					monthKey,
+					member.employment_start ?? null
+				);
+				evidence = resolved.evidence;
+			}
+			incomeTaxFingerprints.set(
+				employeeId,
+				incomeTaxEvidenceFingerprint({
+					month: `${monthKey}-01`,
+					profile: member.salary_profile ?? {},
+					salaryType: member.salary_type ?? null,
+					evidence,
+				})
+			);
+		} catch {
+			// Tax evidence is unchecked for this slip.
+		}
+	}
+
+	return findStalePayrollEmployees({
+		members,
+		slips,
+		timeFingerprints,
+		incomeTaxFingerprints,
+	});
 }

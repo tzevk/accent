@@ -878,8 +878,9 @@ async function seedAgreement(
         employee_id, employer_cost, std_hours_per_day, std_working_days,
         da_year, effective_from, effective_to, is_active, salary_type, pl_total,
         pay_basis, monthly_earnings, hourly_wage, overtime_rate,
+        tds_percentage,
         cancelled_at, cancelled_by, cancelled_reason
-      ) VALUES (?, ?, 8.0, 26, ?, ?, NULL, 1, ?, ?, 'monthly', ?, NULL, ?, NULL, NULL, NULL)`,
+      ) VALUES (?, ?, 8.0, 26, ?, ?, NULL, 1, ?, ?, 'monthly', ?, NULL, ?, NULL, 0, NULL, NULL, NULL)`,
 		[
 			input.employeeId,
 			input.employerCost,

@@ -19,6 +19,7 @@ Read [ADR-0008](../../../../../../docs/adr/0008-payroll-run-lock-and-route-tree.
 | HR time review: day minutes, evidence, confirmations | [time-review/route.ts](../../../../../../src/app/api/payroll/time-review/route.ts)                                                     |
 | Daily overtime preview: fixed-480 split at explicit rates | [overtime-preview/route.ts](../../../../../../src/app/api/payroll/overtime-preview/route.ts)                                   |
 | Monthly earnings preview: payable days, prorated components | [monthly-preview/route.ts](../../../../../../src/app/api/payroll/monthly-preview/route.ts)                                           |
+| Income tax evidence: period openings, prior slips, HR resolution | [income-tax-evidence/route.ts](../../../../../../src/app/api/payroll/income-tax-evidence/route.ts)                                   |
 | Bulk slip PDF                                        | [bulk-pdf/route.js](../../../../../../src/app/api/payroll/bulk-pdf/route.js)                                                               |
 | Excel pay sheet                                      | [export-sheet/route.js](../../../../../../src/app/api/payroll/export-sheet/route.js)                                                       |
 | Salary Profile directory projection                  | [employees-with-profiles/route.js](../../../../../../src/app/api/payroll/employees-with-profiles/route.js)                                 |
@@ -111,6 +112,10 @@ There is no payroll import route in this subtree. The PDF and Excel downloads ar
 ## Monthly preview
 
 [monthly-preview/route.ts](../../../../../../src/app/api/payroll/monthly-preview/route.ts) serves one employee/month from `@/server/payroll-monthly` under `payroll:read`: payable days from the work calendar and attendance/leave inside clipped employment, explicit earning components prorated by payment days, and named blockers (missing attendance, missing/conflicting pay terms, component mismatch). It writes nothing and prices no overtime (reported separately, #509); recorded slips keep their ADR-0010/ADR-0009 figures. Refusals carry stable codes (`invalid_input`, `invalid_month`, `employee_not_in_month_roster`).
+
+## Income tax evidence
+
+[income-tax-evidence/route.ts](../../../../../../src/app/api/payroll/income-tax-evidence/route.ts) serves the HR panel on the Payroll Run page (#512). GET (`payroll:read`, `employee_id` + `month`) returns the resolved tax-period evidence from `@/server/payroll-drafts`: the HR opening row (including the reviewed-exemption flag), summed opening taxable earnings and tax deducted (explicit/missing/unavailable), prior slips in the period, missing-history months, and the pinned slab list. POST (`payroll:update`, actor from the session) upserts the opening row: omitted fields preserve stored values, explicit null clears a figure to missing, explicit zero is recorded evidence, and `tds_exempt` records the reviewed exemption (a selected slab overrides it at pricing time); amounts must be non-negative and the slab a pinned regime. Generation resolves the same evidence inside its transaction, so recording figures unblocks the affected draft on regeneration and stales older drafts through the snapshot evidence fingerprint — recorded slips are never repriced.
 
 ## Test helpers
 

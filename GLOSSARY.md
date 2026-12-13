@@ -124,6 +124,14 @@ _Avoid_: Timesheet submission, Timesheet approval, Employee sign-off
 An HR-recorded decision that a day with missing or unavailable time genuinely has no payable worked minutes, so the day prices at zero with evidence instead of blocking the month. An unrecorded absence of data is missing time, never a Confirmed Zero.
 _Avoid_: Missing time, Zero hours (when unrecorded), Default zero
 
+**Tax Period**:
+The India financial year (April 1 to March 31) a payroll month belongs to. Income tax for a month is projected over the remaining sub-periods of its Tax Period, including the current month, so the same earnings price differently in April (twelve sub-periods left) and March (one). Prior taxable earnings and tax deducted are always scoped to the Tax Period, never to the calendar year.
+_Avoid_: Calendar year, Financial year (when meaning the company books), Payroll month
+
+**Income Tax Evidence**:
+The figures a slab-priced Income Tax deduction is calculated from for one Tax Period: opening taxable earnings and tax deducted till date (recorded Payroll Slips in the period plus the HR-reviewed opening row covering earlier months), other-source income, and the applicable tax slab. Every figure is explicit, missing or unavailable — an explicit zero is evidence, a missing figure blocks the affected draft by name, and nothing defaults to zero. Zero tax requires an explicit decision: an explicit TDS percentage of zero, explicit zero opening figures, or a reviewed exemption for the period (selecting a slab overrides the exemption). HR records or corrects the opening figures before generation; changing them afterwards stales the saved draft without repricing it.
+_Avoid_: TDS percentage (when meaning the slab evidence), Tax history (unrecorded), Opening balance (when meaning anything else)
+
 **Employment Term**:
 Whether employment is ongoing or limited to an agreed period. A fixed term does not determine the Pay Basis.
 _Avoid_: Salary Type, Pay Basis

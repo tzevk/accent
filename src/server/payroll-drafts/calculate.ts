@@ -13,8 +13,9 @@
  *   supplied through the seam (#515);
  * - statutory deductions and employer contributions from the built-in
  *   rules below, replaceable wholesale by a supplied `statutory` result
- *   (#511), and income tax from an explicit percentage or a supplied
- *   result (#512).
+ *   (#511), and income tax from a supplied result, an explicit profile
+ *   percentage, or the dated India slab engine over resolved tax-period
+ *   evidence (#512, `./india-income-tax`).
  *
  * No amount is ever inferred from CTC (`employer_cost`, legacy gross
  * fields): a profile without explicit Pay Basis terms blocks the draft by
@@ -29,7 +30,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { R, add, pctOf, sub, toNumber } from '@/lib/money';
+import { R, add, div, pctOf, sub, toNumber } from '@/lib/money';
 import { payTermsOf, type SalaryPayTerms } from '@/lib/salary-pay-terms';
 import {
 	calculateMonthlyPreview,
@@ -47,6 +48,16 @@ import {
 	calculateProfessionalTax,
 	PAYROLL_CONFIG,
 } from '@/utils/payroll-config';
+import {
+	calculateIndiaIncomeTax,
+	PINNED_INDIA_TAX_SLABS,
+	type ExplicitTaxAmount,
+	type IndiaIncomeTaxResult,
+	type IndiaTaxSlabDefinition,
+} from './india-income-tax';
+
+export type { ExplicitTaxAmount } from './india-income-tax';
+export { PINNED_INDIA_TAX_SLABS } from './india-income-tax';
 
 export interface PayrollDraftBlocker {
 	code: string;
@@ -79,6 +90,60 @@ export interface PayrollDraftStatutory {
 export interface PayrollDraftIncomeTax {
 	tds: number;
 	tds_percentage: number | null;
+	/**
+	 * How `tds` was priced (#512): a supplied seam result, the profile's
+	 * explicit flat TDS percentage, the dated India slab calculation over
+	 * period evidence, or a reviewed exemption for the period. There is
+	 * no silent no-tax method: without one of these explicit decisions the
+	 * draft blocks on missing income-tax evidence.
+	 */
+	method?: 'percentage' | 'slab' | 'supplied' | 'exempt';
+	/** India tax period (financial year) start, `YYYY-04-01`; slab method only. */
+	tax_period_start?: string | null;
+	tax_slab_name?: string | null;
+	tax_slab_effective_from?: string | null;
+	opening_taxable_earnings?: number | null;
+	opening_tax_deducted?: number | null;
+	other_incomes?: number | null;
+	current_taxable_earnings?: number | null;
+	full_cycle_taxable_earnings?: number | null;
+	remaining_sub_periods?: number | null;
+	payment_days_share?: number | null;
+	annual_taxable_amount?: number | null;
+	annual_tax?: number | null;
+	surcharge?: number | null;
+	other_charges?: number | null;
+	/**
+	 * Fingerprint of the evidence this deduction was priced from (slab,
+	 * period, opening figures, prior slip months). Changed evidence makes
+	 * the saved draft stale (`income_tax_changed`); readers never reprice.
+	 */
+	evidence_fingerprint?: string | null;
+}
+
+/**
+ * Resolved income-tax evidence for one tax period (#512), supplied by the
+ * loader (`./index`) from recorded prior Payroll Slips plus the HR-reviewed
+ * opening row, or directly by a caller through the seam. Every figure is
+ * explicit, missing or unavailable: an explicit zero is evidence, a missing
+ * figure blocks the affected draft by name. Omitting `otherIncomes` means
+ * no other-source income, as upstream defaults it to zero.
+ */
+export interface PayrollIncomeTaxEvidence {
+	openingTaxableEarnings: ExplicitTaxAmount;
+	openingTaxDeducted: ExplicitTaxAmount;
+	otherIncomes?: ExplicitTaxAmount;
+	/**
+	 * HR-reviewed exemption from income tax for this period. Selecting a
+	 * slab (`taxSlabName`) overrides the exemption and prices the slab.
+	 */
+	exempt?: boolean;
+	/** Employee-chosen slab name; null resolves the latest pinned slab covering the period. */
+	taxSlabName?: string | null;
+	/** Months in the tax period before this draft with no recorded slip and no opening cover. */
+	missingHistoryMonths?: string[];
+	/** Prior slip months in the tax period whose figures were summed into the openings. */
+	priorSlipMonths?: string[];
 }
 
 export interface PayrollCalculationSnapshot {
@@ -252,6 +317,15 @@ export interface PayrollDraftInput {
 	statutory?: PayrollDraftStatutory | null;
 	/** #512 seam: a resolved income-tax result replaces the built-in percentage. */
 	incomeTax?: PayrollDraftIncomeTax | null;
+	/** Alias of `incomeTax` (snake_case, as supplied by loaders); `incomeTax` wins. */
+	income_tax?: PayrollDraftIncomeTax | null;
+	/**
+	 * #512: resolved period evidence for the slab calculation. When the
+	 * loader supplies it (recorded prior slips plus the HR opening row),
+	 * the slab method prices the deduction; every required figure must be
+	 * explicit. Ignored when a supplied result or explicit percentage wins.
+	 */
+	incomeTaxEvidence?: PayrollIncomeTaxEvidence | null;
 	/** #515 seam: signed adjustments priced once into this draft. */
 	adjustments?: PayrollDraftAmountItem[];
 }
@@ -530,21 +604,165 @@ function calculateStatutory(input: {
 	return { statutory, blockers };
 }
 
-function calculateIncomeTax(input: {
+/** India tax period (financial year) start for a payroll month: `YYYY-04-01`. */
+export function taxPeriodStartOf(month: string): string {
+	const year = Number(month.slice(0, 4));
+	const monthNumber = Number(month.slice(5, 7));
+	return `${monthNumber >= 4 ? year : year - 1}-04-01`;
+}
+
+/** Remaining sub-periods in the tax period including this month (Apr 12 … Mar 1). */
+export function remainingSubPeriodsOf(month: string): number {
+	const monthNumber = Number(month.slice(5, 7));
+	return monthNumber >= 4 ? 16 - monthNumber : 4 - monthNumber;
+}
+
+function explicitFigureText(figure: ExplicitTaxAmount | undefined): string {
+	if (!figure) return 'omitted';
+	if (figure.state !== 'explicit') return figure.state;
+	return `explicit:${round2(toNumber(R(figure.amount)))}`;
+}
+
+function explicitFigureAmount(
+	figure: ExplicitTaxAmount | undefined
+): number | null {
+	return figure?.state === 'explicit'
+		? round2(toNumber(R(figure.amount)))
+		: null;
+}
+
+function resolvedSlabName(
+	periodStart: string,
+	requested: string | null | undefined
+): string | null {
+	if (requested) return requested;
+	let best: IndiaTaxSlabDefinition | null = null;
+	for (const slab of Object.values(PINNED_INDIA_TAX_SLABS)) {
+		if (
+			slab.effectiveFrom <= periodStart &&
+			(best === null || slab.effectiveFrom > best.effectiveFrom)
+		) {
+			best = slab;
+		}
+	}
+	return best?.name ?? null;
+}
+
+/**
+ * Fingerprint of the income-tax evidence a draft is priced from: the
+ * method in force (supplied result, explicit percentage, slab evidence or
+ * none), the tax period and slab, every opening figure state, other-source
+ * income, missing-history months and the prior slip months summed in.
+ * Current-period earnings are deliberately excluded — a changed pay term
+ * or time input already stales the draft through its own reason; this
+ * fingerprint moves only when the tax evidence itself changes (#512).
+ */
+export function incomeTaxEvidenceFingerprint(input: {
+	month: string;
+	profile: Record<string, unknown>;
+	salaryType?: string | null;
+	evidence?: PayrollIncomeTaxEvidence | null;
+	supplied?: PayrollDraftIncomeTax | null;
+}): string {
+	const periodStart = taxPeriodStartOf(input.month);
+	let lines: string[];
+	if (input.supplied) {
+		lines = [
+			`method=supplied`,
+			`tds=${round2(input.supplied.tds)}`,
+			`tds_percentage=${input.supplied.tds_percentage ?? ''}`,
+		];
+	} else {
+		const rawRate = input.profile.tds_percentage;
+		const hasRate =
+			rawRate !== undefined &&
+			rawRate !== null &&
+			String(rawRate).trim() !== '';
+		if (hasRate) {
+			lines = [
+				`method=percentage`,
+				`tds_percentage=${moneyOrNull(rawRate) ?? String(rawRate)}`,
+			];
+		} else if (
+			input.evidence?.exempt === true &&
+			!input.evidence.taxSlabName
+		) {
+			// A selected slab overrides the reviewed exemption (mirrors
+			// the pricing priority in `calculateIncomeTax`).
+			lines = [`method=exempt`, `period=${periodStart}`];
+		} else if (input.evidence) {
+			const evidence = input.evidence;
+			lines = [
+				`method=slab`,
+				`period=${periodStart}`,
+				`slab=${resolvedSlabName(periodStart, evidence.taxSlabName) ?? ''}`,
+				`opening_taxable=${explicitFigureText(evidence.openingTaxableEarnings)}`,
+				`opening_deducted=${explicitFigureText(evidence.openingTaxDeducted)}`,
+				`other_incomes=${explicitFigureText(evidence.otherIncomes)}`,
+				`exempt=${evidence.exempt === true}`,
+				`missing_history=${[...(evidence.missingHistoryMonths ?? [])].sort().join(',')}`,
+				`prior_slips=${[...(evidence.priorSlipMonths ?? [])].sort().join(',')}`,
+				`remaining=${remainingSubPeriodsOf(input.month)}`,
+			];
+		} else {
+			lines = [`method=missing`, `period=${periodStart}`];
+		}
+	}
+	return createHash('sha256').update(lines.join('\n')).digest('hex');
+}
+
+function taxFigureBlocker(
+	figure: ExplicitTaxAmount | undefined,
+	label: string
+): PayrollDraftBlocker | null {
+	if (!figure || figure.state === 'explicit') return null;
+	return {
+		code:
+			figure.state === 'unavailable'
+				? 'income_tax_evidence_unavailable'
+				: 'income_tax_evidence_missing',
+		message: `The ${label} for this tax period is ${
+			figure.state === 'unavailable' ? 'unavailable' : 'missing'
+		}, so income tax cannot be priced`,
+		action:
+			'Record the period opening figures (explicit zero is valid) in Income tax evidence before generating this draft.',
+	};
+}
+
+interface IncomeTaxPricingInput {
 	profile: Record<string, unknown>;
 	salaryType: string | null;
+	month: string;
 	earningsBase: number;
+	currentTaxableEarnings: number;
+	fullCycleTaxableEarnings: number;
+	paymentDaysShare: string | null;
 	override: PayrollDraftIncomeTax | null | undefined;
-}): { incomeTax: PayrollDraftIncomeTax; blockers: PayrollDraftBlocker[] } {
+	evidence: PayrollIncomeTaxEvidence | null | undefined;
+}
+
+function calculateIncomeTax(input: IncomeTaxPricingInput): {
+	incomeTax: PayrollDraftIncomeTax;
+	blockers: PayrollDraftBlocker[];
+} {
 	if (input.override) {
+		const tdsPercentage =
+			input.override.tds_percentage === null ||
+			input.override.tds_percentage === undefined
+				? null
+				: round2(input.override.tds_percentage);
 		return {
 			incomeTax: {
 				tds: round2(input.override.tds),
-				tds_percentage:
-					input.override.tds_percentage === null ||
-					input.override.tds_percentage === undefined
-						? null
-						: round2(input.override.tds_percentage),
+				tds_percentage: tdsPercentage,
+				method: 'supplied',
+				current_taxable_earnings: round2(input.currentTaxableEarnings),
+				evidence_fingerprint: incomeTaxEvidenceFingerprint({
+					month: input.month,
+					profile: input.profile,
+					salaryType: input.salaryType,
+					supplied: { tds: input.override.tds, tds_percentage: tdsPercentage },
+				}),
 			},
 			blockers: [],
 		};
@@ -569,24 +787,216 @@ function calculateIncomeTax(input: {
 			incomeTax: {
 				tds: round2(toNumber(pctOf(input.earningsBase, rate, 0))),
 				tds_percentage: rate,
+				method: 'percentage',
+				current_taxable_earnings: round2(input.currentTaxableEarnings),
+				evidence_fingerprint: incomeTaxEvidenceFingerprint({
+					month: input.month,
+					profile: input.profile,
+					salaryType: input.salaryType,
+					evidence: input.evidence ?? null,
+				}),
 			},
 			blockers: [],
 		};
 	}
-	if (String(input.salaryType ?? '').toLowerCase() === 'contract') {
+	if (input.evidence?.exempt === true && !input.evidence.taxSlabName) {
+		// Reviewed exemption for this period: an explicit HR decision, not
+		// a default. Selecting a slab above (via `taxSlabName`) overrides
+		// it and prices the slab instead.
+		return {
+			incomeTax: {
+				tds: 0,
+				tds_percentage: null,
+				method: 'exempt',
+				tax_period_start: taxPeriodStartOf(input.month),
+				current_taxable_earnings: round2(input.currentTaxableEarnings),
+				evidence_fingerprint: incomeTaxEvidenceFingerprint({
+					month: input.month,
+					profile: input.profile,
+					salaryType: input.salaryType,
+					evidence: input.evidence,
+				}),
+			},
+			blockers: [],
+		};
+	}
+	if (input.evidence) {
+		return calculateSlabIncomeTax(input, input.evidence);
+	}
+	// No supplied result, no explicit percentage (not even zero), no
+	// reviewed exemption and no period evidence: missing evidence blocks
+	// every basis instead of silently pricing zero tax.
+	return {
+		incomeTax: { tds: 0, tds_percentage: null },
+		blockers: [
+			{
+				code: 'income_tax_evidence_missing',
+				message:
+					'No income-tax evidence or explicit TDS decision is recorded for this agreement, so income tax cannot be priced from a guessed rate or a default zero',
+				action:
+					'Record the TDS percentage (explicit zero is valid) on the Salary Profile, or record opening income-tax evidence or a reviewed exemption for this tax period.',
+			},
+		],
+	};
+}
+
+/**
+ * Slab income tax over resolved period evidence (#512). The caller/loader
+ * has summed prior-slip taxable earnings and tax deducted for the tax
+ * period and reviewed openings into `evidence`; this stage prices the
+ * pinned India Payroll engine over those figures plus the current-period
+ * bases. Any missing or unavailable figure, uncovered prior month, or
+ * unknown/not-yet-effective slab blocks by name — nothing defaults to zero.
+ */
+function calculateSlabIncomeTax(
+	input: IncomeTaxPricingInput,
+	evidence: PayrollIncomeTaxEvidence
+): { incomeTax: PayrollDraftIncomeTax; blockers: PayrollDraftBlocker[] } {
+	const periodStart = taxPeriodStartOf(input.month);
+	const blockers: PayrollDraftBlocker[] = [];
+	const missingHistoryMonths = evidence.missingHistoryMonths ?? [];
+	if (missingHistoryMonths.length > 0) {
+		blockers.push({
+			code: 'income_tax_history_missing',
+			message: `No recorded Payroll Slip or opening cover for ${missingHistoryMonths.join(', ')} in this tax period, so prior taxable earnings and tax deducted are incomplete`,
+			action:
+				'Record opening taxable earnings and tax deducted through those months in Income tax evidence (explicit zero is valid).',
+		});
+	}
+	for (const [figure, label] of [
+		[evidence.openingTaxableEarnings, 'opening taxable earnings'],
+		[evidence.openingTaxDeducted, 'tax deducted till date'],
+		[evidence.otherIncomes, 'other-source income'],
+	] as const) {
+		const blocker = taxFigureBlocker(figure, label);
+		if (blocker) blockers.push(blocker);
+	}
+	const slabName = resolvedSlabName(periodStart, evidence.taxSlabName);
+	const slab = slabName ? PINNED_INDIA_TAX_SLABS[slabName] : undefined;
+	if (!slab) {
+		blockers.push(
+			evidence.taxSlabName
+				? {
+						code: 'income_tax_slab_unsupported',
+						message: `The recorded income tax slab (${evidence.taxSlabName}) is not one of the pinned India Payroll regimes, so income tax cannot be priced`,
+						action:
+							'Choose a pinned tax slab in Income tax evidence, or clear the slab choice to use the regime covering this tax period.',
+					}
+				: {
+						code: 'income_tax_slab_missing',
+						message:
+							'No pinned income tax slab covers this tax period, so income tax cannot be priced',
+						action:
+							'Record a covering tax slab in Income tax evidence before generating this draft.',
+					}
+		);
+	} else if (slab.effectiveFrom > periodStart) {
+		blockers.push({
+			code: 'income_tax_slab_not_yet_effective',
+			message: `The income tax slab ${slab.name} takes effect ${slab.effectiveFrom}, after this tax period starts (${periodStart}), so it does not apply here`,
+			action:
+				'Choose the slab covering this tax period in Income tax evidence.',
+		});
+	}
+	if (blockers.length > 0 || !slab) {
+		return { incomeTax: { tds: 0, tds_percentage: null }, blockers };
+	}
+
+	const otherIncomes: ExplicitTaxAmount = evidence.otherIncomes ?? {
+		state: 'explicit',
+		amount: 0,
+	};
+	let result: IndiaIncomeTaxResult;
+	try {
+		result = calculateIndiaIncomeTax({
+			taxSlab: slab,
+			payrollPeriodStart: periodStart,
+			openingTaxableEarnings: evidence.openingTaxableEarnings,
+			openingTaxDeducted: evidence.openingTaxDeducted,
+			currentTaxableEarnings: {
+				state: 'explicit',
+				amount: String(round2(input.currentTaxableEarnings)),
+			},
+			fullCycleTaxableEarnings: {
+				state: 'explicit',
+				amount: String(round2(input.fullCycleTaxableEarnings)),
+			},
+			remainingSubPeriods: {
+				state: 'explicit',
+				amount: String(remainingSubPeriodsOf(input.month)),
+			},
+			otherIncomes,
+			paymentDaysShare: input.paymentDaysShare
+				? { state: 'explicit', amount: input.paymentDaysShare }
+				: undefined,
+			precision: 2,
+			rounding: 'commercial',
+		});
+	} catch (error) {
 		return {
 			incomeTax: { tds: 0, tds_percentage: null },
 			blockers: [
 				{
-					code: 'income_tax_evidence_missing',
-					message:
-						'No income-tax evidence is recorded for this contract agreement, so income tax cannot be priced from a guessed rate',
-					action: 'Record the TDS percentage (explicit zero is valid) on the Salary Profile.',
+					code: 'income_tax_slab_invalid',
+					message: `The income tax slab (${slab.name}) cannot be priced: ${
+						error instanceof Error ? error.message : 'invalid slab'
+					}`,
+					action: 'Correct the tax slab or opening figures in Income tax evidence.',
 				},
 			],
 		};
 	}
-	return { incomeTax: { tds: 0, tds_percentage: null }, blockers: [] };
+	if (result.kind === 'blocked') {
+		return {
+			incomeTax: { tds: 0, tds_percentage: null },
+			blockers: result.blockers.map((blocker) => ({
+				code: blocker.code.startsWith('unavailable-')
+					? 'income_tax_evidence_unavailable'
+					: 'income_tax_evidence_missing',
+				message: blocker.message,
+				action:
+					'Record the period opening figures (explicit zero is valid) in Income tax evidence before generating this draft.',
+			})),
+		};
+	}
+
+	const amount = (value: unknown): number =>
+		round2(toNumber(R(String(value))));
+	return {
+		incomeTax: {
+			tds: amount(result.payPeriodTds.toString()),
+			tds_percentage: null,
+			method: 'slab',
+			tax_period_start: periodStart,
+			tax_slab_name: slab.name,
+			tax_slab_effective_from: slab.effectiveFrom,
+			opening_taxable_earnings: explicitFigureAmount(
+				evidence.openingTaxableEarnings
+			),
+			opening_tax_deducted: explicitFigureAmount(evidence.openingTaxDeducted),
+			other_incomes: explicitFigureAmount(otherIncomes),
+			current_taxable_earnings: amount(result.currentTaxableEarnings.toString()),
+			full_cycle_taxable_earnings: amount(
+				result.fullCycleTaxableEarnings.toString()
+			),
+			remaining_sub_periods: amount(result.remainingSubPeriods.toString()),
+			payment_days_share:
+				input.paymentDaysShare === null
+					? 1
+					: amount(input.paymentDaysShare),
+			annual_taxable_amount: amount(result.annualTaxableAmount.toString()),
+			annual_tax: amount(result.annualTax.totalTaxAmount.toString()),
+			surcharge: amount(result.annualTax.surchargeAmount.toString()),
+			other_charges: amount(result.annualTax.otherChargesAmount.toString()),
+			evidence_fingerprint: incomeTaxEvidenceFingerprint({
+				month: input.month,
+				profile: input.profile,
+				salaryType: input.salaryType,
+				evidence,
+			}),
+		},
+		blockers: [],
+	};
 }
 
 /**
@@ -901,11 +1311,46 @@ export function calculatePayrollDraft(
 			});
 	blockers.push(...statutoryOutcome.blockers);
 
+	// Taxable bases for the slab engine (#512): every earning in this
+	// draft is taxable (Accent records no per-component taxable flag), so
+	// the current basis is total earnings on the payment-days basis and
+	// the full-cycle basis swaps the prorated monthly earnings for the
+	// full month. Hourly drafts project from the current month itself.
+	const fullCycleTaxableEarnings =
+		payTerms.pay_basis === 'monthly'
+			? round2(
+					toNumber(
+						add(
+							monthlyPreview.monthly_earnings_full ??
+								monthlyPreview.monthly_earnings_prorated ??
+								0,
+							overtimeAmount ?? 0,
+							allowanceTotal,
+							adjustmentsTotal
+						)
+					)
+				)
+			: totalEarnings;
+	const paymentDaysShare =
+		payTerms.pay_basis === 'monthly' &&
+		monthlyPreview.total_working_days > 0 &&
+		monthlyPreview.payable_days !== null
+			? div(
+					R(monthlyPreview.payable_days),
+					R(monthlyPreview.total_working_days)
+				).toString()
+			: null;
+
 	const taxOutcome = calculateIncomeTax({
 		profile,
 		salaryType: input.salary_type ?? null,
+		month,
 		earningsBase: totalEarnings,
-		override: input.incomeTax ?? null,
+		currentTaxableEarnings: totalEarnings,
+		fullCycleTaxableEarnings,
+		paymentDaysShare,
+		override: input.incomeTax ?? input.income_tax ?? null,
+		evidence: input.incomeTaxEvidence ?? null,
 	});
 	blockers.push(...taxOutcome.blockers);
 
@@ -1135,6 +1580,7 @@ export type PayrollStaleReason =
 	| 'snapshot_version_unsupported'
 	| 'agreement_changed'
 	| 'terms_changed'
+	| 'income_tax_changed'
 	| 'time_changed';
 
 export interface PayrollStaleEmployee {
@@ -1207,6 +1653,7 @@ export function staleReasonForSlip(input: {
 	member: PayrollStaleMember | null;
 	slip: PayrollStaleSlip;
 	currentTimeFingerprint?: string | null;
+	currentIncomeTaxFingerprint?: string | null;
 }): PayrollStaleReason | null {
 	const snapshot = parseSnapshot(input.slip.calculation_snapshot);
 	if (!snapshot || snapshot.version === undefined) {
@@ -1239,6 +1686,17 @@ export function staleReasonForSlip(input: {
 	}
 
 	if (
+		input.currentIncomeTaxFingerprint !== undefined &&
+		input.currentIncomeTaxFingerprint !== null &&
+		input.currentIncomeTaxFingerprint !== ''
+	) {
+		const incomeTax = (snapshot.income_tax ?? {}) as Record<string, unknown>;
+		if (incomeTax.evidence_fingerprint !== input.currentIncomeTaxFingerprint) {
+			return 'income_tax_changed';
+		}
+	}
+
+	if (
 		input.currentTimeFingerprint !== undefined &&
 		input.currentTimeFingerprint !== null
 	) {
@@ -1266,12 +1724,18 @@ export function findStalePayrollEmployees(input: {
 		| Map<number, string>
 		| Record<number, string>
 		| null;
+	incomeTaxFingerprints?:
+		| Map<number, string>
+		| Record<number, string>
+		| null;
 }): PayrollStaleEmployee[] {
 	const memberById = new Map(
 		input.members.map((member) => [Number(member.employee_id), member])
 	);
-	const fingerprintFor = (employeeId: number): string | null => {
-		const fingerprints = input.timeFingerprints;
+	const fingerprintFor = (
+		fingerprints: Map<number, string> | Record<number, string> | null | undefined,
+		employeeId: number
+	): string | null => {
 		if (!fingerprints) return null;
 		if (fingerprints instanceof Map) {
 			return fingerprints.get(employeeId) ?? null;
@@ -1288,7 +1752,14 @@ export function findStalePayrollEmployees(input: {
 		const reason = staleReasonForSlip({
 			member,
 			slip,
-			currentTimeFingerprint: fingerprintFor(employeeId),
+			currentTimeFingerprint: fingerprintFor(
+				input.timeFingerprints,
+				employeeId
+			),
+			currentIncomeTaxFingerprint: fingerprintFor(
+				input.incomeTaxFingerprints,
+				employeeId
+			),
 		});
 		if (reason) {
 			stale.push({
