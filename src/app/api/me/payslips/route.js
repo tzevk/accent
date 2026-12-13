@@ -3,6 +3,7 @@ import { dbConnect } from '@/utils/database';
 import { getCurrentUser } from '@/utils/api-permissions';
 import { SLIP_VISIBILITY } from '@/app/api/payroll/_lib/payroll-run';
 import { linkedEmployeeId } from '@/app/api/me/_lib/session-employee';
+import { reconciledSlipFields, recordedSlipComponents } from '@/lib/payroll';
 
 /**
  * GET /api/me/payslips — the signed-in employee's own Payroll Slips, newest
@@ -38,6 +39,10 @@ export async function GET(request) {
 		const [rows] = await db.execute(
 			`SELECT ps.id,
               ps.month,
+              ps.gross,
+              ps.total_earnings,
+              ps.total_deductions,
+              ps.pt,
               ps.net_pay,
               ps.payment_status,
               ps.payment_date,
@@ -51,7 +56,14 @@ export async function GET(request) {
 			[employeeId, ...SLIP_VISIBILITY.params]
 		);
 
-		return NextResponse.json({ success: true, data: rows });
+		// The employee reads the same stored figures HR sees (#513): PT,
+		// deductions and net verbatim as recorded, February included.
+		const data = rows.map((row) => ({
+			...row,
+			...reconciledSlipFields(recordedSlipComponents(row)),
+		}));
+
+		return NextResponse.json({ success: true, data });
 	} catch (error) {
 		console.error('GET /api/me/payslips error:', error);
 		return NextResponse.json(

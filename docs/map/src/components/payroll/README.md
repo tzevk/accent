@@ -20,7 +20,8 @@ These components render server-produced payroll facts. None calculates pay, and 
 | [PayrollDraftReview.tsx](../../../../../src/components/payroll/PayrollDraftReview.tsx)                     | #510: stale drafts from `readiness.stale_employees` (named, humanized reason codes, explicit per-employee Regenerate) and the last Generate's named failures. Renders nothing when both lists are empty; disabled for locked months. |
 | [PayrollDraftReview.test.tsx](../../../../../src/components/payroll/PayrollDraftReview.test.tsx)           | Proves named stale/failure rendering, the Regenerate callback, locked/regenerating disabled states, reason-code labels, and `generationFailuresFromResults` (new `failures[]` and legacy `errors[]`). |
 | [PayrollCalculationSnapshot.tsx](../../../../../src/components/payroll/PayrollCalculationSnapshot.tsx)     | #510: inspection of one Payroll Slip's recorded `calculation_snapshot` (version 1) — pay basis, terms/time/money sections, and full JSON. No snapshot or an older version reads as an older draft. Accepts object or JSON-string snapshots. |
-| [PayrollCalculationSnapshot.test.tsx](../../../../../src/components/payroll/PayrollCalculationSnapshot.test.tsx) | Proves version 1 summary + full JSON, JSON-string parsing, and the missing/older-version older-draft flags. |
+| [PayrollCalculationSnapshot.test.tsx](../../../../../src/components/payroll/PayrollCalculationSnapshot.test.tsx)     | Proves version 1 summary + full JSON, JSON-string parsing, and the missing/older-version older-draft flags. |
+| [PayrollSlipDocument.test.tsx](../../../../../src/components/payroll/PayrollSlipDocument.test.tsx)                 | Proves stored February PT and net verbatim, the snapshot overtime amount, loan/advance/other recoveries, the signed adjustment line, and employer contribution/cost (#513). |
 
 ## Boundaries and decisions
 
@@ -32,7 +33,7 @@ These components render server-produced payroll facts. None calculates pay, and 
 - Money cells are the recorded Payroll Slip snapshot. Attendance in the expanded row is current evidence and is labelled as such; it must never be presented as a recomputation of the slip.
 - Payment state and payment date are shown as recorded metadata and do not change amounts.
 - The footer totals only the supported monetary columns listed in `TOTAL_COLUMNS`. A missing row value makes that column show "Not available"; it does not hide totals for other columns.
-- `PayrollSlipDocument` takes GROSS, DEDUCTION, and NET from `normalizedSlipFigures(slip)` in [src/lib/payroll.js](../../../../../src/lib/payroll.js), so the screen, listing, and PDF share one derivation. Stored decimal strings remain the source for the component rows.
+- `PayrollSlipDocument` takes GROSS, DEDUCTION, and NET from `recordedSlipComponents(slip, { figures: normalizedSlipFigures(slip) })` in [src/lib/payroll.js](../../../../../src/lib/payroll.js), so the screen, listing, both PDFs, Excel, and the Reports slip view share one recorded-components derivation (#513). Stored columns and the calculation snapshot remain the only money sources; nothing is re-priced.
 - A missing or ambiguous salary context adds a notice above the slip figures. The figures stay the recorded snapshot; the document does not offer a repair.
 - The slip page at [src/app/admin/payroll/slips/[id]/page.jsx](../../../../../src/app/admin/payroll/slips/[id]/page.jsx) is the only renderer, so one slip has one presentation.
 - [ADR-0009](../../../../adr/0009-payroll-slip-figures-are-the-snapshot.md) owns the snapshot rule; [ADR-0010](../../../../adr/0010-hours-logged-pay-basis.md) owns the logged-hours basis visible in the slip header.

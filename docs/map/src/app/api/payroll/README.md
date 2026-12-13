@@ -81,14 +81,14 @@ There is no payroll import route in this subtree. The PDF and Excel downloads ar
 
 [export-sheet/route.js](../../../../../../src/app/api/payroll/export-sheet/route.js) requires `payroll:read` and `month`.
 
-- It supports a payroll sheet and a contract sheet. The payroll table has 36 columns; the contract table has 5.
-- Basic/DA come from `slipFigures`; other earnings and deductions come from the slip's stored columns. The sheet does not re-prorate pay for absences ([ADR-0010](../../../../../../docs/adr/0010-hours-logged-pay-basis.md)).
-- Loan and advance come from the period-effective canonical agreement in the slip's salary context. A later profile does not supply an earlier month's deduction; when the context is not canonical, the slip's stored columns stand.
+- It supports a payroll sheet and a contract sheet. The payroll table has 41 columns (the original 36 plus other deductions, signed adjustments, employer contribution/cost and LWF, #513); the contract table has 5.
+- Every money column comes from `recordedSlipComponents` (`@/lib/payroll`): Basic/DA from `slipFigures`, the rest from the slip's stored columns and its recorded `calculation_snapshot` — the overtime amount, the loan/advance/other recoveries split, the signed adjustment and employer costs. February PT stands as stored (never re-priced to a flat ₹300); MLWF/LWF are the stored amounts in every month; TDS is inside total deductions. The sheet never recomputes a total the slip did not record, and does not re-prorate pay for absences ([ADR-0010](../../../../../../docs/adr/0010-hours-logged-pay-basis.md)).
+- Without a snapshot, loan and advance come from the period-effective canonical agreement in the slip's salary context. A later profile does not supply an earlier month's deduction; when the context is not canonical, the slip's stored columns stand.
 - Live daily LWP comes from `employee_attendance`. An HD row contributes `leave_days` (for example 0.5). If an employee has no daily rows, the slip's `lop_days` stands.
 - The live LWP query is one Drizzle `sql` read over the pooled connection; the rest of the route is raw SQL.
-- February uses `FEBRUARY_PT`; MLWF is deducted only in June and December.
+- The contract sheet's in-hand amount is the stored net pay after every deduction, not gross minus TDS alone.
 - The response is a native `Response` without `Content-Length`, because compression would make the raw length wrong. Do not add it.
-- Tests pin recorded-context loan selection, Contract/Payroll separation, HD fractions, and the summary-cache avoidance.
+- Tests pin recorded-context loan selection, Contract/Payroll separation, HD fractions, the summary-cache avoidance, and stored February PT/TDS/MLWF/adjustment/employer reconciliation (#513).
 
 ## Employees with profiles
 

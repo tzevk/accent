@@ -301,7 +301,7 @@ describe('payroll runs API — month status, totals and derived paid indicator (
 		expect(body.data.summary.total_net_pay).toBe(52000);
 	});
 
-	it('corrects February PT the way the run dashboard does', async () => {
+	it('summarises February at the stored PT, deductions and net (#513)', async () => {
 		grant('payroll:read');
 		state = {
 			run: { ...DRAFT_RUN, month: 2 },
@@ -321,11 +321,11 @@ describe('payroll runs API — month status, totals and derived paid indicator (
 		const res = await GET(runRequest('2026-02-01'));
 
 		const body = await res.json();
-		// February's PT is a flat 300 for everyone: the 200 stored is corrected by
-		// the difference, so the dialog that asks for sign-off cannot disagree with
-		// the dashboard's own Net Pay for the same slip.
-		expect(body.data.summary.total_deductions).toBe(2100);
-		expect(body.data.summary.total_net_pay).toBe(51900);
+		// February stands as stored: PT ₹200 is never re-priced to a flat
+		// ₹300 at display time, so the sign-off dialog quotes the slip's own
+		// deductions ₹2,000 and net ₹52,000.
+		expect(body.data.summary.total_deductions).toBe(2000);
+		expect(body.data.summary.total_net_pay).toBe(52000);
 	});
 
 	it('reports a draft as ready only when the live roster has no gap', async () => {

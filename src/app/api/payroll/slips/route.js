@@ -6,7 +6,12 @@ import {
 	PERMISSIONS,
 } from '@/utils/api-permissions';
 import { formatMonth } from '@/lib/format';
-import { resolveScheduledDA, slipFigures } from '@/lib/payroll';
+import {
+	reconciledSlipFields,
+	recordedSlipComponents,
+	resolveScheduledDA,
+	slipFigures,
+} from '@/lib/payroll';
 import {
 	readSlipSalaryContexts,
 	slipMatchesSalaryTypeFilter,
@@ -175,12 +180,18 @@ export async function GET(request) {
 			// Payroll Slip and both PDF exports report the same numbers. Its only
 			// profile input is this row's recorded/confirmed salary_context.
 			const figures = slipFigures(row, { scheduledDA });
+			// The stored PT/totals and the signed adjustment line reconcile
+			// here, once (#513): the row downstream readers show — dashboard,
+			// slip document, reports — carries the same figures the PDFs and
+			// Excel export print. Stored columns are untouched.
+			const components = recordedSlipComponents(row, { figures });
 
 			return {
 				...row,
 				basic: figures.basic,
 				da: figures.da,
 				basic_plus_da_source: figures.basicPlusDa,
+				...reconciledSlipFields(components),
 			};
 		});
 

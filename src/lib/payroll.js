@@ -14,28 +14,6 @@ export function slipPdfFilename(slip) {
 const monthDate = (month) =>
 	`${(month instanceof Date ? month.toISOString() : String(month)).slice(0, 7)}-01`;
 
-/**
- * February's Professional Tax is a flat ₹300 for everyone, whatever a slip
- * stored. The run dashboard and the Excel export both apply this correction, so
- * the rule lives in one place rather than as a literal in each reader.
- */
-export const FEBRUARY_PT = 300;
-
-/** True for a month whose Professional Tax is the flat FEBRUARY_PT for everyone. */
-export const isFebruaryMonth = (month) => String(month).slice(5, 7) === '02';
-
-/**
- * The correction one Payroll Slip's stored PT needs for its month: February's
- * flat FEBRUARY_PT minus what the slip stored, and nothing in any other month.
- *
- * The run dashboard and the Payroll Run summary both apply it, so the screen
- * and the confirmation that signs off on the same month cannot disagree about
- * its deductions. The Excel sheet keeps its own pro-rated PT value instead —
- * that sheet prorates the month, it does not report the slip as stored.
- */
-export const ptAdjustmentFor = (slip, month) =>
-	isFebruaryMonth(month) ? sub(FEBRUARY_PT, slip.pt) : R(0);
-
 /** A numeric read of a column that may be a DECIMAL string, null or missing. */
 export const safeNum = (v) => {
 	const n = Number(v);
@@ -127,6 +105,239 @@ export function normalizedSlipFigures(row) {
 		gross: safeNum(row.total_earnings) || safeNum(row.gross),
 		deductions: safeNum(row.total_deductions),
 		net: safeNum(row.net_pay),
+	};
+}
+
+/** The calculation snapshot recorded on a slip, as an object or null. */
+const snapshotOf = (row) => {
+	const raw = row?.calculation_snapshot;
+	if (!raw) return null;
+	if (typeof raw === 'string') {
+		try {
+			const parsed = JSON.parse(raw);
+			return parsed && typeof parsed === 'object' ? parsed : null;
+		} catch {
+			return null;
+		}
+	}
+	return typeof raw === 'object' ? raw : null;
+};
+
+/** A profile flag stored as 1/'1'/true by the draft and legacy calculators. */
+const componentEnabled = (v) => v === true || v === 1 || v === '1';
+
+/**
+ * Every component of one recorded Payroll Slip, read the way every output
+ * must read it (#513): the dashboard, the employee's own view, the individual
+ * and bulk PDFs and the Excel sheet all reconcile to the slip's stored
+ * columns — never re-priced from a current Salary Profile.
+ *
+ * Sources, in order, per component family:
+ *  - Totals and the statutory/allowance columns are the slip's own stored
+ *    columns, with Basic/DA from `figures` (`slipFigures` for a raw row,
+ *    `normalizedSlipFigures` for an already-normalized one).
+ *  - Professional Tax and the three totals are the slip's stored amounts
+ *    verbatim, in every month: a February slip whose stored PT is not ₹300
+ *    still reads at its stored PT, deductions and net (#513). No reader
+ *    re-prices statutory amounts at display time.
+ *  - Overtime amount, the loan/advance/other recoveries split and the
+ *    employer contributions come from the recorded `calculation_snapshot`
+ *    when the slip has one — the frozen pricing record. The persisted
+ *    `ot_rate` column on those slips holds the overtime RATE, so it is only
+ *    read as an amount on snapshot-less legacy slips. Without a snapshot,
+ *    loan/advance fall back to the recorded salary context's agreement —
+ *    the period-effective agreement the slip was priced from, never a
+ *    current profile — and finally to explicit row fields (`loan_recovery`/
+ *    `advance_deduction`, then legacy `loan`/`advance`). `otherDeductions`
+ *    is the remainder of the stored `other_deductions` column (which held
+ *    loan + advance + other), so the three lines sum back to that column.
+ *  - The signed adjustment (#515) is already inside gross/total_earnings:
+ *    `adjustmentAmount` is its display line, counted once. The durable
+ *    `payroll_slips.adjustment_amount` column wins when non-zero; otherwise
+ *    the snapshot totals/items recorded at pricing time stand in.
+ */
+export function recordedSlipComponents(row, { figures } = {}) {
+	const figs = figures || slipFigures(row);
+	const snapshot = snapshotOf(row);
+	const context =
+		row?.salary_context && typeof row.salary_context === 'object'
+			? row.salary_context
+			: null;
+	const contextProfile =
+		context?.agreement_source === 'employee_salary_profile'
+			? context.profile
+			: null;
+
+	const pt = safeNum(row?.pt);
+	const deductionsTotal = figs.deductions;
+	const net = figs.net;
+
+	const recoveryItem = (code) =>
+		Array.isArray(snapshot?.recoveries)
+			? snapshot.recoveries.find((item) => item?.code === code)
+			: undefined;
+	const firstAmount = (...values) => {
+		for (const value of values) {
+			if (value != null) return safeNum(value);
+		}
+		return 0;
+	};
+	// Precedence: the frozen snapshot, then the recorded salary context's
+	// agreement (the evidence legacy slips were priced from, #441), then
+	// explicit row fields older callers supplied. A snapshot zero is a real
+	// zero — the agreement has changed since, and the slip must not move.
+	const loanRecovery = firstAmount(
+		snapshot?.deductions?.loan_recovery,
+		recoveryItem('loan_recovery')?.amount,
+		contextProfile && componentEnabled(contextProfile.loan_active)
+			? contextProfile.loan_amount_per_month
+			: null,
+		row?.loan_recovery,
+		row?.loan
+	);
+	const advanceDeduction = firstAmount(
+		snapshot?.deductions?.advance_deduction,
+		recoveryItem('advance_deduction')?.amount,
+		contextProfile && componentEnabled(contextProfile.advance_active)
+			? contextProfile.advance_amount
+			: null,
+		row?.advance_deduction,
+		row?.advance
+	);
+	const otherRecovery = recoveryItem('other_deductions');
+	const otherRemainder = sub(
+		sub(safeNum(row?.other_deductions), loanRecovery),
+		advanceDeduction
+	);
+	const otherDeductions = otherRecovery
+		? safeNum(otherRecovery.amount)
+		: toNumber(otherRemainder.lt(0) ? R(0) : otherRemainder);
+
+	const adjustments = (
+		Array.isArray(snapshot?.adjustments) ? snapshot.adjustments : []
+	).map((item) => {
+		const adjustment = {
+			code: item?.code ?? 'payroll_adjustment',
+			label: item?.label ?? 'Adjustment',
+			amount: safeNum(item?.amount),
+		};
+		for (const key of [
+			'adjustment_id',
+			'original_slip_id',
+			'target_month',
+			'reason',
+			'created_by',
+		]) {
+			if (item?.[key] != null) adjustment[key] = item[key];
+		}
+		return adjustment;
+	});
+	const adjustmentsSum = toNumber(
+		adjustments.reduce((sum, item) => add(sum, item.amount), R(0))
+	);
+	const columnAdjustment =
+		row?.adjustment_amount == null ? null : safeNum(row.adjustment_amount);
+	const snapshotAdjustmentTotal =
+		snapshot?.totals?.adjustment_amount == null
+			? null
+			: safeNum(snapshot.totals.adjustment_amount);
+	const adjustmentAmount = columnAdjustment
+		? columnAdjustment
+		: (snapshotAdjustmentTotal ?? adjustmentsSum);
+
+	const overtimeAmount =
+		snapshot?.earnings?.overtime_amount != null
+			? safeNum(snapshot.earnings.overtime_amount)
+			: safeNum(row?.ot_rate);
+
+	const employerValue = (column, snapshotKey) =>
+		row?.[column] != null
+			? safeNum(row[column])
+			: safeNum(snapshot?.employer_contributions?.[snapshotKey]);
+	const employer = {
+		pf_employer: employerValue('pf_employer', 'pf_employer'),
+		esic_employer: employerValue('esic_employer', 'esic_employer'),
+		mlwf_employer: employerValue('mlwf_employer', 'mlwf_employer'),
+		insurance: employerValue('insurance', 'insurance'),
+		gratuity: employerValue('gratuity', 'gratuity'),
+		pf_admin: employerValue('pf_admin', 'pf_admin'),
+		edli: employerValue('edli', 'edli'),
+	};
+	const employerComponentsTotal = toNumber(
+		Object.values(employer).reduce(
+			(sum, value) => add(sum, value),
+			R(0)
+		)
+	);
+	const totalEmployerContributions =
+		safeNum(row?.total_employer_contributions) || employerComponentsTotal;
+	const employerCost =
+		safeNum(row?.employer_cost) ||
+		toNumber(add(figs.gross, totalEmployerContributions));
+
+	const earnings = [
+		{ code: 'basic', label: 'BASIC', amount: figs.basic },
+		{ code: 'da', label: 'DA', amount: figs.da },
+		{ code: 'hra', label: 'HRA', amount: safeNum(row?.hra) },
+		{ code: 'conveyance', label: 'CONVEYANCE ALLOWANCE', amount: safeNum(row?.conveyance) },
+		{ code: 'call_allowance', label: 'CALL ALLOWANCE', amount: safeNum(row?.call_allowance) },
+		{ code: 'other_allowances', label: 'OTHER ALLOWANCE', amount: safeNum(row?.other_allowances) },
+		{ code: 'paid_holiday', label: 'PAID HOLIDAY AMOUNT', amount: safeNum(row?.paid_holiday) },
+		{ code: 'bonus', label: 'BONUS', amount: safeNum(row?.bonus) },
+		{ code: 'overtime', label: 'OT AMOUNT', amount: overtimeAmount },
+		{ code: 'incentive', label: 'INCENTIVE', amount: safeNum(row?.incentive) },
+		{ code: 'adjustments', label: 'ADJUSTMENTS', amount: adjustmentAmount },
+	];
+	const deductions = [
+		{ code: 'pf_employee', label: 'PROVIDENT FUND', amount: safeNum(row?.pf_employee) },
+		{ code: 'esic_employee', label: 'ESIC', amount: safeNum(row?.esic_employee) },
+		{ code: 'pt', label: 'PROFESSIONAL TAX', amount: pt },
+		{ code: 'loan_recovery', label: 'LOAN', amount: loanRecovery },
+		{ code: 'advance_deduction', label: 'ADVANCE', amount: advanceDeduction },
+		{ code: 'tds', label: 'TDS', amount: safeNum(row?.tds) },
+		{ code: 'retention', label: 'RETENTION AMOUNT', amount: safeNum(row?.retention) },
+		{ code: 'mlwf', label: 'MLWF', amount: safeNum(row?.mlwf) },
+		{ code: 'lwf', label: 'LABOUR WELFARE FUND', amount: safeNum(row?.lwf) },
+		{ code: 'other_deductions', label: 'OTHER DEDUCTIONS', amount: otherDeductions },
+	];
+
+	return {
+		earnings,
+		deductions,
+		adjustments,
+		adjustmentAmount,
+		overtimeAmount,
+		loanRecovery,
+		advanceDeduction,
+		otherDeductions,
+		pt,
+		gross: figs.gross,
+		deductionsTotal,
+		net,
+		employer: {
+			...employer,
+			totalEmployerContributions,
+			employerCost,
+		},
+		totalEmployerContributions,
+		employerCost,
+	};
+}
+
+/**
+ * The reconciled money fields a normalized slip row carries (#513): the
+ * components' PT and totals, plus the signed adjustment line. Writing these
+ * onto the listing/PDF row is what makes every downstream reader — which
+ * reads `pt`/`total_deductions`/`net_pay` straight off the row — show the
+ * same stored figures without re-deriving them.
+ */
+export function reconciledSlipFields(components) {
+	return {
+		pt: components.pt,
+		total_deductions: components.deductionsTotal,
+		net_pay: components.net,
+		total_earnings: components.gross,
+		adjustment_amount: components.adjustmentAmount,
 	};
 }
 

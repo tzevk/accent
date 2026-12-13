@@ -209,6 +209,118 @@ describe('salary-sheet export — recorded salary context (#441)', () => {
 		expect(row.getCell(26).value).toBe(40000);
 	});
 
+	it('reconciles February PT, TDS, MLWF and the stored totals instead of recomputing them (#513)', async () => {
+		grant('payroll:read');
+		mockDb({
+			slips: [
+				{
+					...SLIP,
+					month: '2026-02-01',
+					tds: '1000.00',
+					mlwf: '25.00',
+					other_deductions: '175.00',
+					total_deductions: '3000.00',
+					net_pay: '37000.00',
+				},
+			],
+		});
+
+		const res = await get('?month=2026-02-01');
+
+		expect(res.status).toBe(200);
+		const sheet = await workbookSheet(res);
+		const row = sheet.getRow(7);
+		// Gross is the slip's stored earnings total.
+		expect(row.getCell(26).value).toBe(40000);
+		// February PT stands as stored (₹200) — never re-priced to ₹300.
+		expect(row.getCell(29).value).toBe(200);
+		// MLWF is the stored amount in every month, not a June/December gate.
+		expect(row.getCell(34).value).toBe(25);
+		// Total deductions are the stored ₹3,000 with TDS inside them,
+		// not recomputed around it.
+		expect(row.getCell(35).value).toBe(3000);
+		expect(row.getCell(36).value).toBe(37000);
+		// The appended recorded columns: other deductions, signed adjustments,
+		// employer contribution and employer cost.
+		expect(sheet.getRow(6).getCell(37).value).toBe('OTHER DEDUCTIONS');
+		expect(sheet.getRow(6).getCell(38).value).toBe('ADJUSTMENTS');
+		expect(sheet.getRow(6).getCell(39).value).toBe('EMPLOYER CONTRIBUTION');
+		expect(sheet.getRow(6).getCell(40).value).toBe('EMPLOYER COST');
+		expect(row.getCell(37).value).toBe(175);
+		expect(row.getCell(38).value).toBe(0);
+		expect(row.getCell(40).value).toBe(40000);
+	});
+
+	it('shows the recorded overtime amount, signed adjustment and employer cost (#513)', async () => {
+		grant('payroll:read');
+		mockDb({
+			slips: [
+				{
+					...SLIP,
+					ot_rate: '250.00',
+					adjustment_amount: '-500.00',
+					pf_employer: '1800.00',
+					total_employer_contributions: '2000.00',
+					employer_cost: '42000.00',
+					calculation_snapshot: {
+						version: 1,
+						earnings: { overtime_amount: 600 },
+						adjustments: [
+							{ code: 'payroll_adjustment', label: 'Correction', amount: -500 },
+						],
+						totals: { adjustment_amount: -500 },
+					},
+				},
+			],
+		});
+
+		const res = await get(`?month=${MONTH}`);
+
+		expect(res.status).toBe(200);
+		const sheet = await workbookSheet(res);
+		const row = sheet.getRow(7);
+		// OT AMOUNT is the snapshot amount, never the persisted overtime rate.
+		expect(row.getCell(24).value).toBe(600);
+		expect(row.getCell(38).value).toBe(-500);
+		expect(row.getCell(39).value).toBe(2000);
+		expect(row.getCell(40).value).toBe(42000);
+	});
+
+	it('writes the Contract sheet’s in-hand amount as the stored net pay (#513)', async () => {
+		grant('payroll:read');
+		mockDb({
+			slips: [
+				{
+					...SLIP,
+					salary_profile_id: 3,
+					salary_profile_source: 'employee_salary_profile',
+					salary_type: 'contract',
+					tds: '1000.00',
+					total_deductions: '3000.00',
+					net_pay: '37000.00',
+				},
+			],
+			profiles: [
+				{
+					...COVERING_PROFILE,
+					id: 3,
+					basic: '50000.00',
+					basic_plus_da: '50000.00',
+				},
+			],
+		});
+
+		const res = await get(`?month=${MONTH}&salary_type=contract`);
+
+		expect(res.status).toBe(200);
+		const sheet = await workbookSheet(res);
+		const row = sheet.getRow(7);
+		// Contract amount is the stored earnings total; in-hand is the stored
+		// net after every deduction, not gross minus TDS alone.
+		expect(row.getCell(3).value).toBe(40000);
+		expect(row.getCell(5).value).toBe(37000);
+	});
+
 	it('falls back to the slip classification when no daily rows exist and never reads the summary cache', async () => {
 		grant('payroll:read');
 		mockDb({
