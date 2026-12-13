@@ -80,6 +80,40 @@ describe('PayrollCalculationSnapshot — inspect the recorded calculation (#510)
 		expect(screen.getByText(/"pay_basis": "hourly"/)).toBeTruthy();
 	});
 
+	it('shows each traced payroll adjustment with its original slip and reason (#515)', () => {
+		render(
+			<PayrollCalculationSnapshot
+				employeeName="Asha Rao"
+				snapshot={{
+					version: 1,
+					pay_basis: 'monthly',
+					adjustments: [
+						{
+							code: 'payroll_adjustment',
+							label: 'Payroll adjustment',
+							amount: -500,
+							adjustment_id: 41,
+							original_slip_id: 99,
+							target_month: '2026-08-01',
+							reason: 'Loan recovered twice',
+							created_by: 5,
+						},
+					],
+					totals: { gross: '39500.00', adjustment_amount: -500 },
+				}}
+			/>
+		);
+
+		expect(screen.getByText(/Payroll adjustments/)).toBeTruthy();
+		// The reason also appears in the full JSON dump below, so the visible
+		// adjustment line is proven by presence, not uniqueness.
+		expect(
+			screen.getAllByText(/Loan recovered twice/).length
+		).toBeGreaterThan(0);
+		expect(screen.getByText(/Original slip #99/)).toBeTruthy();
+		expect(visibleValueForTerm('adjustment_amount')).toBe('-500');
+	});
+
 	it('flags a Payroll Slip with no snapshot as an older draft', () => {
 		render(<PayrollCalculationSnapshot snapshot={null} />);
 

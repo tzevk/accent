@@ -85,6 +85,7 @@ export interface PayrollGenerationSlipRow {
 	salaryProfileSource: string | null;
 	salaryType: string | null;
 	ctcUsed: number | null;
+	adjustmentAmount: number | null;
 	calculationSnapshot: Record<string, unknown> | null;
 }
 
@@ -340,12 +341,13 @@ export async function readPayrollGenerationState(
 		salary_profile_source: string | null;
 		salary_type: string | null;
 		ctc_used: string | number | null;
+		adjustment_amount: string | number | null;
 		calculation_snapshot: unknown;
 	}
 	const [slipRows] = await connection.execute<SlipReadRow[]>(
 		`SELECT id, employee_id, month, payment_status, total_earnings, net_pay,
             salary_profile_id, salary_profile_source, salary_type, ctc_used,
-            calculation_snapshot
+            adjustment_amount, calculation_snapshot
        FROM payroll_slips
       WHERE employee_id IN (${placeholders})
       ORDER BY employee_id, id`,
@@ -391,6 +393,7 @@ export async function readPayrollGenerationState(
 			salaryProfileSource: textOrNull(row.salary_profile_source),
 			salaryType: textOrNull(row.salary_type),
 			ctcUsed: nullableNumber(row.ctc_used),
+			adjustmentAmount: nullableNumber(row.adjustment_amount),
 			calculationSnapshot: parseJsonObject(row.calculation_snapshot),
 		})),
 		useCountByEmployee: new Map(

@@ -738,7 +738,9 @@ export async function calculateEmployeePayrollDraft(
 				includeBonus,
 				statutory: seamValue(options.statutory, employeeId),
 				incomeTax: seamValue(options.incomeTax, employeeId),
-				adjustments: seamValue(options.adjustments, employeeId) ?? [],
+				// Null when no seam value was supplied: the loader resolves
+				// the traced pending adjustments from the database (#515).
+				adjustments: seamValue(options.adjustments, employeeId),
 			}
 		);
 	} finally {
@@ -851,6 +853,10 @@ const SLIP_INSERT_COLUMNS = [
 	'salary_profile_id',
 	'salary_profile_source',
 	'salary_type',
+	// Signed sum of the traced adjustments priced into this slip (#515),
+	// already inside gross/total_earnings above — never added again by
+	// readers. 0 on slips generated before the column existed.
+	'adjustment_amount',
 	// Version-1 calculation snapshot (#510): terms, time evidence,
 	// components and totals this slip was priced from. NULL on slips
 	// generated before the column existed — never backfilled.
@@ -919,6 +925,7 @@ function payrollToParams(payroll, member = null) {
 		n(member?.profile_id),
 		member?.profile_source ?? null,
 		member?.salary_type ?? null,
+		n(payroll.adjustment_amount) || 0,
 		payroll.calculation_snapshot
 			? JSON.stringify(payroll.calculation_snapshot)
 			: null,
@@ -949,6 +956,38 @@ async function loadLockedEmployeeRoster(db, month, employeeIds) {
 		employeeIds: scope,
 		forUpdate: true,
 	});
+}
+
+/** Traced adjustment ids priced into one draft slip (#515), ascending. */
+function adjustmentIdsOf(payroll) {
+	const items = payroll?.calculation_snapshot?.adjustments;
+	if (!Array.isArray(items)) return [];
+	return items
+		.map((item) => Number(item?.adjustment_id))
+		.filter((id) => Number.isInteger(id) && id > 0)
+		.sort((left, right) => left - right);
+}
+
+/**
+ * Mark the adjustments priced into one inserted slip as applied to it, on
+ * the same connection and transaction as the insert (#515). The
+ * `applied_slip_id IS NULL` guard keeps a retry from re-marking a row
+ * another slip already consumed; a failure here rolls the slip back with
+ * the marking. Untraced seam items carry no id and mark nothing.
+ */
+async function markAdjustmentsApplied(db, payroll, slipId) {
+	const ids = adjustmentIdsOf(payroll);
+	const targetId = Number(slipId);
+	if (ids.length === 0 || !Number.isInteger(targetId) || targetId <= 0) {
+		return;
+	}
+	const placeholders = ids.map(() => '?').join(', ');
+	await db.execute(
+		`UPDATE payroll_adjustments
+		    SET applied_slip_id = ?, applied_at = CURRENT_TIMESTAMP
+		  WHERE id IN (${placeholders}) AND applied_slip_id IS NULL`,
+		[targetId, ...ids]
+	);
 }
 
 /**
@@ -1046,6 +1085,18 @@ export async function generatePayrollSlip(employeeId, month, options = {}) {
 			}
 		);
 	}
+	// Explicit regeneration re-prices the adjustments the old slip consumed:
+	// detach them first (same transaction — a blocked regeneration rolls
+	// the detach back with everything else) so the loader reads them as
+	// pending again and the replacement slip carries each exactly once.
+	if (existingSlip && regenerate) {
+		await db.execute(
+			`UPDATE payroll_adjustments
+			    SET applied_slip_id = NULL, applied_at = NULL
+			  WHERE applied_slip_id = ?`,
+			[existingSlip.id]
+		);
+	}
 
 	const draft = await calculateEmployeePayrollDraft(requestedId, roster.month, {
 		...options,
@@ -1094,7 +1145,9 @@ export async function generatePayrollSlip(employeeId, month, options = {}) {
 			payrollToParams(payroll, member)
 		);
 
-		// Same transaction: a failure here rolls the slip back with the use row.
+		// Same transaction: consume the priced adjustments onto this slip,
+		// so a failure here rolls the slip, marking and use row back together.
+		await markAdjustmentsApplied(db, payroll, result.insertId);
 		await recordGenerationUse(db, member, roster.month, options);
 
 		return {
@@ -1326,8 +1379,7 @@ export async function generateMonthlyPayroll(
 				incomeTax: seamValue(options.incomeTax, empId),
 				adjustments:
 					options.adjustmentsByEmployee?.[empId] ??
-					seamValue(options.adjustments, empId) ??
-					[],
+					seamValue(options.adjustments, empId),
 			});
 			if (draft.status === 'blocked' || !draft.slip) {
 				const first = draft.blockers[0] ?? null;
@@ -1381,10 +1433,11 @@ export async function generateMonthlyPayroll(
 			// Fallback: insert one-by-one so partial success is recorded
 			for (const entry of batch) {
 				try {
-					await db.execute(
+					const [singleResult] = await db.execute(
 						INSERT_SLIP_SQL,
 						payrollToParams(entry.payroll, entry.member)
 					);
+					entry.slipId = singleResult?.insertId;
 					results.success++;
 					inserted.push(entry);
 				} catch (singleErr) {
@@ -1413,6 +1466,42 @@ export async function generateMonthlyPayroll(
 	inserted.sort(
 		(left, right) => left.member.employee_id - right.member.employee_id
 	);
+
+	// Consume the traced adjustments each inserted slip priced (#515), on
+	// this same transaction. Multi-row inserts return no per-row id, so the
+	// inserted slips' ids are read back by employee for the marking; a
+	// one-by-one fallback already captured its id.
+	const entriesNeedingMarking = inserted.filter((entry) =>
+		adjustmentIdsOf(entry.payroll).length > 0
+	);
+	if (entriesNeedingMarking.length > 0) {
+		const missingIds = entriesNeedingMarking.filter(
+			(entry) => !(Number(entry.slipId) > 0)
+		);
+		if (missingIds.length > 0) {
+			const phIds = missingIds.map(() => '?').join(', ');
+			const [slipIdRows] = await db.execute(
+				`SELECT id, employee_id FROM payroll_slips
+				  WHERE month = ? AND employee_id IN (${phIds})`,
+				[roster.month, ...missingIds.map((entry) => entry.payroll.employee_id)]
+			);
+			const slipIdByEmployee = new Map(
+				(slipIdRows || []).map((row) => [
+					Number(row.employee_id),
+					Number(row.id),
+				])
+			);
+			for (const entry of missingIds) {
+				entry.slipId = slipIdByEmployee.get(
+					Number(entry.payroll.employee_id)
+				);
+			}
+		}
+		for (const entry of entriesNeedingMarking) {
+			await markAdjustmentsApplied(db, entry.payroll, entry.slipId);
+		}
+	}
+
 	for (const entry of inserted) {
 		await recordGenerationUse(db, entry.member, roster.month, options);
 	}
@@ -1579,6 +1668,7 @@ export async function generatePayrollSlipsBatch(
 		const member = memberMap.get(empId);
 
 		let payroll;
+		let insertedSlipId = null;
 		try {
 			// If bonusEmployeeIds is provided, only include bonus for those specific employees
 			const empIncludeBonus =
@@ -1590,8 +1680,7 @@ export async function generatePayrollSlipsBatch(
 				incomeTax: seamValue(options.incomeTax, empId),
 				adjustments:
 					options.adjustmentsByEmployee?.[empId] ??
-					seamValue(options.adjustments, empId) ??
-					[],
+					seamValue(options.adjustments, empId),
 			});
 			if (draft.status === 'blocked' || !draft.slip) {
 				const first = draft.blockers[0] ?? null;
@@ -1610,7 +1699,11 @@ export async function generatePayrollSlipsBatch(
 				continue;
 			}
 			payroll = draft.slip;
-			await db.execute(INSERT_SLIP_SQL, payrollToParams(payroll, member));
+			const [insertResult] = await db.execute(
+				INSERT_SLIP_SQL,
+				payrollToParams(payroll, member)
+			);
+			insertedSlipId = insertResult?.insertId;
 		} catch (err) {
 			if (err.code === 'ER_DUP_ENTRY') results.skipped++;
 			else {
@@ -1628,8 +1721,11 @@ export async function generatePayrollSlipsBatch(
 		}
 
 		results.success++;
-		// Same transaction as the insert: a failure here must abort the batch so
-		// neither the slip nor a partial protection set is committed.
+		// Same transaction as the insert: consume the priced adjustments and
+		// record the use evidence; either failure must abort the batch (outside
+		// the insert try above) so neither the slip nor a partial marking or
+		// protection set is committed.
+		await markAdjustmentsApplied(db, payroll, insertedSlipId);
 		await recordGenerationUse(db, member, rosterMonth, options);
 	}
 

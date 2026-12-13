@@ -60,6 +60,19 @@ export interface PayrollDraftAmountItem {
 	amount: number;
 }
 
+/**
+ * One signed adjustment priced into a draft (#515). The trace fields name
+ * the durable `payroll_adjustments` row and the paid slip it corrects;
+ * seam-supplied items without a row leave them null.
+ */
+export interface PayrollDraftAdjustmentItem extends PayrollDraftAmountItem {
+	adjustment_id?: number | null;
+	original_slip_id?: number | null;
+	target_month?: string | null;
+	reason?: string | null;
+	created_by?: number | null;
+}
+
 export interface PayrollDraftStatutory {
 	pf_employee: number;
 	esic_employee: number;
@@ -117,7 +130,7 @@ export interface PayrollCalculationSnapshot {
 	recoveries: PayrollDraftAmountItem[];
 	statutory: PayrollDraftStatutory;
 	income_tax: PayrollDraftIncomeTax;
-	adjustments: PayrollDraftAmountItem[];
+	adjustments: PayrollDraftAdjustmentItem[];
 	earnings: {
 		monthly_earnings_prorated: number | null;
 		hourly_regular_amount: number | null;
@@ -158,6 +171,8 @@ export interface PayrollCalculationSnapshot {
 		net_pay: number;
 		total_employer_contributions: number;
 		employer_cost: number;
+		/** Signed sum of `adjustments`, already inside gross/total_earnings. */
+		adjustment_amount: number;
 	};
 }
 
@@ -190,6 +205,8 @@ export interface PayrollDraftSlip {
 	lwf: number;
 	tds: number;
 	tds_percentage: number | null;
+	/** Signed sum of the traced adjustments priced into this slip (#515). */
+	adjustment_amount: number;
 	other_deductions: number;
 	loan_recovery: number;
 	advance_deduction: number;
@@ -253,7 +270,7 @@ export interface PayrollDraftInput {
 	/** #512 seam: a resolved income-tax result replaces the built-in percentage. */
 	incomeTax?: PayrollDraftIncomeTax | null;
 	/** #515 seam: signed adjustments priced once into this draft. */
-	adjustments?: PayrollDraftAmountItem[];
+	adjustments?: PayrollDraftAdjustmentItem[];
 }
 
 export interface PayrollDraftResult {
@@ -823,10 +840,17 @@ export function calculatePayrollDraft(
 		toNumber(recoveries.reduce((sum, item) => add(sum, item.amount), R(0)))
 	);
 
-	const adjustments = (input.adjustments ?? []).map((item) => ({
+	const adjustments: PayrollDraftAdjustmentItem[] = (
+		input.adjustments ?? []
+	).map((item) => ({
 		code: item.code,
 		label: item.label,
 		amount: round2(item.amount),
+		adjustment_id: item.adjustment_id ?? null,
+		original_slip_id: item.original_slip_id ?? null,
+		target_month: item.target_month ?? null,
+		reason: item.reason ?? null,
+		created_by: item.created_by ?? null,
 	}));
 	const adjustmentsTotal = round2(
 		toNumber(adjustments.reduce((sum, item) => add(sum, item.amount), R(0)))
@@ -1029,6 +1053,7 @@ export function calculatePayrollDraft(
 			net_pay: netPay,
 			total_employer_contributions: totalEmployerContributions,
 			employer_cost: employerCost,
+			adjustment_amount: adjustmentsTotal,
 		},
 	};
 
@@ -1068,6 +1093,7 @@ export function calculatePayrollDraft(
 		lwf: statutory.lwf,
 		tds: incomeTax.tds,
 		tds_percentage: incomeTax.tds_percentage,
+		adjustment_amount: adjustmentsTotal,
 		other_deductions: recoveriesTotal,
 		loan_recovery: loanRecovery,
 		advance_deduction: advanceDeduction,
@@ -1135,6 +1161,7 @@ export type PayrollStaleReason =
 	| 'snapshot_version_unsupported'
 	| 'agreement_changed'
 	| 'terms_changed'
+	| 'adjustments_changed'
 	| 'time_changed';
 
 export interface PayrollStaleEmployee {
@@ -1156,6 +1183,7 @@ export interface PayrollStaleSlip {
 	name?: string | null;
 	employee_name?: string | null;
 	calculation_snapshot?: unknown;
+	payment_status?: string | null;
 }
 
 function parseSnapshot(value: unknown): Record<string, unknown> | null {
@@ -1199,14 +1227,17 @@ function termsEqual(
  * Why one saved slip no longer matches the current agreement/time, or null
  * when it is current. Reasons are checked in a fixed priority order:
  * missing snapshot, unsupported version, changed agreement, changed terms,
- * changed time. The time check runs only when a current fingerprint is
- * supplied (the async loader computes it); without one the pure check
- * still covers snapshot, agreement and terms.
+ * changed adjustments, changed time. The time and adjustment checks run
+ * only when their current evidence is supplied (the async loader computes
+ * them); without it the pure check still covers snapshot, agreement and
+ * terms. A paid slip is frozen history and is never stale for adjustments:
+ * a pending adjustment for its month simply has no destination there.
  */
 export function staleReasonForSlip(input: {
 	member: PayrollStaleMember | null;
 	slip: PayrollStaleSlip;
 	currentTimeFingerprint?: string | null;
+	pendingAdjustmentIds?: readonly number[];
 }): PayrollStaleReason | null {
 	const snapshot = parseSnapshot(input.slip.calculation_snapshot);
 	if (!snapshot || snapshot.version === undefined) {
@@ -1239,6 +1270,25 @@ export function staleReasonForSlip(input: {
 	}
 
 	if (
+		input.pendingAdjustmentIds !== undefined &&
+		input.pendingAdjustmentIds.length > 0 &&
+		input.slip.payment_status !== 'paid'
+	) {
+		const pricedIds = new Set(
+			(Array.isArray(snapshot.adjustments) ? snapshot.adjustments : [])
+				.map((item) =>
+					item != null && typeof item === 'object'
+						? Number((item as Record<string, unknown>).adjustment_id)
+						: NaN
+				)
+				.filter((id) => Number.isInteger(id) && id > 0)
+		);
+		if (input.pendingAdjustmentIds.some((id) => !pricedIds.has(id))) {
+			return 'adjustments_changed';
+		}
+	}
+
+	if (
 		input.currentTimeFingerprint !== undefined &&
 		input.currentTimeFingerprint !== null
 	) {
@@ -1266,6 +1316,10 @@ export function findStalePayrollEmployees(input: {
 		| Map<number, string>
 		| Record<number, string>
 		| null;
+	pendingAdjustmentIdsByEmployee?:
+		| Map<number, readonly number[]>
+		| Record<number, readonly number[]>
+		| null;
 }): PayrollStaleEmployee[] {
 	const memberById = new Map(
 		input.members.map((member) => [Number(member.employee_id), member])
@@ -1278,6 +1332,12 @@ export function findStalePayrollEmployees(input: {
 		}
 		return fingerprints[employeeId] ?? null;
 	};
+	const pendingIdsFor = (employeeId: number): readonly number[] => {
+		const pending = input.pendingAdjustmentIdsByEmployee;
+		if (!pending) return [];
+		if (pending instanceof Map) return pending.get(employeeId) ?? [];
+		return pending[employeeId] ?? [];
+	};
 
 	const stale: PayrollStaleEmployee[] = [];
 	for (const slip of [...input.slips].sort(
@@ -1289,6 +1349,7 @@ export function findStalePayrollEmployees(input: {
 			member,
 			slip,
 			currentTimeFingerprint: fingerprintFor(employeeId),
+			pendingAdjustmentIds: pendingIdsFor(employeeId),
 		});
 		if (reason) {
 			stale.push({

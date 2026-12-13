@@ -948,13 +948,26 @@ describe('payroll generation — locked terms, recorded provenance and durable u
 		...overrides,
 	});
 
+	/** One traced pending payroll adjustment row (#515). */
+	const pendingAdjustment = (overrides: Record<string, unknown> = {}) => ({
+		id: 41,
+		original_slip_id: 99,
+		target_month: '2026-08-01',
+		amount: '1000.00',
+		reason: 'July overtime missed',
+		created_by: 9,
+		...overrides,
+	});
+
 	/** One connection for the slip writes and existing-slip checks. */
 	function generationDb(
 		existingSlipIds: number[] = [],
-		existingPaymentStatus = 'pending'
+		existingPaymentStatus = 'pending',
+		pendingAdjustments: Array<Record<string, unknown>> = []
 	) {
 		const inserted: Array<{ sql: string; params: unknown[] }> = [];
 		const deleted: unknown[][] = [];
+		const adjustmentUpdates: Array<{ sql: string; params: unknown[] }> = [];
 		const db = {
 			execute: vi.fn(async (sql: string, params: unknown[] = []) => {
 				const text = String(sql);
@@ -965,6 +978,22 @@ describe('payroll generation — locked terms, recorded provenance and durable u
 				if (text.includes('INSERT INTO payroll_slips')) {
 					inserted.push({ sql: text, params });
 					return [{ insertId: inserted.length, affectedRows: 1 }, undefined];
+				}
+				if (text.includes('UPDATE payroll_adjustments')) {
+					adjustmentUpdates.push({ sql: text, params });
+					return [{ affectedRows: 1 }, undefined];
+				}
+				if (text.includes('FROM payroll_adjustments')) {
+					return [pendingAdjustments, undefined];
+				}
+				if (text.includes('SELECT id, employee_id FROM payroll_slips')) {
+					return [
+						inserted.map((entry, index) => ({
+							id: index + 1,
+							employee_id: entry.params[1],
+						})),
+						undefined,
+					];
 				}
 				if (text.includes('FROM payroll_slips')) {
 					return [
@@ -984,7 +1013,7 @@ describe('payroll generation — locked terms, recorded provenance and durable u
 			}),
 			release: vi.fn(),
 		};
-		return { db, inserted, deleted };
+		return { db, inserted, deleted, adjustmentUpdates };
 	}
 
 	/** Map one generated slip's parameter list back to its column names. */
@@ -1452,6 +1481,139 @@ describe('payroll generation — locked terms, recorded provenance and durable u
 			})
 		).rejects.toThrow('use evidence write failed');
 		expect(inserted).toHaveLength(1);
+	});
+
+	it('applies a pending traced adjustment once and marks it applied to the new slip (#515)', async () => {
+		const { db, inserted, adjustmentUpdates } = generationDb([], 'pending', [
+			pendingAdjustment(),
+		]);
+		vi.mocked(loadPayrollRunRoster).mockResolvedValue({
+			month: '2026-08-01',
+			members: [member(7)],
+			excluded: [],
+		} as never);
+
+		await generatePayrollSlip(7, '2026-08-01', { db: db as never });
+
+		expect(inserted).toHaveLength(1);
+		const written = slipValues(inserted[0]);
+		expect(written).toMatchObject({
+			adjustment_amount: 1000,
+			total_earnings: 31000,
+			net_pay: 31000,
+		});
+		expect(JSON.parse(String(written.calculation_snapshot))).toMatchObject({
+			adjustments: [
+				{
+					adjustment_id: 41,
+					original_slip_id: 99,
+					amount: 1000,
+					reason: 'July overtime missed',
+					created_by: 9,
+				},
+			],
+			totals: { adjustment_amount: 1000 },
+		});
+		// Marked applied to the inserted slip (id 1) on the same connection,
+		// so a later failure rolls the marking back with the slip.
+		expect(adjustmentUpdates).toHaveLength(1);
+		expect(adjustmentUpdates[0].sql).toContain('applied_slip_id = ?');
+		expect(adjustmentUpdates[0].params).toEqual([1, 41]);
+	});
+
+	it('detaches then re-applies adjustments across explicit regeneration without duplicating them (#515)', async () => {
+		const { db, inserted, deleted, adjustmentUpdates } = generationDb(
+			[7],
+			'pending',
+			[pendingAdjustment({ amount: '-500.00' })]
+		);
+		vi.mocked(loadPayrollRunRoster).mockResolvedValue({
+			month: '2026-08-01',
+			members: [member(7)],
+			excluded: [],
+		} as never);
+
+		await generatePayrollSlip(7, '2026-08-01', {
+			db: db as never,
+			regenerate: true,
+		});
+
+		expect(deleted).toEqual([[107]]);
+		const written = slipValues(inserted[0]);
+		expect(written).toMatchObject({
+			adjustment_amount: -500,
+			total_earnings: 29500,
+		});
+		// Detached from the replaced slip first, then re-applied once to the
+		// replacement: priced exactly once in the surviving slip.
+		expect(adjustmentUpdates).toHaveLength(2);
+		expect(adjustmentUpdates[0].sql).toContain('applied_slip_id = NULL');
+		expect(adjustmentUpdates[0].params).toEqual([107]);
+		expect(adjustmentUpdates[1].params).toEqual([1, 41]);
+	});
+
+	it('issues the adjustment marking on the generation transaction so a use failure rolls it back with the slip (#515)', async () => {
+		const { db, inserted, adjustmentUpdates } = generationDb([], 'pending', [
+			pendingAdjustment(),
+		]);
+		vi.mocked(loadPayrollRunRoster).mockResolvedValue({
+			month: '2026-08-01',
+			members: [member(7)],
+			excluded: [],
+		} as never);
+		vi.mocked(recordSalaryAgreementUse).mockRejectedValueOnce(
+			new Error('use evidence write failed')
+		);
+
+		await expect(
+			generatePayrollSlip(7, '2026-08-01', { db: db as never })
+		).rejects.toThrow('use evidence write failed');
+		// Insert and marking both ran on this connection before the failure;
+		// the caller's transaction removes them together.
+		expect(inserted).toHaveLength(1);
+		expect(adjustmentUpdates).toHaveLength(1);
+		expect(adjustmentUpdates[0].params).toEqual([1, 41]);
+	});
+
+	it('marks pending adjustments applied for batch and all-employee generation (#515)', async () => {
+		const batch = generationDb([], 'pending', [pendingAdjustment()]);
+		vi.mocked(loadPayrollRunRoster).mockResolvedValue({
+			month: '2026-08-01',
+			members: [member(7)],
+			excluded: [],
+		} as never);
+
+		await generatePayrollSlipsBatch([7], '2026-08-01', false, null, {
+			db: batch.db as never,
+		});
+
+		expect(slipValues(batch.inserted[0])).toMatchObject({
+			adjustment_amount: 1000,
+			total_earnings: 31000,
+		});
+		expect(batch.adjustmentUpdates[0].params).toEqual([1, 41]);
+
+		const monthly = generationDb([], 'pending', [pendingAdjustment()]);
+		vi.mocked(loadPayrollRunRoster).mockResolvedValue({
+			month: '2026-08-01',
+			members: [member(7)],
+			excluded: [],
+		} as never);
+
+		const results = await generateMonthlyPayroll(
+			'2026-08-01',
+			null,
+			false,
+			null,
+			{ db: monthly.db as never }
+		);
+
+		expect(results).toMatchObject({ success: 1, failed: 0 });
+		expect(slipValues(monthly.inserted[0])).toMatchObject({
+			adjustment_amount: 1000,
+			total_earnings: 31000,
+		});
+		expect(monthly.adjustmentUpdates[0].params).toEqual([1, 41]);
 	});
 
 	it('aborts a batch instead of committing a slip it could not protect', async () => {

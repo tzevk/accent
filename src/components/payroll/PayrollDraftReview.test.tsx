@@ -64,6 +64,11 @@ describe('PayrollDraftReview — stale drafts and named generation failures (#51
 						employee_name: 'Ravi Kumar',
 						reason: 'missing_snapshot',
 					},
+					{
+						employee_id: 13,
+						employee_name: 'Meera Nair',
+						reason: 'adjustments_changed',
+					},
 				]}
 				onRegenerate={vi.fn()}
 			/>
@@ -74,6 +79,9 @@ describe('PayrollDraftReview — stale drafts and named generation failures (#51
 		).toBeTruthy();
 		expect(
 			screen.getByText(/No calculation snapshot is recorded \(older draft\)/)
+		).toBeTruthy();
+		expect(
+			screen.getByText(/signed payroll adjustment was recorded after this draft/)
 		).toBeTruthy();
 		expect(screen.queryByText(/terms_changed/)).toBeNull();
 	});

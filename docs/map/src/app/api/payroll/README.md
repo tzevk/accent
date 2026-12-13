@@ -16,6 +16,7 @@ Read [ADR-0008](../../../../../../docs/adr/0008-payroll-run-lock-and-route-tree.
 | DA schedule facade and current DA                    | [da-schedule/](da-schedule/README.md)                                                                                                      |
 | Salary agreement commands and directory reads        | [salary-profile/](salary-profile/README.md)                                                                                                |
 | Generate/preview a month                             | [generate/route.js](../../../../../../src/app/api/payroll/generate/route.js)                                                               |
+| Signed adjustments from paid slips (#515): record/list | [adjustments/route.ts](../../../../../../src/app/api/payroll/adjustments/route.ts)                                                     |
 | HR time review: day minutes, evidence, confirmations | [time-review/route.ts](../../../../../../src/app/api/payroll/time-review/route.ts)                                                     |
 | Daily overtime preview: fixed-480 split at explicit rates | [overtime-preview/route.ts](../../../../../../src/app/api/payroll/overtime-preview/route.ts)                                   |
 | Monthly earnings preview: payable days, prorated components | [monthly-preview/route.ts](../../../../../../src/app/api/payroll/monthly-preview/route.ts)                                           |
@@ -67,6 +68,10 @@ There is no payroll import route in this subtree. The PDF and Excel downloads ar
 - A locked run returns `409` before pricing. A lock race maps `ER_LOCK_DEADLOCK` / `ER_LOCK_WAIT_TIMEOUT` to `409 payroll_run_busy`.
 - `PayrollGenerationError` carries the status, code, review reason and, for blocked drafts, `blockers`; the route maps it to JSON.
 - The write path does not take an unlocked roster snapshot; the generator owns the roster read and Employee locks.
+
+## Adjustments (#515)
+
+[adjustments/route.ts](../../../../../../src/app/api/payroll/adjustments/route.ts) records and lists traced signed corrections. POST (`payroll:create`, actor from the session) requires an existing PAID original slip, the same employee, a signed non-zero amount, a reason, and a target month later than the original; an optional `idempotency_key` replays to the original row (200 `replayed`, 409 on a conflicting payload) and the unique key holds under concurrent retries. GET (`payroll:read`, filters `employee_id`/`target_month`/`status=pending|applied`) returns each row with its destination verdict: `available`, or `unavailable` with `employee_departed`/`employee_unavailable`/`employee_not_yet_employed`/`target_month_locked`/`destination_paid` — the trace is kept for HR resolution, never dropped. Generation prices pending rows once and marks them applied in the slip transaction (see [payroll-drafts](../../../../server/payroll-drafts/README.md)); the original paid slip is never rewritten.
 
 ## Bulk PDF
 

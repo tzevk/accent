@@ -79,6 +79,8 @@ const STALE_REASON_LABELS: Record<string, string> = {
 		'Pay terms changed after this draft was generated',
 	time_changed:
 		'Timesheet or attendance evidence changed after this draft was generated',
+	adjustments_changed:
+		'A signed payroll adjustment was recorded after this draft was generated — regenerate to price it once',
 };
 
 export function staleReasonLabel(reason: string): string {

@@ -34,6 +34,7 @@ Queries: `GET /api/payroll/runs?month=` returns run, summary, and readiness (inc
 - February PT is a flat `FEBRUARY_PT`; the column and totals substitute it, while deductions apply `ptAdjustmentFor`.
 - Below the roster, `MonthlyPayrollPreview` explains one roster employee's monthly earnings (issue #508): payable days and prorated explicit components from `/api/payroll/monthly-preview`, with blockers and overtime shown separately. It is a preview only; recorded slip figures above remain the snapshot.
 - Between the roster and the previews, `PayrollDraftReview` (#510) lists old/stale drafts (named, with reason and the explicit Regenerate action) and the last Generate's named failures. It renders nothing when both are empty and never reprices a slip itself.
+- Below the monthly preview, `PayrollAdjustmentForm` (#515) records a signed adjustment from an existing paid slip into the page month (default target) via `POST /api/payroll/adjustments` and lists recorded adjustments with their destination verdict, surfacing unavailable destinations (departed employee, locked or paid target month) instead of dropping them. The adjustment prices into the target slip only at generation/regeneration.
 - Company-sheet rows must cover every Payroll-stream row. A mismatch raises a visible warning; amounts remain as recorded.
 
 ## Rates

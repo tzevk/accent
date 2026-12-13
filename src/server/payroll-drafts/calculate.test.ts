@@ -455,8 +455,72 @@ describe('calculatePayrollDraft — allowances, recoveries and adjustments', () 
 
 		expect(draft.slip?.total_earnings).toBe(31000);
 		expect(draft.slip?.net_pay).toBe(31000);
+		expect(draft.slip?.adjustment_amount).toBe(-500);
+		expect(draft.calculation_snapshot?.totals.adjustment_amount).toBe(-500);
 		expect(draft.calculation_snapshot?.adjustments).toEqual([
-			{ code: 'correction', label: 'Correction', amount: -500 },
+			expect.objectContaining({
+				code: 'correction',
+				label: 'Correction',
+				amount: -500,
+			}),
+		]);
+	});
+
+	it('prices traced adjustments of both signs once and keeps the trace on the snapshot (#515)', () => {
+		const draft = calculatePayrollDraft(
+			baseInput({
+				adjustments: [
+					{
+						code: 'payroll_adjustment',
+						label: 'Payroll adjustment',
+						amount: 1000,
+						adjustment_id: 41,
+						original_slip_id: 99,
+						target_month: '2026-02-01',
+						reason: 'January overtime missed',
+						created_by: 5,
+					},
+					{
+						code: 'payroll_adjustment',
+						label: 'Payroll adjustment',
+						amount: -250,
+						adjustment_id: 42,
+						original_slip_id: 98,
+						target_month: '2026-02-01',
+						reason: 'Advance recovered twice',
+						created_by: 5,
+					},
+				],
+			})
+		);
+
+		expect(draft.status).toBe('ready');
+		// ₹31,500 agreed earnings + ₹1,000 − ₹250, each adjustment once.
+		expect(draft.slip?.total_earnings).toBe(32250);
+		expect(draft.slip?.adjustment_amount).toBe(750);
+		expect(draft.slip?.other_deductions).toBe(0);
+		expect(draft.calculation_snapshot?.totals.adjustment_amount).toBe(750);
+		expect(draft.calculation_snapshot?.adjustments).toEqual([
+			{
+				code: 'payroll_adjustment',
+				label: 'Payroll adjustment',
+				amount: 1000,
+				adjustment_id: 41,
+				original_slip_id: 99,
+				target_month: '2026-02-01',
+				reason: 'January overtime missed',
+				created_by: 5,
+			},
+			{
+				code: 'payroll_adjustment',
+				label: 'Payroll adjustment',
+				amount: -250,
+				adjustment_id: 42,
+				original_slip_id: 98,
+				target_month: '2026-02-01',
+				reason: 'Advance recovered twice',
+				created_by: 5,
+			},
 		]);
 	});
 });
@@ -823,6 +887,80 @@ describe('stale draft detection', () => {
 				employee_name: 'Second Person',
 				reason: 'agreement_changed',
 			},
+		]);
+	});
+
+	it('names a draft stale when a traced adjustment lands after it was priced (#515)', () => {
+		const priced = calculatePayrollDraft(
+			baseInput({
+				profile: member.salary_profile,
+				adjustments: [
+					{
+						code: 'payroll_adjustment',
+						label: 'Payroll adjustment',
+						amount: 1000,
+						adjustment_id: 41,
+						original_slip_id: 99,
+						target_month: '2026-02-01',
+						reason: 'January overtime missed',
+						created_by: 5,
+					},
+				],
+			})
+		);
+		const unadjusted = calculatePayrollDraft(
+			baseInput({ profile: member.salary_profile })
+		);
+
+		// A pending adjustment the snapshot never priced makes the draft stale.
+		expect(
+			staleReasonForSlip({
+				member,
+				slip: { calculation_snapshot: unadjusted.calculation_snapshot },
+				pendingAdjustmentIds: [41],
+			})
+		).toBe('adjustments_changed');
+		// The same adjustment already priced into the snapshot is current.
+		expect(
+			staleReasonForSlip({
+				member,
+				slip: { calculation_snapshot: priced.calculation_snapshot },
+				pendingAdjustmentIds: [41],
+			})
+		).toBeNull();
+		expect(
+			staleReasonForSlip({
+				member,
+				slip: { calculation_snapshot: priced.calculation_snapshot },
+				pendingAdjustmentIds: [],
+			})
+		).toBeNull();
+		// A paid slip is frozen history: a later pending adjustment for the
+		// same month can never rewrite it, so it is never flagged stale here.
+		expect(
+			staleReasonForSlip({
+				member,
+				slip: {
+					calculation_snapshot: unadjusted.calculation_snapshot,
+					payment_status: 'paid',
+				},
+				pendingAdjustmentIds: [41],
+			})
+		).toBeNull();
+		expect(
+			findStalePayrollEmployees({
+				members: [member],
+				slips: [
+					{
+						employee_id: 7,
+						name: 'Asha Rao',
+						calculation_snapshot: unadjusted.calculation_snapshot,
+					},
+				],
+				pendingAdjustmentIdsByEmployee: new Map([[7, [41]]]),
+			})
+		).toEqual([
+			{ employee_id: 7, employee_name: 'Asha Rao', reason: 'adjustments_changed' },
 		]);
 	});
 

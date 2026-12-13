@@ -382,6 +382,22 @@ export async function DELETE(request) {
            FROM payroll_slips`
 			);
 
+			// Traced adjustments applied to the doomed slips return to
+			// pending first (#515): the applied FK is RESTRICT and pairs
+			// applied_at with applied_slip_id, so the delete would be
+			// rejected unless both columns are detached explicitly here.
+			// Detaching keeps them re-priceable by a later regeneration
+			// instead of silently losing the correction.
+			if (doomed.length > 0) {
+				const doomedPlaceholders = doomed.map(() => '?').join(', ');
+				await db.execute(
+					`UPDATE payroll_adjustments
+					    SET applied_slip_id = NULL, applied_at = NULL
+					  WHERE applied_slip_id IN (${doomedPlaceholders})`,
+					doomed.map((slip) => slip.id)
+				);
+			}
+
 			// Delete all payroll slips
 			const [result] = await db.execute('DELETE FROM payroll_slips');
 
@@ -441,6 +457,17 @@ export async function DELETE(request) {
 				{ status: 409 }
 			);
 		}
+
+		// Traced adjustments applied to this slip return to pending first
+		// (#515): see the bulk branch above — detaching both columns keeps
+		// the paired applied_slip_id/applied_at constraint intact and the
+		// correction re-priceable by a later regeneration.
+		await db.execute(
+			`UPDATE payroll_adjustments
+			    SET applied_slip_id = NULL, applied_at = NULL
+			  WHERE applied_slip_id = ?`,
+			[id]
+		);
 
 		const [deleted] = await db.execute(
 			'DELETE FROM payroll_slips WHERE id = ?',

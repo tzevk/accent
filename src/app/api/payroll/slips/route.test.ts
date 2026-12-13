@@ -184,7 +184,8 @@ describe('payroll slips API — deletion cannot strip a locked month (issue #242
 		mocks.mockExecute
 			.mockResolvedValueOnce(slipped([{ month: '2026-08-01' }])) // the slip
 			.mockResolvedValueOnce(slipped([])) // month was never generated
-			.mockResolvedValueOnce(affected(1));
+			.mockResolvedValueOnce(affected(1)) // adjustment detach (#515)
+			.mockResolvedValueOnce(affected(1)); // the delete
 
 		const res = await DELETE(deleteRequest('?id=5'));
 
@@ -194,6 +195,14 @@ describe('payroll slips API — deletion cannot strip a locked month (issue #242
 		expect(
 			statements().some((sql) => sql.includes('DELETE FROM payroll_slips'))
 		).toBe(true);
+		// Adjustments applied to the deleted slip are detached back to
+		// pending (both columns) before the delete, never orphaned (#515).
+		const detach = mocks.mockExecute.mock.calls.find(([sql]) =>
+			String(sql).includes('UPDATE payroll_adjustments')
+		);
+		expect(detach).toBeTruthy();
+		expect(String(detach[0])).toContain('applied_at = NULL');
+		expect(detach[1]).toEqual(['5']);
 	});
 
 	it('deletes a slip whose month is still a draft run', async () => {
@@ -201,7 +210,8 @@ describe('payroll slips API — deletion cannot strip a locked month (issue #242
 		mocks.mockExecute
 			.mockResolvedValueOnce(slipped([{ month: '2026-08-01' }]))
 			.mockResolvedValueOnce(slipped([DRAFT_RUN]))
-			.mockResolvedValueOnce(affected(1));
+			.mockResolvedValueOnce(affected(1)) // adjustment detach (#515)
+			.mockResolvedValueOnce(affected(1)); // the delete
 
 		const res = await DELETE(deleteRequest('?id=5'));
 
@@ -279,7 +289,8 @@ describe('payroll slips API — deletion cannot strip a locked month (issue #242
 					},
 				])
 			)
-			.mockResolvedValueOnce(affected(2));
+			.mockResolvedValueOnce(affected(2)) // adjustment detach (#515)
+			.mockResolvedValueOnce(affected(2)); // the bulk delete
 
 		const res = await DELETE(deleteRequest('?all=true'));
 
@@ -287,6 +298,11 @@ describe('payroll slips API — deletion cannot strip a locked month (issue #242
 		expect(
 			statements().some((sql) => sql.includes('DELETE FROM payroll_slips'))
 		).toBe(true);
+		// Applied adjustments on the doomed slips detach back to pending first (#515).
+		const bulkDetach = mocks.mockExecute.mock.calls.find(([sql]) =>
+			String(sql).includes('UPDATE payroll_adjustments')
+		);
+		expect(bulkDetach?.[1]).toEqual([1, 2]);
 
 		// Deleting payroll history is a mutation like any other: once the rows are
 		// gone, these entries are the only record of what they held.
@@ -318,7 +334,8 @@ describe('payroll slips API — deletion cannot strip a locked month (issue #242
 				])
 			)
 			.mockResolvedValueOnce(slipped([DRAFT_RUN]))
-			.mockResolvedValueOnce(affected(1));
+			.mockResolvedValueOnce(affected(1)) // adjustment detach (#515)
+			.mockResolvedValueOnce(affected(1)); // the delete
 
 		const res = await DELETE(deleteRequest('?id=42'));
 
@@ -347,7 +364,8 @@ describe('payroll slips API — deletion cannot strip a locked month (issue #242
 				slipped([{ id: 42, employee_id: 7, month: '2026-08-01' }])
 			)
 			.mockResolvedValueOnce(slipped([DRAFT_RUN]))
-			.mockResolvedValueOnce(affected(0));
+			.mockResolvedValueOnce(affected(1)) // adjustment detach (#515)
+			.mockResolvedValueOnce(affected(0)); // the delete removed nothing
 
 		const res = await DELETE(deleteRequest('?id=42'));
 
