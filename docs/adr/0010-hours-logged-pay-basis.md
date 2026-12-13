@@ -54,3 +54,43 @@ and the run dashboard print CTC / Month Hours / Hours Logged / Rate; the Excel
 salary sheet reports the slip's own figures.
 
 Operator-facing walkthrough of this decision: [`docs/app/payroll/operator-guide.md`](../app/payroll/operator-guide.md).
+
+## Amendment: explicit monthly earnings preview (#508, 2026-12-13)
+
+For a monthly Pay Basis agreement priced under ADR-0039/ADR-0040, this
+decision's universal formula no longer prices monthly earnings. The
+preview in `src/server/payroll-monthly` applies the Frappe HR payment-days
+model (hrms `5853ecbd9564134305cd8ea47323f2c273f4840a`, v16.60.3,
+`salary_slip.py`): payable days are the clipped employment window's working
+days minus unpaid leave (`LWP`/`UL`), authored absence and the non-worked
+half of a half day; paid leave is preserved; each earning component with
+`depends_on_payment_days` is prorated as
+`amount × payable_days / total_working_days`, where the denominator is the
+full month's working days. Components are evaluated in payroll order and
+rounded to two decimals (half-up, Accent Decimal money) per component; the
+total is the sum of the rounded components. Worked examples with literals
+independent of the code live in
+`src/server/payroll-monthly/calculate.test.ts`.
+
+Intentional departures, recorded here:
+
+- The work calendar is the Timesheet Report calendar (company weekly offs
+  plus active `holiday_master` dates), not this decision's Sundays-only
+  Basis Hours denominator, because attendance evidence is authored against
+  that calendar.
+- A working day inside employment with no Attendance Record blocks the
+  preview (`null` payable days). It is neither treated as present, as the
+  legacy attendance summary assumed when no rows existed, nor as absent.
+- Project Logged Hours minutes are informational only: low project time
+  never reduces monthly earnings, and no second loss-of-pay deduction is
+  applied to a day already counted once from its attendance status.
+- Overtime minutes are reported separately and never added to monthly
+  earnings here; pricing them is issue #509. A missing overtime rate
+  therefore does not block this preview.
+- Frappe's optional round-to-nearest-integer Salary Component flag and
+  timesheet-based components are not adopted; Accent rounds every
+  component to two decimals and prices no timesheet component monthly.
+
+Historical Payroll Slips keep their stored ADR-0010 figures (ADR-0009);
+this amendment prices only new monthly-basis previews and, from #510, new
+drafts generated under the explicit Pay Basis rules.

@@ -30,6 +30,7 @@ Queries: `GET /api/payroll/runs?month=` returns run, summary, and readiness (inc
 - Completeness distinguishes live eligibility from a frozen roster. A historical `legacy` run has no saved roster and says coverage cannot be verified.
 - Exports use `/api/payroll/export-sheet` and `/api/payroll/bulk-pdf`, scoped by month and stream.
 - February PT is a flat `FEBRUARY_PT`; the column and totals substitute it, while deductions apply `ptAdjustmentFor`.
+- Below the roster, `MonthlyPayrollPreview` explains one roster employee's monthly earnings (issue #508): payable days and prorated explicit components from `/api/payroll/monthly-preview`, with blockers and overtime shown separately. It is a preview only; recorded slip figures above remain the snapshot.
 - Company-sheet rows must cover every Payroll-stream row. A mismatch raises a visible warning; amounts remain as recorded.
 
 ## Rates

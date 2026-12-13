@@ -17,6 +17,7 @@ Read [ADR-0008](../../../../../../docs/adr/0008-payroll-run-lock-and-route-tree.
 | Salary agreement commands and directory reads        | [salary-profile/](salary-profile/README.md)                                                                                                |
 | Generate/preview a month                             | [generate/route.js](../../../../../../src/app/api/payroll/generate/route.js)                                                               |
 | HR time review: day minutes, evidence, confirmations | [time-review/route.ts](../../../../../../src/app/api/payroll/time-review/route.ts)                                                     |
+| Monthly earnings preview: payable days, prorated components | [monthly-preview/route.ts](../../../../../../src/app/api/payroll/monthly-preview/route.ts)                                           |
 | Bulk slip PDF                                        | [bulk-pdf/route.js](../../../../../../src/app/api/payroll/bulk-pdf/route.js)                                                               |
 | Excel pay sheet                                      | [export-sheet/route.js](../../../../../../src/app/api/payroll/export-sheet/route.js)                                                       |
 | Salary Profile directory projection                  | [employees-with-profiles/route.js](../../../../../../src/app/api/payroll/employees-with-profiles/route.js)                                 |
@@ -100,6 +101,10 @@ There is no payroll import route in this subtree. The PDF and Excel downloads ar
 ## Time review
 
 [time-review/route.ts](../../../../../../src/app/api/payroll/time-review/route.ts) serves the HR review panel on the Timesheet Report page. GET (`payroll:read`) returns one employee/month from `@/server/payroll-time`: day minutes by source (project, attendance fallback, missing, confirmed zero), evidence, stored confirmations, and blockers; month totals are `null` while blocked. POST (`payroll:update`, actor from the session) confirms fallback minutes or a genuine zero for one day or every eligible day, stamping actor and input fingerprint; `{clear:true, date}` removes one confirmation. There is no employee submission route. Refusals carry stable codes (`day_not_confirmable`, `nothing_to_confirm`, `employee_not_found`, `invalid_month`).
+
+## Monthly preview
+
+[monthly-preview/route.ts](../../../../../../src/app/api/payroll/monthly-preview/route.ts) serves one employee/month from `@/server/payroll-monthly` under `payroll:read`: payable days from the work calendar and attendance/leave inside clipped employment, explicit earning components prorated by payment days, and named blockers (missing attendance, missing/conflicting pay terms, component mismatch). It writes nothing and prices no overtime (reported separately, #509); recorded slips keep their ADR-0010/ADR-0009 figures. Refusals carry stable codes (`invalid_input`, `invalid_month`, `employee_not_in_month_roster`).
 
 ## Test helpers
 
