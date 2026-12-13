@@ -718,7 +718,11 @@ describe('payroll slips API — company-sheet projection (issue #428)', () => {
 		// The Payroll Slip snapshot fields stay exactly as the ordinary listing
 		// reports them; the projection rides alongside them.
 		expect(row.id).toBe(42);
-		expect(row.net_pay).toBe('62000.00');
+		// February stands as stored on the listing itself (#513): PT ₹200,
+		// deductions ₹8,000 and net ₹62,000 — never re-priced.
+		expect(row.pt).toBe(200);
+		expect(row.total_deductions).toBe(8000);
+		expect(row.net_pay).toBe(62000);
 		expect(row.other_deductions).toBe('6000.00');
 
 		const sheet = row.company_sheet;

@@ -44,12 +44,11 @@ import { seedPayrollTimeEvidence } from './payroll-generation.ts';
 /** Distinct from the ranges the payroll-review and salary-profile fixtures use. */
 const FIXTURE_YEARS = [2036, 2037, 2038, 2039, 2040, 2041] as const;
 /**
- * February is excluded. The application charges a flat ₹300 Professional Tax
- * in February (`src/lib/payroll.js`). The run summary and finalize totals both
- * apply that correction. This fixture authors ₹200 PT and asserts ₹5,000
- * deductions and ₹45,000 net. A February slot would legitimately read ₹5,100
- * and ₹44,900. The February rule has its own unit coverage. These journeys
- * prove finalization, payment and self-service, not month-specific tax.
+ * February is excluded by default. Every reader shows the stored PT
+ * verbatim, February included (#513). This fixture authors ₹200 PT and
+ * asserts ₹5,000 deductions and ₹45,000 net. The `february` seed options
+ * reserve a February slot only for the #513 journeys proving that stored
+ * ₹200 / ₹5,000 / ₹45,000 stands un-re-priced.
  */
 const FIXTURE_MONTHS = [1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as const;
 
@@ -367,7 +366,7 @@ export interface RateDescriptor {
 export async function seedPayrollRunFixture(
 	connection: Connection,
 	namespace: string,
-	options: { status?: 'draft' | 'finalized' } = {}
+	options: { status?: 'draft' | 'finalized'; february?: boolean } = {}
 ): Promise<PayrollOperationsFixture> {
 	const fixtureNamespace = requireNamespace(namespace);
 	const status = options.status ?? 'draft';
@@ -386,7 +385,8 @@ export async function seedPayrollRunFixture(
 			connection,
 			fixtureNamespace,
 			status,
-			operator.userId
+			operator.userId,
+			options.february ? [2] : undefined
 		);
 		owned.runId = slot.id;
 
@@ -442,7 +442,14 @@ export async function seedPayrollRunFixture(
  */
 export async function seedEmployeePayslipFixture(
 	connection: Connection,
-	namespace: string
+	namespace: string,
+	/**
+	 * `february` reserves a February slot, where the stored PT ₹200 must read
+	 * verbatim — deductions ₹5,000 and net ₹45,000 — in the employee list and
+	 * PDF alike (#513). `draft` seeds an unpublished month whose slip the
+	 * employee must never see.
+	 */
+	options: { february?: boolean; draft?: boolean } = {}
 ): Promise<EmployeePayslipFixture> {
 	const fixtureNamespace = requireNamespace(namespace);
 	const owned: PayrollOwnedRows = emptyOwned();
@@ -455,11 +462,13 @@ export async function seedEmployeePayslipFixture(
 		);
 		owned.employeeUser = employeeUser;
 
+		const status = options.draft ? 'draft' : 'finalized';
 		const slot = await allocateMonth(
 			connection,
 			fixtureNamespace,
-			'finalized',
-			null
+			status,
+			null,
+			options.february ? [2] : undefined
 		);
 		owned.runId = slot.id;
 
@@ -487,7 +496,9 @@ export async function seedEmployeePayslipFixture(
 			fixtureNamespace,
 			slot,
 			employee.employeeId,
-			{ paymentStatus: 'paid', paymentDate },
+			options.draft
+				? { paymentStatus: 'pending', paymentDate: null }
+				: { paymentStatus: 'paid', paymentDate },
 			calculationSnapshot
 		);
 		owned.slipId = slip.id;
@@ -498,7 +509,7 @@ export async function seedEmployeePayslipFixture(
 				employee,
 				slot,
 				slip,
-				'finalized',
+				status,
 				paymentDate,
 				() => cleanupRunOwned(connection, owned)
 			),
@@ -779,9 +790,10 @@ async function allocateMonth(
 	connection: Connection,
 	namespace: string,
 	status: 'draft' | 'finalized',
-	finalizedBy: number | null
+	finalizedBy: number | null,
+	months?: readonly number[]
 ): Promise<MonthSlot> {
-	const slots = fixtureMonthSlots(namespace);
+	const slots = fixtureMonthSlots(namespace, months);
 	const totals =
 		status === 'finalized'
 			? {
@@ -1380,10 +1392,13 @@ async function cleanupOwnedRates(
 
 /* ── date and small helpers ────────────────────────────────────────── */
 
-function fixtureMonthSlots(namespace: string): MonthSlot[] {
+function fixtureMonthSlots(
+	namespace: string,
+	months: readonly number[] = FIXTURE_MONTHS
+): MonthSlot[] {
 	const all: Array<{ year: number; monthNumber: number }> = [];
 	for (const year of FIXTURE_YEARS) {
-		for (const monthNumber of FIXTURE_MONTHS) {
+		for (const monthNumber of months) {
 			all.push({ year, monthNumber });
 		}
 	}

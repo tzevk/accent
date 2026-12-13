@@ -11,6 +11,8 @@ import { jsPDF } from 'jspdf';
 import { formatDateNumeric, formatMonth } from '@/lib/format';
 import {
 	normalizedSlipFigures,
+	reconciledSlipFields,
+	recordedSlipComponents,
 	resolveScheduledDA,
 	safeNum,
 	slipFigures,
@@ -55,8 +57,12 @@ export function slipSalaryContextNotice(context) {
 function renderSlip(doc, slip, yStart) {
 	// The three totals come from the shared derivation, so the PDF prints the
 	// same GROSS / DEDUCTION / NET the slips listing and the on-screen document
-	// show for this slip.
+	// show for this slip. Components come from the one recorded-components
+	// read (#513): stored PT verbatim, the snapshot's overtime
+	// amount and recoveries split, the signed adjustment line, and employer
+	// costs — the same figures HR reconciles on screen and in Excel.
 	const figures = normalizedSlipFigures(slip);
+	const components = recordedSlipComponents(slip, { figures });
 	const pageW = doc.internal.pageSize.getWidth();
 	const margin = 14;
 	const tableW = pageW - margin * 2;
@@ -238,79 +244,20 @@ function renderSlip(doc, slip, yStart) {
 	doc.setTextColor(0, 0, 0);
 	y += headerH;
 
-	// Data rows
-	const earningsDeductions = [
-		{
-			earn: 'BASIC',
-			eGross: slip.basic,
-			eEarn: slip.basic,
-			ded: 'PROVIDENT FUND',
-			dAmt: slip.pf_employee,
-		},
-		{
-			earn: 'DA',
-			eGross: slip.da,
-			eEarn: slip.da,
-			ded: 'ESIC',
-			dAmt: slip.esic_employee,
-		},
-		{
-			earn: 'HRA',
-			eGross: slip.hra,
-			eEarn: slip.hra,
-			ded: 'PROFESSIONAL TAX',
-			dAmt: slip.pt,
-		},
-		{
-			earn: 'CONVEYANCE ALLOWANCE',
-			eGross: slip.conveyance,
-			eEarn: slip.conveyance,
-			ded: 'LOAN',
-			dAmt: slip.loan,
-		},
-		{
-			earn: 'CALL ALLOWANCE',
-			eGross: slip.call_allowance,
-			eEarn: slip.call_allowance,
-			ded: 'ADVANCE',
-			dAmt: slip.advance,
-		},
-		{
-			earn: 'OTHER ALLOWANCE',
-			eGross: slip.other_allowances,
-			eEarn: slip.other_allowances,
-			ded: 'TDS',
-			dAmt: slip.tds,
-		},
-		{
-			earn: 'PAID HOLIDAY AMOUNT',
-			eGross: slip.paid_holiday,
-			eEarn: slip.paid_holiday,
-			ded: 'RETENTION AMOUNT',
-			dAmt: slip.retention,
-		},
-		{
-			earn: 'BONUS',
-			eGross: slip.bonus,
-			eEarn: slip.bonus,
-			ded: 'MLWF',
-			dAmt: slip.mlwf,
-		},
-		{
-			earn: 'OT AMOUNT',
-			eGross: slip.ot_rate,
-			eEarn: slip.ot_rate,
-			ded: '',
-			dAmt: '',
-		},
-		{
-			earn: 'INCENTIVE',
-			eGross: slip.incentive,
-			eEarn: slip.incentive,
-			ded: '',
-			dAmt: '',
-		},
-	];
+	// Data rows: the recorded components (#513), earnings and deductions
+	// paired by position. Basic/DA are the normalized figures above; every
+	// other amount is the stored column or snapshot record behind it.
+	const rowCount = Math.max(
+		components.earnings.length,
+		components.deductions.length
+	);
+	const earningsDeductions = Array.from({ length: rowCount }, (_, i) => ({
+		earn: components.earnings[i]?.label ?? '',
+		eGross: components.earnings[i]?.amount ?? '',
+		eEarn: components.earnings[i]?.amount ?? '',
+		ded: components.deductions[i]?.label ?? '',
+		dAmt: components.deductions[i]?.amount ?? '',
+	}));
 
 	doc.setFont('helvetica', 'normal');
 	doc.setFontSize(7);
@@ -348,11 +295,11 @@ function renderSlip(doc, slip, yStart) {
 		{ text: 'GROSS EARNING', align: 'left' },
 		{ text: '', align: 'right' },
 		{
-			text: pdfAmount(figures.gross),
+			text: pdfAmount(components.gross),
 			align: 'right',
 		},
 		{ text: 'TOTAL DEDUCTION', align: 'left' },
-		{ text: pdfAmount(figures.deductions), align: 'right' },
+		{ text: pdfAmount(components.deductionsTotal), align: 'right' },
 	];
 	let tx = margin;
 	for (let ci = 0; ci < cols.length; ci++) {
@@ -386,12 +333,35 @@ function renderSlip(doc, slip, yStart) {
 	// Amount cell
 	doc.rect(margin + leftW + netLabelW, y, netAmtW, netH, 'FD');
 	doc.text(
-		pdfAmount(figures.net),
+		pdfAmount(components.net),
 		margin + leftW + netLabelW + netAmtW - 2,
 		y + 5.2,
 		{ align: 'right' }
 	);
 	y += netH;
+
+	// ─── Employer costs ───
+	// What the month cost on top of the employee's gross: the recorded
+	// employer contributions and the resulting employer cost (#513), shown
+	// on every slip so HR reconciles them without a second sheet.
+	doc.setFillColor(134, 40, 143);
+	doc.setFontSize(7);
+	for (const [label, amount] of [
+		['EMPLOYER CONTRIBUTION', components.totalEmployerContributions],
+		['EMPLOYER COST', components.employerCost],
+	]) {
+		doc.rect(margin, y, leftW, rowH, 'FD');
+		doc.rect(margin + leftW, y, netLabelW, rowH, 'FD');
+		doc.text(label, margin + leftW + 2, y + 4.3);
+		doc.rect(margin + leftW + netLabelW, y, netAmtW, rowH, 'FD');
+		doc.text(
+			pdfAmount(amount),
+			margin + leftW + netLabelW + netAmtW - 2,
+			y + 4.3,
+			{ align: 'right' }
+		);
+		y += rowH;
+	}
 
 	// ─── Footer ───
 	const salaryNotice = slipSalaryContextNotice(slip.salary_context);
@@ -441,12 +411,17 @@ export async function normalizeSlips(db, rows, month) {
 		// on-screen Payroll Slip: two copies of the chain is how the same slip
 		// ends up with two sets of numbers.
 		const figures = slipFigures(row, { scheduledDA });
+		// The stored PT, totals and adjustment line reconcile onto the
+		// row here (#513), so the printed slip matches the listing, the
+		// dashboard and Excel figure for figure.
+		const components = recordedSlipComponents(row, { figures });
 
 		return {
 			...row,
 			basic: figures.basic,
 			da: figures.da,
 			basic_plus_da_source: figures.basicPlusDa,
+			...reconciledSlipFields(components),
 		};
 	});
 }

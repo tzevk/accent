@@ -1,5 +1,7 @@
+import { readFile } from 'node:fs/promises';
 import { test, expect } from '../support/test.ts';
 import type { Dialog } from '@playwright/test';
+import ExcelJS from 'exceljs';
 import { signInThroughUi } from '../support/auth.ts';
 import {
 	readPayrollRunState,
@@ -322,4 +324,92 @@ test('marking a finalized month paid records the chosen payment date', async ({
 		employeeId: employee.employeeId,
 		payrollRunId: null,
 	});
+});
+// Actor: Payroll operator with payroll:read from the admin reference role and
+// payroll:update directly on the user, never a super-admin.
+// Starting state: One finalized February Payroll Run with one recorded Payroll
+// Slip whose stored PT is ₹200 of stored deductions ₹5,000 and net ₹45,000.
+// Action: Open the month on the Payroll Run dashboard, then download the bulk
+// PDFs and the Excel sheet from the same screen.
+// Proof: February stands as stored on the dashboard, in the bulk PDF and in
+// the Excel sheet alike (#513): PT ₹200, deductions ₹5,000, net ₹45,000 —
+// never re-priced to a flat ₹300 at display time.
+test('a February slip whose stored PT is not ₹300 reconciles stored across the dashboard, bulk PDF and Excel', async ({
+	page,
+	db,
+	namespace,
+}, testInfo) => {
+	fixture = await seedPayrollRunFixture(db, namespace, {
+		status: 'finalized',
+		february: true,
+	});
+	const seeded = fixture;
+	if (!seeded.operator)
+		throw new Error('The run fixture must own an operator.');
+	const operator = seeded.operator;
+	const employee = seeded.employee;
+	const run = seeded.run;
+	page.setDefaultNavigationTimeout(60_000);
+	await page.setViewportSize({ width: 1440, height: 900 });
+
+	await signInThroughUi(page, operator);
+	await page.goto('/admin/payroll');
+	await expect(
+		page.getByRole('heading', { name: /^Payroll Run/ })
+	).toBeVisible();
+
+	const slipsRead = page.waitForResponse(
+		(response) =>
+			new URL(response.url()).pathname === '/api/payroll/slips' &&
+			new URL(response.url()).searchParams.get('month') === run.month
+	);
+	await page.getByLabel('Month:', { exact: true }).fill(run.monthSlug);
+	expect((await slipsRead).ok()).toBe(true);
+
+	const slipRow = page.getByRole('row').filter({
+		has: page.getByRole('link', { name: employee.fullName, exact: true }),
+	});
+	await expect(slipRow).toBeVisible();
+	await expect(slipRow).toContainText(currencyLabel(200));
+	await expect(slipRow).toContainText(currencyLabel(45_000));
+	await expect(slipRow).not.toContainText(currencyLabel(44_900));
+
+	const pdfDownloadPromise = page.waitForEvent('download');
+	await page
+		.getByRole('button', { name: 'Download All PDFs', exact: true })
+		.click();
+	const pdfDownload = await pdfDownloadPromise;
+	const pdfPath = testInfo.outputPath('february-bulk-payslips.pdf');
+	await pdfDownload.saveAs(pdfPath);
+	const pdfText = (await readFile(pdfPath)).toString('latin1');
+	expect(pdfText).toContain('45,000');
+	expect(pdfText).not.toContain('44,900');
+
+	const excelDownloadPromise = page.waitForEvent('download');
+	await page
+		.getByRole('button', { name: 'Export Excel', exact: true })
+		.click();
+	const excelDownload = await excelDownloadPromise;
+	expect(excelDownload.suggestedFilename()).toBe(
+		`Salary_Sheet_${run.monthSlug}.xlsx`
+	);
+	const excelPath = testInfo.outputPath('february-salary-sheet.xlsx');
+	await excelDownload.saveAs(excelPath);
+	const workbook = new ExcelJS.Workbook();
+	await workbook.xlsx.readFile(excelPath);
+	const sheet = workbook.getWorksheet('Sheet1');
+	if (!sheet) throw new Error('Sheet1 is missing from the exported workbook');
+	const excelRow = sheet.getRow(7);
+	// PT (29) stands at the stored ₹200, deductions (35) ₹5,000, net (36) ₹45,000.
+	expect(excelRow.getCell(29).value).toBe(200);
+	expect(excelRow.getCell(35).value).toBe(5000);
+	expect(excelRow.getCell(36).value).toBe(45000);
+
+	const stored = await readPayrollRunState(db, seeded);
+	expect(stored.slips).toEqual([
+		expect.objectContaining({
+			totalDeductions: 5_000,
+			netPay: 45_000,
+		}),
+	]);
 });

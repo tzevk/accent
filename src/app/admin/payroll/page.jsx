@@ -5,14 +5,9 @@ import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import Navbar from '@/components/Navbar';
 import { useSession } from '@/context/SessionContext';
-import { R, add, mul, sub, toNumber } from '@/lib/money';
+import { R, add, toNumber } from '@/lib/money';
 import { formatCurrency, formatMonth, formatNumber } from '@/lib/format';
-import {
-	FEBRUARY_PT,
-	isFebruaryMonth,
-	normalizedSlipFigures,
-	ptAdjustmentFor,
-} from '@/lib/payroll';
+import { normalizedSlipFigures, recordedSlipComponents } from '@/lib/payroll';
 import { PAYMENT_STATUS, paymentStatusBadge } from '@/lib/payment-status';
 import { apiGet, apiPost } from '@/lib/api-client';
 import { downloadFile } from '@/lib/download';
@@ -505,11 +500,10 @@ export default function PayrollRunDashboard() {
 
 	// Calculate summary stats.
 	//
-	// February's PT is a flat ₹300 for everyone, so a slip's stored PT is
-	// corrected by the difference. Both that correction and every total below go
-	// through the money library — never float arithmetic (AGENTS.md), because
-	// these are the numbers finance signs off on.
-	const isFeb = isFebruaryMonth(month);
+	// Stored amounts stand verbatim in every month, February included: no
+	// reader re-prices PT at display time (#513). Every total goes through
+	// the money library — never float arithmetic (AGENTS.md), because these
+	// are the numbers finance signs off on.
 	// Every money column reads the shared slip figures (src/lib/payroll.js),
 	// which are the Payroll Slip's own snapshot: Basic, DA, Gross, Deductions
 	// and Net Pay as the month was computed and paid. The listing already
@@ -517,14 +511,24 @@ export default function PayrollRunDashboard() {
 	// re-deriving is how this page reported a Net the slip's own document and
 	// the Finalize confirmation both contradicted.
 	const figures = (s) => normalizedSlipFigures(s);
+	// The one recorded-components read (#513): stored PT, overtime amount,
+	// loan/advance/other recoveries, the signed adjustment and employer cost
+	// the PDFs and Excel print — from the slip's stored columns and snapshot,
+	// never re-priced.
+	const components = (s) => recordedSlipComponents(s, { figures: figures(s) });
 	const calcBasic = (s) => figures(s).basic;
 	const calcDa = (s) => figures(s).da;
-	const calcGross = (s) => figures(s).gross;
+	const calcGross = (s) => components(s).gross;
+	const calcOvertime = (s) => components(s).overtimeAmount;
+	const calcAdjustment = (s) => components(s).adjustmentAmount;
 	/** What the slip actually deducts this month, PT correction included. */
-	const calcDeductions = (s) =>
-		toNumber(add(figures(s).deductions, ptAdjustmentFor(s, month)));
+	const calcDeductions = (s) => components(s).deductionsTotal;
 	/** What the slip actually pays out this month. */
-	const calcNet = (s) => toNumber(sub(figures(s).gross, calcDeductions(s)));
+	const calcNet = (s) => components(s).net;
+	const calcLoan = (s) => components(s).loanRecovery;
+	const calcAdvance = (s) => components(s).advanceDeduction;
+	const calcOtherDeductions = (s) => components(s).otherDeductions;
+	const calcEmployerCost = (s) => components(s).employerCost;
 
 	const sumBy = (fn) =>
 		toNumber(slips.reduce((sum, s) => add(sum, fn(s)), R(0)));
@@ -1138,6 +1142,12 @@ export default function PayrollRunDashboard() {
 										<th className="px-3 py-3 text-right font-semibold text-gray-700 min-w-[80px]">
 											Incentive
 										</th>
+										<th className="px-3 py-3 text-right font-semibold text-gray-700 min-w-[80px]">
+											OT Amount
+										</th>
+										<th className="px-3 py-3 text-right font-semibold text-gray-700 min-w-[90px]">
+											Adjustments
+										</th>
 										<th className="px-3 py-3 text-right font-semibold text-gray-700 min-w-[90px] bg-green-50">
 											Gross
 										</th>
@@ -1162,11 +1172,23 @@ export default function PayrollRunDashboard() {
 										<th className="px-3 py-3 text-right font-semibold text-gray-700 min-w-[80px]">
 											LOP
 										</th>
+										<th className="px-3 py-3 text-right font-semibold text-gray-700 min-w-[80px]">
+											Loan
+										</th>
+										<th className="px-3 py-3 text-right font-semibold text-gray-700 min-w-[80px]">
+											Advance
+										</th>
+										<th className="px-3 py-3 text-right font-semibold text-gray-700 min-w-[90px]">
+											Other Ded.
+										</th>
 										<th className="px-3 py-3 text-right font-semibold text-gray-700 min-w-[90px] bg-red-50">
 											Deductions
 										</th>
 										<th className="px-3 py-3 text-right font-semibold text-gray-700 min-w-[100px] bg-green-100 sticky right-0 z-10">
 											Net Pay
+										</th>
+										<th className="px-3 py-3 text-right font-semibold text-gray-700 min-w-[100px]">
+											Employer Cost
 										</th>
 										<th className="px-3 py-3 text-center font-semibold text-gray-700 min-w-[80px]">
 											Status
@@ -1231,6 +1253,12 @@ export default function PayrollRunDashboard() {
 											<td className="px-3 py-3 text-right text-gray-900">
 												{formatCurrency(slip.incentive)}
 											</td>
+											<td className="px-3 py-3 text-right text-gray-900">
+												{formatCurrency(calcOvertime(slip))}
+											</td>
+											<td className="px-3 py-3 text-right text-gray-900">
+												{formatCurrency(calcAdjustment(slip))}
+											</td>
 											<td className="px-3 py-3 text-right font-semibold text-gray-900 bg-green-50">
 												{formatCurrency(calcGross(slip))}
 											</td>
@@ -1241,7 +1269,7 @@ export default function PayrollRunDashboard() {
 												{formatCurrency(slip.esic_employee)}
 											</td>
 											<td className="px-3 py-3 text-right text-red-600">
-												{formatCurrency(isFeb ? FEBRUARY_PT : slip.pt)}
+												{formatCurrency(components(slip).pt)}
 											</td>
 											<td className="px-3 py-3 text-right text-red-600">
 												{formatCurrency(slip.mlwf)}
@@ -1255,11 +1283,23 @@ export default function PayrollRunDashboard() {
 											<td className="px-3 py-3 text-right text-red-600">
 												{formatCurrency(slip.lop_deduction)}
 											</td>
+											<td className="px-3 py-3 text-right text-red-600">
+												{formatCurrency(calcLoan(slip))}
+											</td>
+											<td className="px-3 py-3 text-right text-red-600">
+												{formatCurrency(calcAdvance(slip))}
+											</td>
+											<td className="px-3 py-3 text-right text-red-600">
+												{formatCurrency(calcOtherDeductions(slip))}
+											</td>
 											<td className="px-3 py-3 text-right font-semibold text-red-600 bg-red-50">
 												{formatCurrency(calcDeductions(slip))}
 											</td>
 											<td className="px-3 py-3 text-right font-bold text-green-700 bg-green-100 sticky right-0 z-10">
 												{formatCurrency(calcNet(slip))}
+											</td>
+											<td className="px-3 py-3 text-right text-gray-900">
+												{formatCurrency(calcEmployerCost(slip))}
 											</td>
 											<td className="px-3 py-3 text-center">
 												<span
@@ -1308,6 +1348,12 @@ export default function PayrollRunDashboard() {
 										<td className="px-3 py-3 text-right text-gray-900">
 											{formatCurrency(columnTotal('incentive'))}
 										</td>
+										<td className="px-3 py-3 text-right text-gray-900">
+											{formatCurrency(sumBy(calcOvertime))}
+										</td>
+										<td className="px-3 py-3 text-right text-gray-900">
+											{formatCurrency(sumBy(calcAdjustment))}
+										</td>
 										<td className="px-3 py-3 text-right text-gray-900 bg-green-50">
 											{formatCurrency(totalGross)}
 										</td>
@@ -1319,9 +1365,7 @@ export default function PayrollRunDashboard() {
 										</td>
 										<td className="px-3 py-3 text-right text-red-600">
 											{formatCurrency(
-												isFeb
-													? toNumber(mul(FEBRUARY_PT, slips.length))
-													: columnTotal('pt')
+												sumBy((s) => components(s).pt)
 											)}
 										</td>
 										<td className="px-3 py-3 text-right text-red-600">
@@ -1336,11 +1380,23 @@ export default function PayrollRunDashboard() {
 										<td className="px-3 py-3 text-right text-red-600">
 											{formatCurrency(columnTotal('lop_deduction'))}
 										</td>
+										<td className="px-3 py-3 text-right text-red-600">
+											{formatCurrency(sumBy(calcLoan))}
+										</td>
+										<td className="px-3 py-3 text-right text-red-600">
+											{formatCurrency(sumBy(calcAdvance))}
+										</td>
+										<td className="px-3 py-3 text-right text-red-600">
+											{formatCurrency(sumBy(calcOtherDeductions))}
+										</td>
 										<td className="px-3 py-3 text-right text-red-600 bg-red-50">
 											{formatCurrency(totalDeductions)}
 										</td>
 										<td className="px-3 py-3 text-right text-green-700 bg-green-100 sticky right-0 z-10">
 											{formatCurrency(totalNet)}
+										</td>
+										<td className="px-3 py-3 text-right text-gray-900">
+											{formatCurrency(sumBy(calcEmployerCost))}
 										</td>
 										<td></td>
 									</tr>

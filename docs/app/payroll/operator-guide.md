@@ -331,7 +331,10 @@ Net Pay / Status` table, totals and Payment tile. Click a Full Name or
 6. **Export** — **Export Excel** (`/api/payroll/export-sheet`, payroll grid or
    the 5-column contract sheet) and **Download All PDFs**
    (`/api/payroll/bulk-pdf`). A single slip's PDF goes through the same endpoint
-   scoped to its employee.
+   scoped to its employee. Dashboard, PDFs, Excel and the employee's own view
+   all show the same recorded amounts, February included: a February slip
+   whose stored Professional Tax is not ₹300 still reads at its stored PT,
+   deductions and net in every output.
 7. **Correct a locked month** — super-admin **Reopen** returns the run to
    `draft` (refused while any slip in the month is paid), then delete the
    affected slip(s) on `/reports` (**Delete** per row, or **Delete all**), then

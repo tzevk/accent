@@ -23,6 +23,7 @@ The query joins employee identity but reads no agreement into the slip rows.
 `readSlipSalaryContexts` resolves one context per slip from the salary history; the listing then applies `salary_type` to that context. A later agreement cannot move an earlier slip between streams or duplicate a row.
 
 - `slipFigures(row, { scheduledDA })` normalizes `basic`, `da`, and `basic_plus_da_source`. A monthly fixed DA re-splits the snapshot; Basic+DA itself does not move.
+- `recordedSlipComponents(row, { figures })` then reconciles `pt`, `total_earnings`, `total_deductions`, `net_pay` and `adjustment_amount` onto the row (#513): all stored amounts verbatim, February included, and the signed adjustment line is carried for every downstream reader. Stored columns are never rewritten.
 - A DA lookup failure is logged and read as zero. It must not fail the listing.
 - A single-slip lookup with only `id` uses the fetched row's month for the DA lookup.
 

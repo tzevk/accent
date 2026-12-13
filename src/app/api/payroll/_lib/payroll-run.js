@@ -8,8 +8,8 @@
  * flow into the next month's run.
  */
 
-import { R, add, sub, toNumber } from '@/lib/money';
-import { ptAdjustmentFor, slipFigures } from '@/lib/payroll';
+import { R, add, toNumber } from '@/lib/money';
+import { slipFigures } from '@/lib/payroll';
 import { withTransaction } from '@/utils/database';
 import { SALARY_WRITE_ISOLATION } from '@/lib/salary-write-isolation';
 import {
@@ -296,19 +296,17 @@ export function summarizeSlipRows(slips, month) {
 	// is the full-month contractual gross, not what the month earned, so it is
 	// not the total here.
 	//
-	// February's PT is a flat FEBRUARY_PT for everyone, so the deductions carry
-	// the same correction the dashboard shows per slip; a summary that skipped it
-	// would disagree with that screen for one month a year.
+	// Stored amounts verbatim, February included: no reader re-prices PT (or
+	// any statutory amount) at display time (#513), so a February slip whose
+	// stored PT is not ₹300 summarises at its stored figures.
 	const gross = sum((slip) => slipFigures(slip).gross);
-	const deductions = sum((slip) =>
-		add(slipFigures(slip).deductions, ptAdjustmentFor(slip, month))
-	);
+	const deductions = sum((slip) => slipFigures(slip).deductions);
 
 	return {
 		headcount: slips.length,
 		total_gross: gross,
 		total_deductions: deductions,
-		total_net_pay: toNumber(sub(gross, deductions)),
+		total_net_pay: sum((slip) => slipFigures(slip).net),
 		total_employer_contribution: sum(
 			(slip) => slip.total_employer_contributions
 		),

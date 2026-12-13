@@ -174,6 +174,25 @@ describe('my Payroll Slip PDF API — session identity and the publish rule (iss
 		);
 	});
 
+	it('prints the stored February PT and net in the employee PDF (#513)', async () => {
+		mocks.mockExecute
+			.mockResolvedValueOnce(slipped([{ employee_id: 41 }]))
+			.mockResolvedValueOnce(
+				slipped([{ ...SLIP, month: '2026-02-01', pt: '200.00' }])
+			)
+			.mockResolvedValueOnce(slipped([]));
+
+		const res = await GET(request('?month=2026-02'));
+
+		expect(res.status).toBe(200);
+		const pdf = Buffer.from(await res.arrayBuffer());
+		const pdfText = pdf.toString('latin1');
+		// February stands as stored (#513): PT ₹200, deductions ₹3,820 and
+		// net ₹46,180 — the HR figures, never re-priced.
+		expect(pdfText).toContain('46,180');
+		expect(pdfText).not.toContain('46,080');
+	});
+
 	it('400s a missing or unparseable month', async () => {
 		const missing = await GET(request(''));
 		expect(missing.status).toBe(400);

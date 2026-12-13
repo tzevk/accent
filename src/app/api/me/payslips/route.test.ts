@@ -41,6 +41,10 @@ const SLIP_ROWS = [
 	{
 		id: 2,
 		month: '2026-07-01',
+		gross: '50000.00',
+		total_earnings: '50000.00',
+		total_deductions: '1750.00',
+		pt: '200.00',
 		net_pay: '48250.00',
 		payment_status: 'pending',
 		payment_date: null,
@@ -49,10 +53,39 @@ const SLIP_ROWS = [
 	{
 		id: 1,
 		month: '2026-06-01',
+		gross: '50000.00',
+		total_earnings: '50000.00',
+		total_deductions: '1750.00',
+		pt: '200.00',
 		net_pay: '48250.00',
 		payment_status: 'paid',
 		payment_date: '2026-07-05',
 		employee_name: 'Asha Rao',
+	},
+];
+
+/**
+ * The employee list reconciles with HR's dashboard, the PDFs and Excel
+ * (#513): the same recorded components, February read at its stored PT
+ * verbatim. Stored columns (strings) become the reconciled numbers the
+ * employee is paid.
+ */
+const EXPECTED_ROWS = [
+	{
+		...SLIP_ROWS[0],
+		total_earnings: 50000,
+		total_deductions: 1750,
+		pt: 200,
+		net_pay: 48250,
+		adjustment_amount: 0,
+	},
+	{
+		...SLIP_ROWS[1],
+		total_earnings: 50000,
+		total_deductions: 1750,
+		pt: 200,
+		net_pay: 48250,
+		adjustment_amount: 0,
 	},
 ];
 
@@ -92,7 +125,7 @@ describe('my Payroll Slips API — identity comes from the session (issue #247)'
 		expect(res.status).toBe(200);
 		const body = await res.json();
 		expect(body.success).toBe(true);
-		expect(body.data).toEqual(SLIP_ROWS);
+		expect(body.data).toEqual(EXPECTED_ROWS);
 
 		// The link is read for the session user, and the slip query is scoped by
 		// the Employee that link resolved to.
@@ -118,7 +151,7 @@ describe('my Payroll Slips API — identity comes from the session (issue #247)'
 		);
 
 		const body = await res.json();
-		expect(body.data).toEqual([SLIP_ROWS[1]]);
+		expect(body.data).toEqual([EXPECTED_ROWS[1]]);
 
 		// Identity is proved on the bindings, not the response shape: 99 never
 		// reaches SQL, and no query-string id becomes a filter of its own.
@@ -138,9 +171,34 @@ describe('my Payroll Slips API — identity comes from the session (issue #247)'
 		expect(res.status).toBe(200);
 		expect(await res.json()).toEqual({ success: true, data: [] });
 		// Nothing to scope to, so Payroll Slips are never read at all.
-		expect(statements().some((sql) => sql.includes('FROM payroll_slips'))).toBe(
+		expect(
+			statements().some((sql) => sql.includes('FROM payroll_slips'))
+		).toBe(
 			false
 		);
+	});
+
+	it('reads February net pay at the stored PT, matching HR’s dashboard and PDFs (#513)', async () => {
+		mocks.mockExecute
+			.mockResolvedValueOnce(slipped([{ employee_id: 41 }]))
+			.mockResolvedValueOnce(
+				slipped([{ ...SLIP_ROWS[0], id: 3, month: '2026-02-01' }])
+			);
+
+		const res = await GET(new Request('http://localhost/api/me/payslips'));
+
+		expect(res.status).toBe(200);
+		const body = await res.json();
+		// February stands as stored (#513): PT ₹200, deductions ₹1,750 and
+		// net ₹48,250 — the same figures HR sees, never re-priced to ₹300.
+		expect(body.data).toEqual([
+			expect.objectContaining({
+				month: '2026-02-01',
+				pt: 200,
+				total_deductions: 1750,
+				net_pay: 48250,
+			}),
+		]);
 	});
 });
 

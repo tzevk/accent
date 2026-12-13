@@ -2,6 +2,10 @@
 
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useSessionRBAC } from '@/utils/client-rbac';
+import {
+	normalizedSlipFigures,
+	recordedSlipComponents,
+} from '@/lib/payroll';
 import Navbar from '@/components/Navbar';
 import {
 	DocumentCurrencyDollarIcon,
@@ -259,6 +263,14 @@ export default function ReportsPage() {
 	// Modal states
 	const [showSlip, setShowSlip] = useState(false);
 	const [selectedSlip, setSelectedSlip] = useState(null);
+	// The one recorded-components read (#513) behind the slip view and print:
+	// Stored PT, the overtime amount, loan/advance/other recoveries, the
+	// signed adjustment and employer costs the PDFs and Excel show.
+	const selectedComponents = selectedSlip
+		? recordedSlipComponents(selectedSlip, {
+				figures: normalizedSlipFigures(selectedSlip),
+			})
+		: null;
 	const [editingSlip, setEditingSlip] = useState(null);
 	const [editForm, setEditForm] = useState({ payment_status: '', remarks: '' });
 	const slipRef = useRef(null);
@@ -694,6 +706,10 @@ export default function ReportsPage() {
 			});
 		};
 
+		const components = recordedSlipComponents(slip, {
+			figures: normalizedSlipFigures(slip),
+		});
+
 		const values = {
 			month: monthLabel.toUpperCase(),
 			employee_name: slip.employee_name || '',
@@ -726,13 +742,13 @@ export default function ReportsPage() {
 			call_allowance: slip.call_allowance || '0.00',
 			other_allowances: slip.other_allowances || '0.00',
 			bonus: slip.bonus || '0.00',
-			ot_rate: slip.ot_rate || '0.00',
+			ot_rate: components.overtimeAmount || '0.00',
 			incentive: slip.incentive || '0.00',
 			pf_employee: slip.pf_employee || '0.00',
 			esic_employee: slip.esic_employee || '0.00',
-			pt: slip.pt || '0.00',
-			loan: slip.loan || '0.00',
-			advance: slip.advance || '0.00',
+			pt: components.pt || '0.00',
+			loan: components.loanRecovery || '0.00',
+			advance: components.advanceDeduction || '0.00',
 			tds: slip.tds || '0.00',
 			retention: slip.retention || '0.00',
 			mlwf: slip.mlwf || '0.00',
@@ -1409,7 +1425,7 @@ export default function ReportsPage() {
 											PROFESSIONAL TAX
 										</td>
 										<td className="border border-purple-200 px-2 py-1 text-right font-mono bg-red-50">
-											{selectedSlip.pt || ''}
+											{selectedComponents?.pt || ''}
 										</td>
 									</tr>
 									<tr>
@@ -1426,7 +1442,7 @@ export default function ReportsPage() {
 											LOAN
 										</td>
 										<td className="border border-purple-200 px-2 py-1 text-right font-mono bg-rose-50">
-											{selectedSlip.loan || ''}
+											{selectedComponents?.loanRecovery || ''}
 										</td>
 									</tr>
 									<tr>
@@ -1443,7 +1459,7 @@ export default function ReportsPage() {
 											ADVANCE
 										</td>
 										<td className="border border-purple-200 px-2 py-1 text-right font-mono bg-red-50">
-											{selectedSlip.advance || ''}
+											{selectedComponents?.advanceDeduction || ''}
 										</td>
 									</tr>
 									<tr>
@@ -1502,10 +1518,10 @@ export default function ReportsPage() {
 											OT AMOUNT
 										</td>
 										<td className="border border-purple-200 px-2 py-1 text-right font-mono bg-green-50">
-											{selectedSlip.ot_rate || ''}
+											{selectedComponents?.overtimeAmount || ''}
 										</td>
 										<td className="border border-purple-200 px-2 py-1 text-right font-mono bg-green-50">
-											{selectedSlip.ot_rate || ''}
+											{selectedComponents?.overtimeAmount || ''}
 										</td>
 										<td className="border border-purple-200 px-2 py-1 bg-red-50"></td>
 										<td className="border border-purple-200 px-2 py-1 bg-red-50"></td>
@@ -1522,6 +1538,23 @@ export default function ReportsPage() {
 										</td>
 										<td className="border border-purple-200 px-2 py-1 bg-rose-50"></td>
 										<td className="border border-purple-200 px-2 py-1 bg-rose-50"></td>
+									</tr>
+									<tr>
+										<td className="border border-purple-200 px-2 py-1 bg-green-50">
+											ADJUSTMENTS
+										</td>
+										<td className="border border-purple-200 px-2 py-1 text-right font-mono bg-green-50">
+											{selectedComponents?.adjustmentAmount || ''}
+										</td>
+										<td className="border border-purple-200 px-2 py-1 text-right font-mono bg-green-50">
+											{selectedComponents?.adjustmentAmount || ''}
+										</td>
+										<td className="border border-purple-200 px-2 py-1 bg-red-50">
+											OTHER DEDUCTIONS
+										</td>
+										<td className="border border-purple-200 px-2 py-1 text-right font-mono bg-red-50">
+											{selectedComponents?.otherDeductions || ''}
+										</td>
 									</tr>
 									<tr className="font-bold bg-muted">
 										<td className="border border-purple-300 border-t-2 border-t-purple-800 px-2 py-1.5">
@@ -1556,6 +1589,32 @@ export default function ReportsPage() {
 											{selectedSlip.net_salary ||
 												selectedSlip.net_pay ||
 												'0.00'}
+										</td>
+									</tr>
+									<tr
+										style={{
+											background: 'linear-gradient(135deg, #64126D, #86288F)',
+										}}
+									>
+										<td className="border border-purple-400 px-2 py-1.5 text-white" colSpan={3}></td>
+										<td className="border border-purple-400 px-2 py-1.5 text-white font-bold text-[11px]">
+											EMPLOYER CONTRIBUTION
+										</td>
+										<td className="border border-purple-400 px-2 py-1.5 text-right text-white font-bold font-mono">
+											{selectedComponents?.totalEmployerContributions || ''}
+										</td>
+									</tr>
+									<tr
+										style={{
+											background: 'linear-gradient(135deg, #64126D, #86288F)',
+										}}
+									>
+										<td className="border border-purple-400 px-2 py-1.5 text-white" colSpan={3}></td>
+										<td className="border border-purple-400 px-2 py-1.5 text-white font-bold text-[11px]">
+											EMPLOYER COST
+										</td>
+										<td className="border border-purple-400 px-2 py-1.5 text-right text-white font-bold font-mono">
+											{selectedComponents?.employerCost || ''}
 										</td>
 									</tr>
 								</tbody>

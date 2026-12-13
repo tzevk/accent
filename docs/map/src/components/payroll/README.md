@@ -23,6 +23,7 @@ These components render server-produced payroll facts. None calculates pay, and 
 | [PayrollCalculationSnapshot.test.tsx](../../../../../src/components/payroll/PayrollCalculationSnapshot.test.tsx) | Proves version 1 summary + full JSON, JSON-string parsing, and the missing/older-version older-draft flags. |
 | [PayrollIncomeTaxEvidence.tsx](../../../../../src/components/payroll/PayrollIncomeTaxEvidence.tsx)             | #512: HR entry for one roster employee's tax-period income-tax evidence — resolved opening figures, prior slips, missing-history months, slab choice and opening amounts, fetched from the income-tax-evidence endpoint and saved back to it. Blank means missing (the draft blocks by name); 0 is explicit evidence. |
 | [PayrollIncomeTaxEvidence.test.tsx](../../../../../src/components/payroll/PayrollIncomeTaxEvidence.test.tsx)   | Proves period/figure/missing-history rendering, stored-figure prefill, and saving explicit figures including zero. |
+| [PayrollSlipDocument.test.tsx](../../../../../src/components/payroll/PayrollSlipDocument.test.tsx)                 | Proves stored February PT and net verbatim, the snapshot overtime amount, loan/advance/other recoveries, the signed adjustment line, and employer contribution/cost (#513). |
 
 ## Boundaries and decisions
 
@@ -35,7 +36,7 @@ These components render server-produced payroll facts. None calculates pay, and 
 - Money cells are the recorded Payroll Slip snapshot. Attendance in the expanded row is current evidence and is labelled as such; it must never be presented as a recomputation of the slip.
 - Payment state and payment date are shown as recorded metadata and do not change amounts.
 - The footer totals only the supported monetary columns listed in `TOTAL_COLUMNS`. A missing row value makes that column show "Not available"; it does not hide totals for other columns.
-- `PayrollSlipDocument` takes GROSS, DEDUCTION, and NET from `normalizedSlipFigures(slip)` in [src/lib/payroll.js](../../../../../src/lib/payroll.js), so the screen, listing, and PDF share one derivation. Stored decimal strings remain the source for the component rows.
+- `PayrollSlipDocument` takes GROSS, DEDUCTION, and NET from `recordedSlipComponents(slip, { figures: normalizedSlipFigures(slip) })` in [src/lib/payroll.js](../../../../../src/lib/payroll.js), so the screen, listing, both PDFs, Excel, and the Reports slip view share one recorded-components derivation (#513). Stored columns and the calculation snapshot remain the only money sources; nothing is re-priced.
 - A missing or ambiguous salary context adds a notice above the slip figures. The figures stay the recorded snapshot; the document does not offer a repair.
 - The slip page at [src/app/admin/payroll/slips/[id]/page.jsx](../../../../../src/app/admin/payroll/slips/[id]/page.jsx) is the only renderer, so one slip has one presentation.
 - [ADR-0009](../../../../adr/0009-payroll-slip-figures-are-the-snapshot.md) owns the snapshot rule; [ADR-0010](../../../../adr/0010-hours-logged-pay-basis.md) owns the logged-hours basis visible in the slip header.

@@ -186,13 +186,17 @@ const FIXED_DA = [
  * rows. Both suites stub through here, so a test that changes only the DA rate
  * cannot drop the context read the Basic fallback comes from.
  */
-const stubQueries = (daRows: unknown[]) => {
+const stubQueries = (
+	daRows: unknown[],
+	rows: Record<string, unknown>[] = SLIP_ROWS,
+	profiles: Record<string, unknown>[] = PROFILES
+) => {
 	mocks.mockExecute.mockImplementation(async (sql: unknown) => {
 		const text = String(sql);
 		if (text.includes('FROM payroll_schedules')) return [daRows, undefined];
 		if (text.includes('FROM employee_salary_profile'))
-			return [PROFILES, undefined];
-		if (text.includes('FROM payroll_slips')) return [SLIP_ROWS, undefined];
+			return [profiles, undefined];
+		if (text.includes('FROM payroll_slips')) return [rows, undefined];
 		return [[], undefined];
 	});
 };
@@ -309,19 +313,19 @@ const statements = () =>
 const renderedSlips = () =>
 	vi.mocked(renderSlipsPdf).mock.calls.at(-1)?.[0] ?? [];
 
-const listedSlips = async () => {
+const listedSlips = async (month: string = MONTH) => {
 	grant('payroll:read');
 	const res = await getSlips(
-		new Request(`http://localhost/api/payroll/slips?month=${MONTH}`)
+		new Request(`http://localhost/api/payroll/slips?month=${month}`)
 	);
 	expect(res.status).toBe(200);
 	return (await res.json()).data as Array<Record<string, unknown>>;
 };
 
-const pdfSlips = async () => {
+const pdfSlips = async (month: string = MONTH) => {
 	grant('payroll:read');
 	const res = await getBulkPdf(
-		new Request(`http://localhost/api/payroll/bulk-pdf?month=${MONTH}`)
+		new Request(`http://localhost/api/payroll/bulk-pdf?month=${month}`)
 	);
 	expect(res.status).toBe(200);
 	return renderedSlips() as Array<Record<string, unknown>>;
@@ -408,12 +412,51 @@ describe('Payroll Slip figures are derived once (issue #251)', () => {
 		// A reader that recomputed Gross from the row's allowance columns would
 		// report 45000 here, and a Net of 43000 — money the employee never got.
 		expect(listed[0]).toMatchObject({
-			total_earnings: '54000.00',
-			total_deductions: '2000.00',
-			net_pay: '52000.00',
+			total_earnings: 54000,
+			total_deductions: 2000,
+			net_pay: 52000,
 		});
 		expect(normalizedFigures(listed[0]).gross).toBe(54000);
 		expect(normalizedFigures(listed[0]).net).toBe(52000);
+	});
+
+	it('reads February PT as stored in the listing and the PDF slips alike (#513)', async () => {
+		const februaryRow = {
+			...SLIP_ROWS[0],
+			month: '2026-02-01',
+			pt: '200.00',
+			total_deductions: '2000.00',
+			net_pay: '52000.00',
+		};
+		stubQueries(PERCENTAGE_DA, [februaryRow]);
+
+		const listed = await listedSlips('2026-02-01');
+		// February is read verbatim (#513): the stored PT ₹200, deductions
+		// ₹2,000 and net ₹52,000 stand in every reader — never re-priced.
+		expect(listed[0]).toMatchObject({
+			pt: 200,
+			total_deductions: 2000,
+			net_pay: 52000,
+		});
+		expect(normalizedFigures(listed[0])).toEqual({
+			basic: 27000,
+			da: 0,
+			basicPlusDa: 27000,
+			gross: 54000,
+			deductions: 2000,
+			net: 52000,
+		});
+
+		const rendered = await pdfSlips('2026-02-01');
+		expect(rendered).toHaveLength(1);
+		expect(rendered[0]).toMatchObject({
+			pt: 200,
+			total_deductions: 2000,
+			net_pay: 52000,
+		});
+		expect(normalizedFigures(rendered[0])).toEqual(
+			normalizedFigures(listed[0])
+		);
 	});
 
 	it('prints a disclosure when the salary history cannot name one agreement', () => {
