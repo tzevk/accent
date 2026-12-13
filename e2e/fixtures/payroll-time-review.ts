@@ -95,7 +95,8 @@ export async function seedPayrollTimeReviewFixture(
 		'reports:read',
 	]);
 
-	const code = fitIdentifier(`${fixtureNamespace}-EMP`, 100);
+	// employees.employee_id is varchar(20); fitIdentifier hashes on overflow.
+	const code = fitIdentifier(`${fixtureNamespace}-EMP`, 20);
 	const firstName = 'Time';
 	const lastName = `Review${fitIdentifier(fixtureNamespace, 20)}`;
 	let employeeId = 0;
