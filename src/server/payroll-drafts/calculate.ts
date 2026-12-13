@@ -32,7 +32,18 @@
  */
 
 import { createHash } from 'node:crypto';
-import { R, add, div, pctOf, sub, toNumber } from '@/lib/money';
+import {
+	R,
+	add,
+	div,
+	flagEnabled,
+	moneyOrNull,
+	moneyOrZero,
+	pctOf,
+	round2,
+	sub,
+	toNumber,
+} from '@/lib/money';
 import { payTermsOf, type SalaryPayTerms } from '@/lib/salary-pay-terms';
 import {
 	calculateMonthlyPreview,
@@ -361,28 +372,6 @@ export interface PayrollDraftResult {
 	calculation_snapshot: PayrollCalculationSnapshot | null;
 }
 
-const round2 = (value: number | string): number =>
-	toNumber(R(value).toDecimalPlaces(2));
-
-function moneyOrNull(value: unknown): number | null {
-	if (value === undefined || value === null || String(value).trim() === '') {
-		return null;
-	}
-	try {
-		const amount = R(value as string | number);
-		return amount.isFinite() && !amount.isNegative()
-			? round2(toNumber(amount))
-			: null;
-	} catch {
-		return null;
-	}
-}
-
-const moneyOrZero = (value: unknown): number => moneyOrNull(value) ?? 0;
-
-const enabled = (value: unknown): boolean =>
-	value === true || value === 1 || value === '1' || value === 'true';
-
 function dateText(value: unknown): string | null {
 	if (value === null || value === undefined || String(value).trim() === '') {
 		return null;
@@ -429,8 +418,7 @@ export function payrollTimeFingerprint(
 				day.minutes === null || day.minutes === undefined
 					? ''
 					: String(day.minutes),
-				day.candidate_minutes === null ||
-				day.candidate_minutes === undefined
+				day.candidate_minutes === null || day.candidate_minutes === undefined
 					? ''
 					: String(day.candidate_minutes),
 				String(day.confirmation_state ?? ''),
@@ -460,7 +448,9 @@ function timeEvidenceOf(
 	};
 }
 
-function dedupeBlockers(blockers: PayrollDraftBlocker[]): PayrollDraftBlocker[] {
+function dedupeBlockers(
+	blockers: PayrollDraftBlocker[]
+): PayrollDraftBlocker[] {
 	const seen = new Set<string>();
 	return blockers.filter((blocker) => {
 		const key = `${blocker.code}|${blocker.message}`;
@@ -587,10 +577,7 @@ export function incomeTaxEvidenceFingerprint(input: {
 				`method=percentage`,
 				`tds_percentage=${moneyOrNull(rawRate) ?? String(rawRate)}`,
 			];
-		} else if (
-			input.evidence?.exempt === true &&
-			!input.evidence.taxSlabName
-		) {
+		} else if (input.evidence?.exempt === true && !input.evidence.taxSlabName) {
 			// A selected slab overrides the reviewed exemption (mirrors
 			// the pricing priority in `calculateIncomeTax`).
 			lines = [`method=exempt`, `period=${periodStart}`];
@@ -672,7 +659,11 @@ function calculateIncomeTax(input: IncomeTaxPricingInput): {
 		};
 	}
 	const rawRate = input.profile.tds_percentage;
-	if (rawRate !== undefined && rawRate !== null && String(rawRate).trim() !== '') {
+	if (
+		rawRate !== undefined &&
+		rawRate !== null &&
+		String(rawRate).trim() !== ''
+	) {
 		const rate = moneyOrNull(rawRate);
 		if (rate === null || rate > 100) {
 			return {
@@ -682,7 +673,8 @@ function calculateIncomeTax(input: IncomeTaxPricingInput): {
 						code: 'income_tax_evidence_invalid',
 						message:
 							'The recorded TDS percentage is invalid, so income tax cannot be priced',
-						action: 'Correct the TDS percentage on the Salary Profile (0 to 100).',
+						action:
+							'Correct the TDS percentage on the Salary Profile (0 to 100).',
 					},
 				],
 			};
@@ -845,7 +837,8 @@ function calculateSlabIncomeTax(
 					message: `The income tax slab (${slab.name}) cannot be priced: ${
 						error instanceof Error ? error.message : 'invalid slab'
 					}`,
-					action: 'Correct the tax slab or opening figures in Income tax evidence.',
+					action:
+						'Correct the tax slab or opening figures in Income tax evidence.',
 				},
 			],
 		};
@@ -864,8 +857,7 @@ function calculateSlabIncomeTax(
 		};
 	}
 
-	const amount = (value: unknown): number =>
-		round2(toNumber(R(String(value))));
+	const amount = (value: unknown): number => round2(toNumber(R(String(value))));
 	return {
 		incomeTax: {
 			tds: amount(result.payPeriodTds.toString()),
@@ -879,15 +871,15 @@ function calculateSlabIncomeTax(
 			),
 			opening_tax_deducted: explicitFigureAmount(evidence.openingTaxDeducted),
 			other_incomes: explicitFigureAmount(otherIncomes),
-			current_taxable_earnings: amount(result.currentTaxableEarnings.toString()),
+			current_taxable_earnings: amount(
+				result.currentTaxableEarnings.toString()
+			),
 			full_cycle_taxable_earnings: amount(
 				result.fullCycleTaxableEarnings.toString()
 			),
 			remaining_sub_periods: amount(result.remainingSubPeriods.toString()),
 			payment_days_share:
-				input.paymentDaysShare === null
-					? 1
-					: amount(input.paymentDaysShare),
+				input.paymentDaysShare === null ? 1 : amount(input.paymentDaysShare),
 			annual_taxable_amount: amount(result.annualTaxableAmount.toString()),
 			annual_tax: amount(result.annualTax.totalTaxAmount.toString()),
 			surcharge: amount(result.annualTax.surchargeAmount.toString()),
@@ -1003,7 +995,8 @@ export function calculatePayrollDraft(
 		blockers.push({
 			code: 'pay_basis_conflicting',
 			message: `The dated Salary Profile records conflicting pay terms (${payTerms.conflicting_fields.join(', ')})`,
-			action: 'Correct the Salary Profile terms so only the chosen Pay Basis amount is recorded.',
+			action:
+				'Correct the Salary Profile terms so only the chosen Pay Basis amount is recorded.',
 		});
 	}
 
@@ -1018,10 +1011,7 @@ export function calculatePayrollDraft(
 		for (const blocker of overtimePreview.blockers) {
 			// Term blockers are already named by the monthly preview; keep the
 			// overtime-rate and per-day time-review blockers.
-			if (
-				blocker.code === 'overtime_rate_missing' ||
-				blocker.date !== null
-			) {
+			if (blocker.code === 'overtime_rate_missing' || blocker.date !== null) {
 				blockers.push({
 					code: blocker.code,
 					message: blocker.message,
@@ -1044,7 +1034,8 @@ export function calculatePayrollDraft(
 			code: 'employment_dates_invalid',
 			message:
 				'Employment dates are invalid or missing, so the employed part of the month cannot be trusted',
-			action: 'Correct the joining/leaving dates on the Employee record, then reload the preview.',
+			action:
+				'Correct the joining/leaving dates on the Employee record, then reload the preview.',
 		});
 	}
 
@@ -1067,29 +1058,22 @@ export function calculatePayrollDraft(
 		monthlyPreview.components.find((candidate) => candidate.code === code)
 			?.full_amount ?? 0;
 	const basicPlusDaFull = round2(
-		toNumber(
-			add(
-				componentFullAmount('basic'),
-				componentFullAmount('da')
-			)
-		)
+		toNumber(add(componentFullAmount('basic'), componentFullAmount('da')))
 	);
 
 	// Allowances, each once. The override `other_allowances` head is already
 	// inside the monthly components, so the profile amount is added only
 	// when no such component exists.
 	const allowances: PayrollDraftAmountItem[] = [];
-	const bonusAmount =
-		moneyOrNull(profile.bonus) ??
-		0;
+	const bonusAmount = moneyOrNull(profile.bonus) ?? 0;
 	const includeBonus =
 		input.includeBonus === true &&
-		enabled(profile.bonus_applicable) &&
+		flagEnabled(profile.bonus_applicable) &&
 		bonusAmount > 0;
 	if (includeBonus) {
 		allowances.push({ code: 'bonus', label: 'Bonus', amount: bonusAmount });
 	}
-	const incentiveAmount = enabled(profile.incentive_applicable)
+	const incentiveAmount = flagEnabled(profile.incentive_applicable)
 		? moneyOrZero(profile.incentive)
 		: 0;
 	if (incentiveAmount > 0) {
@@ -1116,7 +1100,7 @@ export function calculatePayrollDraft(
 	// Recoveries, each once. Loss-of-pay is never added here: monthly
 	// payable days and hourly priced minutes already carry it.
 	const recoveries: PayrollDraftAmountItem[] = [];
-	const loanRecovery = enabled(profile.loan_active)
+	const loanRecovery = flagEnabled(profile.loan_active)
 		? moneyOrZero(profile.loan_amount_per_month)
 		: 0;
 	if (loanRecovery > 0) {
@@ -1126,7 +1110,7 @@ export function calculatePayrollDraft(
 			amount: loanRecovery,
 		});
 	}
-	const advanceDeduction = enabled(profile.advance_active)
+	const advanceDeduction = flagEnabled(profile.advance_active)
 		? moneyOrZero(profile.advance_amount)
 		: 0;
 	if (advanceDeduction > 0) {
@@ -1205,6 +1189,27 @@ export function calculatePayrollDraft(
 		)
 	);
 
+	// PF/ESI wage base (#511): the priced basis earnings, never a
+	// silent zero. Hourly agreements price both from regular pay;
+	// monthly agreements use prorated Basic+DA when those heads exist,
+	// otherwise the prorated Monthly earnings that were actually paid.
+	// Unknown monthly components stay blocked by the preview blockers
+	// above, so this fallback never prices an unpriced month.
+	const pfWagePaidBase =
+		payTerms.pay_basis === 'hourly'
+			? (hourlyRegular ?? 0)
+			: basicPlusDa > 0
+				? basicPlusDa
+				: (monthlyPreview.monthly_earnings_prorated ?? 0);
+	const pfWageFullBase =
+		payTerms.pay_basis === 'hourly'
+			? (hourlyRegular ?? 0)
+			: basicPlusDaFull > 0
+				? basicPlusDaFull
+				: (monthlyPreview.monthly_earnings_full ?? 0);
+	const basicForStatutory =
+		payTerms.pay_basis === 'hourly' ? (hourlyRegular ?? 0) : basic;
+
 	const statutoryOutcome: StatutoryOutcome = input.statutory
 		? {
 				statutory: {
@@ -1241,9 +1246,9 @@ export function calculatePayrollDraft(
 				employmentStart: input.employment_start,
 				employmentEnd: input.employment_end,
 				earningsBase: totalEarnings,
-				basicPlusDa,
-				basicPlusDaFull,
-				basic,
+				basicPlusDa: pfWagePaidBase,
+				basicPlusDaFull: pfWageFullBase,
+				basic: basicForStatutory,
 			});
 	blockers.push(...statutoryOutcome.blockers);
 
@@ -1362,8 +1367,7 @@ export function calculatePayrollDraft(
 			clip_start: monthlyPreview.employment.clip_start,
 			clip_end: monthlyPreview.employment.clip_end,
 		},
-		monthly_preview:
-			payTerms.pay_basis === 'monthly' ? monthlyPreview : null,
+		monthly_preview: payTerms.pay_basis === 'monthly' ? monthlyPreview : null,
 		overtime_preview: overtimePreview,
 		time_evidence: timeEvidenceOf(input.days, fingerprint),
 		allowances,
@@ -1472,7 +1476,8 @@ export function calculatePayrollDraft(
 			days_present: round2(
 				(monthlyPreview.payable_days ?? 0) - monthlyPreview.paid_leave_days
 			),
-			days_absent: monthlyPreview.absent_days + monthlyPreview.unpaid_leave_days,
+			days_absent:
+				monthlyPreview.absent_days + monthlyPreview.unpaid_leave_days,
 			days_leave: monthlyPreview.paid_leave_days,
 			weekly_off: 0,
 			holidays: 0,
@@ -1568,13 +1573,13 @@ function termsEqual(
 	right: SalaryPayTerms
 ): boolean {
 	const fields = (value: unknown): string[] =>
-		Array.isArray(value)
-			? value.map((entry) => String(entry)).sort()
-			: [];
+		Array.isArray(value) ? value.map((entry) => String(entry)).sort() : [];
 	return (
 		(left.pay_basis ?? null) === right.pay_basis &&
 		moneyOrNull(left.monthly_earnings ?? null) ===
-			(right.monthly_earnings === null ? null : round2(right.monthly_earnings)) &&
+			(right.monthly_earnings === null
+				? null
+				: round2(right.monthly_earnings)) &&
 		moneyOrNull(left.hourly_wage ?? null) ===
 			(right.hourly_wage === null ? null : round2(right.hourly_wage)) &&
 		moneyOrNull(left.overtime_rate ?? null) ===
@@ -1680,10 +1685,7 @@ export function staleReasonForSlip(input: {
 		input.currentTimeFingerprint !== undefined &&
 		input.currentTimeFingerprint !== null
 	) {
-		const evidence = (snapshot.time_evidence ?? {}) as Record<
-			string,
-			unknown
-		>;
+		const evidence = (snapshot.time_evidence ?? {}) as Record<string, unknown>;
 		if (evidence.fingerprint !== input.currentTimeFingerprint) {
 			return 'time_changed';
 		}
@@ -1700,13 +1702,8 @@ export function staleReasonForSlip(input: {
 export function findStalePayrollEmployees(input: {
 	members: readonly PayrollStaleMember[];
 	slips: readonly PayrollStaleSlip[];
-	timeFingerprints?:
-		| Map<number, string>
-		| Record<number, string>
-		| null;
-	incomeTaxFingerprints?:
-		| Map<number, string>
-		| Record<number, string>
+	timeFingerprints?: Map<number, string> | Record<number, string> | null;
+	incomeTaxFingerprints?: Map<number, string> | Record<number, string>;
 	pendingAdjustmentIdsByEmployee?:
 		| Map<number, readonly number[]>
 		| Record<number, readonly number[]>
@@ -1716,7 +1713,11 @@ export function findStalePayrollEmployees(input: {
 		input.members.map((member) => [Number(member.employee_id), member])
 	);
 	const fingerprintFor = (
-		fingerprints: Map<number, string> | Record<number, string> | null | undefined,
+		fingerprints:
+			| Map<number, string>
+			| Record<number, string>
+			| null
+			| undefined,
 		employeeId: number
 	): string | null => {
 		if (!fingerprints) return null;
@@ -1754,8 +1755,7 @@ export function findStalePayrollEmployees(input: {
 		if (reason) {
 			stale.push({
 				employee_id: employeeId,
-				employee_name:
-					slip.employee_name ?? slip.name ?? member?.name ?? null,
+				employee_name: slip.employee_name ?? slip.name ?? member?.name ?? null,
 				reason,
 			});
 		}

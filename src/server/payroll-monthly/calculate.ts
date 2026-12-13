@@ -33,7 +33,7 @@
  * those inputs; generation (#510) consumes this same output shape.
  */
 
-import { R, add, toNumber } from '@/lib/money';
+import { R, add, moneyOrNull, round2, toNumber } from '@/lib/money';
 import type { SalaryPayTerms } from '@/lib/salary-pay-terms';
 
 export type MonthlyPreviewDayType = 'working' | 'weekly_off' | 'holiday';
@@ -135,14 +135,26 @@ const UNPAID_LEAVE_CODES: Record<string, true> = {
 	UL: true,
 };
 
-function monthParts(month: string): { key: string; start: string; end: string; dates: string[] } {
+function monthParts(month: string): {
+	key: string;
+	start: string;
+	end: string;
+	dates: string[];
+} {
 	const key = /^\d{4}-\d{2}(-\d{2})?$/.test(month) ? month.slice(0, 7) : '';
 	const [, monthText] = key.split('-');
 	const monthNumber = Number(monthText);
-	if (!key || monthNumber < 1 || monthNumber > 12 || (month.length === 10 && month.slice(8) !== '01')) {
+	if (
+		!key ||
+		monthNumber < 1 ||
+		monthNumber > 12 ||
+		(month.length === 10 && month.slice(8) !== '01')
+	) {
 		throw new RangeError(`month must be a YYYY-MM month: ${month}`);
 	}
-	const lastDay = new Date(Date.UTC(Number(key.slice(0, 4)), monthNumber, 0)).getUTCDate();
+	const lastDay = new Date(
+		Date.UTC(Number(key.slice(0, 4)), monthNumber, 0)
+	).getUTCDate();
 	const dates = Array.from(
 		{ length: lastDay },
 		(_, index) => `${key}-${String(index + 1).padStart(2, '0')}`
@@ -154,24 +166,15 @@ function leaveFraction(value: number, fallback: number): number {
 	return value === 0.5 || value === 1 ? value : fallback;
 }
 
-function round2(value: number | string): number {
-	return toNumber(R(value).toDecimalPlaces(2));
-}
-
-function amountOrNull(value: number | string): number | null {
-	try {
-		const amount = R(value);
-		return amount.isFinite() && !amount.isNegative() ? round2(toNumber(amount)) : null;
-	} catch {
-		return null;
-	}
-}
-
 export function calculateMonthlyPreview(
 	input: CalculateMonthlyPreviewInput
 ): MonthlyPayrollPreview {
-	const { key, start: monthStart, end: monthEnd, dates: monthDates } =
-		monthParts(input.month);
+	const {
+		key,
+		start: monthStart,
+		end: monthEnd,
+		dates: monthDates,
+	} = monthParts(input.month);
 	const blockers: MonthlyPreviewBlocker[] = [];
 
 	const employmentStart = input.employmentStart;
@@ -186,28 +189,32 @@ export function calculateMonthlyPreview(
 			code: 'employment_dates_invalid',
 			message:
 				'Employment dates are invalid or missing, so the employed part of the month cannot be trusted',
-			action: 'Correct the joining/leaving dates on the Employee record, then reload the preview.',
+			action:
+				'Correct the joining/leaving dates on the Employee record, then reload the preview.',
 		});
 	}
 
 	const outsideMonth =
 		(employmentStart !== null && employmentStart > monthEnd) ||
 		(employmentEnd !== null && employmentEnd < monthStart);
-	const clipStart = outsideMonth || datesInvalid
-		? null
-		: employmentStart !== null && employmentStart > monthStart
-			? employmentStart
-			: monthStart;
-	const clipEndDate = outsideMonth || datesInvalid
-		? null
-		: employmentEnd !== null && employmentEnd < monthEnd
-			? employmentEnd
-			: monthEnd;
+	const clipStart =
+		outsideMonth || datesInvalid
+			? null
+			: employmentStart !== null && employmentStart > monthStart
+				? employmentStart
+				: monthStart;
+	const clipEndDate =
+		outsideMonth || datesInvalid
+			? null
+			: employmentEnd !== null && employmentEnd < monthEnd
+				? employmentEnd
+				: monthEnd;
 	if (outsideMonth && !datesInvalid) {
 		blockers.push({
 			code: 'outside_employment_month',
 			message: 'Employment does not overlap this month',
-			action: 'Choose the month inside the employment window, or correct the joining/leaving dates.',
+			action:
+				'Choose the month inside the employment window, or correct the joining/leaving dates.',
 		});
 	}
 
@@ -222,7 +229,8 @@ export function calculateMonthlyPreview(
 		blockers.push({
 			code: 'duplicate_calendar_day',
 			message: `The work calendar repeats ${duplicateDates.join(', ')}`,
-			action: 'Reload the preview; if it persists, report the duplicated calendar day.',
+			action:
+				'Reload the preview; if it persists, report the duplicated calendar day.',
 		});
 	}
 	const absentCalendarDates = monthDates.filter((date) => !dayByDate.has(date));
@@ -230,7 +238,8 @@ export function calculateMonthlyPreview(
 		blockers.push({
 			code: 'incomplete_work_calendar',
 			message: `The work calendar has no day for ${absentCalendarDates.join(', ')}`,
-			action: 'Reload the preview so every day of the month has a calendar entry.',
+			action:
+				'Reload the preview so every day of the month has a calendar entry.',
 		});
 	}
 
@@ -257,12 +266,23 @@ export function calculateMonthlyPreview(
 		if (!inClip) continue;
 
 		const projectMinutes = day.project_minutes ?? null;
-		if (projectMinutes !== null && Number.isFinite(projectMinutes) && projectMinutes > 0) {
+		if (
+			projectMinutes !== null &&
+			Number.isFinite(projectMinutes) &&
+			projectMinutes > 0
+		) {
 			projectMinutesKnown += Math.round(projectMinutes);
 		}
 		const dayOvertime = day.overtime_minutes ?? null;
-		if (dayOvertime !== null && Number.isFinite(dayOvertime) && dayOvertime >= 0) {
-			overtimeMinutes = overtimeMinutes === null ? null : overtimeMinutes + Math.round(dayOvertime);
+		if (
+			dayOvertime !== null &&
+			Number.isFinite(dayOvertime) &&
+			dayOvertime >= 0
+		) {
+			overtimeMinutes =
+				overtimeMinutes === null
+					? null
+					: overtimeMinutes + Math.round(dayOvertime);
 		} else {
 			overtimeMinutes = null;
 		}
@@ -310,14 +330,16 @@ export function calculateMonthlyPreview(
 		blockers.push({
 			code: 'missing_attendance',
 			message: `No attendance record for ${missingAttendanceDays.join(', ')}`,
-			action: 'Record attendance (or an authored absent/leave status) for the missing days, then reload the preview. Missing attendance is never treated as present or absent.',
+			action:
+				'Record attendance (or an authored absent/leave status) for the missing days, then reload the preview. Missing attendance is never treated as present or absent.',
 		});
 	}
 	if (invalidAttendanceDays.length > 0) {
 		blockers.push({
 			code: 'invalid_attendance_status',
 			message: `Attendance status needs review for ${invalidAttendanceDays.join(', ')}`,
-			action: 'Correct the attendance status on those days, then reload the preview.',
+			action:
+				'Correct the attendance status on those days, then reload the preview.',
 		});
 	}
 
@@ -327,25 +349,29 @@ export function calculateMonthlyPreview(
 		blockers.push({
 			code: 'conflicting_pay_terms',
 			message: `The dated Salary Profile records conflicting pay terms (${terms.conflicting_fields.join(', ')})`,
-			action: 'Correct the Salary Profile terms so only the chosen Pay Basis amount is recorded.',
+			action:
+				'Correct the Salary Profile terms so only the chosen Pay Basis amount is recorded.',
 		});
 	}
 	if (terms.pay_basis === null) {
 		blockers.push({
 			code: 'missing_pay_basis',
 			message: 'The dated Salary Profile has no explicit monthly Pay Basis',
-			action: 'Record Monthly earnings (or Hourly wage) on the Salary Profile; payroll never infers pay from CTC.',
+			action:
+				'Record Monthly earnings (or Hourly wage) on the Salary Profile; payroll never infers pay from CTC.',
 		});
 	} else if (terms.pay_basis === 'hourly') {
 		blockers.push({
 			code: 'pay_basis_not_monthly',
 			message: 'This agreement is paid by Hourly wage, not Monthly earnings',
-			action: 'Use the hourly preview for this employee; monthly proration does not apply.',
+			action:
+				'Use the hourly preview for this employee; monthly proration does not apply.',
 		});
 	} else if (monthlyFull === null) {
 		blockers.push({
 			code: 'missing_monthly_earnings',
-			message: 'The monthly Salary Profile has no explicit Monthly earnings amount',
+			message:
+				'The monthly Salary Profile has no explicit Monthly earnings amount',
 			action: 'Enter the agreed Monthly earnings on the dated Salary Profile.',
 		});
 	}
@@ -355,9 +381,11 @@ export function calculateMonthlyPreview(
 	const components: MonthlyEarningComponentPreview[] = [];
 	for (const component of input.components) {
 		const code = component.code.trim();
-		const fullAmount = amountOrNull(component.amount);
+		const fullAmount = moneyOrNull(component.amount);
 		if (code === '' || seenCodes[code] === true || fullAmount === null) {
-			invalidComponentCodes.push(component.label || code || 'unnamed component');
+			invalidComponentCodes.push(
+				component.label || code || 'unnamed component'
+			);
 			continue;
 		}
 		seenCodes[code] = true;
@@ -372,17 +400,24 @@ export function calculateMonthlyPreview(
 	if (input.components.length === 0) {
 		blockers.push({
 			code: 'missing_earning_components',
-			message: 'No explicit earning components are recorded for this monthly agreement',
-			action: 'Record the monthly earning components on the dated Salary Profile.',
+			message:
+				'No explicit earning components are recorded for this monthly agreement',
+			action:
+				'Record the monthly earning components on the dated Salary Profile.',
 		});
 	} else if (invalidComponentCodes.length > 0) {
 		blockers.push({
 			code: 'invalid_earning_components',
 			message: `Earning components need review: ${invalidComponentCodes.join(', ')}`,
-			action: 'Correct or remove the named components on the dated Salary Profile.',
+			action:
+				'Correct or remove the named components on the dated Salary Profile.',
 		});
 	}
-	if (monthlyFull !== null && components.length > 0 && invalidComponentCodes.length === 0) {
+	if (
+		monthlyFull !== null &&
+		components.length > 0 &&
+		invalidComponentCodes.length === 0
+	) {
 		const componentTotal = components.reduce(
 			(sum, component) => add(sum, component.full_amount),
 			R(0)
@@ -391,7 +426,8 @@ export function calculateMonthlyPreview(
 			blockers.push({
 				code: 'component_total_mismatch',
 				message: `Earning components total ${round2(toNumber(componentTotal))}, not the agreed Monthly earnings ${round2(monthlyFull)}`,
-				action: 'Correct the earning components so they total the agreed Monthly earnings.',
+				action:
+					'Correct the earning components so they total the agreed Monthly earnings.',
 			});
 		}
 	}

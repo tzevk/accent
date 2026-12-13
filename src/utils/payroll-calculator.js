@@ -20,7 +20,11 @@ import {
 	normalizeSalaryProfile,
 } from './payroll-calculation';
 import { loadPayrollRunRoster } from '@/lib/payroll-run-roster';
-import { payTermsOf } from '@/lib/salary-pay-terms';
+import {
+	PAY_TERMS_ISSUES,
+	payTermsIssueOfTerms,
+	payTermsOf,
+} from '@/lib/salary-pay-terms';
 import { loadPayrollDraftCalculation } from '@/server/payroll-drafts';
 import {
 	lockSalaryEmployees,
@@ -540,7 +544,7 @@ function recordFailure(results, failure) {
 }
 
 /** `#511/#512/#515` seams may be a plain value or a per-employee function. */
-function seamValue(value, employeeId) {
+function perEmployeeSeamValue(value, employeeId) {
 	return typeof value === 'function' ? value(employeeId) : (value ?? null);
 }
 
@@ -644,8 +648,11 @@ export function payrollGenerationRefusal(member, employeeId, month) {
 		);
 	}
 
+	// The one pay-terms issue switch lives in `salary-pay-terms`; this
+	// caller only maps its code to the generation refusal shape.
 	const terms = payTermsOf(member.salary_profile);
-	if (terms.conflicting_fields.length > 0) {
+	const issue = payTermsIssueOfTerms(terms);
+	if (issue === PAY_TERMS_ISSUES.PAY_BASIS_CONFLICTING) {
 		return new PayrollGenerationError(
 			`${who} cannot be paid for ${month}: the Salary Profile records conflicting pay terms (${terms.conflicting_fields.join(', ')}). Correct the Salary Profile terms so only the chosen Pay Basis amount is recorded.`,
 			{
@@ -656,7 +663,7 @@ export function payrollGenerationRefusal(member, employeeId, month) {
 			}
 		);
 	}
-	if (terms.pay_basis === null) {
+	if (issue === PAY_TERMS_ISSUES.PAY_BASIS_MISSING) {
 		return new PayrollGenerationError(
 			`${who} cannot be paid for ${month}: the dated Salary Profile has no explicit Pay Basis. Record Monthly earnings or Hourly wage on the Salary Profile; payroll never infers pay from CTC.`,
 			{
@@ -667,7 +674,7 @@ export function payrollGenerationRefusal(member, employeeId, month) {
 			}
 		);
 	}
-	if (terms.pay_basis === 'monthly' && terms.monthly_earnings === null) {
+	if (issue === PAY_TERMS_ISSUES.MONTHLY_EARNINGS_MISSING) {
 		return new PayrollGenerationError(
 			`${who} cannot be paid for ${month}: the monthly Salary Profile has no explicit Monthly earnings amount. Enter the agreed Monthly earnings on the dated Salary Profile.`,
 			{
@@ -678,7 +685,7 @@ export function payrollGenerationRefusal(member, employeeId, month) {
 			}
 		);
 	}
-	if (terms.pay_basis === 'hourly' && terms.hourly_wage === null) {
+	if (issue === PAY_TERMS_ISSUES.HOURLY_WAGE_MISSING) {
 		return new PayrollGenerationError(
 			`${who} cannot be paid for ${month}: the hourly Salary Profile has no explicit Hourly wage amount. Enter the agreed Hourly wage on the dated Salary Profile.`,
 			{
@@ -736,11 +743,11 @@ export async function calculateEmployeePayrollDraft(
 			month,
 			{
 				includeBonus,
-				statutory: seamValue(options.statutory, employeeId),
-				incomeTax: seamValue(options.incomeTax, employeeId),
+				statutory: perEmployeeSeamValue(options.statutory, employeeId),
+				incomeTax: perEmployeeSeamValue(options.incomeTax, employeeId),
 				// Null when no seam value was supplied: the loader resolves
 				// the traced pending adjustments from the database (#515).
-				adjustments: seamValue(options.adjustments, employeeId),
+				adjustments: perEmployeeSeamValue(options.adjustments, employeeId),
 			}
 		);
 	} finally {
@@ -869,7 +876,7 @@ const INSERT_SLIP_SQL = `INSERT INTO payroll_slips (
   ${SLIP_INSERT_COLUMNS.join(', ')}
 ) VALUES ${SLIP_PLACEHOLDER}`;
 
-function payrollToParams(payroll, member = null) {
+export function payrollToParams(payroll, member = null) {
 	return [
 		payroll.month,
 		payroll.employee_id,
@@ -908,18 +915,18 @@ function payrollToParams(payroll, member = null) {
 		n(payroll.edli) || 0,
 		n(payroll.total_employer_contributions) || 0,
 		n(payroll.employer_cost) || 0,
-		n(payroll.attendance?.standard_working_days) || 26,
+		n(payroll.attendance?.standard_working_days) ?? 26,
 		n(payroll.attendance?.days_present) || 0,
 		n(payroll.attendance?.days_absent) || 0,
 		n(payroll.attendance?.days_leave) || 0,
-		n(payroll.attendance?.payable_days) || 26,
+		n(payroll.attendance?.payable_days) ?? 26,
 		n(payroll.attendance?.lop_days) || 0,
 		n(payroll.lop_deduction) || 0,
 		n(payroll.attendance?.overtime_hours) || 0,
 		n(payroll.full_month?.gross) || 0,
-		n(payroll.pl_total) || 21,
+		n(payroll.pl_total) ?? 21,
 		n(payroll.pl_used) || 0,
-		n(payroll.pl_balance) || 21,
+		n(payroll.pl_balance) ?? 21,
 		payroll.payment_status || 'pending',
 		payroll.remarks || null,
 		n(member?.profile_id),
@@ -1373,14 +1380,19 @@ export async function generateMonthlyPayroll(
 			const empIncludeBonus =
 				includeBonus &&
 				(bonusEmployeeIds === null || bonusEmployeeIds.includes(empId));
-			const draft = await loadPayrollDraftCalculation(db, member, roster.month, {
-				includeBonus: empIncludeBonus,
-				statutory: seamValue(options.statutory, empId),
-				incomeTax: seamValue(options.incomeTax, empId),
-				adjustments:
-					options.adjustmentsByEmployee?.[empId] ??
-					seamValue(options.adjustments, empId),
-			});
+			const draft = await loadPayrollDraftCalculation(
+				db,
+				member,
+				roster.month,
+				{
+					includeBonus: empIncludeBonus,
+					statutory: perEmployeeSeamValue(options.statutory, empId),
+					incomeTax: perEmployeeSeamValue(options.incomeTax, empId),
+					adjustments:
+						options.adjustmentsByEmployee?.[empId] ??
+						perEmployeeSeamValue(options.adjustments, empId),
+				}
+			);
 			if (draft.status === 'blocked' || !draft.slip) {
 				const first = draft.blockers[0] ?? null;
 				recordFailure(
@@ -1471,8 +1483,8 @@ export async function generateMonthlyPayroll(
 	// this same transaction. Multi-row inserts return no per-row id, so the
 	// inserted slips' ids are read back by employee for the marking; a
 	// one-by-one fallback already captured its id.
-	const entriesNeedingMarking = inserted.filter((entry) =>
-		adjustmentIdsOf(entry.payroll).length > 0
+	const entriesNeedingMarking = inserted.filter(
+		(entry) => adjustmentIdsOf(entry.payroll).length > 0
 	);
 	if (entriesNeedingMarking.length > 0) {
 		const missingIds = entriesNeedingMarking.filter(
@@ -1492,9 +1504,7 @@ export async function generateMonthlyPayroll(
 				])
 			);
 			for (const entry of missingIds) {
-				entry.slipId = slipIdByEmployee.get(
-					Number(entry.payroll.employee_id)
-				);
+				entry.slipId = slipIdByEmployee.get(Number(entry.payroll.employee_id));
 			}
 		}
 		for (const entry of entriesNeedingMarking) {
@@ -1611,13 +1621,8 @@ export async function generatePayrollSlipsBatch(
 	const seenRequested = new Set();
 	for (const employeeId of employeeIds) {
 		const empId = Number(employeeId);
-		const failureId =
-			Number.isInteger(empId) && empId > 0 ? empId : employeeId;
-		if (
-			Number.isInteger(empId) &&
-			empId > 0 &&
-			seenRequested.has(empId)
-		) {
+		const failureId = Number.isInteger(empId) && empId > 0 ? empId : employeeId;
+		if (Number.isInteger(empId) && empId > 0 && seenRequested.has(empId)) {
 			continue;
 		}
 		if (Number.isInteger(empId) && empId > 0) seenRequested.add(empId);
@@ -1676,11 +1681,11 @@ export async function generatePayrollSlipsBatch(
 				(bonusEmployeeIds === null || bonusEmployeeIds.includes(empId));
 			const draft = await loadPayrollDraftCalculation(db, member, rosterMonth, {
 				includeBonus: empIncludeBonus,
-				statutory: seamValue(options.statutory, empId),
-				incomeTax: seamValue(options.incomeTax, empId),
+				statutory: perEmployeeSeamValue(options.statutory, empId),
+				incomeTax: perEmployeeSeamValue(options.incomeTax, empId),
 				adjustments:
 					options.adjustmentsByEmployee?.[empId] ??
-					seamValue(options.adjustments, empId),
+					perEmployeeSeamValue(options.adjustments, empId),
 			});
 			if (draft.status === 'blocked' || !draft.slip) {
 				const first = draft.blockers[0] ?? null;

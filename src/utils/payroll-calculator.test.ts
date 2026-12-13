@@ -38,6 +38,7 @@ import {
 	generatePayrollSlipsBatch,
 	getEffectivePayrollSchedule,
 	payrollGenerationRefusal,
+	payrollToParams,
 } from '@/utils/payroll-calculator';
 import PAYROLL_CONFIG from '@/utils/payroll-config';
 
@@ -55,7 +56,9 @@ function syntheticPayrollTime(
 	const lastDay = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
 	const days = Array.from({ length: lastDay }, (_, index) => {
 		const date = `${monthKey}-${String(index + 1).padStart(2, '0')}`;
-		const weekday = new Date(Date.UTC(year, monthNumber - 1, index + 1)).getUTCDay();
+		const weekday = new Date(
+			Date.UTC(year, monthNumber - 1, index + 1)
+		).getUTCDay();
 		const working = weekday !== 0;
 		return {
 			date,
@@ -497,13 +500,13 @@ describe('calculateEmployeePayroll — explicit monthly terms (#510)', () => {
 			excluded: [],
 		} as never);
 
-		await expect(calculateEmployeePayroll(7, '2026-06-01')).rejects.toMatchObject({
+		await expect(
+			calculateEmployeePayroll(7, '2026-06-01')
+		).rejects.toMatchObject({
 			code: 'payroll_draft_blocked',
 			status: 422,
 			employeeId: 7,
-			blockers: [
-				expect.objectContaining({ code: 'fallback_unconfirmed' }),
-			],
+			blockers: [expect.objectContaining({ code: 'fallback_unconfirmed' })],
 		});
 	});
 
@@ -517,6 +520,32 @@ describe('calculateEmployeePayroll — explicit monthly terms (#510)', () => {
 		} as never);
 
 		expect(await calculateEmployeePayroll(7, '2026-06-01')).toBeNull();
+	});
+});
+
+describe('payrollToParams — recorded zeros are persisted verbatim (#510)', () => {
+	it('keeps recorded zero payable/standard days and PL balance instead of rewriting defaults', () => {
+		const params = payrollToParams({
+			month: '2026-02-01',
+			employee_id: 7,
+			attendance: { standard_working_days: 0, payable_days: 0 },
+			pl_total: 0,
+			pl_balance: 0,
+		});
+		// Slip insert column order: standard_working_days, payable_days,
+		// pl_total, pl_balance.
+		expect(params[37]).toBe(0);
+		expect(params[41]).toBe(0);
+		expect(params[46]).toBe(0);
+		expect(params[48]).toBe(0);
+	});
+
+	it('falls back to defaults only when the values are absent', () => {
+		const params = payrollToParams({ month: '2026-02-01', employee_id: 7 });
+		expect(params[37]).toBe(26);
+		expect(params[41]).toBe(26);
+		expect(params[46]).toBe(21);
+		expect(params[48]).toBe(21);
 	});
 });
 
@@ -1380,9 +1409,7 @@ describe('payroll generation — locked terms, recorded provenance and durable u
 		).rejects.toMatchObject({
 			code: 'payroll_draft_blocked',
 			status: 422,
-			blockers: [
-				expect.objectContaining({ code: 'fallback_unconfirmed' }),
-			],
+			blockers: [expect.objectContaining({ code: 'fallback_unconfirmed' })],
 		});
 		// Nothing was deleted or inserted: the saved draft survives intact.
 		expect(deleted).toEqual([]);

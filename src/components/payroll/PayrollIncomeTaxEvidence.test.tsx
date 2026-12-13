@@ -80,8 +80,7 @@ describe('PayrollIncomeTaxEvidence', () => {
 				.value
 		).toBe('960000');
 		expect(
-			(screen.getByLabelText('Opening tax deducted') as HTMLInputElement)
-				.value
+			(screen.getByLabelText('Opening tax deducted') as HTMLInputElement).value
 		).toBe('');
 	});
 
@@ -103,15 +102,14 @@ describe('PayrollIncomeTaxEvidence', () => {
 				expect.objectContaining({
 					employee_id: 11,
 					month: '2026-10-01',
-					opening_taxable_earnings: 960000,
-					opening_tax_deducted: 62000,
-					other_incomes: 0,
+					// Typed strings are sent verbatim for Decimal parsing.
+					opening_taxable_earnings: '960000',
+					opening_tax_deducted: '62000',
+					other_incomes: '0',
 					opening_through_month: '2026-09-01',
 				})
 			)
 		);
-		expect(
-			await screen.findByText(/Income tax evidence saved/)
-		).toBeTruthy();
+		expect(await screen.findByText(/Income tax evidence saved/)).toBeTruthy();
 	});
 });

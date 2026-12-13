@@ -134,8 +134,7 @@ export function buildPayrollTimeReview(input: {
 			if (!Number.isFinite(hours) || hours <= 0) continue;
 			const minutes = Math.round(hours * 60);
 			if (minutes <= 0) continue;
-			projectMinutesByDate[date] =
-				(projectMinutesByDate[date] ?? 0) + minutes;
+			projectMinutesByDate[date] = (projectMinutesByDate[date] ?? 0) + minutes;
 			(projectEvidenceByDate[date] ??= []).push({
 				project_code: project.project_code,
 				project_name: project.project_name,
@@ -161,9 +160,10 @@ export function buildPayrollTimeReview(input: {
 		employmentEnd: resolved.end,
 		employmentInvalid: resolved.issue === 'employment_dates_invalid',
 		confirmationsByDate: input.confirmationsByDate,
-		standardMinutesPerDay: Math.round(
-			input.timesheet.settings.standard_working_hours * 60
-		),
+		// Payroll prices overtime as every minute above eight hours
+		// (#507/#509): the review classifies at the same fixed 480-minute
+		// split regardless of the configurable Timesheet standard day.
+		standardMinutesPerDay: 480,
 	});
 
 	return {
@@ -256,10 +256,7 @@ export async function confirmPayrollTime(
 			month: input.month,
 			date: target.date,
 			outcome: input.outcome,
-			minutes: confirmationMinutes(
-				classified.candidate_minutes,
-				input.outcome
-			),
+			minutes: confirmationMinutes(classified.candidate_minutes, input.outcome),
 			inputFingerprint: classified.input_fingerprint,
 			actorUserId: input.actorUserId,
 			note: input.note ?? null,

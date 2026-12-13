@@ -18,7 +18,10 @@ import {
 	loadFrozenPayrollRunRoster,
 	loadPayrollRunRoster,
 } from '@/lib/payroll-run-roster';
-import { payTermsOf } from '@/lib/salary-pay-terms';
+import {
+	PAY_TERMS_ISSUES,
+	payTermsIssueOfProfile,
+} from '@/lib/salary-pay-terms';
 import {
 	findStalePayrollEmployees,
 	loadStalePayrollEmployees,
@@ -40,11 +43,12 @@ export const SALARY_ISSUE = Object.freeze({
 	INVALID_CTC: 'salary_ctc_invalid',
 	// Explicit Pay Basis readiness (#514): the codes generation refuses on.
 	// The CTC codes above stay for cost reporting; payroll readiness and
-	// finalization gate on these instead.
-	PAY_BASIS_MISSING: 'pay_basis_missing',
-	MONTHLY_EARNINGS_MISSING: 'monthly_earnings_missing',
-	HOURLY_WAGE_MISSING: 'hourly_wage_missing',
-	PAY_BASIS_CONFLICTING: 'pay_basis_conflicting',
+	// finalization gate on these instead. Values come from the one
+	// pay-terms issue switch in `salary-pay-terms`.
+	PAY_BASIS_MISSING: PAY_TERMS_ISSUES.PAY_BASIS_MISSING,
+	MONTHLY_EARNINGS_MISSING: PAY_TERMS_ISSUES.MONTHLY_EARNINGS_MISSING,
+	HOURLY_WAGE_MISSING: PAY_TERMS_ISSUES.HOURLY_WAGE_MISSING,
+	PAY_BASIS_CONFLICTING: PAY_TERMS_ISSUES.PAY_BASIS_CONFLICTING,
 });
 
 /**
@@ -68,22 +72,9 @@ export function salaryIssueOf(member) {
 export function payTermsIssueOf(member) {
 	if (!member) return null;
 	if (member.pay_terms_issue !== undefined) return member.pay_terms_issue;
-	// Same derivation as the roster's `payrollRunPayTermsIssue`, kept on the
-	// pure terms projection so hand-built/older members agree with the loader.
-	const profile = member.salary_profile ?? null;
-	if (!profile) return null;
-	const terms = payTermsOf(profile);
-	if (terms.conflicting_fields.length > 0) {
-		return SALARY_ISSUE.PAY_BASIS_CONFLICTING;
-	}
-	if (terms.pay_basis === null) return SALARY_ISSUE.PAY_BASIS_MISSING;
-	if (terms.pay_basis === 'monthly' && terms.monthly_earnings === null) {
-		return SALARY_ISSUE.MONTHLY_EARNINGS_MISSING;
-	}
-	if (terms.pay_basis === 'hourly' && terms.hourly_wage === null) {
-		return SALARY_ISSUE.HOURLY_WAGE_MISSING;
-	}
-	return null;
+	// The one switch in `salary-pay-terms`, so hand-built/older members
+	// agree with the roster loader that recorded `pay_terms_issue`.
+	return payTermsIssueOfProfile(member.salary_profile ?? null);
 }
 
 /** The roster's salary issue code as a sentence a route can return. */
@@ -136,6 +127,26 @@ export function payrollPeriod(month) {
 		// rather than the caller's raw string — payroll_slips.month is a DATE.
 		month: `${match[1]}-${match[2]}-01`,
 	};
+}
+
+/**
+ * The one `YYYY-MM` month parser for payroll preview/review routes:
+ * accepts `YYYY-MM` or `YYYY-MM-01` (built on `payrollPeriod`, so the
+ * month range rule lives in exactly one place) and returns `YYYY-MM`
+ * or null. A day other than the 01st is not a payroll month.
+ */
+export function normalizePayrollMonth(raw) {
+	if (raw == null) return null;
+	const text = String(raw).trim();
+	if (text.length === 10 && text.slice(8) !== '01') return null;
+	const period = payrollPeriod(text);
+	return period ? period.month.slice(0, 7) : null;
+}
+
+/** The one positive-integer employee-id parser for payroll routes. */
+export function parsePayrollEmployeeId(raw) {
+	const value = Number(raw);
+	return Number.isInteger(value) && value > 0 ? value : null;
 }
 
 /**
@@ -295,7 +306,7 @@ export async function withPayrollRunWriteLock(month, fn) {
  * named while Finalize reports it as unexpected or reopens the month.
  */
 export async function findMonthSlips(db, month) {
-		const [slips] = await db.execute(
+	const [slips] = await db.execute(
 		`SELECT ps.id, ps.employee_id, ps.payment_status, ps.payment_date,
               ps.payment_reference, ps.gross, ps.total_earnings,
               ps.total_deductions, ps.net_pay, ps.pt,

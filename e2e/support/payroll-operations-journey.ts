@@ -12,6 +12,7 @@ import { expect, type Page } from '@playwright/test';
 import {
 	PAYROLL_OPERATIONS_MONEY,
 	type PayrollStoredSlipState,
+	type PayrollStoredUse,
 } from '../fixtures/payroll-operations.ts';
 
 /** The fixture fields the authored slip and snapshot assertions read. */
@@ -237,12 +238,38 @@ export function expectStoredSlipsMatchAuthoredFixture(
 		expect(day.blocker_code).toBeNull();
 		expect(day.input_fingerprint).toMatch(/^[0-9a-f]{32}$/);
 		const isProjectDay = day.source === 'project' && day.minutes === 480;
-		const isNonWorkingDay =
-			day.source === 'non_working' && day.minutes === 0;
+		const isNonWorkingDay = day.source === 'non_working' && day.minutes === 0;
 		expect(isProjectDay || isNonWorkingDay).toBe(true);
 		if (isProjectDay) projectDays += 1;
 	}
 	expect(projectDays).toBeGreaterThan(0);
+}
+
+/**
+ * Exactly one durable salary use per Employee for the month, recorded at
+ * generation with that Employee's exact agreement. Finalization records
+ * the same employee/month/agreement identity, and the use table's unique
+ * key excludes evidence, so publishing keeps the first generation row
+ * instead of adding a second `payroll_finalization` row. One use per
+ * Employee is therefore the exactly-once proof for blocked, concurrent
+ * and repeat finalize attempts alike.
+ */
+export function expectOnePayrollUsePerEmployee(
+	uses: readonly PayrollStoredUse[],
+	employees: readonly { employeeId: number; profileId: number }[],
+	month: string
+): void {
+	expect(uses).toHaveLength(employees.length);
+	for (const employee of employees) {
+		const own = uses.filter((use) => use.employeeId === employee.employeeId);
+		expect(own).toHaveLength(1);
+		expect(own[0]).toMatchObject({
+			month,
+			agreementId: employee.profileId,
+			agreementSource: 'employee_salary_profile',
+			evidence: 'payroll_generation',
+		});
+	}
 }
 
 /* ── run lifecycle requests (#514) ─────────────────────────────────── */
@@ -397,24 +424,27 @@ export async function putSlipPayment(
 		payment_reference?: string;
 	}
 ): Promise<{ status: number; body: PayrollLifecycleBody }> {
-	return page.evaluate(async (payload: Record<string, unknown>) => {
-		const response = await fetch('/api/payroll/slips', {
-			method: 'PUT',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify(payload),
-		});
-		const text = await response.text();
-		let parsed: PayrollLifecycleBody;
-		try {
-			parsed =
-				text.trim() === ''
-					? { success: false, error: 'Empty response body' }
-					: (JSON.parse(text) as PayrollLifecycleBody);
-		} catch {
-			parsed = { success: false, error: text.slice(0, 500) };
-		}
-		return { status: response.status, body: parsed };
-	}, { ...body });
+	return page.evaluate(
+		async (payload: Record<string, unknown>) => {
+			const response = await fetch('/api/payroll/slips', {
+				method: 'PUT',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify(payload),
+			});
+			const text = await response.text();
+			let parsed: PayrollLifecycleBody;
+			try {
+				parsed =
+					text.trim() === ''
+						? { success: false, error: 'Empty response body' }
+						: (JSON.parse(text) as PayrollLifecycleBody);
+			} catch {
+				parsed = { success: false, error: text.slice(0, 500) };
+			}
+			return { status: response.status, body: parsed };
+		},
+		{ ...body }
+	);
 }
 
 /** GET the readiness contract (runs route) for one month. */

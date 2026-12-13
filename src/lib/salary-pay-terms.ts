@@ -1,4 +1,4 @@
-import { R, toNumber } from '@/lib/money';
+import { moneyOrNull } from '@/lib/money';
 
 /**
  * Explicit Pay Basis terms on a dated Salary Profile (#504).
@@ -54,14 +54,48 @@ export function isSalaryPayBasis(value: unknown): value is SalaryPayBasis {
 	return value === 'monthly' || value === 'hourly';
 }
 
-function amountOf(value: unknown): number | null {
-	if (!isSalaryPayTermPresent(value)) return null;
-	try {
-		const amount = R(value as string | number);
-		return amount.isFinite() && !amount.isNegative() ? toNumber(amount) : null;
-	} catch {
-		return null;
+/**
+ * The one readiness issue switch for explicit Pay Basis terms. Roster
+ * readiness, finalize gating and generation refusal all derive their
+ * code here so the three surfaces can never disagree on a gap; each
+ * caller maps the code to its own error shape.
+ */
+export const PAY_TERMS_ISSUES = {
+	PAY_BASIS_MISSING: 'pay_basis_missing',
+	MONTHLY_EARNINGS_MISSING: 'monthly_earnings_missing',
+	HOURLY_WAGE_MISSING: 'hourly_wage_missing',
+	PAY_BASIS_CONFLICTING: 'pay_basis_conflicting',
+} as const;
+
+export type PayTermsIssue =
+	(typeof PAY_TERMS_ISSUES)[keyof typeof PAY_TERMS_ISSUES];
+
+/** The explicit-terms gap of one projected agreement, or null when it can price. */
+export function payTermsIssueOfTerms(
+	terms: Pick<
+		SalaryPayTerms,
+		'pay_basis' | 'monthly_earnings' | 'hourly_wage' | 'conflicting_fields'
+	>
+): PayTermsIssue | null {
+	if (terms.conflicting_fields.length > 0) {
+		return PAY_TERMS_ISSUES.PAY_BASIS_CONFLICTING;
 	}
+	if (terms.pay_basis === null) return PAY_TERMS_ISSUES.PAY_BASIS_MISSING;
+	if (terms.pay_basis === 'monthly' && terms.monthly_earnings === null) {
+		return PAY_TERMS_ISSUES.MONTHLY_EARNINGS_MISSING;
+	}
+	if (terms.pay_basis === 'hourly' && terms.hourly_wage === null) {
+		return PAY_TERMS_ISSUES.HOURLY_WAGE_MISSING;
+	}
+	return null;
+}
+
+/** The explicit-terms gap of one stored profile, or null when it can price. */
+export function payTermsIssueOfProfile(
+	profile: Record<string, unknown> | null | undefined
+): PayTermsIssue | null {
+	if (!profile) return null;
+	return payTermsIssueOfTerms(payTermsOf(profile));
 }
 
 /**
@@ -73,9 +107,9 @@ export function payTermsOf(
 ): SalaryPayTerms {
 	const storedBasis = profile?.pay_basis;
 	const payBasis = isSalaryPayBasis(storedBasis) ? storedBasis : null;
-	const monthlyEarnings = amountOf(profile?.monthly_earnings);
-	const hourlyWage = amountOf(profile?.hourly_wage);
-	const overtimeRate = amountOf(profile?.overtime_rate);
+	const monthlyEarnings = moneyOrNull(profile?.monthly_earnings);
+	const hourlyWage = moneyOrNull(profile?.hourly_wage);
+	const overtimeRate = moneyOrNull(profile?.overtime_rate);
 
 	const missingFields: SalaryPayTermField[] = [];
 	const conflictingFields: SalaryPayTermField[] = [];
@@ -157,9 +191,7 @@ export function salaryPayTermsProblem(input: {
 	return null;
 }
 
-export function salaryPayTermsMessage(
-	problem: SalaryPayTermsProblem
-): string {
+export function salaryPayTermsMessage(problem: SalaryPayTermsProblem): string {
 	switch (problem.code) {
 		case 'invalid_basis':
 			return 'Pay Basis must be Monthly earnings or Hourly wage';

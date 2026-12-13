@@ -286,6 +286,36 @@ describe('salary-sheet export — recorded salary context (#441)', () => {
 		expect(row.getCell(40).value).toBe(42000);
 	});
 
+	it('writes hourly regular pay as its own numeric column so earnings reconcile (#509)', async () => {
+		grant('payroll:read');
+		mockDb({
+			slips: [
+				{
+					...SLIP,
+					basic: '0.00',
+					calculation_snapshot: {
+						version: 1,
+						pay_basis: 'hourly',
+						earnings: {
+							hourly_regular_amount: 38400,
+							overtime_amount: 600,
+						},
+					},
+				},
+			],
+		});
+
+		const res = await get(`?month=${MONTH}`);
+
+		expect(res.status).toBe(200);
+		const sheet = await workbookSheet(res);
+		const row = sheet.getRow(7);
+		expect(sheet.getRow(6).getCell(42).value).toBe('HOURLY REGULAR PAY');
+		expect(sheet.getRow(6).getCell(43).value).toBe('MONTHLY EARNINGS');
+		expect(row.getCell(42).value).toBe(38400);
+		expect(row.getCell(43).value).toBe(0);
+	});
+
 	it('writes the Contract sheet’s in-hand amount as the stored net pay (#513)', async () => {
 		grant('payroll:read');
 		mockDb({

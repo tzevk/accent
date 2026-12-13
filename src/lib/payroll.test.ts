@@ -90,8 +90,9 @@ interface ComponentRows {
 }
 
 const amountOf = (components: ComponentRows, code: string) =>
-	components.earnings.concat(components.deductions).find((row) => row.code === code)
-		?.amount;
+	components.earnings
+		.concat(components.deductions)
+		.find((row) => row.code === code)?.amount;
 
 describe('recordedSlipComponents — February reads stored amounts verbatim (#513)', () => {
 	it('keeps a February slip whose stored PT is not ₹300 at its stored PT, deductions and net', () => {
@@ -177,7 +178,9 @@ describe('recordedSlipComponents — stored components without repricing (#513)'
 			...legacyRow,
 			calculation_snapshot: {
 				...FEBRUARY_SLIP.calculation_snapshot,
-				adjustments: [{ code: 'correction', label: 'Correction', amount: -250 }],
+				adjustments: [
+					{ code: 'correction', label: 'Correction', amount: -250 },
+				],
 				totals: {},
 			},
 		});
@@ -199,6 +202,83 @@ describe('recordedSlipComponents — stored components without repricing (#513)'
 		const components = recordedSlipComponents(row);
 
 		expect(components.employerCost).toBe(56762);
+	});
+});
+
+describe('recordedSlipComponents — basis earnings lines (#509/#513)', () => {
+	it('shows hourly regular pay as its own line so earnings sum to gross', () => {
+		const components = recordedSlipComponents({
+			...FEBRUARY_SLIP,
+			basic: '0.00',
+			hra: '0.00',
+			conveyance: '0.00',
+			call_allowance: '0.00',
+			total_earnings: '39000.00',
+			gross: '39000.00',
+			adjustment_amount: '0.00',
+			calculation_snapshot: {
+				version: 1,
+				pay_basis: 'hourly',
+				earnings: { hourly_regular_amount: 38400, overtime_amount: 600 },
+				deductions: { loan_recovery: 0, advance_deduction: 0 },
+				adjustments: [],
+				totals: { adjustment_amount: 0 },
+			},
+		});
+		expect(components.earnings).toContainEqual({
+			code: 'hourly_regular',
+			label: 'HOURLY REGULAR PAY',
+			amount: 38400,
+		});
+		const earningsSum = components.earnings.reduce(
+			(sum, row) => sum + row.amount,
+			0
+		);
+		expect(earningsSum).toBe(components.gross);
+	});
+
+	it('shows single-component monthly earnings as its own line so earnings sum to gross', () => {
+		const components = recordedSlipComponents({
+			...FEBRUARY_SLIP,
+			basic: '0.00',
+			hra: '0.00',
+			conveyance: '0.00',
+			call_allowance: '0.00',
+			total_earnings: '31500.00',
+			gross: '31500.00',
+			adjustment_amount: '0.00',
+			calculation_snapshot: {
+				version: 1,
+				pay_basis: 'monthly',
+				monthly_preview: {
+					components: [{ code: 'monthly_earnings', label: 'Monthly earnings' }],
+				},
+				earnings: { monthly_earnings_prorated: 31500, overtime_amount: 0 },
+				deductions: { loan_recovery: 0, advance_deduction: 0 },
+				adjustments: [],
+				totals: { adjustment_amount: 0 },
+			},
+		});
+		expect(components.earnings).toContainEqual({
+			code: 'monthly_earnings',
+			label: 'MONTHLY EARNINGS',
+			amount: 31500,
+		});
+		const earningsSum = components.earnings.reduce(
+			(sum, row) => sum + row.amount,
+			0
+		);
+		expect(earningsSum).toBe(components.gross);
+	});
+
+	it('does not add a basis line when monthly components already price the heads', () => {
+		const components = recordedSlipComponents(FEBRUARY_SLIP);
+		expect(components.earnings.map((row) => row.code)).not.toContain(
+			'monthly_earnings'
+		);
+		expect(components.earnings.map((row) => row.code)).not.toContain(
+			'hourly_regular'
+		);
 	});
 });
 

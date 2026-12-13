@@ -52,7 +52,10 @@ import {
 } from '@/lib/logged-hours';
 import { resolveLoggedHoursEmployeeId } from '@/lib/logged-hours-source';
 import { resolveSalaryCtc, type SalaryCtcSource } from '@/lib/salary-ctc';
-import { payTermsOf } from '@/lib/salary-pay-terms';
+import {
+	payTermsIssueOfProfile,
+	type PayTermsIssue,
+} from '@/lib/salary-pay-terms';
 import {
 	resolveSalaryAgreementAt,
 	salaryMonthAnchor,
@@ -88,27 +91,17 @@ export type PayrollRunSalaryIssue =
  * even when its CTC resolves. The overtime rate is deliberately excluded:
  * it is required only when overtime exists, which draft pricing checks.
  */
-export type PayrollRunPayTermsIssue =
-	| 'pay_basis_missing'
-	| 'monthly_earnings_missing'
-	| 'hourly_wage_missing'
-	| 'pay_basis_conflicting';
+export type PayrollRunPayTermsIssue = PayTermsIssue;
 
-/** The explicit-terms gap of one selected agreement, or null when it can price. */
+/**
+ * The explicit-terms gap of one selected agreement, or null when it can
+ * price. Derived by the one switch in `salary-pay-terms` so roster
+ * readiness, finalize gating and generation refusal agree on every code.
+ */
 export function payrollRunPayTermsIssue(
 	profile: Record<string, unknown> | null | undefined
 ): PayrollRunPayTermsIssue | null {
-	if (!profile) return null;
-	const terms = payTermsOf(profile);
-	if (terms.conflicting_fields.length > 0) return 'pay_basis_conflicting';
-	if (terms.pay_basis === null) return 'pay_basis_missing';
-	if (terms.pay_basis === 'monthly' && terms.monthly_earnings === null) {
-		return 'monthly_earnings_missing';
-	}
-	if (terms.pay_basis === 'hourly' && terms.hourly_wage === null) {
-		return 'hourly_wage_missing';
-	}
-	return null;
+	return payTermsIssueOfProfile(profile);
 }
 
 /**
@@ -775,7 +768,11 @@ function hasWorkOutsideEmployment(
 export function payrollRunPayStream(
 	salaryType: string | null | undefined
 ): PayrollRunPayStream {
-	if (salaryType === null || salaryType === undefined || salaryType.trim() === '')
+	if (
+		salaryType === null ||
+		salaryType === undefined ||
+		salaryType.trim() === ''
+	)
 		return 'unresolved';
 	return salaryType.trim().toLowerCase() === 'contract'
 		? 'contract'
@@ -791,8 +788,13 @@ function employmentInMonth(
 	end: string | null,
 	monthStart: string,
 	monthEnd: string
-): { joined_in_month: boolean; left_in_month: boolean; partial_month: boolean } {
-	const joined_in_month = start !== null && start > monthStart && start <= monthEnd;
+): {
+	joined_in_month: boolean;
+	left_in_month: boolean;
+	partial_month: boolean;
+} {
+	const joined_in_month =
+		start !== null && start > monthStart && start <= monthEnd;
 	const left_in_month = end !== null && end >= monthStart && end < monthEnd;
 	return {
 		joined_in_month,
@@ -923,13 +925,12 @@ function buildReview(
 
 	const members: PayrollRunReviewMember[] = sources.map((member) => {
 		const hasSlip = slips === null ? null : slips.has(member.employee_id);
-		const { joined_in_month, left_in_month, partial_month } =
-			employmentInMonth(
-				parseDay(member.employment_start),
-				parseDay(member.employment_end),
-				monthStart,
-				monthEnd
-			);
+		const { joined_in_month, left_in_month, partial_month } = employmentInMonth(
+			parseDay(member.employment_start),
+			parseDay(member.employment_end),
+			monthStart,
+			monthEnd
+		);
 		return {
 			employee_id: member.employee_id,
 			employee_code: member.employee_code,

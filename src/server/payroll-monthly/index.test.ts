@@ -23,10 +23,19 @@ const {
 } = await import('./index');
 
 function day(date: string, overrides: Record<string, unknown> = {}) {
-	const weekend = ['2026-02-01', '2026-02-08', '2026-02-15', '2026-02-22'].includes(date);
+	const weekend = [
+		'2026-02-01',
+		'2026-02-08',
+		'2026-02-15',
+		'2026-02-22',
+	].includes(date);
 	return {
 		date,
-		day_type: weekend ? 'weekly_off' : date === '2026-02-10' ? 'holiday' : 'working',
+		day_type: weekend
+			? 'weekly_off'
+			: date === '2026-02-10'
+				? 'holiday'
+				: 'working',
 		attendance_status: weekend || date === '2026-02-10' ? null : 'P',
 		leave_days: 0,
 		minutes: 480,
@@ -91,7 +100,10 @@ describe('loadMonthlyPayrollPreview', () => {
 		expect(preview.payable_days).toBe(23);
 		expect(preview.monthly_earnings_prorated).toBe(31500);
 		expect(preview.components).toEqual([
-			expect.objectContaining({ code: 'monthly_earnings', prorated_amount: 31500 }),
+			expect.objectContaining({
+				code: 'monthly_earnings',
+				prorated_amount: 31500,
+			}),
 		]);
 	});
 
@@ -136,20 +148,27 @@ describe('loadMonthlyPayrollPreview', () => {
 
 		const preview = await loadMonthlyPayrollPreview(11, '2026-02');
 		expect(preview.status).toBe('blocked');
-		expect(preview.blockers.map((b) => b.code)).toContain('pay_basis_not_monthly');
+		expect(preview.blockers.map((b) => b.code)).toContain(
+			'pay_basis_not_monthly'
+		);
 	});
 
 	it('names an ambiguous dated profile instead of picking one', async () => {
 		mocks.loadPayrollRunRoster.mockResolvedValue({
 			month: '2026-02-01',
 			members: [
-				member({ salary_profile: null, salary_issue: 'salary_profile_ambiguous' }),
+				member({
+					salary_profile: null,
+					salary_issue: 'salary_profile_ambiguous',
+				}),
 			],
 			excluded: [],
 		});
 
 		const preview = await loadMonthlyPayrollPreview(11, '2026-02');
-		expect(preview.blockers.map((b) => b.code)).toContain('salary_profile_ambiguous');
+		expect(preview.blockers.map((b) => b.code)).toContain(
+			'salary_profile_ambiguous'
+		);
 		expect(preview.monthly_earnings_prorated).toBeNull();
 	});
 
@@ -160,20 +179,26 @@ describe('loadMonthlyPayrollPreview', () => {
 			excluded: [],
 		});
 
-		await expect(loadMonthlyPayrollPreview(99, '2026-02')).rejects.toMatchObject({
+		await expect(
+			loadMonthlyPayrollPreview(99, '2026-02')
+		).rejects.toMatchObject({
 			status: 404,
 			code: 'employee_not_in_month_roster',
 		});
-		await expect(loadMonthlyPayrollPreview(99, '2026-02')).rejects.toBeInstanceOf(
-			MonthlyPreviewError
-		);
+		await expect(
+			loadMonthlyPayrollPreview(99, '2026-02')
+		).rejects.toBeInstanceOf(MonthlyPreviewError);
 	});
 
 	it('rejects invalid employee and month before reading the database', async () => {
-		await expect(loadMonthlyPayrollPreview(0, '2026-02')).rejects.toMatchObject({
-			code: 'invalid_input',
-		});
-		await expect(loadMonthlyPayrollPreview(11, '2026-13')).rejects.toMatchObject({
+		await expect(loadMonthlyPayrollPreview(0, '2026-02')).rejects.toMatchObject(
+			{
+				code: 'invalid_input',
+			}
+		);
+		await expect(
+			loadMonthlyPayrollPreview(11, '2026-13')
+		).rejects.toMatchObject({
 			code: 'invalid_month',
 		});
 		expect(mocks.dbConnect).not.toHaveBeenCalled();
@@ -189,6 +214,25 @@ describe('monthlyEarningComponentsOf', () => {
 				code: 'monthly_earnings',
 				label: 'Monthly earnings',
 				amount: 31500,
+				depends_on_payment_days: true,
+			},
+		]);
+	});
+
+	it('ignores zero-only override heads so a TDS-only manual override keeps the agreed amount', () => {
+		// HR sets is_manual_override for TDS% alone; the other_allowances
+		// DB default 0.00 must not flip the basis to a sole ₹0 head.
+		expect(
+			monthlyEarningComponentsOf({
+				is_manual_override: 1,
+				other_allowances: '0.00',
+				monthly_earnings: '44000.00',
+			})
+		).toEqual([
+			{
+				code: 'monthly_earnings',
+				label: 'Monthly earnings',
+				amount: 44000,
 				depends_on_payment_days: true,
 			},
 		]);

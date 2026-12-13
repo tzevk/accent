@@ -709,16 +709,24 @@ export async function readPayrollRunState(
  * the run row (by id), every slip of those Employees (real generation or
  * authored), its frozen rosters, salary-use rows, employer-cost allocations
  * and audits. This is the mixed-roster companion to `readPayrollRunState`,
- * which reads the single authored slip of the operations fixtures.
+ * which reads the single authored slip of the operations fixtures. When
+ * `month` (`YYYY-MM-01`) is given, slips and uses are scoped to that
+ * month so other months of the same Employees never pollute the counts.
  */
 export async function readPayrollMonthState(
 	connection: Connection,
-	input: { runId: number; employeeIds: readonly number[] }
+	input: {
+		runId: number;
+		employeeIds: readonly number[];
+		month?: string;
+	}
 ): Promise<PayrollRunState> {
 	if (input.employeeIds.length === 0) {
 		throw new Error('[payroll-operations] month state needs an employee.');
 	}
 	const placeholders = input.employeeIds.map(() => '?').join(', ');
+	const monthFilter = input.month ? ' AND month = ?' : '';
+	const monthParams = input.month ? [input.month] : [];
 	const [runRows] = await connection.execute<PayrollRunRow[]>(
 		`SELECT id, status, total_employees, total_gross, total_deductions,
             total_net_pay, total_employer_contribution, finalized_by, finalized_at
@@ -732,9 +740,9 @@ export async function readPayrollMonthState(
             payment_reference, total_earnings, total_deductions, net_pay,
             employer_cost, calculation_snapshot
        FROM payroll_slips
-      WHERE employee_id IN (${placeholders})
+      WHERE employee_id IN (${placeholders})${monthFilter}
       ORDER BY employee_id, id`,
-		[...input.employeeIds]
+		[...input.employeeIds, ...monthParams]
 	);
 	const [rosterRows] = await connection.execute<PayrollRosterRow[]>(
 		`SELECT run_id, month, version, frozen_by, members
@@ -746,9 +754,9 @@ export async function readPayrollMonthState(
 	const [useRows] = await connection.execute<PayrollUseRow[]>(
 		`SELECT employee_id, month, agreement_id, agreement_source, evidence
        FROM employee_salary_payroll_use
-      WHERE employee_id IN (${placeholders})
+      WHERE employee_id IN (${placeholders})${monthFilter}
       ORDER BY id`,
-		[...input.employeeIds]
+		[...input.employeeIds, ...monthParams]
 	);
 	const slipIds = slipRows.map((row) => Number(row.id));
 	const allocationRows: PayrollAllocationRow[] = [];
@@ -1345,9 +1353,7 @@ async function seedSlip(
 			payment.paymentDate,
 			null,
 			`${RUN_REMARK_PREFIX} ${namespace} disposable fixture`,
-			calculationSnapshot === null
-				? null
-				: JSON.stringify(calculationSnapshot),
+			calculationSnapshot === null ? null : JSON.stringify(calculationSnapshot),
 		]
 	);
 	const slipId = Number(result.insertId);

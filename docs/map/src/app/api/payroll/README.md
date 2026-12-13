@@ -7,25 +7,25 @@ Read [ADR-0008](../../../../../../docs/adr/0008-payroll-run-lock-and-route-tree.
 
 ## Entry points
 
-| Area                                                 | Guide or file                                                                                                                              |
-| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| Run lifecycle: read, finalize, mark paid, reopen     | [runs/](runs/README.md)                                                                                                                    |
-| Shared run lock, audit, company-sheet projection     | [_lib/](_lib/README.md)                                                                                                                    |
-| Slip listing, payment edits, deletion, company sheet | [slips/](slips/README.md)                                                                                                                  |
-| Component-rate CRUD and current values               | [schedules/](schedules/README.md)                                                                                                          |
-| DA schedule facade and current DA                    | [da-schedule/](da-schedule/README.md)                                                                                                      |
-| Salary agreement commands and directory reads        | [salary-profile/](salary-profile/README.md)                                                                                                |
-| Generate/preview a month                             | [generate/route.js](../../../../../../src/app/api/payroll/generate/route.js)                                                               |
-| Signed adjustments from paid slips (#515): record/list | [adjustments/route.ts](../../../../../../src/app/api/payroll/adjustments/route.ts)                                                     |
-| HR time review: day minutes, evidence, confirmations | [time-review/route.ts](../../../../../../src/app/api/payroll/time-review/route.ts)                                                     |
-| Daily overtime preview: fixed-480 split at explicit rates | [overtime-preview/route.ts](../../../../../../src/app/api/payroll/overtime-preview/route.ts)                                   |
-| Monthly earnings preview: payable days, prorated components | [monthly-preview/route.ts](../../../../../../src/app/api/payroll/monthly-preview/route.ts)                                           |
-| Income tax evidence: period openings, prior slips, HR resolution | [income-tax-evidence/route.ts](../../../../../../src/app/api/payroll/income-tax-evidence/route.ts)                                   |
-| Bulk slip PDF                                        | [bulk-pdf/route.js](../../../../../../src/app/api/payroll/bulk-pdf/route.js)                                                               |
-| Excel pay sheet                                      | [export-sheet/route.js](../../../../../../src/app/api/payroll/export-sheet/route.js)                                                       |
-| Salary Profile directory projection                  | [employees-with-profiles/route.js](../../../../../../src/app/api/payroll/employees-with-profiles/route.js)                                 |
-| Test permission/audit helpers                        | [test-perms.ts](../../../../../../src/app/api/payroll/test-perms.ts), [audit-rows.ts](../../../../../../src/app/api/payroll/audit-rows.ts) |
-| Cross-route figure proof                             | [slip-figures.test.ts](../../../../../../src/app/api/payroll/slip-figures.test.ts)                                                         |
+| Area                                                             | Guide or file                                                                                                                              |
+| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| Run lifecycle: read, finalize, mark paid, reopen                 | [runs/](runs/README.md)                                                                                                                    |
+| Shared run lock, audit, company-sheet projection                 | [_lib/](_lib/README.md)                                                                                                                    |
+| Slip listing, payment edits, deletion, company sheet             | [slips/](slips/README.md)                                                                                                                  |
+| Component-rate CRUD and current values                           | [schedules/](schedules/README.md)                                                                                                          |
+| DA schedule facade and current DA                                | [da-schedule/](da-schedule/README.md)                                                                                                      |
+| Salary agreement commands and directory reads                    | [salary-profile/](salary-profile/README.md)                                                                                                |
+| Generate/preview a month                                         | [generate/route.js](../../../../../../src/app/api/payroll/generate/route.js)                                                               |
+| Signed adjustments from paid slips (#515): record/list           | [adjustments/route.ts](../../../../../../src/app/api/payroll/adjustments/route.ts)                                                         |
+| HR time review: day minutes, evidence, confirmations             | [time-review/route.ts](../../../../../../src/app/api/payroll/time-review/route.ts)                                                         |
+| Daily overtime preview: fixed-480 split at explicit rates        | [overtime-preview/route.ts](../../../../../../src/app/api/payroll/overtime-preview/route.ts)                                               |
+| Monthly earnings preview: payable days, prorated components      | [monthly-preview/route.ts](../../../../../../src/app/api/payroll/monthly-preview/route.ts)                                                 |
+| Income tax evidence: period openings, prior slips, HR resolution | [income-tax-evidence/route.ts](../../../../../../src/app/api/payroll/income-tax-evidence/route.ts)                                         |
+| Bulk slip PDF                                                    | [bulk-pdf/route.js](../../../../../../src/app/api/payroll/bulk-pdf/route.js)                                                               |
+| Excel pay sheet                                                  | [export-sheet/route.js](../../../../../../src/app/api/payroll/export-sheet/route.js)                                                       |
+| Salary Profile directory projection                              | [employees-with-profiles/route.js](../../../../../../src/app/api/payroll/employees-with-profiles/route.js)                                 |
+| Test permission/audit helpers                                    | [test-perms.ts](../../../../../../src/app/api/payroll/test-perms.ts), [audit-rows.ts](../../../../../../src/app/api/payroll/audit-rows.ts) |
+| Cross-route figure proof                                         | [slip-figures.test.ts](../../../../../../src/app/api/payroll/slip-figures.test.ts)                                                         |
 
 ## Authorization
 
@@ -63,7 +63,7 @@ There is no payroll import route in this subtree. The PDF and Excel downloads ar
 
 [generate/route.js](../../../../../../src/app/api/payroll/generate/route.js) has five modes: single `employee_id`, batch `employee_ids`, `all`, `preview`, and single explicit `regenerate: true` (#510).
 
-- All modes use `loadPayrollRunRoster` for membership and the covering Salary Profile, priced through [`payroll-drafts`](../../../../server/payroll-drafts/README.md) from explicit Pay Basis terms — never CTC. Preview takes no write lock and marks nothing used.
+- All modes use `loadPayrollRunRoster` for membership and the covering Salary Profile, priced through [`payroll-drafts`](../../../server/payroll-drafts/README.md) from explicit Pay Basis terms — never CTC. Preview takes no write lock and marks nothing used.
 - Write modes run in one transaction: lock/create the run, then call `generateMonthlyPayroll`, `generatePayrollSlipsBatch`, or `generatePayrollSlip` with that connection and run id. Blocked employees return in `results.failures` (`{employee_id, employee_name, message, code, reason}`) beside the legacy `results.errors`; valid colleagues still generate.
 - New slips persist `calculation_snapshot` v1. `regenerate: true` (single only) replaces an existing draft slip only after the replacement prices ready in the same transaction; paid slips refuse `payroll_slip_paid`.
 - A locked run returns `409` before pricing. A lock race maps `ER_LOCK_DEADLOCK` / `ER_LOCK_WAIT_TIMEOUT` to `409 payroll_run_busy`.
@@ -72,7 +72,7 @@ There is no payroll import route in this subtree. The PDF and Excel downloads ar
 
 ## Adjustments (#515)
 
-[adjustments/route.ts](../../../../../../src/app/api/payroll/adjustments/route.ts) records and lists traced signed corrections. POST (`payroll:create`, actor from the session) requires an existing PAID original slip, the same employee, a signed non-zero amount, a reason, and a target month later than the original; an optional `idempotency_key` replays to the original row (200 `replayed`, 409 on a conflicting payload) and the unique key holds under concurrent retries. GET (`payroll:read`, filters `employee_id`/`target_month`/`status=pending|applied`) returns each row with its destination verdict: `available`, or `unavailable` with `employee_departed`/`employee_unavailable`/`employee_not_yet_employed`/`target_month_locked`/`destination_paid` — the trace is kept for HR resolution, never dropped. Generation prices pending rows once and marks them applied in the slip transaction (see [payroll-drafts](../../../../server/payroll-drafts/README.md)); the original paid slip is never rewritten.
+[adjustments/route.ts](../../../../../../src/app/api/payroll/adjustments/route.ts) records and lists traced signed corrections. POST (`payroll:create`, actor from the session) requires an existing PAID original slip, the same employee, a signed non-zero amount, a reason, and a target month later than the original; an optional `idempotency_key` replays to the original row (200 `replayed`, 409 on a conflicting payload) and the unique key holds under concurrent retries. GET (`payroll:read`, filters `employee_id`/`target_month`/`status=pending|applied`) returns each row with its destination verdict: `available`, or `unavailable` with `employee_departed`/`employee_unavailable`/`employee_not_yet_employed`/`target_month_locked`/`destination_paid` — the trace is kept for HR resolution, never dropped. Generation prices pending rows once and marks them applied in the slip transaction (see [payroll-drafts](../../../server/payroll-drafts/README.md)); the original paid slip is never rewritten.
 
 ## Bulk PDF
 
@@ -134,7 +134,6 @@ There is no payroll import route in this subtree. The PDF and Excel downloads ar
 - `payrollPeriod` accepts `YYYY-MM` and `YYYY-MM-01` and normalizes to the first of the month. `payroll_slips.month` is a DATE; comparing a short string would miss.
 - Route tests mock `@/utils/database` and import the route dynamically. Mock hoisting order matters; DB mocks return `[rows, fields]`.
 - The operator guide's status banner was refreshed 2026-12-13 (#503). Its pre-#503 CTC-hours section is labelled historical; do not infer current pricing from that section.
-
 
 ## Existing proof
 

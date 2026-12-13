@@ -106,12 +106,7 @@ export function PayrollIncomeTaxEvidence({
 	const [savedMessage, setSavedMessage] = useState('');
 
 	const evidenceQuery = useQuery({
-		queryKey: [
-			'payroll',
-			'income-tax-evidence',
-			month,
-			selected?.employee_id,
-		],
+		queryKey: ['payroll', 'income-tax-evidence', month, selected?.employee_id],
 		enabled: selected !== null,
 		queryFn: async (): Promise<TaxEvidenceData> => {
 			const data = await apiGet<{ success: boolean; data?: TaxEvidenceData }>(
@@ -132,8 +127,12 @@ export function PayrollIncomeTaxEvidence({
 		if (!evidence) return;
 		setTaxSlabName(evidence.opening?.tax_slab_name ?? '');
 		setTdsExempt(evidence.opening?.tds_exempt === true);
-		setOpeningTaxable(amountText(evidence.opening?.opening_taxable_earnings ?? null));
-		setOpeningDeducted(amountText(evidence.opening?.opening_tax_deducted ?? null));
+		setOpeningTaxable(
+			amountText(evidence.opening?.opening_taxable_earnings ?? null)
+		);
+		setOpeningDeducted(
+			amountText(evidence.opening?.opening_tax_deducted ?? null)
+		);
 		setOtherIncomes(amountText(evidence.opening?.other_incomes ?? null));
 		setOpeningThrough(
 			evidence.opening?.opening_through_month
@@ -145,8 +144,10 @@ export function PayrollIncomeTaxEvidence({
 
 	const saveMutation = useMutation({
 		mutationFn: async () => {
-			const amount = (value: string): number | null =>
-				value.trim() === '' ? null : Number(value);
+			// Send the typed string verbatim: the server parses money
+			// through Decimal, so "2.675" must not degrade via Number().
+			const amount = (value: string): string | null =>
+				value.trim() === '' ? null : value.trim();
 			const data = await apiPost<{ success: boolean; data?: TaxEvidenceData }>(
 				'/api/payroll/income-tax-evidence',
 				{
@@ -189,11 +190,10 @@ export function PayrollIncomeTaxEvidence({
 						Income tax evidence
 					</h2>
 					<p className="mt-1 max-w-2xl text-sm text-muted-foreground">
-						Opening taxable earnings and tax deducted for the tax
-						period, before recorded Payroll Slips. Leave a figure
-						blank only when it is genuinely unknown — the affected
-						draft stays blocked by name. Enter 0 when the figure is
-						known to be zero.
+						Opening taxable earnings and tax deducted for the tax period, before
+						recorded Payroll Slips. Leave a figure blank only when it is
+						genuinely unknown — the affected draft stays blocked by name. Enter
+						0 when the figure is known to be zero.
 					</p>
 				</div>
 				{members.length > 0 ? (
@@ -207,20 +207,13 @@ export function PayrollIncomeTaxEvidence({
 						<select
 							id="income-tax-evidence-employee"
 							value={selected?.employee_id ?? ''}
-							onChange={(event) =>
-								setSelectedId(Number(event.target.value))
-							}
+							onChange={(event) => setSelectedId(Number(event.target.value))}
 							className={inputClassName}
 						>
 							{members.map((member) => (
-								<option
-									key={member.employee_id}
-									value={member.employee_id}
-								>
+								<option key={member.employee_id} value={member.employee_id}>
 									{member.name}
-									{member.employee_code
-										? ` (${member.employee_code})`
-										: ''}
+									{member.employee_code ? ` (${member.employee_code})` : ''}
 								</option>
 							))}
 						</select>
@@ -273,16 +266,15 @@ export function PayrollIncomeTaxEvidence({
 					{evidence.missing_history_months.length > 0 ? (
 						<p className="mt-2 text-sm text-red-600" role="alert">
 							No recorded slip or opening cover for{' '}
-							{evidence.missing_history_months.join(', ')} — record
-							opening figures through those months before
-							generating this draft.
+							{evidence.missing_history_months.join(', ')} — record opening
+							figures through those months before generating this draft.
 						</p>
 					) : null}
 
 					{evidence.unavailable ? (
 						<p className="mt-2 text-sm text-red-600" role="alert">
-							Income tax evidence is unavailable, so the affected
-							draft cannot be priced yet.
+							Income tax evidence is unavailable, so the affected draft cannot
+							be priced yet.
 						</p>
 					) : null}
 
@@ -306,9 +298,7 @@ export function PayrollIncomeTaxEvidence({
 								onChange={(event) => setTaxSlabName(event.target.value)}
 								className={inputClassName}
 							>
-								<option value="">
-									Covering regime for the tax period
-								</option>
+								<option value="">Covering regime for the tax period</option>
 								{evidence.slabs.map((slab) => (
 									<option key={slab.name} value={slab.name}>
 										{slab.name} (from {slab.effective_from})
@@ -321,17 +311,15 @@ export function PayrollIncomeTaxEvidence({
 								id="income-tax-evidence-exempt"
 								type="checkbox"
 								checked={tdsExempt}
-								onChange={(event) =>
-									setTdsExempt(event.target.checked)
-								}
+								onChange={(event) => setTdsExempt(event.target.checked)}
 								className="h-4 w-4"
 							/>
 							<label
 								htmlFor="income-tax-evidence-exempt"
 								className="text-sm text-foreground"
 							>
-								Reviewed exempt from income tax for this period
-								(selecting a slab above overrides the exemption)
+								Reviewed exempt from income tax for this period (selecting a
+								slab above overrides the exemption)
 							</label>
 						</div>
 						<div>
@@ -345,9 +333,7 @@ export function PayrollIncomeTaxEvidence({
 								id="income-tax-evidence-through"
 								type="month"
 								value={openingThrough}
-								onChange={(event) =>
-									setOpeningThrough(event.target.value)
-								}
+								onChange={(event) => setOpeningThrough(event.target.value)}
 								className={inputClassName}
 							/>
 						</div>
@@ -364,9 +350,7 @@ export function PayrollIncomeTaxEvidence({
 								min="0"
 								step="0.01"
 								value={openingTaxable}
-								onChange={(event) =>
-									setOpeningTaxable(event.target.value)
-								}
+								onChange={(event) => setOpeningTaxable(event.target.value)}
 								className={inputClassName}
 							/>
 						</div>
@@ -383,9 +367,7 @@ export function PayrollIncomeTaxEvidence({
 								min="0"
 								step="0.01"
 								value={openingDeducted}
-								onChange={(event) =>
-									setOpeningDeducted(event.target.value)
-								}
+								onChange={(event) => setOpeningDeducted(event.target.value)}
 								className={inputClassName}
 							/>
 						</div>
@@ -402,9 +384,7 @@ export function PayrollIncomeTaxEvidence({
 								min="0"
 								step="0.01"
 								value={otherIncomes}
-								onChange={(event) =>
-									setOtherIncomes(event.target.value)
-								}
+								onChange={(event) => setOtherIncomes(event.target.value)}
 								className={inputClassName}
 							/>
 						</div>

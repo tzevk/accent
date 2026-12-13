@@ -40,6 +40,13 @@ export default function PayrollSlipDocument({ slip }) {
 	const components = recordedSlipComponents(slip, { figures });
 	const { gross, deductionsTotal: deductions, net } = components;
 	const lwfAmount = components.deductions.find((d) => d.code === 'lwf')?.amount;
+	// Recorded basis earnings (#509): hourly regular pay / single-component
+	// monthly earnings have no industry head column, so the document prints
+	// the recorded-components line itself.
+	const basisEarning = (code) =>
+		components.earnings.find((row) => row.code === code);
+	const hourlyRegular = basisEarning('hourly_regular');
+	const monthlyEarningsLine = basisEarning('monthly_earnings');
 	const salaryNotice = SALARY_CONTEXT_NOTICE[slip.salary_context?.state] ?? '';
 
 	return (
@@ -490,6 +497,96 @@ export default function PayrollSlipDocument({ slip }) {
 					</tr>
 				</thead>
 				<tbody>
+					{hourlyRegular ? (
+						<tr>
+							<td
+								className="px-2 py-1"
+								style={{
+									border: '1px solid #e9d5ff',
+									background: '#f0fdf4',
+								}}
+							>
+								HOURLY REGULAR PAY
+							</td>
+							<td
+								className="px-2 py-1 text-right font-mono"
+								style={{
+									border: '1px solid #e9d5ff',
+									background: '#f0fdf4',
+								}}
+							>
+								{slipAmount(hourlyRegular.amount)}
+							</td>
+							<td
+								className="px-2 py-1 text-right font-mono"
+								style={{
+									border: '1px solid #e9d5ff',
+									background: '#f0fdf4',
+								}}
+							>
+								{slipAmount(hourlyRegular.amount)}
+							</td>
+							<td
+								className="px-2 py-1"
+								style={{
+									border: '1px solid #e9d5ff',
+									background: '#fef2f2',
+								}}
+							/>
+							<td
+								className="px-2 py-1 text-right font-mono"
+								style={{
+									border: '1px solid #e9d5ff',
+									background: '#fef2f2',
+								}}
+							/>
+						</tr>
+					) : null}
+					{monthlyEarningsLine ? (
+						<tr>
+							<td
+								className="px-2 py-1"
+								style={{
+									border: '1px solid #e9d5ff',
+									background: '#f0fdf4',
+								}}
+							>
+								MONTHLY EARNINGS
+							</td>
+							<td
+								className="px-2 py-1 text-right font-mono"
+								style={{
+									border: '1px solid #e9d5ff',
+									background: '#f0fdf4',
+								}}
+							>
+								{slipAmount(monthlyEarningsLine.amount)}
+							</td>
+							<td
+								className="px-2 py-1 text-right font-mono"
+								style={{
+									border: '1px solid #e9d5ff',
+									background: '#f0fdf4',
+								}}
+							>
+								{slipAmount(monthlyEarningsLine.amount)}
+							</td>
+							<td
+								className="px-2 py-1"
+								style={{
+									border: '1px solid #e9d5ff',
+									background: '#fef2f2',
+								}}
+							/>
+							<td
+								className="px-2 py-1 text-right font-mono"
+								style={{
+									border: '1px solid #e9d5ff',
+									background: '#fef2f2',
+								}}
+							/>
+						</tr>
+					) : null}
 					<tr>
 						<td
 							className="px-2 py-1"

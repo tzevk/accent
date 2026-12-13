@@ -22,10 +22,7 @@ function day(overrides: Partial<TsDay> & { date: string }): TsDay {
 	};
 }
 
-function project(
-	code: string,
-	days: Record<string, number>
-): TsProject {
+function project(code: string, days: Record<string, number>): TsProject {
 	const total = Object.values(days).reduce((a, b) => a + b, 0);
 	return {
 		project_id: 1,
@@ -130,6 +127,24 @@ describe('buildPayrollTimeReview', () => {
 			employee_id: 'EMP009',
 			name: 'Asha Rao',
 		});
+	});
+
+	it('classifies payroll time at the fixed 480-minute split regardless of the Timesheet setting (#507)', () => {
+		const ts = timesheet({
+			days: [day({ date: '2026-03-02', status: 'P', hours: 10 })],
+			projects: [project('P-1', { '2026-03-02': 10 })],
+		});
+		ts.settings.standard_working_hours = 10;
+		const review = buildPayrollTimeReview({
+			timesheet: ts,
+			employment: employed,
+			confirmationsByDate: {},
+		});
+		const [classified] = review.days;
+		// Pricing splits every day at 480 minutes; the review must agree
+		// even when the configurable Timesheet standard day is 10h.
+		expect(classified.regular_minutes).toBe(480);
+		expect(classified.overtime_minutes).toBe(120);
 	});
 
 	it('blocks the month when employment dates are present but invalid', () => {

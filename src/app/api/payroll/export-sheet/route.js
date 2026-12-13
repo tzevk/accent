@@ -479,6 +479,10 @@ export async function GET(request) {
 				'EMPLOYER CONTRIBUTION',
 				'EMPLOYER COST',
 				'LWF',
+				// Recorded basis earnings (#509): explicit numeric columns
+				// for the lines that have no industry head (42-43).
+				'HOURLY REGULAR PAY',
+				'MONTHLY EARNINGS',
 			];
 
 			// Row 6: Headers
@@ -579,6 +583,8 @@ export async function GET(request) {
 				const retention = byCode.get('retention');
 				const mlwf = byCode.get('mlwf');
 				const lwf = byCode.get('lwf');
+				const hourlyRegularPay = byCode.get('hourly_regular') ?? 0;
+				const monthlyEarningsLine = byCode.get('monthly_earnings') ?? 0;
 				const otherDeductions = components.otherDeductions;
 				const adjustmentAmount = components.adjustmentAmount;
 				const employerContribution = components.totalEmployerContributions;
@@ -631,6 +637,8 @@ export async function GET(request) {
 					employerContribution,
 					employerCost,
 					lwf,
+					hourlyRegularPay,
+					monthlyEarningsLine,
 				];
 
 				// Accumulate totals for numeric columns (8..36 = index 7..35)
@@ -667,6 +675,8 @@ export async function GET(request) {
 				totals[38] += employerContribution;
 				totals[39] += employerCost;
 				totals[40] += lwf;
+				totals[41] += hourlyRegularPay;
+				totals[42] += monthlyEarningsLine;
 
 				// Apply styles per cell
 				for (let c = 1; c <= colCount; c++) {
@@ -706,7 +716,7 @@ export async function GET(request) {
 			[
 				6, 12, 22, 16, 15, 20, 15, 10, 10, 10, 10, 8, 8, 10, 8, 12, 10, 10, 16,
 				14, 14, 14, 10, 8, 10, 14, 14, 10, 14, 10, 10, 10, 12, 10, 14, 14, 16,
-				14, 20, 14, 10,
+				14, 20, 14, 10, 18, 18,
 			].forEach((w, i) => {
 				sheet.getColumn(i + 1).width = w;
 			});

@@ -8,7 +8,11 @@
  * (`classify.ts`) decides whether a stored confirmation is still valid.
  */
 
+import { and, eq, sql } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/mysql2';
+import type { PoolConnection } from 'mysql2/promise';
 import { query as poolQuery } from '@/utils/database';
+import { payrollTimeReviews } from './db-schema';
 import {
 	payrollDaysConfirmable,
 	type PayrollTimeConfirmation,
@@ -30,10 +34,7 @@ export class PayrollTimeError extends Error {
 
 /** Minimal executor surface shared by the pool helper and a transaction. */
 export interface PayrollTimeExecutor {
-	query(
-		sql: string,
-		params?: unknown[]
-	): Promise<[unknown, unknown]>;
+	query(sql: string, params?: unknown[]): Promise<[unknown, unknown]>;
 }
 
 type DbRow = Record<string, unknown>;
@@ -165,7 +166,10 @@ export function selectConfirmationTargets(
 	return eligible;
 }
 
-/** Upsert one day's confirmation. The caller owns transaction boundaries. */
+/**
+ * Upsert one day's confirmation through Drizzle over the caller's
+ * shared-pool connection. The caller owns transaction boundaries.
+ */
 export async function writePayrollTimeConfirmation(
 	executor: PayrollTimeExecutor,
 	input: {
@@ -179,30 +183,31 @@ export async function writePayrollTimeConfirmation(
 		note: string | null;
 	}
 ): Promise<void> {
-	await executor.query(
-		`INSERT INTO payroll_time_reviews
-		   (employee_id, month, work_date, outcome, minutes,
-		    input_fingerprint, confirmed_by, note)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-		 ON DUPLICATE KEY UPDATE
-		   outcome = VALUES(outcome),
-		   minutes = VALUES(minutes),
-		   input_fingerprint = VALUES(input_fingerprint),
-		   confirmed_by = VALUES(confirmed_by),
-		   confirmed_at = CURRENT_TIMESTAMP,
-		   note = VALUES(note),
-		   updated_at = CURRENT_TIMESTAMP`,
-		[
-			input.employeeId,
-			`${input.month}-01`,
-			input.date,
-			input.outcome,
-			input.minutes,
-			input.inputFingerprint,
-			input.actorUserId,
-			input.note,
-		]
-	);
+	const db = drizzle({
+		client: executor as unknown as PoolConnection,
+	});
+	const confirmation = {
+		outcome: input.outcome,
+		minutes: input.minutes,
+		inputFingerprint: input.inputFingerprint,
+		confirmedBy: input.actorUserId,
+		note: input.note,
+	};
+	await db
+		.insert(payrollTimeReviews)
+		.values({
+			employeeId: input.employeeId,
+			month: `${input.month}-01`,
+			workDate: input.date,
+			...confirmation,
+		})
+		.onDuplicateKeyUpdate({
+			set: {
+				...confirmation,
+				confirmedAt: sql`CURRENT_TIMESTAMP`,
+				updatedAt: sql`CURRENT_TIMESTAMP`,
+			},
+		});
 }
 
 /** Remove one day's confirmation (HR undo). Idempotent. */
@@ -212,8 +217,16 @@ export async function clearPayrollTimeConfirmation(
 	month: string,
 	date: string
 ): Promise<void> {
-	await executor.query(
-		'DELETE FROM payroll_time_reviews WHERE employee_id = ? AND month = ? AND work_date = ?',
-		[employeeId, `${month}-01`, date]
-	);
+	const db = drizzle({
+		client: executor as unknown as PoolConnection,
+	});
+	await db
+		.delete(payrollTimeReviews)
+		.where(
+			and(
+				eq(payrollTimeReviews.employeeId, employeeId),
+				eq(payrollTimeReviews.month, `${month}-01`),
+				eq(payrollTimeReviews.workDate, date)
+			)
+		);
 }

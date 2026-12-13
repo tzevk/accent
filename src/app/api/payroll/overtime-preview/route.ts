@@ -4,28 +4,14 @@ import {
 	RESOURCES,
 	PERMISSIONS,
 } from '@/utils/api-permissions';
+import { loadOvertimePreview, PayrollTimeError } from '@/server/payroll-time';
 import {
-	loadOvertimePreview,
-	PayrollTimeError,
-} from '@/server/payroll-time';
-import { monthBounds } from '@/app/reports/timesheet-report/data-source';
+	normalizePayrollMonth,
+	parsePayrollEmployeeId,
+} from '../_lib/payroll-run';
 
 function failure(status: number, error: string, code: string) {
 	return NextResponse.json({ success: false, error, code }, { status });
-}
-
-/** Accept YYYY-MM or YYYY-MM-01; return YYYY-MM or null. */
-function normalizeMonth(raw: string | null): string | null {
-	if (!raw) return null;
-	if (!/^\d{4}-\d{2}(-\d{2})?$/.test(raw)) return null;
-	const month = raw.slice(0, 7);
-	if (raw.length === 10 && raw.slice(8) !== '01') return null;
-	return monthBounds(month) ? month : null;
-}
-
-function parseEmployeeId(raw: string | null): number | null {
-	const value = Number(raw);
-	return Number.isInteger(value) && value > 0 ? value : null;
 }
 
 /**
@@ -51,7 +37,7 @@ export async function GET(request: Request) {
 	if (authResult instanceof Response) return authResult;
 
 	const { searchParams } = new URL(request.url);
-	const employeeId = parseEmployeeId(searchParams.get('employee_id'));
+	const employeeId = parsePayrollEmployeeId(searchParams.get('employee_id'));
 	if (employeeId === null) {
 		return failure(
 			400,
@@ -59,7 +45,7 @@ export async function GET(request: Request) {
 			'invalid_input'
 		);
 	}
-	const month = normalizeMonth(searchParams.get('month'));
+	const month = normalizePayrollMonth(searchParams.get('month'));
 	if (month === null) {
 		return failure(400, 'month must be a YYYY-MM month', 'invalid_month');
 	}

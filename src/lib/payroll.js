@@ -1,4 +1,4 @@
-import { R, add, sub, toNumber } from '@/lib/money';
+import { R, add, flagEnabled, sub, toNumber } from '@/lib/money';
 
 /**
  * Download filename for one Payroll Slip's PDF. The single-slip shape, so a
@@ -123,8 +123,8 @@ const snapshotOf = (row) => {
 	return typeof raw === 'object' ? raw : null;
 };
 
-/** A profile flag stored as 1/'1'/true by the draft and legacy calculators. */
-const componentEnabled = (v) => v === true || v === 1 || v === '1';
+/** A profile flag stored as 1/'1'/true/'true' by the draft and legacy calculators. */
+const componentEnabled = flagEnabled;
 
 /**
  * Every component of one recorded Payroll Slip, read the way every output
@@ -157,7 +157,7 @@ const componentEnabled = (v) => v === true || v === 1 || v === '1';
  *    the snapshot totals/items recorded at pricing time stand in.
  */
 export function recordedSlipComponents(row, { figures } = {}) {
-	const figs = figures || slipFigures(row);
+	const derivedFigures = figures || slipFigures(row);
 	const snapshot = snapshotOf(row);
 	const context =
 		row?.salary_context && typeof row.salary_context === 'object'
@@ -169,8 +169,8 @@ export function recordedSlipComponents(row, { figures } = {}) {
 			: null;
 
 	const pt = safeNum(row?.pt);
-	const deductionsTotal = figs.deductions;
-	const net = figs.net;
+	const deductionsTotal = derivedFigures.deductions;
+	const net = derivedFigures.net;
 
 	const recoveryItem = (code) =>
 		Array.isArray(snapshot?.recoveries)
@@ -264,41 +264,101 @@ export function recordedSlipComponents(row, { figures } = {}) {
 		edli: employerValue('edli', 'edli'),
 	};
 	const employerComponentsTotal = toNumber(
-		Object.values(employer).reduce(
-			(sum, value) => add(sum, value),
-			R(0)
-		)
+		Object.values(employer).reduce((sum, value) => add(sum, value), R(0))
 	);
 	const totalEmployerContributions =
 		safeNum(row?.total_employer_contributions) || employerComponentsTotal;
 	const employerCost =
 		safeNum(row?.employer_cost) ||
-		toNumber(add(figs.gross, totalEmployerContributions));
+		toNumber(add(derivedFigures.gross, totalEmployerContributions));
 
+	// Priced basis earnings for the new explicit terms (#509): hourly
+	// regular pay lives only in the snapshot, and a single-component
+	// monthly agreement prices as one Monthly earnings component with
+	// the industry heads at zero. Either recorded line sums the
+	// earnings rows back to the stored gross next to the other heads.
+	const basisEarnings = [
+		...(snapshot?.pay_basis === 'hourly' &&
+		snapshot?.earnings?.hourly_regular_amount != null
+			? [
+					{
+						code: 'hourly_regular',
+						label: 'HOURLY REGULAR PAY',
+						amount: safeNum(snapshot.earnings.hourly_regular_amount),
+					},
+				]
+			: []),
+		...(snapshot?.pay_basis === 'monthly' &&
+		Array.isArray(snapshot?.monthly_preview?.components) &&
+		snapshot.monthly_preview.components.some(
+			(component) => component?.code === 'monthly_earnings'
+		)
+			? [
+					{
+						code: 'monthly_earnings',
+						label: 'MONTHLY EARNINGS',
+						amount: safeNum(snapshot.earnings?.monthly_earnings_prorated),
+					},
+				]
+			: []),
+	];
 	const earnings = [
-		{ code: 'basic', label: 'BASIC', amount: figs.basic },
-		{ code: 'da', label: 'DA', amount: figs.da },
+		...basisEarnings,
+		{ code: 'basic', label: 'BASIC', amount: derivedFigures.basic },
+		{ code: 'da', label: 'DA', amount: derivedFigures.da },
 		{ code: 'hra', label: 'HRA', amount: safeNum(row?.hra) },
-		{ code: 'conveyance', label: 'CONVEYANCE ALLOWANCE', amount: safeNum(row?.conveyance) },
-		{ code: 'call_allowance', label: 'CALL ALLOWANCE', amount: safeNum(row?.call_allowance) },
-		{ code: 'other_allowances', label: 'OTHER ALLOWANCE', amount: safeNum(row?.other_allowances) },
-		{ code: 'paid_holiday', label: 'PAID HOLIDAY AMOUNT', amount: safeNum(row?.paid_holiday) },
+		{
+			code: 'conveyance',
+			label: 'CONVEYANCE ALLOWANCE',
+			amount: safeNum(row?.conveyance),
+		},
+		{
+			code: 'call_allowance',
+			label: 'CALL ALLOWANCE',
+			amount: safeNum(row?.call_allowance),
+		},
+		{
+			code: 'other_allowances',
+			label: 'OTHER ALLOWANCE',
+			amount: safeNum(row?.other_allowances),
+		},
+		{
+			code: 'paid_holiday',
+			label: 'PAID HOLIDAY AMOUNT',
+			amount: safeNum(row?.paid_holiday),
+		},
 		{ code: 'bonus', label: 'BONUS', amount: safeNum(row?.bonus) },
 		{ code: 'overtime', label: 'OT AMOUNT', amount: overtimeAmount },
 		{ code: 'incentive', label: 'INCENTIVE', amount: safeNum(row?.incentive) },
 		{ code: 'adjustments', label: 'ADJUSTMENTS', amount: adjustmentAmount },
 	];
 	const deductions = [
-		{ code: 'pf_employee', label: 'PROVIDENT FUND', amount: safeNum(row?.pf_employee) },
-		{ code: 'esic_employee', label: 'ESIC', amount: safeNum(row?.esic_employee) },
+		{
+			code: 'pf_employee',
+			label: 'PROVIDENT FUND',
+			amount: safeNum(row?.pf_employee),
+		},
+		{
+			code: 'esic_employee',
+			label: 'ESIC',
+			amount: safeNum(row?.esic_employee),
+		},
 		{ code: 'pt', label: 'PROFESSIONAL TAX', amount: pt },
 		{ code: 'loan_recovery', label: 'LOAN', amount: loanRecovery },
 		{ code: 'advance_deduction', label: 'ADVANCE', amount: advanceDeduction },
 		{ code: 'tds', label: 'TDS', amount: safeNum(row?.tds) },
-		{ code: 'retention', label: 'RETENTION AMOUNT', amount: safeNum(row?.retention) },
+		{
+			code: 'retention',
+			label: 'RETENTION AMOUNT',
+			amount: safeNum(row?.retention),
+		},
 		{ code: 'mlwf', label: 'MLWF', amount: safeNum(row?.mlwf) },
 		{ code: 'lwf', label: 'LABOUR WELFARE FUND', amount: safeNum(row?.lwf) },
-		{ code: 'other_deductions', label: 'OTHER DEDUCTIONS', amount: otherDeductions },
+		{
+			code: 'other_deductions',
+			label: 'OTHER DEDUCTIONS',
+			amount: otherDeductions,
+		},
 	];
 
 	return {
@@ -311,7 +371,7 @@ export function recordedSlipComponents(row, { figures } = {}) {
 		advanceDeduction,
 		otherDeductions,
 		pt,
-		gross: figs.gross,
+		gross: derivedFigures.gross,
 		deductionsTotal,
 		net,
 		employer: {

@@ -28,7 +28,17 @@
  */
 
 import { createHash } from 'node:crypto';
-import { R, pctOf, roundR, toNumber } from '@/lib/money';
+import {
+	R,
+	add,
+	flagEnabled,
+	mul,
+	moneyOrNull,
+	moneyOrZero,
+	pctOf,
+	round2,
+	toNumber,
+} from '@/lib/money';
 
 export interface PayrollDraftBlockerLike {
 	code: string;
@@ -60,11 +70,12 @@ export interface StatutoryEvidence {
 	employment_state: string | null;
 	employee_gender: string | null;
 	date_of_birth: string | null;
-	eps_member: boolean;
-	contribute_on_actual_pf_wage: boolean;
-	is_person_with_disability: boolean;
-	lwf_exempted: boolean;
-	pt_exempted: boolean;
+	/** Tri-state: explicit false is evidence, null is missing. */
+	eps_member: boolean | null;
+	contribute_on_actual_pf_wage: boolean | null;
+	is_person_with_disability: boolean | null;
+	lwf_exempted: boolean | null;
+	pt_exempted: boolean | null;
 	pf_wage_ceiling: string | null;
 }
 
@@ -99,27 +110,15 @@ export interface PayrollStatutoryEvidenceSnapshot extends StatutoryEvidence {
 	} | null;
 }
 
-const round2 = (value: number | string): number =>
-	toNumber(R(value).toDecimalPlaces(2));
-
-function moneyOrNull(value: unknown): number | null {
-	if (value === undefined || value === null || String(value).trim() === '') {
-		return null;
-	}
-	try {
-		const amount = R(value as string | number);
-		return amount.isFinite() && !amount.isNegative()
-			? round2(toNumber(amount))
-			: null;
-	} catch {
-		return null;
-	}
-}
-
-const moneyOrZero = (value: unknown): number => moneyOrNull(value) ?? 0;
-
-function enabled(value: unknown): boolean {
-	return value === true || value === 1 || value === '1' || value === 'true';
+/**
+ * Tri-state flag reader: explicit true/false spellings are evidence,
+ * anything absent or unrecognized is missing (null), never defaulted.
+ */
+function flagOrNull(value: unknown): boolean | null {
+	if (flagEnabled(value)) return true;
+	return value === false || value === 0 || value === '0' || value === 'false'
+		? false
+		: null;
 }
 
 function textOrNull(value: unknown): string | null {
@@ -407,7 +406,9 @@ export const EMPLOYMENT_STATES: readonly string[] = Array.from(
 function canonicalState(raw: string | null): string | null {
 	if (raw === null) return null;
 	const wanted = raw.toLowerCase();
-	const known = EMPLOYMENT_STATES.find((state) => state.toLowerCase() === wanted);
+	const known = EMPLOYMENT_STATES.find(
+		(state) => state.toLowerCase() === wanted
+	);
 	return known ?? raw;
 }
 
@@ -421,12 +422,15 @@ export function statutoryEvidenceOf(
 		employee_gender:
 			textOrNull(profile.employee_gender) ?? textOrNull(profile.gender),
 		date_of_birth: dateText(profile.date_of_birth),
-		eps_member: enabled(profile.eps_member),
+		eps_member: flagOrNull(profile.eps_member),
 		contribute_on_actual_pf_wage:
-			enabled(profile.contribute_on_actual_pf_wage) || ceiling === 'actual',
-		is_person_with_disability: enabled(profile.is_person_with_disability),
-		lwf_exempted: enabled(profile.lwf_exempted),
-		pt_exempted: enabled(profile.pt_exempted),
+			flagOrNull(profile.contribute_on_actual_pf_wage) === true ||
+			ceiling === 'actual'
+				? true
+				: flagOrNull(profile.contribute_on_actual_pf_wage),
+		is_person_with_disability: flagOrNull(profile.is_person_with_disability),
+		lwf_exempted: flagOrNull(profile.lwf_exempted),
+		pt_exempted: flagOrNull(profile.pt_exempted),
 		pf_wage_ceiling: ceiling,
 	};
 }
@@ -437,16 +441,18 @@ export function statutoryEvidenceOf(
  * PF election) changes it, so a saved draft can be flagged stale
  * without repricing it.
  */
-export function statutoryEvidenceFingerprint(evidence: StatutoryEvidence): string {
+export function statutoryEvidenceFingerprint(
+	evidence: StatutoryEvidence
+): string {
 	const lines = [
 		`state=${evidence.employment_state ?? ''}`,
 		`gender=${evidence.employee_gender ?? ''}`,
 		`dob=${evidence.date_of_birth ?? ''}`,
-		`eps_member=${evidence.eps_member ? 1 : 0}`,
-		`actual_pf_wage=${evidence.contribute_on_actual_pf_wage ? 1 : 0}`,
-		`disability=${evidence.is_person_with_disability ? 1 : 0}`,
-		`lwf_exempted=${evidence.lwf_exempted ? 1 : 0}`,
-		`pt_exempted=${evidence.pt_exempted ? 1 : 0}`,
+		`eps_member=${evidence.eps_member === null ? 'null' : evidence.eps_member ? 1 : 0}`,
+		`actual_pf_wage=${evidence.contribute_on_actual_pf_wage === null ? 'null' : evidence.contribute_on_actual_pf_wage ? 1 : 0}`,
+		`disability=${evidence.is_person_with_disability === null ? 'null' : evidence.is_person_with_disability ? 1 : 0}`,
+		`lwf_exempted=${evidence.lwf_exempted === null ? 'null' : evidence.lwf_exempted ? 1 : 0}`,
+		`pt_exempted=${evidence.pt_exempted === null ? 'null' : evidence.pt_exempted ? 1 : 0}`,
 		`pf_wage_ceiling=${evidence.pf_wage_ceiling ?? ''}`,
 	];
 	return createHash('sha256').update(lines.join('\n')).digest('hex');
@@ -490,13 +496,15 @@ function serviceWindow(
 	let start = periodStart;
 	let end = periodEnd;
 	if (joining !== null && start < joining && joining <= end) start = joining;
-	if (relieving !== null && start <= relieving && relieving < end) end = relieving;
+	if (relieving !== null && start <= relieving && relieving < end)
+		end = relieving;
 	return [start, end];
 }
 
 function revisedShare(ceilings: readonly CeilingShare[]): number {
 	return ceilings.reduce(
-		(sum, entry) => sum + (entry.ceiling === EPF_WAGE_CEILING ? entry.share : 0),
+		(sum, entry) =>
+			sum + (entry.ceiling === EPF_WAGE_CEILING ? entry.share : 0),
 		0
 	);
 }
@@ -513,14 +521,28 @@ export function epfCeilingsForPeriod(
 	relieving: string | null
 ): CeilingShare[] {
 	const period = ceilingShares(periodStart, periodEnd);
-	const [start, end] = serviceWindow(periodStart, periodEnd, joining, relieving);
+	const [start, end] = serviceWindow(
+		periodStart,
+		periodEnd,
+		joining,
+		relieving
+	);
 	const service = ceilingShares(start, end);
 	return revisedShare(service) > revisedShare(period) ? period : service;
 }
 
-export function capPfWage(wage: number, ceilings: readonly CeilingShare[]): number {
+export function capPfWage(
+	wage: number,
+	ceilings: readonly CeilingShare[]
+): number {
 	return round2(
-		ceilings.reduce((sum, entry) => sum + Math.min(wage, entry.ceiling) * entry.share, 0)
+		toNumber(
+			ceilings.reduce(
+				(sum, entry) =>
+					add(sum, mul(Math.min(wage, entry.ceiling), entry.share)),
+				R(0)
+			)
+		)
 	);
 }
 
@@ -533,7 +555,12 @@ function epsCeilingsForPeriod(
 	relieving: string | null
 ): CeilingShare[] {
 	if (dob === null) return [...ceilings];
-	const [start, end] = serviceWindow(periodStart, periodEnd, joining, relieving);
+	const [start, end] = serviceWindow(
+		periodStart,
+		periodEnd,
+		joining,
+		relieving
+	);
 	const turns58 = addYears(dob, 58);
 	if (turns58 > end) return [...ceilings];
 	if (turns58 <= start) return [];
@@ -552,16 +579,23 @@ function epsWageFor(
 ): number {
 	if (epsMember) return capPfWage(pfWage, ceilings);
 	return round2(
-		ceilings.reduce(
-			(sum, entry) => sum + (pfWage <= entry.ceiling ? pfWage * entry.share : 0),
-			0
+		toNumber(
+			ceilings.reduce(
+				(sum, entry) =>
+					pfWage <= entry.ceiling ? add(sum, mul(pfWage, entry.share)) : sum,
+				R(0)
+			)
 		)
 	);
 }
 
-/** EPFO rounding: nearest rupee, half-up (upstream _epfo_round). */
-function epfoRound(value: number): number {
-	return toNumber(roundR(value));
+/**
+ * EPFO amount: a percentage of a wage, priced in Decimal and rounded
+ * to the nearest rupee half-up (upstream _epfo_round) — never a float
+ * product rounded afterwards, which degrades exact .50 boundaries.
+ */
+function epfoRoundPct(amount: number, percent: number): number {
+	return toNumber(pctOf(amount, percent, 0));
 }
 
 /* ------------------------------------------------------------------ ESI */
@@ -632,7 +666,7 @@ export function calculateBuiltInStatutory(input: {
 	const { profile, earningsBase, pfWagePaid, pfWageFull, basicPaid } = input;
 	const blockers: PayrollDraftBlockerLike[] = [];
 	const evidence = statutoryEvidenceOf(profile);
-	const overrideMode = enabled(profile.is_manual_override);
+	const overrideMode = flagEnabled(profile.is_manual_override);
 	const explicit = (field: string): number | null =>
 		overrideMode ? moneyOrNull(profile[field]) : null;
 
@@ -669,7 +703,7 @@ export function calculateBuiltInStatutory(input: {
 	};
 
 	/* PF ---------------------------------------------------------------- */
-	if (enabled(profile.pf_applicable)) {
+	if (flagEnabled(profile.pf_applicable)) {
 		const ceilingRaw = evidence.pf_wage_ceiling;
 		const ceilingSupported =
 			ceilingRaw === null || ceilingRaw === '15000' || ceilingRaw === 'actual';
@@ -686,17 +720,56 @@ export function calculateBuiltInStatutory(input: {
 			blockers.push({
 				code: 'pf_wage_base_missing',
 				message:
-					'PF is marked applicable but no Basic or DA earning component is recorded, so the PF wage base cannot be priced',
+					'PF is marked applicable but no priced wage base is recorded, so the PF wage base cannot be priced',
 				action:
-					'Record Basic and/or DA earning components on the Salary Profile, or supply the statutory result through the statutory seam.',
+					'Record Basic/DA components or the agreed Monthly earnings on the Salary Profile (hourly agreements price PF from regular pay), or supply the statutory result through the statutory seam.',
 			});
 		}
-		if (ceilingSupported && hasWageComponent && pfWagePaid > 0) {
-			const ceilings = epfCeilingsForPeriod(periodStart, periodEnd, joining, relieving);
-			const cappedWage = capPfWage(pfWagePaid, ceilings);
-			const epfBase = evidence.contribute_on_actual_pf_wage
-				? pfWagePaid
-				: cappedWage;
+		// Explicit evidence, never a false default: EPS membership changes
+		// the employer EPF/EPS split, and the capped-vs-actual wage
+		// election changes the amount whenever the wage exceeds the
+		// ceiling. Missing evidence blocks only where it could change
+		// either amount.
+		const ceilings = epfCeilingsForPeriod(
+			periodStart,
+			periodEnd,
+			joining,
+			relieving
+		);
+		const cappedWage = capPfWage(pfWagePaid, ceilings);
+		const electionUnknown =
+			evidence.contribute_on_actual_pf_wage === null &&
+			ceilingRaw === null &&
+			pfWagePaid > cappedWage;
+		if (evidence.eps_member === null && pfWagePaid > 0) {
+			blockers.push({
+				code: 'pf_eps_evidence_missing',
+				message:
+					'PF is marked applicable but EPS membership is not recorded, so the employer EPF/EPS split cannot be priced',
+				action:
+					'Record whether the employee is an EPS member on the Salary Profile (explicit yes or no).',
+			});
+		}
+		if (electionUnknown) {
+			blockers.push({
+				code: 'pf_wage_election_missing',
+				message:
+					'PF is marked applicable above the wage ceiling but neither the actual-wage election nor a wage ceiling is recorded, so the PF base cannot be priced',
+				action:
+					'Record the PF wage election on the Salary Profile: contribute on the actual wage, or on the statutory ceiling.',
+			});
+		}
+		if (
+			ceilingSupported &&
+			hasWageComponent &&
+			pfWagePaid > 0 &&
+			evidence.eps_member !== null &&
+			!electionUnknown
+		) {
+			const epfBase =
+				evidence.contribute_on_actual_pf_wage === true
+					? pfWagePaid
+					: cappedWage;
 			const epsCeilings = epsCeilingsForPeriod(
 				ceilings,
 				periodStart,
@@ -705,16 +778,18 @@ export function calculateBuiltInStatutory(input: {
 				joining,
 				relieving
 			);
-			const epsWage = epsWageFor(pfWagePaid, epsCeilings, evidence.eps_member);
-			const employerEps = epfoRound((epsWage * 8.33) / 100);
-			const employerTotal = epfoRound((epfBase * 12) / 100);
+			const epsWage = epsWageFor(
+				pfWagePaid,
+				epsCeilings,
+				evidence.eps_member === true
+			);
+			const employerEps = epfoRoundPct(epsWage, 8.33);
+			const employerTotal = epfoRoundPct(epfBase, 12);
 			statutory.pf_employee =
-				explicit('pf_employee') ?? epfoRound((epfBase * 12) / 100);
+				explicit('pf_employee') ?? epfoRoundPct(epfBase, 12);
 			statutory.pf_employer = explicit('pf_employer') ?? employerTotal;
-			statutory.pf_admin =
-				explicit('pf_admin') ?? epfoRound((epfBase * 0.5) / 100);
-			statutory.edli =
-				explicit('edli') ?? epfoRound((cappedWage * 0.5) / 100);
+			statutory.pf_admin = explicit('pf_admin') ?? epfoRoundPct(epfBase, 0.5);
+			statutory.edli = explicit('edli') ?? epfoRoundPct(cappedWage, 0.5);
 			snapshot.pf = {
 				wage_base_paid: round2(pfWagePaid),
 				wage_base_full: round2(pfWageFull),
@@ -736,20 +811,36 @@ export function calculateBuiltInStatutory(input: {
 	}
 
 	/* ESI --------------------------------------------------------------- */
-	if (enabled(profile.esic_applicable)) {
+	if (flagEnabled(profile.esic_applicable)) {
 		if (pfWageFull <= 0 && pfWagePaid <= 0) {
 			blockers.push({
 				code: 'esi_wage_base_missing',
 				message:
-					'ESIC is marked applicable but no Basic or DA earning component is recorded, so the ESI wage cannot be priced',
+					'ESIC is marked applicable but no priced wage base is recorded, so the ESI wage cannot be priced',
 				action:
-					'Record Basic and/or DA earning components on the Salary Profile, or supply the statutory result through the statutory seam.',
+					'Record Basic/DA components or the agreed Monthly earnings on the Salary Profile (hourly agreements price ESI from regular pay), or supply the statutory result through the statutory seam.',
 			});
 		} else {
+			// Disability raises the coverage ceiling (₹21,000 → ₹25,000):
+			// missing evidence blocks only inside that grey zone, where
+			// the answer could change coverage.
+			if (
+				evidence.is_person_with_disability === null &&
+				pfWageFull > ESI_WAGE_CEILING &&
+				pfWageFull <= ESI_WAGE_CEILING_DISABILITY
+			) {
+				blockers.push({
+					code: 'esi_disability_evidence_missing',
+					message:
+						'ESIC is marked applicable and the full wage sits between the standard and disability ceilings, but disability status is not recorded, so ESI coverage cannot be priced',
+					action:
+						'Record whether the employee is a person with a disability on the Salary Profile (explicit yes or no).',
+				});
+			}
 			const split = esiSplit(
 				pfWagePaid,
 				pfWageFull,
-				evidence.is_person_with_disability
+				evidence.is_person_with_disability === true
 			);
 			statutory.esic_employee = split.covered
 				? (explicit('esic_employee') ?? split.employee)
@@ -767,9 +858,9 @@ export function calculateBuiltInStatutory(input: {
 	}
 
 	/* Professional tax --------------------------------------------------- */
-	if (enabled(profile.pt_applicable)) {
+	if (flagEnabled(profile.pt_applicable)) {
 		const overridePt = explicit('pt');
-		if (evidence.pt_exempted) {
+		if (evidence.pt_exempted === true) {
 			statutory.pt = 0;
 			snapshot.pt = {
 				state: evidence.employment_state,
@@ -809,6 +900,41 @@ export function calculateBuiltInStatutory(input: {
 					action:
 						'Supply the statutory result with cumulative period Professional Tax evidence, or record a Professional Tax exemption.',
 				});
+			} else if (
+				(stateConfig.womenExemptionUpto !== undefined &&
+					earningsBase <= stateConfig.womenExemptionUpto &&
+					evidence.employee_gender === null) ||
+				(stateConfig.seniorCitizenExemptionAge !== undefined &&
+					evidence.date_of_birth === null)
+			) {
+				// A missing gender/DOB could turn the slab amount into an
+				// exemption (₹0): name the missing evidence instead of
+				// silently evaluating the exemptions as false. Gender
+				// blocks only at or below the women-exemption ceiling,
+				// where it could change the amount.
+				if (
+					stateConfig.womenExemptionUpto !== undefined &&
+					earningsBase <= stateConfig.womenExemptionUpto &&
+					evidence.employee_gender === null
+				) {
+					blockers.push({
+						code: 'pt_gender_evidence_missing',
+						message: `Professional Tax in ${evidence.employment_state} exempts women up to ${stateConfig.womenExemptionUpto}, but no gender is recorded, so the exemption cannot be priced`,
+						action:
+							'Record the employee gender on the Salary Profile, or record a Professional Tax exemption.',
+					});
+				}
+				if (
+					stateConfig.seniorCitizenExemptionAge !== undefined &&
+					evidence.date_of_birth === null
+				) {
+					blockers.push({
+						code: 'pt_date_of_birth_evidence_missing',
+						message: `Professional Tax in ${evidence.employment_state} exempts senior citizens from age ${stateConfig.seniorCitizenExemptionAge}, but no date of birth is recorded, so the exemption cannot be priced`,
+						action:
+							'Record the date of birth on the Salary Profile, or record a Professional Tax exemption.',
+					});
+				}
 			} else {
 				const revisions = (stateConfig.revisions ?? []).filter(
 					(revision) => revision.effectiveFrom <= periodStart
@@ -839,7 +965,7 @@ export function calculateBuiltInStatutory(input: {
 	}
 
 	/* Labour welfare (MLWF/LWF) ------------------------------------------ */
-	if (!evidence.lwf_exempted && enabled(profile.mlwf_applicable)) {
+	if (evidence.lwf_exempted !== true && flagEnabled(profile.mlwf_applicable)) {
 		const state = evidence.employment_state;
 		const stateConfig = state !== null ? LWF_CONFIG[state] : undefined;
 		const legacyDue = monthNumber === 6 || monthNumber === 12;
@@ -888,12 +1014,12 @@ export function calculateBuiltInStatutory(input: {
 			// with no state: nothing is due.
 			statutory.lwf = state === null ? moneyOrZero(profile.lwf) : 0;
 		}
-	} else if (!evidence.lwf_exempted) {
+	} else if (evidence.lwf_exempted !== true) {
 		statutory.lwf = moneyOrZero(profile.lwf);
 	}
 
 	/* Retention and insurance: recorded amounts only, as before ---------- */
-	if (enabled(profile.retention_applicable)) {
+	if (flagEnabled(profile.retention_applicable)) {
 		const retention = explicit('retention');
 		if (retention === null) {
 			blockers.push({
@@ -906,7 +1032,7 @@ export function calculateBuiltInStatutory(input: {
 			statutory.retention = retention;
 		}
 	}
-	if (enabled(profile.insurance_applicable)) {
+	if (flagEnabled(profile.insurance_applicable)) {
 		const insurance = explicit('insurance');
 		if (insurance === null) {
 			blockers.push({

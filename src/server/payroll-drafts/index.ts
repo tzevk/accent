@@ -25,7 +25,10 @@ import {
 } from '@/server/payroll-time';
 import { monthlyEarningComponentsOf } from '@/server/payroll-monthly';
 import { payTermsOf } from '@/lib/salary-pay-terms';
-import { R, add, toNumber } from '@/lib/money';
+import { drizzle } from 'drizzle-orm/mysql2';
+import type { PoolConnection } from 'mysql2/promise';
+import { R, add, moneyOrNull, toNumber } from '@/lib/money';
+import { payrollTaxOpenings } from './db-schema';
 import { query as poolQuery } from '@/utils/database';
 import {
 	calculatePayrollDraft,
@@ -65,10 +68,7 @@ function monthKeyOf(month: string): string {
 type DbRow = Record<string, unknown>;
 
 type TaxExecutor = PayrollTimeExecutor & {
-	execute?: (
-		sql: string,
-		params?: unknown[]
-	) => Promise<[unknown, unknown]>;
+	execute?: (sql: string, params?: unknown[]) => Promise<[unknown, unknown]>;
 };
 
 /** The HR-reviewed opening row for one tax period (`payroll_tax_openings`). */
@@ -100,20 +100,11 @@ export interface ResolvedPayrollIncomeTaxEvidence {
 	unavailable: boolean;
 }
 
-function amountOrNull(value: unknown): number | null {
-	if (value === null || value === undefined || String(value).trim() === '') {
-		return null;
-	}
-	const parsed = Number(value);
-	if (!Number.isFinite(parsed) || parsed < 0) return null;
-	return toNumber(R(parsed).toDecimalPlaces(2));
-}
-
 function figureFrom(value: unknown): ExplicitTaxAmount {
 	if (value === null || value === undefined || String(value).trim() === '') {
 		return { state: 'missing' };
 	}
-	const amount = amountOrNull(value);
+	const amount = moneyOrNull(value);
 	return amount === null
 		? { state: 'unavailable' }
 		: { state: 'explicit', amount };
@@ -209,13 +200,13 @@ export async function resolvePayrollIncomeTaxEvidence(
 						openingRows[0].tax_slab_name.trim() !== ''
 							? openingRows[0].tax_slab_name
 							: null,
-					opening_taxable_earnings: amountOrNull(
+					opening_taxable_earnings: moneyOrNull(
 						openingRows[0].opening_taxable_earnings
 					),
-					opening_tax_deducted: amountOrNull(
+					opening_tax_deducted: moneyOrNull(
 						openingRows[0].opening_tax_deducted
 					),
-					other_incomes: amountOrNull(openingRows[0].other_incomes),
+					other_incomes: moneyOrNull(openingRows[0].other_incomes),
 					tds_exempt:
 						openingRows[0].tds_exempt === true ||
 						openingRows[0].tds_exempt === 1 ||
@@ -259,14 +250,10 @@ export async function resolvePayrollIncomeTaxEvidence(
 			return [
 				{
 					month: slipMonth,
-					tds: amountOrNull(row.tds),
-					taxable_earnings: amountOrNull(
-						snapshotTax?.current_taxable_earnings
-					),
+					tds: moneyOrNull(row.tds),
+					taxable_earnings: moneyOrNull(snapshotTax?.current_taxable_earnings),
 					method:
-						typeof snapshotTax?.method === 'string'
-							? snapshotTax.method
-							: null,
+						typeof snapshotTax?.method === 'string' ? snapshotTax.method : null,
 				},
 			];
 		});
@@ -277,9 +264,7 @@ export async function resolvePayrollIncomeTaxEvidence(
 		);
 		const engaged =
 			opening !== null ||
-			summedSlips.some(
-				(slip) => slip.method === 'slab' || (slip.tds ?? 0) > 0
-			);
+			summedSlips.some((slip) => slip.method === 'slab' || (slip.tds ?? 0) > 0);
 		if (!engaged) {
 			return {
 				evidence: null,
@@ -315,7 +300,7 @@ export async function resolvePayrollIncomeTaxEvidence(
 		): ExplicitTaxAmount => {
 			if (opening && openingFigureValue === null) {
 				// A null stored amount with a non-null raw value is invalid;
-				// amountOrNull already collapsed both, and the API validates
+				// moneyOrNull already collapsed both, and the API validates
 				// writes, so the stored-null case is the missing figure.
 				return { state: 'missing' };
 			}
@@ -400,48 +385,40 @@ export async function readPayrollTaxOpening(
 }
 
 /**
- * Upsert the HR opening row for one tax period. Amounts are full column
+ * Upsert the HR opening row for one tax period through Drizzle over the
+ * caller's shared-pool connection (#512). Amounts are full column
  * values: null stores a missing figure, explicit zero stores evidence.
- * The caller merges omitted fields with the stored row first.
+ * The caller merges omitted fields with the stored row first and owns
+ * the transaction, so the upsert rides the caller's connection.
  */
 export async function savePayrollTaxOpening(
 	executor: PayrollTimeExecutor,
 	input: PayrollTaxOpeningInput,
 	actorUserId: number
 ): Promise<void> {
-	const sql = `INSERT INTO payroll_tax_openings
-		(employee_id, tax_period_start, tax_slab_name,
-		 opening_taxable_earnings, opening_tax_deducted, other_incomes,
-		 tds_exempt, opening_through_month, note, recorded_by)
-	 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	 ON DUPLICATE KEY UPDATE
-		 tax_slab_name = VALUES(tax_slab_name),
-		 opening_taxable_earnings = VALUES(opening_taxable_earnings),
-		 opening_tax_deducted = VALUES(opening_tax_deducted),
-		 other_incomes = VALUES(other_incomes),
-		 tds_exempt = VALUES(tds_exempt),
-		 opening_through_month = VALUES(opening_through_month),
-		 note = VALUES(note),
-		 recorded_by = VALUES(recorded_by)`;
-	const params = [
-		input.employee_id,
-		input.tax_period_start,
-		input.tax_slab_name,
-		input.opening_taxable_earnings,
-		input.opening_tax_deducted,
-		input.other_incomes,
-		input.tds_exempt ? 1 : 0,
-		input.opening_through_month,
-		input.note,
-		actorUserId,
-	];
-	const taxExecutor = executor as TaxExecutor;
-	const run = taxExecutor.execute ?? taxExecutor.query;
-	if (run) {
-		await run.call(taxExecutor, sql, params);
-	} else {
-		await poolQuery(sql, params);
-	}
+	const db = drizzle({
+		client: executor as unknown as PoolConnection,
+	});
+	const amount = (value: number | null): string | null =>
+		value === null ? null : String(value);
+	const opening = {
+		taxSlabName: input.tax_slab_name,
+		openingTaxableEarnings: amount(input.opening_taxable_earnings),
+		openingTaxDeducted: amount(input.opening_tax_deducted),
+		otherIncomes: amount(input.other_incomes),
+		tdsExempt: input.tds_exempt ? 1 : 0,
+		openingThroughMonth: input.opening_through_month,
+		note: input.note,
+		recordedBy: actorUserId,
+	};
+	await db
+		.insert(payrollTaxOpenings)
+		.values({
+			employeeId: input.employee_id,
+			taxPeriodStart: input.tax_period_start,
+			...opening,
+		})
+		.onDuplicateKeyUpdate({ set: opening });
 }
 
 type AdjustmentExecutor = {
@@ -469,9 +446,7 @@ async function adjustmentRows(
 	if (!run) return [];
 	const result = await run(sql, params);
 	const rows = Array.isArray(result) ? result[0] : undefined;
-	return Array.isArray(rows)
-		? (rows as Array<Record<string, unknown>>)
-		: [];
+	return Array.isArray(rows) ? (rows as Array<Record<string, unknown>>) : [];
 }
 
 const PENDING_ADJUSTMENTS_SQL = `
@@ -492,11 +467,7 @@ export async function loadPendingPayrollAdjustments(
 	employeeId: number,
 	month: string
 ): Promise<PayrollDraftAdjustmentItem[]> {
-	if (
-		!executor ||
-		!Number.isInteger(employeeId) ||
-		employeeId <= 0
-	) {
+	if (!executor || !Number.isInteger(employeeId) || employeeId <= 0) {
 		return [];
 	}
 	const rows = await adjustmentRows(
@@ -515,8 +486,7 @@ export async function loadPendingPayrollAdjustments(
 				? row.target_month.toISOString().slice(0, 10)
 				: String(row.target_month ?? '').slice(0, 10),
 		reason: row.reason == null ? null : String(row.reason),
-		created_by:
-			row.created_by == null ? null : Number(row.created_by),
+		created_by: row.created_by == null ? null : Number(row.created_by),
 	}));
 }
 
@@ -584,10 +554,16 @@ export async function loadPayrollDraftCalculation(
 
 	let time: PayrollTimeReview;
 	try {
-		time = await loadPayrollTime(member.employee_id, monthKey, executor ?? undefined);
+		time = await loadPayrollTime(
+			member.employee_id,
+			monthKey,
+			executor ?? undefined
+		);
 	} catch (error) {
 		const message =
-			error instanceof Error ? error.message : 'Payroll time could not be loaded';
+			error instanceof Error
+				? error.message
+				: 'Payroll time could not be loaded';
 		const payTerms = payTermsOf(member.salary_profile);
 		return {
 			status: 'blocked',
@@ -595,7 +571,8 @@ export async function loadPayrollDraftCalculation(
 				{
 					code: 'payroll_time_unavailable',
 					message: `Payroll time for this employee could not be loaded: ${message}`,
-					action: 'Reload the preview; if it persists, report the unavailable payroll time.',
+					action:
+						'Reload the preview; if it persists, report the unavailable payroll time.',
 				},
 			],
 			pay_terms: payTerms,
@@ -686,11 +663,11 @@ export async function loadStalePayrollEmployees(
 					{
 						month: `${monthKey}-01`,
 						employmentStart:
-							(member as PayrollDraftMember | undefined)
-								?.employment_start ?? time.employment.start,
+							(member as PayrollDraftMember | undefined)?.employment_start ??
+							time.employment.start,
 						employmentEnd:
-							(member as PayrollDraftMember | undefined)
-								?.employment_end ?? time.employment.end,
+							(member as PayrollDraftMember | undefined)?.employment_end ??
+							time.employment.end,
 					}
 				)
 			);
@@ -717,9 +694,7 @@ export async function loadStalePayrollEmployees(
 		) {
 			continue;
 		}
-		const member = memberById.get(employeeId) as
-			| PayrollDraftMember
-			| undefined;
+		const member = memberById.get(employeeId) as PayrollDraftMember | undefined;
 		if (!member) continue;
 		try {
 			let evidence: PayrollIncomeTaxEvidence | null = null;
@@ -746,20 +721,14 @@ export async function loadStalePayrollEmployees(
 			// draft reads `income_tax_changed` instead of silently passing.
 			// (The resolver normally returns unavailable evidence itself; this
 			// covers a throw before it can.)
-			incomeTaxFingerprints.set(
-				employeeId,
-				'payroll_tax_evidence_unavailable'
-			);
+			incomeTaxFingerprints.set(employeeId, 'payroll_tax_evidence_unavailable');
 		}
 	}
 
 	// Pending adjustments are part of the current evidence: a correction
 	// recorded after a draft was priced makes that draft stale until it is
 	// explicitly regenerated with the adjustment priced once (#515).
-	const pendingAdjustmentIdsByEmployee = new Map<
-		number,
-		readonly number[]
-	>();
+	const pendingAdjustmentIdsByEmployee = new Map<number, readonly number[]>();
 	if (executor) {
 		const employeeIds = [
 			...new Set(

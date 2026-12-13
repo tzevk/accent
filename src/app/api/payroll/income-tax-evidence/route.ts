@@ -1,5 +1,10 @@
 import { NextResponse } from 'next/server';
+import { R, toNumber } from '@/lib/money';
 import { query, withTransaction } from '@/utils/database';
+import {
+	normalizePayrollMonth,
+	parsePayrollEmployeeId,
+} from '../_lib/payroll-run';
 import {
 	ensurePermission,
 	PERMISSIONS,
@@ -18,19 +23,6 @@ function failure(status: number, error: string, code: string) {
 	return NextResponse.json({ success: false, error, code }, { status });
 }
 
-/** Accept YYYY-MM or YYYY-MM-01; return YYYY-MM or null. */
-function normalizeMonth(raw: string | null): string | null {
-	if (!raw || !/^\d{4}-\d{2}(-\d{2})?$/.test(raw)) return null;
-	if (raw.length === 10 && raw.slice(8) !== '01') return null;
-	const monthNumber = Number(raw.slice(5, 7));
-	return monthNumber >= 1 && monthNumber <= 12 ? raw.slice(0, 7) : null;
-}
-
-function parseEmployeeId(raw: string | null): number | null {
-	const value = Number(raw);
-	return Number.isInteger(value) && value > 0 ? value : null;
-}
-
 type DbRow = Record<string, unknown>;
 
 async function readEmploymentStart(
@@ -38,7 +30,7 @@ async function readEmploymentStart(
 ): Promise<string | null | undefined> {
 	const [rows] = await query(
 		`SELECT DATE_FORMAT(joining_date, '%Y-%m-%d') AS joining_date
-		 FROM employees WHERE id = ?`,
+		 FROM employees WHERE id = ? AND isDelete = 0`,
 		[employeeId]
 	);
 	const list = rows as DbRow[];
@@ -94,7 +86,7 @@ export async function GET(request: Request) {
 	if (authResult instanceof Response) return authResult;
 
 	const { searchParams } = new URL(request.url);
-	const employeeId = parseEmployeeId(searchParams.get('employee_id'));
+	const employeeId = parsePayrollEmployeeId(searchParams.get('employee_id'));
 	if (employeeId === null) {
 		return failure(
 			400,
@@ -102,7 +94,7 @@ export async function GET(request: Request) {
 			'invalid_input'
 		);
 	}
-	const month = normalizeMonth(searchParams.get('month'));
+	const month = normalizePayrollMonth(searchParams.get('month'));
 	if (month === null) {
 		return failure(400, 'month must be a YYYY-MM month', 'invalid_month');
 	}
@@ -147,9 +139,15 @@ function parseAmountField(
 	const value = fields[field];
 	if (value === null) return null;
 	if (typeof value !== 'number' && typeof value !== 'string') return undefined;
-	const parsed = Number(value);
-	if (!Number.isFinite(parsed) || parsed < 0) return undefined;
-	return Math.round(parsed * 100) / 100;
+	if (typeof value === 'string' && value.trim() === '') return undefined;
+	try {
+		const amount = R(value);
+		return amount.isFinite() && !amount.isNegative()
+			? toNumber(amount.toDecimalPlaces(2))
+			: undefined;
+	} catch {
+		return undefined;
+	}
 }
 
 /**
@@ -194,9 +192,11 @@ export async function POST(request: Request) {
 		);
 	}
 	const month =
-		normalizeMonth(typeof fields.month === 'string' ? fields.month : null) ??
+		normalizePayrollMonth(
+			typeof fields.month === 'string' ? fields.month : null
+		) ??
 		(typeof fields.tax_period_start === 'string'
-			? normalizeMonth(fields.tax_period_start)
+			? normalizePayrollMonth(fields.tax_period_start)
 			: null);
 	if (month === null) {
 		return failure(400, 'month must be a YYYY-MM month', 'invalid_month');
@@ -213,7 +213,10 @@ export async function POST(request: Request) {
 		);
 	}
 
-	const amounts = {} as Record<(typeof AMOUNT_FIELDS)[number], number | null | undefined>;
+	const amounts = {} as Record<
+		(typeof AMOUNT_FIELDS)[number],
+		number | null | undefined
+	>;
 	for (const field of AMOUNT_FIELDS) {
 		const parsed = parseAmountField(fields, field);
 		if (field in fields && parsed === undefined) {
@@ -249,11 +252,7 @@ export async function POST(request: Request) {
 	let tdsExempt: boolean | undefined;
 	if ('tds_exempt' in fields) {
 		if (typeof fields.tds_exempt !== 'boolean') {
-			return failure(
-				400,
-				'tds_exempt must be true or false',
-				'invalid_input'
-			);
+			return failure(400, 'tds_exempt must be true or false', 'invalid_input');
 		}
 		tdsExempt = fields.tds_exempt;
 	}
@@ -264,7 +263,7 @@ export async function POST(request: Request) {
 		if (value === null) {
 			openingThrough = null;
 		} else if (typeof value === 'string') {
-			const throughMonth = normalizeMonth(value);
+			const throughMonth = normalizePayrollMonth(value);
 			const through =
 				throughMonth !== null &&
 				throughMonth >= taxPeriodStart.slice(0, 7) &&
@@ -326,9 +325,7 @@ export async function POST(request: Request) {
 						? amounts.other_incomes
 						: (current?.other_incomes ?? null),
 				tds_exempt:
-					tdsExempt !== undefined
-						? tdsExempt
-						: (current?.tds_exempt ?? false),
+					tdsExempt !== undefined ? tdsExempt : (current?.tds_exempt ?? false),
 				opening_through_month:
 					openingThrough !== undefined
 						? openingThrough

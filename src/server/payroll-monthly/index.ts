@@ -25,7 +25,7 @@
 
 import { dbConnect } from '@/utils/database';
 import { loadPayrollRunRoster } from '@/lib/payroll-run-roster';
-import { R, toNumber } from '@/lib/money';
+import { flagEnabled, moneyOrNull } from '@/lib/money';
 import { payTermsOf } from '@/lib/salary-pay-terms';
 import { loadPayrollTime, type PayrollTimeDay } from '@/server/payroll-time';
 import {
@@ -59,25 +59,12 @@ const EARNING_HEADS: ReadonlyArray<{
 	{ code: 'hra', label: 'HRA', field: 'hra' },
 	{ code: 'conveyance', label: 'Conveyance', field: 'conveyance' },
 	{ code: 'call_allowance', label: 'Call allowance', field: 'call_allowance' },
-	{ code: 'other_allowances', label: 'Other allowances', field: 'other_allowances' },
+	{
+		code: 'other_allowances',
+		label: 'Other allowances',
+		field: 'other_allowances',
+	},
 ];
-
-function explicitAmount(value: unknown): number | null {
-	if (value === undefined || value === null || String(value).trim() === '') {
-		return null;
-	}
-	try {
-		const amount = R(value as string | number);
-		return amount.isFinite() && !amount.isNegative() ? toNumber(amount) : null;
-	} catch {
-		return null;
-	}
-}
-
-function overrideMode(profile: Record<string, unknown>): boolean {
-	const value = profile.is_manual_override;
-	return value === true || value === 1 || value === '1';
-}
 
 /**
  * The explicit recurring earning components recorded on one dated profile.
@@ -90,10 +77,15 @@ export function monthlyEarningComponentsOf(
 	profile: Record<string, unknown> | null | undefined
 ): MonthlyEarningComponentInput[] {
 	if (!profile) return [];
-	if (overrideMode(profile)) {
+	if (flagEnabled(profile.is_manual_override)) {
+		// Zero-only heads are DB defaults, not recorded components: an
+		// override recorded for TDS% alone (other_allowances 0.00) must
+		// not flip the basis to a sole zero head. Positive heads keep
+		// pricing as components (and mismatching totals keep blocking);
+		// with none recorded, the agreed Monthly earnings stand alone.
 		const components = EARNING_HEADS.flatMap((head) => {
-			const amount = explicitAmount(profile[head.field]);
-			return amount === null
+			const amount = moneyOrNull(profile[head.field]);
+			return amount === null || amount <= 0
 				? []
 				: [
 						{
@@ -106,7 +98,7 @@ export function monthlyEarningComponentsOf(
 		});
 		if (components.length > 0) return components;
 	}
-	const monthlyEarnings = explicitAmount(profile.monthly_earnings);
+	const monthlyEarnings = moneyOrNull(profile.monthly_earnings);
 	if (monthlyEarnings === null) return [];
 	return [
 		{

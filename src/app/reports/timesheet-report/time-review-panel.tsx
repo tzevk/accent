@@ -14,6 +14,7 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiGet, apiPost } from '@/lib/api-client';
+import { formatDateTime } from '@/lib/format';
 
 // ─── API view types (mirror of @/server/payroll-time loader output) ──
 
@@ -98,7 +99,10 @@ const SOURCE_LABELS: Record<string, string> = {
 
 function sourceLabel(day: ReviewDay): string {
 	const base = SOURCE_LABELS[day.source] ?? day.source;
-	if (day.source === 'attendance_fallback' && day.confirmation_state === 'valid') {
+	if (
+		day.source === 'attendance_fallback' &&
+		day.confirmation_state === 'valid'
+	) {
 		return `${base} (confirmed)`;
 	}
 	return base;
@@ -130,7 +134,7 @@ function confirmationText(day: ReviewDay): string | null {
 	if (!day.confirmation) return null;
 	const who = day.confirmation.confirmed_by_name || 'payroll user';
 	const when = day.confirmation.confirmed_at
-		? new Date(day.confirmation.confirmed_at).toLocaleString()
+		? formatDateTime(day.confirmation.confirmed_at)
 		: '';
 	const outcome =
 		day.confirmation.outcome === 'zero'
@@ -211,8 +215,7 @@ export function PayrollTimeReviewPanel({
 		},
 	});
 
-	const busy =
-		confirmMutation.isPending || clearMutation.isPending;
+	const busy = confirmMutation.isPending || clearMutation.isPending;
 	const review = reviewQuery.data?.data;
 	const loadError = reviewQuery.error as { status?: number } | null;
 
@@ -260,13 +263,11 @@ export function PayrollTimeReviewPanel({
 			) : null}
 
 			{reviewQuery.isLoading ? (
-				<p className="px-4 py-3 text-sm text-gray-500">
-					Loading payroll time…
-				</p>
+				<p className="px-4 py-3 text-sm text-gray-500">Loading payroll time…</p>
 			) : loadError?.status === 403 ? (
 				<p className="px-4 py-3 text-sm text-gray-500">
-					Payroll time review needs payroll access. Your report access does
-					not include payroll figures.
+					Payroll time review needs payroll access. Your report access does not
+					include payroll figures.
 				</p>
 			) : reviewQuery.isError || !review ? (
 				<div className="px-4 py-3 text-sm text-red-700">
@@ -370,19 +371,15 @@ function ReviewBody({
 							<th className="py-1 pr-3 font-medium">Source</th>
 							<th className="py-1 pr-3 font-medium">Time</th>
 							<th className="py-1 pr-3 font-medium">Evidence</th>
-							{canReview ? (
-								<th className="py-1 font-medium">Review</th>
-							) : null}
+							{canReview ? <th className="py-1 font-medium">Review</th> : null}
 						</tr>
 					</thead>
 					<tbody>
 						{needsReview.map((day) => (
-							<tr
-								key={day.date}
-								className="border-b border-gray-100 align-top"
-							>
+							<tr key={day.date} className="border-b border-gray-100 align-top">
 								<td className="py-1.5 pr-3 whitespace-nowrap">
-									{day.date} <span className="text-gray-500">{day.weekday}</span>
+									{day.date}{' '}
+									<span className="text-gray-500">{day.weekday}</span>
 									{day.confirmation_state === 'stale' ? (
 										<span className="mt-0.5 block text-xs font-medium text-amber-700">
 											Inputs changed — previous confirmation is stale
@@ -490,7 +487,10 @@ function ReviewBody({
 			<p className="mt-3 text-xs text-gray-500">
 				{Object.entries(review.totals.by_source)
 					.filter(([, value]) => value.days > 0)
-					.map(([source, value]) => `${SOURCE_LABELS[source] ?? source}: ${value.days}d`)
+					.map(
+						([source, value]) =>
+							`${SOURCE_LABELS[source] ?? source}: ${value.days}d`
+					)
 					.join(' · ')}
 			</p>
 		</div>

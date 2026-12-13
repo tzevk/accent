@@ -22,6 +22,7 @@ import {
 	signInAsGenerationOperator,
 } from '../support/payroll-generation-journey.ts';
 import {
+	expectOnePayrollUsePerEmployee,
 	postFinalize,
 	postFinalizeConcurrently,
 	postMarkPaid,
@@ -74,9 +75,12 @@ function slipOf(
 // publish with two concurrent finalizes; export; pay the hourly slip
 // individually, then the month in bulk; retry writes after payment.
 // Proof: Exactly one finalize publishes one frozen 3-member roster with
-// allocations and finalization uses (loser/repeat/blocked attempts roll
-// back: no duplicate roster, allocation, use or audit rows); bulk PDF and
-// Excel carry the recorded nets; the partial payment sticks through the
+// allocations and exactly one recorded generation use per Employee — the
+// use table's employee/month/agreement key makes the finalization
+// recording a dedupe no-op, so loser/repeat/blocked attempts roll back
+// with no duplicate roster, allocation, use or audit rows; bulk PDF,
+// Excel and every slip document carry the recorded regular/monthly
+// earnings lines and nets; the partial payment sticks through the
 // bulk payment (reference preserved, one audit per slip); every later
 // generate/finalize/reopen/payment attempt is refused without changing
 // the recorded slips or their snapshots, even after the agreement terms
@@ -87,8 +91,10 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 	db,
 	namespace,
 }, testInfo) => {
-	const fixture: PayrollGenerationFixture =
-		await seedPayrollGenerationFixture(db, namespace);
+	const fixture: PayrollGenerationFixture = await seedPayrollGenerationFixture(
+		db,
+		namespace
+	);
 	try {
 		page.setDefaultNavigationTimeout(60_000);
 		await page.setViewportSize({ width: 1440, height: 900 });
@@ -162,15 +168,28 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 		let monthState = await readPayrollMonthState(db, {
 			runId: fixture.runId,
 			employeeIds,
+			month,
 		});
 		expect(monthState.run?.status).toBe('draft');
 		expect(monthState.rosters).toEqual([]);
 		expect(monthState.allocations).toEqual([]);
-		expect(
-			monthState.uses.filter(
-				(use) => use.evidence === 'payroll_finalization'
-			)
-		).toHaveLength(0);
+		// The blocked finalize recorded nothing: only the two generated
+		// drafts carry their one generation use each, and the blocked
+		// Employee carries none.
+		expectOnePayrollUsePerEmployee(
+			monthState.uses,
+			[
+				{
+					employeeId: fixture.monthly.id,
+					profileId: fixture.monthly.profileId,
+				},
+				{
+					employeeId: fixture.hourly.id,
+					profileId: fixture.hourly.profileId,
+				},
+			],
+			month
+		);
 
 		// Neither payment seam may pay a draft month.
 		const draftBulk = await postMarkPaid(page, {
@@ -189,11 +208,10 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 		monthState = await readPayrollMonthState(db, {
 			runId: fixture.runId,
 			employeeIds,
+			month,
 		});
 		expect(
-			monthState.slips.every(
-				(slip) => slip.paymentStatus === 'pending'
-			)
+			monthState.slips.every((slip) => slip.paymentStatus === 'pending')
 		).toBe(true);
 
 		// Permissions: the read-only actor may read readiness but every
@@ -242,14 +260,15 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 			employee_id: fixture.ctcOnly.id,
 			month,
 		});
-		expect(concurrentGenerate.map((result) => result.status).sort()).toEqual(
-			[201, 409]
-		);
+		expect(concurrentGenerate.map((result) => result.status).sort()).toEqual([
+			201, 409,
+		]);
 		state = await readPayrollGenerationState(db, fixture);
 		expect(state.slips).toHaveLength(3);
 		expect(slipOf(state.slips, fixture.ctcOnly.id).netPay).toBe(
 			RESOLVED_MONTHLY_EARNINGS
 		);
+		const resolvedSlip = slipOf(state.slips, fixture.ctcOnly.id);
 		for (const employeeId of employeeIds) {
 			expect(state.useCountByEmployee.get(employeeId) ?? 0).toBe(1);
 		}
@@ -263,9 +282,9 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 		// Publish once for the whole month: two concurrent finalizes —
 		// exactly one wins, the loser rolls back with no duplicate rows.
 		const concurrentFinalize = await postFinalizeConcurrently(page, month);
-		expect(
-			concurrentFinalize.map((result) => result.status).sort()
-		).toEqual([200, 409]);
+		expect(concurrentFinalize.map((result) => result.status).sort()).toEqual([
+			200, 409,
+		]);
 		expect(
 			concurrentFinalize.filter((result) => result.body.success)
 		).toHaveLength(1);
@@ -273,6 +292,7 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 		monthState = await readPayrollMonthState(db, {
 			runId: fixture.runId,
 			employeeIds,
+			month,
 		});
 		expect(monthState.run).toMatchObject({
 			id: fixture.runId,
@@ -290,10 +310,7 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 		expect(roster?.version).toBe(1);
 		expect(roster?.frozenBy).toBe(fixture.operator.userId);
 		const membersById = new Map(
-			(roster?.members ?? []).map((member) => [
-				member.employee_id,
-				member,
-			])
+			(roster?.members ?? []).map((member) => [member.employee_id, member])
 		);
 		expect(membersById.size).toBe(3);
 		expect(membersById.get(fixture.monthly.id)).toMatchObject({
@@ -328,16 +345,31 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 				recordedEmployerCost: slip?.employerCost,
 			});
 		}
-		expect(
-			monthState.uses.filter(
-				(use) => use.evidence === 'payroll_finalization'
-			)
-		).toHaveLength(3);
+		// Publishing records no second use: generation already recorded
+		// the one durable use per Employee, and finalization dedupes on
+		// the same employee/month/agreement identity.
+		expectOnePayrollUsePerEmployee(
+			monthState.uses,
+			[
+				{
+					employeeId: fixture.monthly.id,
+					profileId: fixture.monthly.profileId,
+				},
+				{
+					employeeId: fixture.hourly.id,
+					profileId: fixture.hourly.profileId,
+				},
+				{
+					employeeId: fixture.ctcOnly.id,
+					profileId: fixture.ctcOnly.profileId,
+				},
+			],
+			month
+		);
 		expect(
 			monthState.audits.filter(
 				(audit) =>
-					audit.entityType === 'payroll_run' &&
-					audit.action === 'finalize'
+					audit.entityType === 'payroll_run' && audit.action === 'finalize'
 			)
 		).toHaveLength(1);
 
@@ -358,16 +390,28 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 		);
 		await page.getByLabel('Month:', { exact: true }).fill(fixture.monthSlug);
 		expect((await slipsRead).ok()).toBe(true);
-		for (const [name, net] of [
-			[fixture.monthly.name, monthlyNet],
-			[fixture.hourly.name, hourlyNet],
-			[fixture.ctcOnly.name, RESOLVED_MONTHLY_EARNINGS],
+		for (const [employee, net] of [
+			[fixture.monthly, monthlyNet],
+			[fixture.hourly, hourlyNet],
+			[fixture.ctcOnly, RESOLVED_MONTHLY_EARNINGS],
 		] as const) {
-			const row = page
-				.getByRole('row')
-				.filter({ has: page.getByRole('link', { name, exact: true }) });
+			const recorded = monthState.slips.find(
+				(slip) => slip.employeeId === employee.id
+			);
+			if (!recorded) throw new Error(`No recorded slip for ${employee.name}.`);
+			const row = page.getByRole('row').filter({
+				has: page.getByRole('link', {
+					name: employee.name,
+					exact: true,
+				}),
+			});
 			await expect(row).toBeVisible();
-			await expect(row).toContainText(currencyLabel(net));
+			// Dashboard gross and net are the recorded slip amounts read
+			// back from the database, not only the expected constants.
+			await expect(row).toContainText(
+				currencyLabel(recorded.totalEarnings ?? net)
+			);
+			await expect(row).toContainText(currencyLabel(recorded.netPay ?? net));
 		}
 
 		const pdfDownloadPromise = page.waitForEvent('download');
@@ -377,12 +421,23 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 		const pdfPath = testInfo.outputPath('mixed-roster-bulk-payslips.pdf');
 		await (await pdfDownloadPromise).saveAs(pdfPath);
 		const pdfText = (await readFile(pdfPath)).toString('latin1');
-		for (const net of [monthlyNet, hourlyNet, RESOLVED_MONTHLY_EARNINGS]) {
-			expect(pdfText).toContain(groupedLabel(net));
+		// Nets plus the hourly regular-pay line: the amount that explains
+		// the hourly gross, distinct from its gross and net (#509/#513).
+		for (const amount of [
+			monthlyNet,
+			hourlyNet,
+			RESOLVED_MONTHLY_EARNINGS,
+			fixture.hourly.regularAmount,
+		]) {
+			expect(pdfText).toContain(groupedLabel(amount));
 		}
+		expect(pdfText).toContain('HOURLY REGULAR PAY');
+		expect(pdfText).toContain('MONTHLY EARNINGS');
 
 		const excelDownloadPromise = page.waitForEvent('download');
-		await page.getByRole('button', { name: 'Export Excel', exact: true }).click();
+		await page
+			.getByRole('button', { name: 'Export Excel', exact: true })
+			.click();
 		const excelPath = testInfo.outputPath('mixed-roster-salary-sheet.xlsx');
 		await (await excelDownloadPromise).saveAs(excelPath);
 		const workbook = new ExcelJS.Workbook();
@@ -395,8 +450,32 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 				if (typeof cell.value === 'number') numericCells.add(cell.value);
 			})
 		);
-		for (const net of [monthlyNet, hourlyNet, RESOLVED_MONTHLY_EARNINGS]) {
-			expect(numericCells.has(net)).toBe(true);
+		// Nets, the hourly regular-pay line and the overtime line all
+		// appear as numbers: the sheet reconciles earnings to gross.
+		for (const amount of [
+			monthlyNet,
+			hourlyNet,
+			RESOLVED_MONTHLY_EARNINGS,
+			fixture.hourly.regularAmount,
+			fixture.hourly.overtimeAmount,
+		]) {
+			expect(numericCells.has(amount)).toBe(true);
+		}
+
+		// HR slip documents show the stored earnings lines themselves:
+		// hourly regular pay, and monthly earnings for the monthly-basis
+		// Employees, each at the recorded amount (#509/#513 UI parity).
+		for (const [slipId, label, amount] of [
+			[hourlySlip.id, 'HOURLY REGULAR PAY', fixture.hourly.regularAmount],
+			[monthlySlip.id, 'MONTHLY EARNINGS', monthlyNet],
+			[resolvedSlip.id, 'MONTHLY EARNINGS', RESOLVED_MONTHLY_EARNINGS],
+		] as const) {
+			await page.goto(`/admin/payroll/slips/${slipId}`);
+			await expect(
+				page.getByRole('heading', { name: 'Payroll Slip', exact: true })
+			).toBeVisible();
+			const earningsRow = page.getByRole('row').filter({ hasText: label });
+			await expect(earningsRow).toContainText(amount.toFixed(2));
 		}
 
 		// Partial payment: one dated individual payment, reference kept.
@@ -410,6 +489,7 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 		monthState = await readPayrollMonthState(db, {
 			runId: fixture.runId,
 			employeeIds,
+			month,
 		});
 		const hourlyAfterPartial = monthState.slips.find(
 			(slip) => slip.id === hourlySlip.id
@@ -462,6 +542,7 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 		monthState = await readPayrollMonthState(db, {
 			runId: fixture.runId,
 			employeeIds,
+			month,
 		});
 		expect(monthState.run?.status).toBe('finalized');
 		for (const slip of monthState.slips) {
@@ -532,19 +613,17 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 		monthState = await readPayrollMonthState(db, {
 			runId: fixture.runId,
 			employeeIds,
+			month,
 		});
 		expect(monthState.rosters).toHaveLength(1);
 		expect(
 			monthState.audits.filter(
 				(audit) =>
-					audit.entityType === 'payroll_run' &&
-					audit.action === 'finalize'
+					audit.entityType === 'payroll_run' && audit.action === 'finalize'
 			)
 		).toHaveLength(1);
 		expect(
-			monthState.audits.filter(
-				(audit) => audit.action === 'reopen'
-			)
+			monthState.audits.filter((audit) => audit.action === 'reopen')
 		).toHaveLength(0);
 	} finally {
 		await fixture.dispose();

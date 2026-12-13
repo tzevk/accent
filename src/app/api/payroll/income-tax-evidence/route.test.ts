@@ -34,8 +34,7 @@ vi.mock('@/server/payroll-drafts', () => ({
 			effectiveFrom: '2025-04-01',
 		},
 	},
-	resolvePayrollIncomeTaxEvidence:
-		mocks.resolvePayrollIncomeTaxEvidence,
+	resolvePayrollIncomeTaxEvidence: mocks.resolvePayrollIncomeTaxEvidence,
 	readPayrollTaxOpening: mocks.readPayrollTaxOpening,
 	savePayrollTaxOpening: mocks.savePayrollTaxOpening,
 }));
@@ -43,9 +42,8 @@ vi.mock('@/server/payroll-drafts', () => ({
 // Dynamic import is required here: route modules must load after the
 // hoisted vi.mock factories register, so a static import would bind the
 // real permission gate and database instead of the test doubles.
-const { GET, POST } = await import(
-	'@/app/api/payroll/income-tax-evidence/route'
-);
+const { GET, POST } =
+	await import('@/app/api/payroll/income-tax-evidence/route');
 
 const grant = grantFor(mocks.ensurePermission);
 
@@ -102,10 +100,11 @@ describe('payroll income-tax-evidence route', () => {
 			async (fn: (db: unknown) => unknown) =>
 				fn({ query: vi.fn(async () => [[], undefined]) })
 		);
-		mocks.query.mockResolvedValue([[{ joining_date: '2026-04-01' }], undefined]);
-		mocks.resolvePayrollIncomeTaxEvidence.mockResolvedValue(
-			resolvedEvidence()
-		);
+		mocks.query.mockResolvedValue([
+			[{ joining_date: '2026-04-01' }],
+			undefined,
+		]);
+		mocks.resolvePayrollIncomeTaxEvidence.mockResolvedValue(resolvedEvidence());
 		mocks.readPayrollTaxOpening.mockResolvedValue(null);
 		mocks.savePayrollTaxOpening.mockResolvedValue(undefined);
 	});
@@ -216,6 +215,40 @@ describe('payroll income-tax-evidence route', () => {
 			}),
 			7
 		);
+	});
+
+	it('parses string amounts through Decimal half-up, never float (#512)', async () => {
+		grantUpdateAs(7);
+		const res = await POST(
+			postRequest({
+				employee_id: 9,
+				month: '2026-10',
+				opening_taxable_earnings: '2.675',
+			})
+		);
+		expect(res.status).toBe(200);
+		// Number('2.675') float-rounds to 2.67; Decimal half-up is 2.68.
+		expect(mocks.savePayrollTaxOpening).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({ opening_taxable_earnings: 2.68 }),
+			7
+		);
+	});
+
+	it('excludes soft-deleted employees from the employment lookup', async () => {
+		grant('payroll:read');
+		mocks.query.mockResolvedValue([[], undefined]);
+		const res = await GET(
+			new Request(
+				'http://localhost/api/payroll/income-tax-evidence?employee_id=9&month=2026-10'
+			)
+		);
+		expect(res.status).toBe(404);
+		expect(mocks.query).toHaveBeenCalledWith(
+			expect.stringContaining('isDelete = 0'),
+			[9]
+		);
+		expect(mocks.resolvePayrollIncomeTaxEvidence).not.toHaveBeenCalled();
 	});
 
 	it('rejects negative amounts and unknown slabs', async () => {
