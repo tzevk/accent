@@ -19,7 +19,7 @@ Payroll money is a snapshot. The slip figures stored for the month are the payro
 
 ## Payroll Run
 
-Queries: `GET /api/payroll/runs?month=` returns run, summary, and readiness; `GET /api/payroll/slips?month=&salary_type=` returns rows. The Payroll stream requests `include=company-sheet`; Contract does not.
+Queries: `GET /api/payroll/runs?month=` returns run, summary, and readiness (including the whole-month roster review, rendered unfiltered by `PayrollRunRoster`); `GET /api/payroll/slips?month=&salary_type=` returns rows. The Payroll stream requests `include=company-sheet`; Contract does not.
 
 - A month with no run row reads "Not generated".
 - `paid` is derived from the slips, not stored on the run. It drops as soon as one slip leaves paid.

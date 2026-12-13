@@ -51,6 +51,10 @@ vi.mock('@/utils/payroll-calculator', () => {
 vi.mock('@/lib/payroll-run-roster', () => ({
 	loadPayrollRunRoster: mocks.mockLoadPayrollRunRoster,
 	loadFrozenPayrollRunRoster: mocks.mockLoadFrozenPayrollRunRoster,
+	// payroll-run.js imports the roster-review builders; Generate never calls
+	// them, but the module must still load under this mock.
+	buildPayrollRunRosterReview: vi.fn(),
+	buildFrozenPayrollRunRosterReview: vi.fn(),
 }));
 
 const { POST } = await import('@/app/api/payroll/generate/route');

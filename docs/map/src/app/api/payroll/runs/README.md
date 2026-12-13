@@ -8,14 +8,14 @@ The run row is the month's mutex. Slips carry no foreign key to it; every action
 
 | File                                                                                             | Contract                                                                                                                  |
 | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
-| [route.js](../../../../../../../src/app/api/payroll/runs/route.js)                               | `GET ?month=` returns `run`, `summary`, and `readiness`.                                                                  |
+| [route.js](../../../../../../../src/app/api/payroll/runs/route.js)                               | `GET ?month=` returns `run`, `summary`, and `readiness` (with the whole-month roster review: `roster`, `blockers`, `stream_counts`). |
 | [finalize/route.js](../../../../../../../src/app/api/payroll/runs/finalize/route.js)             | `POST { month }` validates completeness, locks the month, saves the roster, freezes allocations, records use, and audits. |
 | [finalize/route.test.ts](../../../../../../../src/app/api/payroll/runs/finalize/route.test.ts)   | Names every refusal, verifies the write order and rollback on each failure, and pins audit fields.                        |
 | [mark-paid/route.js](../../../../../../../src/app/api/payroll/runs/mark-paid/route.js)           | `POST { month, payment_date, payment_reference? }` pays every slip of a finalized month.                                  |
 | [mark-paid/route.test.ts](../../../../../../../src/app/api/payroll/runs/mark-paid/route.test.ts) | Date validation, finalized-only, per-slip audit, idempotent replay, and race refusal.                                     |
 | [reopen/route.js](../../../../../../../src/app/api/payroll/runs/reopen/route.js)                 | `POST { month }` returns a finalized/paid run to draft.                                                                   |
 | [reopen/route.test.ts](../../../../../../../src/app/api/payroll/runs/reopen/route.test.ts)       | Super-admin, paid-slip, legacy `paid`, race, and audit tests.                                                             |
-| [route.test.ts](../../../../../../../src/app/api/payroll/runs/route.test.ts)                     | Readiness bases, derived paid state, totals, and February PT.                                                             |
+| [route.test.ts](../../../../../../../src/app/api/payroll/runs/route.test.ts)                     | Readiness bases, whole-month roster review (both streams, partial months, named blockers, frozen snapshots), derived paid state, totals, and February PT. |
 
 ## Read (`GET /runs`)
 
@@ -28,6 +28,7 @@ The run row is the month's mutex. Slips carry no foreign key to it; every action
   - `frozen`: locked run with a saved finalization roster.
   - `legacy`: locked run without a saved roster; `eligible_count` is null.
 - `can_finalize` is a preflight only. Finalize independently validates and names people.
+- `readiness.roster`/`blockers`/`stream_counts`/`partial_month_count` are the #506 whole-month review: every expected employee in both pay streams with employment dates and partial-month flags, plus each blocker named with its corrective action. No stream parameter exists, so the slips filter cannot hide them. Frozen reviews derive only from the saved snapshot; legacy reviews are empty.
 
 ## Finalize
 

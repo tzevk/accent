@@ -13,6 +13,8 @@ import { ptAdjustmentFor, slipFigures } from '@/lib/payroll';
 import { withTransaction } from '@/utils/database';
 import { SALARY_WRITE_ISOLATION } from '@/lib/salary-write-isolation';
 import {
+	buildFrozenPayrollRunRosterReview,
+	buildPayrollRunRosterReview,
 	loadFrozenPayrollRunRoster,
 	loadPayrollRunRoster,
 } from '@/lib/payroll-run-roster';
@@ -329,6 +331,14 @@ export async function summarizeMonthSlips(db, month) {
  * (`ambiguous_salary_count`) and an existing agreement with no usable CTC
  * (`unpriced_salary_count`). Salary ambiguity is never reported as an
  * employment-date problem.
+ *
+ * Issue #506 adds the whole-month roster review beside the counts: `roster`
+ * (both streams, employment dates, partial months, excluded employees),
+ * `blockers` (every blocker named for its employee with the corrective
+ * action), `stream_counts` and `partial_month_count`. The review is never
+ * stream-filtered, so the dashboard's Payroll/Contract slips filter cannot
+ * hide a whole-month readiness problem. A frozen run's review is built from
+ * the saved snapshot alone; a legacy run invents no roster at all.
  */
 export async function loadPayrollRunReadiness(db, period, run, slips) {
 	const slipEmployeeIds = new Set(
@@ -342,6 +352,11 @@ export async function loadPayrollRunReadiness(db, period, run, slips) {
 			const memberIds = new Set(
 				frozen.members.map((member) => Number(member.employee_id))
 			);
+			// Frozen history: the review reads the saved snapshot, never the
+			// live roster, so later employee/profile edits cannot rewrite it.
+			const review = buildFrozenPayrollRunRosterReview(frozen, [
+				...slipEmployeeIds,
+			]);
 			return {
 				basis: 'frozen',
 				eligible_count: frozen.members.length,
@@ -358,6 +373,16 @@ export async function loadPayrollRunReadiness(db, period, run, slips) {
 				).length,
 				excluded_count: 0,
 				can_finalize: false,
+				roster: {
+					...review,
+					basis: 'frozen',
+					run_id: frozen.run_id,
+					version: frozen.version,
+					frozen_at: frozen.frozen_at,
+				},
+				blockers: review.blockers,
+				stream_counts: review.stream_counts,
+				partial_month_count: review.partial_month_count,
 			};
 		}
 
@@ -374,6 +399,18 @@ export async function loadPayrollRunReadiness(db, period, run, slips) {
 			unexpected_slip_count: 0,
 			excluded_count: 0,
 			can_finalize: false,
+			roster: {
+				month: period.month,
+				basis: 'legacy',
+				members: [],
+				blockers: [],
+				stream_counts: { payroll: 0, contract: 0, unresolved: 0 },
+				partial_month_count: 0,
+				excluded: [],
+			},
+			blockers: [],
+			stream_counts: { payroll: 0, contract: 0, unresolved: 0 },
+			partial_month_count: 0,
 		};
 	}
 
@@ -406,6 +443,10 @@ export async function loadPayrollRunReadiness(db, period, run, slips) {
 		(slip) => !memberIds.has(Number(slip.employee_id))
 	).length;
 
+	// Whole-month review across both streams (issue #506): the slips table's
+	// stream filter must never hide a blocker found here.
+	const review = buildPayrollRunRosterReview(roster, [...slipEmployeeIds]);
+
 	return {
 		basis: 'live',
 		eligible_count: eligible.length,
@@ -427,5 +468,9 @@ export async function loadPayrollRunReadiness(db, period, run, slips) {
 			unpricedSalaryCount === 0 &&
 			reviewCount === 0 &&
 			unexpectedSlipCount === 0,
+		roster: { ...review, basis: 'live' },
+		blockers: review.blockers,
+		stream_counts: review.stream_counts,
+		partial_month_count: review.partial_month_count,
 	};
 }

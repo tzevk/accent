@@ -18,6 +18,7 @@ import { apiGet, apiPost } from '@/lib/api-client';
 import { downloadFile } from '@/lib/download';
 import { InlineSpinner } from '@/components/LoadingSpinner';
 import { PayrollCompanySheetGrid } from '@/components/payroll/PayrollCompanySheetGrid';
+import { PayrollRunRoster } from '@/components/payroll/PayrollRunRoster';
 import {
 	ArrowDownTrayIcon,
 	ArrowPathIcon,
@@ -712,6 +713,26 @@ export default function PayrollRunDashboard() {
 										</div>
 										<div>
 											<dt className="text-gray-600">
+												Conflicting agreements
+											</dt>
+											<dd className="font-semibold text-gray-900">
+												{formatNumber(
+													readiness.ambiguous_salary_count ?? 0
+												)}
+											</dd>
+										</div>
+										<div>
+											<dt className="text-gray-600">
+												Agreements without usable CTC
+											</dt>
+											<dd className="font-semibold text-gray-900">
+												{formatNumber(
+													readiness.unpriced_salary_count ?? 0
+												)}
+											</dd>
+										</div>
+										<div>
+											<dt className="text-gray-600">
 												Employment dates to review
 											</dt>
 											<dd className="font-semibold text-gray-900">
@@ -745,6 +766,15 @@ export default function PayrollRunDashboard() {
 						</>
 					)}
 				</section>
+
+				{/* Whole-month roster review (issue #506): both streams, employment
+				    dates, partial months and named blockers. It receives no stream
+				    filter, so the Payroll/Contract toggle below cannot hide a
+				    readiness problem in the other stream. */}
+				<PayrollRunRoster
+					readiness={readiness}
+					monthLabel={formatMonth(month)}
+				/>
 
 				{/* Stats Cards */}
 				<div className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5 lg:gap-4">

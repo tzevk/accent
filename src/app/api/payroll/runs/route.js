@@ -38,6 +38,16 @@ import {
  *                        is null because original membership cannot be proven.
  * `can_finalize` is a preflight only; Finalize re-validates and names every
  * person behind a refusal.
+ *
+ * Issue #506: `readiness` also carries the whole-month roster review —
+ * `roster` (every expected employee in both pay streams with employment
+ * dates, partial-month flags and excluded employees), `blockers` (each
+ * blocker named for its employee with the corrective action),
+ * `stream_counts` and `partial_month_count`. There is no stream query
+ * parameter: the review always covers the whole month, so a stream filter
+ * elsewhere cannot hide a readiness problem. Frozen reviews come from the
+ * saved snapshot alone; legacy runs return an empty roster, never an
+ * invented membership.
  */
 export async function GET(request) {
 	// RBAC check

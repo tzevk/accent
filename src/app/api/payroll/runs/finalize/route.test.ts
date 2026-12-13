@@ -32,6 +32,10 @@ vi.mock('@/lib/payroll-run-roster', () => ({
 	loadPayrollRunRoster: mocks.mockLoadPayrollRunRoster,
 	savePayrollRunRoster: mocks.mockSavePayrollRunRoster,
 	loadFrozenPayrollRunRoster: mocks.mockLoadFrozenPayrollRunRoster,
+	// payroll-run.js imports the roster-review builders; Finalize never calls
+	// them, but the module must still load under this mock.
+	buildPayrollRunRosterReview: vi.fn(),
+	buildFrozenPayrollRunRosterReview: vi.fn(),
 }));
 vi.mock('@/lib/salary-profile-store', () => ({
 	recordSalaryAgreementUse: mocks.mockRecordSalaryAgreementUse,

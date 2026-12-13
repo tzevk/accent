@@ -1,6 +1,6 @@
 # src/components/payroll
 
-**Scope:** the company payroll grid and the printable Payroll Slip document.
+**Scope:** the company payroll grid, the printable Payroll Slip document, and the whole-month Payroll Run Roster review.
 
 Both components render server-produced payroll facts. Neither calculates pay, and neither writes payroll state.
 
@@ -10,11 +10,14 @@ Both components render server-produced payroll facts. Neither calculates pay, an
 | ---------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [PayrollCompanySheetGrid.tsx](../../../../../src/components/payroll/PayrollCompanySheetGrid.tsx)           | The Payroll stream's 51-column company sheet, with frozen identity columns, expandable current-attendance and deduction details, and monetary totals. |
 | [PayrollSlipDocument.jsx](../../../../../src/components/payroll/PayrollSlipDocument.jsx)                   | The single printable rendering of one month's Payroll Slip: company banner, employee facts, earnings/deductions, totals, and net pay.                 |
+| [PayrollRunRoster.tsx](../../../../../src/components/payroll/PayrollRunRoster.tsx)                         | The whole-month roster review: both pay streams, employment dates, partial months, and named blockers with corrective actions. Takes no stream filter. |
 | [PayrollCompanySheetGrid.test.tsx](../../../../../src/components/payroll/PayrollCompanySheetGrid.test.tsx) | Proves column set, slip link, keyboard expansion, attendance-unavailable behavior, and footer totals.                                                 |
+| [PayrollRunRoster.test.tsx](../../../../../src/components/payroll/PayrollRunRoster.test.tsx)               | Proves both streams, partial months, named blockers, frozen-snapshot presentation, and the legacy no-roster case.                                       |
 
 ## Boundaries and decisions
 
 - [src/lib/payroll-company-sheet.ts](../../../../../src/lib/payroll-company-sheet.ts) owns the captions, order, cell states, attendance buckets, deduction details, issues, and unavailable reasons. This folder only lays them out.
+- `PayrollRunRoster` only lays out the `readiness.roster`/`blockers` payload from `GET /api/payroll/runs` (built by `src/lib/payroll-run-roster.ts`). It receives no stream filter, so the dashboard's Payroll/Contract slips toggle cannot hide a whole-month blocker. Frozen runs render the saved snapshot; legacy runs state that no roster was saved.
 - Money cells are the recorded Payroll Slip snapshot. Attendance in the expanded row is current evidence and is labelled as such; it must never be presented as a recomputation of the slip.
 - Payment state and payment date are shown as recorded metadata and do not change amounts.
 - The footer totals only the supported monetary columns listed in `TOTAL_COLUMNS`. A missing row value makes that column show "Not available"; it does not hide totals for other columns.

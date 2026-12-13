@@ -8,6 +8,10 @@ vi.mock('@/utils/database', () => ({
 vi.mock('@/lib/payroll-run-roster', () => ({
 	loadPayrollRunRoster: vi.fn(),
 	loadFrozenPayrollRunRoster: vi.fn(),
+	// payroll-run.js imports the roster-review builders; this suite never calls
+	// them, but the module must still load under this mock.
+	buildPayrollRunRosterReview: vi.fn(),
+	buildFrozenPayrollRunRosterReview: vi.fn(),
 }));
 vi.mock('@/lib/salary-profile-store', () => ({
 	lockSalaryEmployees: vi.fn(),
