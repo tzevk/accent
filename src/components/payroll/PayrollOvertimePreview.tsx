@@ -1,14 +1,17 @@
 /**
- * PayrollOvertimePreview — the daily overtime preview for one employee in
- * the selected month (issue #507), rendered from
- * `GET /api/payroll/overtime-preview`.
+ * PayrollOvertimePreview — the daily overtime and hourly earnings preview
+ * for one employee in the selected month (issues #507/#509), rendered
+ * from `GET /api/payroll/overtime-preview`.
  *
  * The first 480 minutes (8 hours) of each Timesheet day are regular time.
  * Every minute after that is overtime at the full agreed Overtime rate:
  * no two-hour gate, and a short day never cancels another day's overtime.
- * Unreviewed attendance fallback and missing time stay flagged for HR
- * review, and a missing Overtime rate is named instead of guessed — no
- * rate is needed when a month has no overtime.
+ * Hourly agreements price regular minutes at the explicit Hourly wage and
+ * overtime minutes at the Overtime rate, each minute exactly once, with a
+ * combined hourly total. Unreviewed attendance fallback and missing time
+ * stay flagged for HR review (candidate amounts are labelled unreviewed),
+ * a confirmed zero prices at zero, and a missing rate is named instead of
+ * guessed — no Overtime rate is needed when a month has no overtime.
  *
  * This is a read-only preview. It never writes a Payroll Slip and never
  * reprices a recorded one.
@@ -131,6 +134,10 @@ export function PayrollOvertimePreview({
 	}, [employeeId, monthSlug]);
 
 	const overtimeRate = preview?.pay_terms.overtime_rate ?? null;
+	const hourlyWage =
+		preview?.pay_basis === 'hourly'
+			? (preview.pay_terms.hourly_wage ?? null)
+			: null;
 
 	return (
 		<section
@@ -206,6 +213,10 @@ export function PayrollOvertimePreview({
 							<p className="mt-3 text-sm text-gray-700">
 								<strong>{preview.employee?.name}</strong> —{' '}
 								{payBasisLabel(preview)}.{' '}
+								{preview.pay_basis === 'hourly' &&
+									(hourlyWage !== null
+										? `Hourly wage ${formatCurrency(hourlyWage)}/hour. `
+										: 'Hourly wage missing. ')}
 								{overtimeRate !== null
 									? `Overtime rate ${formatCurrency(overtimeRate)}/hour.`
 									: 'Overtime rate missing.'}
@@ -246,6 +257,23 @@ export function PayrollOvertimePreview({
 											: 'Not priced'}
 									</dd>
 								</div>
+								{preview.pay_basis === 'hourly' && (
+									<div>
+										<dt className="text-gray-600">
+											Total hourly pay
+										</dt>
+										<dd className="font-semibold text-gray-900">
+											{preview.totals.total_amount !==
+											null &&
+											preview.totals.total_amount !==
+												undefined
+												? formatCurrency(
+														preview.totals.total_amount
+													)
+												: 'Not priced'}
+										</dd>
+									</div>
+								)}
 							</dl>
 
 							{preview.blockers.length > 0 && (
@@ -283,6 +311,12 @@ export function PayrollOvertimePreview({
 												<th className="px-2 py-2 font-medium">
 													Overtime time
 												</th>
+												{preview.pay_basis ===
+													'hourly' && (
+													<th className="px-2 py-2 font-medium">
+														Regular pay
+													</th>
+												)}
 												<th className="px-2 py-2 font-medium">
 													Overtime pay
 												</th>
@@ -319,6 +353,27 @@ export function PayrollOvertimePreview({
 																day.candidate_overtime_minutes
 														)}
 													</td>
+													{preview.pay_basis ===
+														'hourly' && (
+														<td className="px-2 py-2 text-gray-800">
+															{day.regular_amount !==
+															null &&
+															day.regular_amount !==
+																undefined
+																? formatCurrency(
+																		day.regular_amount
+																	)
+																: day.candidate_regular_amount !=
+																		null
+																	? `${formatCurrency(day.candidate_regular_amount)} (unreviewed)`
+																	: day.regular_minutes !==
+																			null &&
+																			day.regular_minutes >
+																				0
+																		? 'Not priced'
+																		: '—'}
+														</td>
+													)}
 													<td className="px-2 py-2 text-gray-800">
 														{day.overtime_amount !== null
 															? formatCurrency(

@@ -94,3 +94,61 @@ Intentional departures, recorded here:
 Historical Payroll Slips keep their stored ADR-0010 figures (ADR-0009);
 this amendment prices only new monthly-basis previews and, from #510, new
 drafts generated under the explicit Pay Basis rules.
+
+## Amendment: hourly earnings preview (#509, 2026-12-13)
+
+For an hourly Pay Basis agreement priced under ADR-0039/ADR-0040, the
+preview in `src/server/payroll-time/overtime.ts` (the same builder and
+loader as the #507 daily overtime preview; no second formula) prices
+**reviewed Payable Hours** per Timesheet day, split at the fixed 480
+minutes: regular minutes earn the explicit Hourly wage and overtime
+minutes earn the full explicit Overtime rate, each minute exactly once.
+At ₹200 regular and ₹300 overtime, a 10-hour day shows ₹1,600 regular
+and ₹600 overtime (₹2,200 combined). Days also carry decimal
+`regular_hours`/`overtime_hours`, and the month carries
+`payable_hours`, `regular_hours`, `overtime_hours` and the combined
+`totals.total_amount` that generation (#510) reuses; amounts always
+price from minutes, never from the rounded decimal hours.
+
+- A Confirmed Zero is valid priced time at zero. Unresolved fallback or
+  missing time blocks pricing: month minute, hour and amount totals stay
+  `null`, with candidate regular/overtime amounts shown for review only.
+- No payment-days proration and no additional absence deduction apply:
+  Payable Hours are the priced time, so an authored zero day contributes
+  nothing and subtracts nothing. This decision's CTC ÷ Basis Hours rate
+  never prices an hourly agreement.
+- Rounding: each day's amount is `minutes / 60 × rate` rounded half-up
+  to paise (Decimal money); month amounts are the sums of the rounded
+  day amounts, so the visible day rows always add up to the total.
+  Worked examples with literals independent of the code — fractional
+  hours (7.5h, 9.75h), the ₹200/₹300 10-hour day, confirmed zero, and
+  the half-up boundary (1 overtime minute at ₹199.50 = ₹3.325 → ₹3.33
+  per day; two such days total ₹6.66, not a once-rounded ₹6.65) — live
+  in `src/server/payroll-time/overtime.test.ts`.
+
+Pinned upstream comparison — Frappe HRMS `5853ecbd9564134305cd8ea47323f2c273f4840a`
+(v16.60.3, `hrms/payroll/doctype/salary_slip/salary_slip.py`): a
+timesheet-based slip prices one component as
+`hour_rate × total_working_hours` (float hours; its test asserts hour
+rate 50 × 2 hours = 100). Accent agrees on rate × hours for regular time,
+including fractional hours, and intentionally differs on overtime:
+
+- The fixed 480-minute daily split prices overtime minutes at a distinct
+  full Overtime rate instead of the single wage rate on every hour. At
+  ₹200/₹300 a 10-hour day is ₹2,200 here, not ₹2,000 at one rate.
+- Overtime derives from Payable Hours per day. There is no Overtime Type
+  with standard/weekend/holiday multipliers, no maximum-duration cap, and
+  no separate Overtime Slip creating Additional Salary; monthly overtime
+  is priced on top of day-based earnings and hourly overtime replaces
+  the wage for those minutes, in the same preview.
+- The Overtime rate is the explicit full rate on the Salary Profile,
+  never a multiplier of the Hourly wage and never derived as
+  component ÷ payment days ÷ standard hours.
+- Unreviewed fallback or missing time blocks pricing until HR review;
+  Accent has no submitted Timesheet to price directly.
+- Rounding is per day (rows sum to the month total), not once at
+  component/total currency precision.
+
+Historical Payroll Slips keep their stored ADR-0010 figures (ADR-0009);
+this amendment prices only new hourly-basis previews and, from #510, new
+drafts generated under the explicit Pay Basis rules.

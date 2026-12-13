@@ -47,9 +47,13 @@ function monthlyPreview() {
 					needs_review: false,
 					blocker: null,
 					projects: [],
+					regular_hours: 8,
+					overtime_hours: 2,
 					regular_amount: null,
 					overtime_amount: 600,
+					candidate_regular_amount: null,
 					candidate_overtime_amount: null,
+					total_amount: null,
 				},
 			],
 			totals: {
@@ -58,8 +62,12 @@ function monthlyPreview() {
 				overtime_minutes: 120,
 				known_minutes: 600,
 				candidate_overtime_minutes: 0,
+				payable_hours: 10,
+				regular_hours: 8,
+				overtime_hours: 2,
 				regular_amount: null,
 				overtime_amount: 600,
+				total_amount: null,
 			},
 			blockers: [],
 		},
@@ -105,11 +113,13 @@ describe('PayrollOvertimePreview', () => {
 					{
 						...monthlyPreview().data.days[0],
 						regular_amount: 1600,
+						total_amount: 2200,
 					},
 				],
 				totals: {
 					...monthlyPreview().data.totals,
 					regular_amount: 1600,
+					total_amount: 2200,
 				},
 			},
 		});
@@ -120,6 +130,17 @@ describe('PayrollOvertimePreview', () => {
 		expect(await screen.findByText(/Hourly wage/)).toBeInTheDocument();
 		expect(screen.getAllByText(/1,600\.00/).length).toBeGreaterThan(0);
 		expect(screen.getAllByText(/600\.00/).length).toBeGreaterThan(0);
+		// The agreed hourly wage is named next to the overtime rate.
+		expect(screen.getByText(/Hourly wage ₹200\.00\/hour/)).toBeInTheDocument();
+		expect(
+			screen.getByText(/Overtime rate ₹300\.00\/hour/)
+		).toBeInTheDocument();
+		// Per-day regular pay column and the combined hourly total.
+		expect(
+			screen.getByRole('columnheader', { name: 'Regular pay' })
+		).toBeInTheDocument();
+		expect(screen.getByText('Total hourly pay')).toBeInTheDocument();
+		expect(screen.getAllByText(/2,200\.00/).length).toBeGreaterThan(0);
 		// Month prop is normalized before the API call.
 		expect(apiGet).toHaveBeenCalledWith('/api/payroll/overtime-preview', {
 			employee_id: 9,
@@ -201,6 +222,74 @@ describe('PayrollOvertimePreview', () => {
 		).toBeInTheDocument();
 		expect(screen.getByText(/Needs review/)).toBeInTheDocument();
 		expect(screen.getByText(/Overtime rate missing/)).toBeInTheDocument();
+	});
+
+	it('shows candidate regular pay for review but no priced hourly total while unresolved', async () => {
+		apiGet.mockResolvedValue({
+			success: true,
+			data: {
+				...monthlyPreview().data,
+				pay_basis: 'hourly',
+				ready: false,
+				time_ready: false,
+				pay_terms: {
+					...monthlyPreview().data.pay_terms,
+					pay_basis: 'hourly',
+					monthly_earnings: null,
+					hourly_wage: 200,
+				},
+				days: [
+					{
+						date: '2026-03-02',
+						source: 'attendance_fallback',
+						minutes: null,
+						regular_minutes: null,
+						overtime_minutes: null,
+						regular_hours: null,
+						overtime_hours: null,
+						candidate_minutes: 600,
+						candidate_regular_minutes: 480,
+						candidate_overtime_minutes: 120,
+						needs_review: true,
+						blocker: {
+							code: 'fallback_unconfirmed',
+							message:
+								'2026-03-02: attendance fallback time needs HR confirmation before it can be priced',
+						},
+						projects: [],
+						regular_amount: null,
+						overtime_amount: null,
+						candidate_regular_amount: 1600,
+						candidate_overtime_amount: 600,
+						total_amount: null,
+					},
+				],
+				totals: {
+					payable_minutes: null,
+					regular_minutes: null,
+					overtime_minutes: null,
+					known_minutes: 0,
+					candidate_overtime_minutes: 120,
+					payable_hours: null,
+					regular_hours: null,
+					overtime_hours: null,
+					regular_amount: null,
+					overtime_amount: null,
+					total_amount: null,
+				},
+				blockers: [],
+			},
+		});
+		render(
+			<PayrollOvertimePreview month="2026-03" members={members} />
+		);
+
+		expect(await screen.findByText(/Hourly wage/)).toBeInTheDocument();
+		// Candidate amounts are labelled unreviewed, never settled pay.
+		expect(screen.getAllByText(/1,600\.00 \(unreviewed\)/).length).toBeGreaterThan(0);
+		expect(screen.getAllByText(/600\.00 \(unreviewed\)/).length).toBeGreaterThan(0);
+		expect(screen.getByText(/Total hourly pay/)).toBeInTheDocument();
+		expect(screen.getAllByText('Not priced').length).toBeGreaterThan(0);
 	});
 
 	it('refetches when the employee selection changes', async () => {
