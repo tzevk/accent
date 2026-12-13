@@ -46,7 +46,7 @@ CREATE TABLE `payroll_adjustments` (
     ON DELETE RESTRICT ON UPDATE CASCADE,
   CONSTRAINT `payroll_adjustments_applied_fk`
     FOREIGN KEY (`applied_slip_id`) REFERENCES `payroll_slips` (`id`)
-    ON DELETE RESTRICT ON UPDATE CASCADE,
+    ON DELETE RESTRICT ON UPDATE RESTRICT,
   CONSTRAINT `payroll_adjustments_amount_chk`
     CHECK (`amount` <> 0),
   CONSTRAINT `payroll_adjustments_reason_chk`
@@ -54,6 +54,7 @@ CREATE TABLE `payroll_adjustments` (
   CONSTRAINT `payroll_adjustments_applied_chk`
     CHECK ((`applied_slip_id` IS NULL) = (`applied_at` IS NULL))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+--> statement-breakpoint
 
 ALTER TABLE `payroll_slips`
   ADD COLUMN `adjustment_amount` decimal(12,2) NOT NULL DEFAULT 0.00;
