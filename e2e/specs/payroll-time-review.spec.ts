@@ -46,7 +46,14 @@ test('HR confirms fallback and zero, and changed inputs stale the review', async
 	await expect(panel).toContainText(
 		`${seeded.initialBlockerCount} blocker(s) — not priced yet`
 	);
-	await expect(panel.getByText('Unavailable')).toBeVisible();
+	// Row-scoped: the blocker message also contains "unavailable", so a
+	// panel-wide text search resolves twice. The Time cell is exact.
+	const missingRow = panel
+		.getByRole('row')
+		.filter({ hasText: seeded.missingDate });
+	await expect(
+		missingRow.getByText('Unavailable', { exact: true })
+	).toBeVisible();
 	await expect(panel.getByText('8:00 unconfirmed').first()).toBeVisible();
 
 	await panel
@@ -95,10 +102,13 @@ test('HR confirms fallback and zero, and changed inputs stale the review', async
 	);
 	await page.reload();
 	await expect(panel).toContainText('1 blocker(s) — not priced yet');
+	const mutatedRow = panel
+		.getByRole('row')
+		.filter({ hasText: seeded.mutatedDate });
 	await expect(
-		panel.getByText('Inputs changed — previous confirmation is stale')
+		mutatedRow.getByText('Inputs changed — previous confirmation is stale')
 	).toBeVisible();
-	await expect(panel.getByText('9:00 unconfirmed')).toBeVisible();
+	await expect(mutatedRow.getByText('9:00 unconfirmed')).toBeVisible();
 });
 
 // Actor: payroll reader (no update) and a reports-only observer.
