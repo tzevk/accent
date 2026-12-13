@@ -31,13 +31,16 @@ function parseEmployeeId(raw: string | null): number | null {
 /**
  * GET /api/payroll/overtime-preview?employee_id=&month=
  *
- * Daily overtime preview for one employee/month (issue #507): Payable
+ * Daily overtime preview for one employee/month (issue #507), extended
+ * with the hourly earnings breakdown (#509) from the same loader: Payable
  * Hours summed per Timesheet day, split at a fixed 480 minutes, with
- * regular and overtime time and amounts priced from the covering Salary
- * Profile's explicit terms. Unreviewed fallback, missing time, and
- * missing required rates are named in `data.blockers`; they are data for
- * HR to resolve, not an error response. Read-only under `payroll:read`;
- * the hourly earnings preview (#509) reuses the same server loader.
+ * regular and overtime minutes, decimal hours and amounts priced from the
+ * covering Salary Profile's explicit Hourly wage and full Overtime rate,
+ * plus the combined `totals.total_amount` generation (#510) reuses.
+ * Confirmed zero prices at zero; unreviewed fallback, missing time, and
+ * missing required rates are named in `data.blockers` and leave month
+ * amounts null; they are data for HR to resolve, not an error response.
+ * Read-only under `payroll:read`.
  */
 export async function GET(request: Request) {
 	const authResult = await ensurePermission(

@@ -1,8 +1,18 @@
 /**
  * Daily overtime preview — pure builder over one classified payroll-time
  * month (`classify.ts`) plus the explicit Pay Basis terms on the covering
- * Salary Profile (`salary-pay-terms.ts`). Issue #507; the hourly earnings
- * preview (#509) reuses this split and its per-day amounts.
+ * Salary Profile (`salary-pay-terms.ts`). Issue #507; extended by the
+ * hourly earnings preview (#509), which reuses this same split, days and
+ * totals instead of duplicating them. Generation (#510) consumes the
+ * month `totals` recorded here, so the preview and the slip can never
+ * drift into two different hourly formulas.
+ *
+ * Hourly earnings (#509): regular minutes earn the explicit Hourly wage
+ * and overtime minutes the full Overtime rate, each minute exactly once.
+ * A confirmed zero prices at zero; unresolved fallback/missing time
+ * blocks every month amount (candidate amounts are shown for review
+ * only). No payment-days proration and no second absence deduction ever
+ * apply to hourly amounts — Payable Hours already are the priced time.
  *
  * Rules (ADR-0040 time portion, issue #503):
  * - Project minutes are already summed per Timesheet day by the loader
@@ -64,12 +74,23 @@ export interface PayrollOvertimePreviewDay {
 	needs_review: boolean;
 	blocker: { code: string; message: string } | null;
 	projects: PayrollTimeProjectEvidence[];
+	/** Decimal regular hours (`regular_minutes / 60`); null while unreviewed. */
+	regular_hours: number | null;
+	/** Decimal overtime hours (`overtime_minutes / 60`); null while unreviewed. */
+	overtime_hours: number | null;
 	/** Hourly regular earnings for the day; null on a monthly agreement. */
 	regular_amount: number | null;
 	/** Overtime earnings for the day at the full Overtime rate. */
 	overtime_amount: number | null;
+	/** Candidate regular value, shown for review but never priced. */
+	candidate_regular_amount: number | null;
 	/** Candidate overtime value, shown for review but never priced. */
 	candidate_overtime_amount: number | null;
+	/**
+	 * Combined hourly earnings for the day (regular + overtime); null on a
+	 * monthly agreement or while either part is unpriced.
+	 */
+	total_amount: number | null;
 }
 
 export interface PayrollOvertimeBlocker {
@@ -107,10 +128,22 @@ export interface PayrollOvertimePreview {
 		known_minutes: number;
 		/** Overtime minutes sitting in unreviewed candidate time. */
 		candidate_overtime_minutes: number;
+		/** Decimal payable hours; null while any day needs review. */
+		payable_hours: number | null;
+		/** Decimal regular hours; null while any day needs review. */
+		regular_hours: number | null;
+		/** Decimal overtime hours; null while any day needs review. */
+		overtime_hours: number | null;
 		/** Hourly regular earnings; null for monthly agreements or blocked time. */
 		regular_amount: number | null;
 		/** Overtime earnings on top of regular pay; null while unpriced. */
 		overtime_amount: number | null;
+		/**
+		 * Combined hourly earnings (regular + overtime) for generation
+		 * (#510); null for monthly agreements or while either part is
+		 * unpriced. Monthly overtime stays in `overtime_amount` alone.
+		 */
+		total_amount: number | null;
 	};
 	blockers: PayrollOvertimeBlocker[];
 }
@@ -130,6 +163,13 @@ function amountForMinutes(minutes: number, ratePerHour: number): number {
 	return toNumber(
 		R(ratePerHour).times(minutes).div(60).toDecimalPlaces(2)
 	);
+}
+
+/** Decimal hours for a minute count, to 4dp; amounts always price minutes. */
+function hoursForMinutes(minutes: number | null): number | null {
+	return minutes === null
+		? null
+		: toNumber(R(minutes).div(60).toDecimalPlaces(4));
 }
 
 function sumAmounts(amounts: readonly (number | null)[]): number | null {
@@ -173,6 +213,20 @@ export function buildOvertimePreview(input: {
 		if (needsReview && candidate) {
 			candidateOvertimeMinutes += candidate.overtime;
 		}
+		const regularAmount =
+			resolved !== null &&
+			payTerms.pay_basis === 'hourly' &&
+			payTerms.hourly_wage !== null
+				? amountForMinutes(resolved.regular, payTerms.hourly_wage)
+				: null;
+		const overtimeAmount =
+			resolved !== null
+				? resolved.overtime === 0
+					? 0
+					: payTerms.overtime_rate !== null
+						? amountForMinutes(resolved.overtime, payTerms.overtime_rate)
+						: null
+				: null;
 		days.push({
 			date: day.date,
 			source: day.source,
@@ -185,19 +239,16 @@ export function buildOvertimePreview(input: {
 			needs_review: needsReview,
 			blocker: needsReview ? day.blocker : null,
 			projects: day.evidence?.projects ?? [],
-			regular_amount:
-				resolved !== null &&
+			regular_hours: hoursForMinutes(resolved?.regular ?? null),
+			overtime_hours: hoursForMinutes(resolved?.overtime ?? null),
+			regular_amount: regularAmount,
+			overtime_amount: overtimeAmount,
+			candidate_regular_amount:
+				needsReview &&
+				candidate !== null &&
 				payTerms.pay_basis === 'hourly' &&
 				payTerms.hourly_wage !== null
-					? amountForMinutes(resolved.regular, payTerms.hourly_wage)
-					: null,
-			overtime_amount:
-				resolved !== null
-					? resolved.overtime === 0
-						? 0
-						: payTerms.overtime_rate !== null
-							? amountForMinutes(resolved.overtime, payTerms.overtime_rate)
-							: null
+					? amountForMinutes(candidate.regular, payTerms.hourly_wage)
 					: null,
 			candidate_overtime_amount:
 				needsReview &&
@@ -205,6 +256,14 @@ export function buildOvertimePreview(input: {
 				candidate.overtime > 0 &&
 				payTerms.overtime_rate !== null
 					? amountForMinutes(candidate.overtime, payTerms.overtime_rate)
+					: null,
+			total_amount:
+				regularAmount !== null && overtimeAmount !== null
+					? toNumber(
+							R(regularAmount)
+								.plus(overtimeAmount)
+								.toDecimalPlaces(2)
+						)
 					: null,
 		});
 	}
@@ -295,6 +354,12 @@ export function buildOvertimePreview(input: {
 		}
 	}
 
+	const regularAmount = timeReady && payTerms.pay_basis === 'hourly'
+		? sumAmounts(days.map((day) => day.regular_amount))
+		: null;
+	const overtimeAmount = timeReady
+		? sumAmounts(days.map((day) => day.overtime_amount))
+		: null;
 	return {
 		month: input.month,
 		employee: input.employee ?? null,
@@ -311,13 +376,21 @@ export function buildOvertimePreview(input: {
 			overtime_minutes: overtimeMinutes,
 			known_minutes: knownMinutes,
 			candidate_overtime_minutes: candidateOvertimeMinutes,
-			regular_amount:
-				timeReady && payTerms.pay_basis === 'hourly'
-					? sumAmounts(days.map((day) => day.regular_amount))
+			payable_hours: hoursForMinutes(
+				timeReady ? knownMinutes : null
+			),
+			regular_hours: hoursForMinutes(regularMinutes),
+			overtime_hours: hoursForMinutes(overtimeMinutes),
+			regular_amount: regularAmount,
+			overtime_amount: overtimeAmount,
+			total_amount:
+				regularAmount !== null && overtimeAmount !== null
+					? toNumber(
+							R(regularAmount)
+								.plus(overtimeAmount)
+								.toDecimalPlaces(2)
+						)
 					: null,
-			overtime_amount: timeReady
-				? sumAmounts(days.map((day) => day.overtime_amount))
-				: null,
 		},
 		blockers,
 	};

@@ -381,3 +381,171 @@ describe('buildOvertimePreview blockers', () => {
 		expect(result.totals.overtime_amount).toBe(3.33);
 	});
 });
+
+describe('buildOvertimePreview hourly earnings (#509)', () => {
+	it('shows ₹1,600 regular and ₹600 overtime for a 10h day at ₹200/₹300', () => {
+		const result = preview(
+			[dayInput({ date: '2026-03-02', minutes: 600 })],
+			hourlyTerms()
+		);
+		expect(result.ready).toBe(true);
+		expect(result.time_ready).toBe(true);
+		expect(result.days[0].regular_hours).toBe(8);
+		expect(result.days[0].overtime_hours).toBe(2);
+		expect(result.days[0].regular_amount).toBe(1600);
+		expect(result.days[0].overtime_amount).toBe(600);
+		expect(result.days[0].total_amount).toBe(2200);
+		expect(result.totals.payable_hours).toBe(10);
+		expect(result.totals.regular_hours).toBe(8);
+		expect(result.totals.overtime_hours).toBe(2);
+		expect(result.totals.regular_amount).toBe(1600);
+		expect(result.totals.overtime_amount).toBe(600);
+		// Reusable combined hourly earnings for generation (#510).
+		expect(result.totals.total_amount).toBe(2200);
+	});
+
+	it('prices fractional hours at each rate exactly once', () => {
+		const result = preview(
+			[
+				dayInput({ date: '2026-03-02', minutes: 450 }),
+				dayInput({ date: '2026-03-03', minutes: 585 }),
+			],
+			hourlyTerms()
+		);
+		// 7.5h regular at ₹200; no overtime.
+		expect(result.days[0].regular_hours).toBe(7.5);
+		expect(result.days[0].regular_amount).toBe(1500);
+		expect(result.days[0].overtime_amount).toBe(0);
+		expect(result.days[0].total_amount).toBe(1500);
+		// 8h regular (₹1,600) + 1.75h overtime at ₹300 (₹525).
+		expect(result.days[1].regular_hours).toBe(8);
+		expect(result.days[1].overtime_hours).toBe(1.75);
+		expect(result.days[1].regular_amount).toBe(1600);
+		expect(result.days[1].overtime_amount).toBe(525);
+		expect(result.totals.payable_hours).toBe(17.25);
+		expect(result.totals.regular_amount).toBe(3100);
+		expect(result.totals.overtime_amount).toBe(525);
+		expect(result.totals.total_amount).toBe(3625);
+	});
+
+	it('matches the pinned Frappe timesheet example: rate × fractional hours', () => {
+		// Frappe HRMS 5853ecbd (v16.60.3): hour_rate 50 × 2 working hours
+		// = 100 (`test_salary_slip_from_timesheet`), and its total working
+		// hours are a float sum (`add_timesheet_earning_component`).
+		const result = preview(
+			[
+				dayInput({ date: '2026-03-02', minutes: 120 }),
+				dayInput({ date: '2026-03-03', minutes: 150 }),
+			],
+			hourlyTerms({ hourly_wage: 50, overtime_rate: 300 })
+		);
+		expect(result.days[0].regular_amount).toBe(100);
+		expect(result.days[0].total_amount).toBe(100);
+		// 2.5 fractional hours at ₹50.
+		expect(result.days[1].regular_hours).toBe(2.5);
+		expect(result.days[1].regular_amount).toBe(125);
+		expect(result.totals.total_amount).toBe(225);
+	});
+
+	it('rounds half-up per day, so visible day amounts add up to the month', () => {
+		// 1 overtime minute at ₹199.50/hour = ₹3.325 → ₹3.33 half-up.
+		// Two such days total ₹6.66 (sum of rounded days), never a
+		// whole-month rounding of ₹6.65.
+		const result = preview(
+			[
+				dayInput({ date: '2026-03-02', minutes: 481 }),
+				dayInput({ date: '2026-03-03', minutes: 481 }),
+			],
+			hourlyTerms({ hourly_wage: 200, overtime_rate: 199.5 })
+		);
+		expect(result.days[0].overtime_amount).toBe(3.33);
+		expect(result.days[1].overtime_amount).toBe(3.33);
+		expect(result.totals.overtime_amount).toBe(6.66);
+		expect(result.totals.regular_amount).toBe(3200);
+		expect(result.totals.total_amount).toBe(3206.66);
+	});
+
+	it('treats a confirmed zero as valid priced time', () => {
+		const result = preview(
+			[
+				dayInput({ date: '2026-03-02', minutes: 600 }),
+				dayInput({
+					date: '2026-03-03',
+					source: 'confirmed_zero',
+					minutes: 0,
+				}),
+			],
+			hourlyTerms()
+		);
+		expect(result.days[1].regular_hours).toBe(0);
+		expect(result.days[1].overtime_hours).toBe(0);
+		expect(result.days[1].regular_amount).toBe(0);
+		expect(result.days[1].overtime_amount).toBe(0);
+		expect(result.days[1].total_amount).toBe(0);
+		expect(result.time_ready).toBe(true);
+		expect(result.ready).toBe(true);
+		expect(result.totals.payable_minutes).toBe(600);
+		expect(result.totals.total_amount).toBe(2200);
+	});
+
+	it('blocks hourly pricing while time is unresolved, showing candidate regular pay for review', () => {
+		const result = preview(
+			[
+				dayInput({
+					date: '2026-03-02',
+					source: 'attendance_fallback',
+					minutes: null,
+					candidate_minutes: 600,
+					blocker: {
+						code: 'fallback_unconfirmed',
+						message:
+							'2026-03-02: attendance fallback time needs HR confirmation before it can be priced',
+					},
+				}),
+			],
+			hourlyTerms()
+		);
+		const [day] = result.days;
+		// Candidate breakdown is for review only, never priced settlements.
+		expect(day.candidate_regular_amount).toBe(1600);
+		expect(day.candidate_overtime_amount).toBe(600);
+		expect(day.regular_amount).toBeNull();
+		expect(day.overtime_amount).toBeNull();
+		expect(day.total_amount).toBeNull();
+		expect(result.totals.payable_hours).toBeNull();
+		expect(result.totals.regular_amount).toBeNull();
+		expect(result.totals.overtime_amount).toBeNull();
+		expect(result.totals.total_amount).toBeNull();
+		expect(result.ready).toBe(false);
+	});
+
+	it('applies no proration or second absence deduction to hourly earnings', () => {
+		const result = preview(
+			[
+				dayInput({ date: '2026-03-02', minutes: 600 }),
+				dayInput({
+					date: '2026-03-03',
+					source: 'attendance_zero',
+					minutes: 0,
+				}),
+			],
+			hourlyTerms()
+		);
+		// The authored zero day contributes nothing and subtracts nothing:
+		// the priced day alone determines hourly earnings.
+		expect(result.totals.regular_amount).toBe(1600);
+		expect(result.totals.overtime_amount).toBe(600);
+		expect(result.totals.total_amount).toBe(2200);
+	});
+
+	it('leaves the combined total unset for monthly agreements', () => {
+		const result = preview(
+			[dayInput({ date: '2026-03-02', minutes: 600 })],
+			monthlyTerms()
+		);
+		expect(result.days[0].total_amount).toBeNull();
+		expect(result.totals.total_amount).toBeNull();
+		// Monthly overtime stays separately priced on top of day earnings.
+		expect(result.totals.overtime_amount).toBe(600);
+	});
+});

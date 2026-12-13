@@ -67,8 +67,12 @@ const preview = {
 		payable_minutes: 600,
 		regular_minutes: 480,
 		overtime_minutes: 120,
+		payable_hours: 10,
+		regular_hours: 8,
+		overtime_hours: 2,
 		regular_amount: null,
 		overtime_amount: 600,
+		total_amount: null,
 	},
 	blockers: [],
 };

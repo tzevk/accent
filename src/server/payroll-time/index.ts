@@ -364,8 +364,10 @@ async function resolveOvertimeAgreement(
 /**
  * Load the daily overtime preview for one employee/month: the classified
  * payroll time from `loadPayrollTime`, split at the fixed 480 minutes and
- * priced from the covering agreement's explicit terms. Reused by the
- * hourly earnings preview (#509), which reads the same days and totals.
+ * priced from the covering agreement's explicit terms. The hourly
+ * earnings preview (#509) extends this same preview's days and totals
+ * (decimal hours, combined `totals.total_amount`) rather than loading
+ * time twice, and generation (#510) reuses those totals.
  * This is a read-only preview; it writes nothing and never reprices a
  * recorded Payroll Slip.
  */
