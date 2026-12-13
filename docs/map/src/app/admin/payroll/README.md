@@ -19,7 +19,7 @@ Payroll money is a snapshot. The slip figures stored for the month are the payro
 
 ## Payroll Run
 
-Queries: `GET /api/payroll/runs?month=` returns run, summary, and readiness (including the whole-month roster review, rendered unfiltered by `PayrollRunRoster`); `GET /api/payroll/slips?month=&salary_type=` returns rows. The Payroll stream requests `include=company-sheet`; Contract does not.
+Queries: `GET /api/payroll/runs?month=` returns run, summary, and readiness (including the whole-month roster review, rendered unfiltered by `PayrollRunRoster`); `GET /api/payroll/slips?month=&salary_type=` returns rows. The Payroll stream requests `include=company-sheet`; Contract does not. Below the roster, `PayrollOvertimePreview` (#507) previews one employee's daily overtime split for the selected month from the roster members; it fetches its own endpoint and never changes a slip.
 
 - A month with no run row reads "Not generated".
 - `paid` is derived from the slips, not stored on the run. It drops as soon as one slip leaves paid.

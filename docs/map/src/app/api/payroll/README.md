@@ -17,6 +17,7 @@ Read [ADR-0008](../../../../../../docs/adr/0008-payroll-run-lock-and-route-tree.
 | Salary agreement commands and directory reads        | [salary-profile/](salary-profile/README.md)                                                                                                |
 | Generate/preview a month                             | [generate/route.js](../../../../../../src/app/api/payroll/generate/route.js)                                                               |
 | HR time review: day minutes, evidence, confirmations | [time-review/route.ts](../../../../../../src/app/api/payroll/time-review/route.ts)                                                     |
+| Daily overtime preview: fixed-480 split at explicit rates | [overtime-preview/route.ts](../../../../../../src/app/api/payroll/overtime-preview/route.ts)                                   |
 | Bulk slip PDF                                        | [bulk-pdf/route.js](../../../../../../src/app/api/payroll/bulk-pdf/route.js)                                                               |
 | Excel pay sheet                                      | [export-sheet/route.js](../../../../../../src/app/api/payroll/export-sheet/route.js)                                                       |
 | Salary Profile directory projection                  | [employees-with-profiles/route.js](../../../../../../src/app/api/payroll/employees-with-profiles/route.js)                                 |
@@ -101,6 +102,10 @@ There is no payroll import route in this subtree. The PDF and Excel downloads ar
 
 [time-review/route.ts](../../../../../../src/app/api/payroll/time-review/route.ts) serves the HR review panel on the Timesheet Report page. GET (`payroll:read`) returns one employee/month from `@/server/payroll-time`: day minutes by source (project, attendance fallback, missing, confirmed zero), evidence, stored confirmations, and blockers; month totals are `null` while blocked. POST (`payroll:update`, actor from the session) confirms fallback minutes or a genuine zero for one day or every eligible day, stamping actor and input fingerprint; `{clear:true, date}` removes one confirmation. There is no employee submission route. Refusals carry stable codes (`day_not_confirmable`, `nothing_to_confirm`, `employee_not_found`, `invalid_month`).
 
+## Overtime preview
+
+[overtime-preview/route.ts](../../../../../../src/app/api/payroll/overtime-preview/route.ts) serves the Daily Overtime Preview panel on the Payroll Run page. GET (`payroll:read`, `employee_id` + `month`) returns one employee/month from `loadOvertimePreview` in `@/server/payroll-time`: Payable Hours summed per Timesheet day and split at a fixed 480 minutes for both Pay Bases, regular and overtime minutes/amounts priced from the covering Salary Profile's explicit terms, and named blockers as data (`fallback_unconfirmed`, `missing_time`, `overtime_rate_missing`, `pay_basis_missing`, `salary_agreement_missing`, …). No Overtime rate is required when the month has no overtime. The read-only preview writes nothing and never reprices a recorded slip; the hourly earnings preview (#509) reuses the same loader.
+
 ## Test helpers
 
 - [test-perms.ts](../../../../../../src/app/api/payroll/test-perms.ts) builds a fake `ensurePermission` that authorizes only listed `resource:permission` keys and returns `403` otherwise. Use it to pin which resource a route consults.
@@ -127,6 +132,7 @@ This subtree has the densest route tests in the API:
 - [slips/salary-context.test.ts](../../../../../../src/app/api/payroll/slips/salary-context.test.ts)
 - [slip-figures.test.ts](../../../../../../src/app/api/payroll/slip-figures.test.ts)
 - [time-review/route.test.ts](../../../../../../src/app/api/payroll/time-review/route.test.ts)
+- [overtime-preview/route.test.ts](../../../../../../src/app/api/payroll/overtime-preview/route.test.ts)
 - Rate, salary-profile, PDF, export, and directory suites linked from their folder guides.
 
 The suites prove response contracts, permission branches, fixture-driven calculations, and some SQL-shape assertions with a mocked database.

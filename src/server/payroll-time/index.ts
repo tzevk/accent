@@ -21,11 +21,26 @@ import {
 } from '@/app/reports/timesheet-report/data-source';
 import { resolveEmploymentDates } from '@/lib/payroll-run-roster';
 import {
+	loadSalaryProfileResolution,
+	type SalaryDirectoryDb,
+} from '@/lib/salary-profile-directory';
+import {
+	normalizeSalaryMonth,
+	salaryPeriodBounds,
+} from '@/lib/salary-profile-timeline';
+import { payTermsOf, type SalaryPayTerms } from '@/lib/salary-pay-terms';
+import {
 	classifyPayrollTime,
 	type PayrollTimeClassification,
 	type PayrollTimeConfirmation,
 	type PayrollTimeProjectEvidence,
 } from './classify';
+import {
+	buildOvertimePreview,
+	type PayrollOvertimeAgreementInfo,
+	type PayrollOvertimeBlocker,
+	type PayrollOvertimePreview,
+} from './overtime';
 import {
 	clearPayrollTimeConfirmation,
 	confirmationMinutes,
@@ -40,6 +55,7 @@ import {
 export { PayrollTimeError };
 export type { PayrollTimeExecutor };
 export * from './classify';
+export * from './overtime';
 export type { ConfirmPayrollTimeInput };
 
 export interface PayrollTimeReview extends PayrollTimeClassification {
@@ -265,4 +281,117 @@ export async function clearPayrollTime(
 		input.date
 	);
 	return loadPayrollTime(input.employeeId, input.month, executor);
+}
+
+interface OvertimeAgreementResolution {
+	payTerms: SalaryPayTerms;
+	agreement: PayrollOvertimeAgreementInfo | null;
+	agreementBlocker: PayrollOvertimeBlocker | null;
+}
+
+/**
+ * Resolve the explicit Pay Basis terms of the one Salary Profile covering
+ * the month, through the shared requested-period resolver: a future-only
+ * agreement never stands in for the month, and competing agreements are
+ * ambiguous rather than guessed. No agreement means no agreed terms, so
+ * the preview names that gap instead of inventing rates from CTC.
+ */
+async function resolveOvertimeAgreement(
+	executor: PayrollTimeExecutor | undefined,
+	employeeId: number,
+	month: string
+): Promise<OvertimeAgreementResolution> {
+	const bounds = salaryPeriodBounds(month);
+	const db: SalaryDirectoryDb = {
+		execute: (sql, params) =>
+			executor
+				? executor.query(sql, params ? [...params] : undefined)
+				: poolQuery(sql, params ? [...params] : []),
+	};
+	const resolution = await loadSalaryProfileResolution(db, employeeId, {
+		period: {
+			kind: 'month',
+			date: null,
+			month: normalizeSalaryMonth(month),
+			start: bounds.start,
+			end: bounds.end,
+		},
+	});
+	if (resolution?.state === 'selected' && resolution.pay_terms) {
+		return {
+			payTerms: resolution.pay_terms,
+			agreement: {
+				state: 'selected',
+				source: resolution.source,
+				agreement_id: resolution.agreement_id,
+				effective_from: resolution.effective_from,
+				effective_to: resolution.effective_to,
+				conflict_ids: resolution.conflict_ids,
+			},
+			agreementBlocker: null,
+		};
+	}
+	const ambiguous = resolution?.state === 'ambiguous';
+	const conflictIds = resolution?.conflict_ids ?? [];
+	return {
+		payTerms: payTermsOf(null),
+		agreement: {
+			state: ambiguous ? 'ambiguous' : 'unavailable',
+			source: resolution?.source ?? null,
+			agreement_id: resolution?.agreement_id ?? null,
+			effective_from: resolution?.effective_from ?? null,
+			effective_to: resolution?.effective_to ?? null,
+			conflict_ids: conflictIds,
+		},
+		agreementBlocker: ambiguous
+			? {
+					code: 'salary_agreement_ambiguous',
+					date: null,
+					message: `More than one Salary Profile covers ${month} for this employee (${conflictIds
+						.map((id) => `#${id}`)
+						.join(', ')}), so no single agreed Overtime rate can be trusted`,
+					action: 'Resolve the conflicting Salary Profiles for this month',
+				}
+			: {
+					code: 'salary_agreement_missing',
+					date: null,
+					message: `No Salary Profile covers ${month} for this employee, so no agreed Overtime rate is recorded`,
+					action: 'Record a Salary Profile covering this month',
+				},
+	};
+}
+
+/**
+ * Load the daily overtime preview for one employee/month: the classified
+ * payroll time from `loadPayrollTime`, split at the fixed 480 minutes and
+ * priced from the covering agreement's explicit terms. Reused by the
+ * hourly earnings preview (#509), which reads the same days and totals.
+ * This is a read-only preview; it writes nothing and never reprices a
+ * recorded Payroll Slip.
+ */
+export async function loadOvertimePreview(
+	employeeId: number,
+	month: string,
+	executor?: PayrollTimeExecutor
+): Promise<PayrollOvertimePreview> {
+	const review = await loadPayrollTime(employeeId, month, executor);
+	// Sequential: a caller transaction is one connection.
+	const { payTerms, agreement, agreementBlocker } =
+		await resolveOvertimeAgreement(executor, employeeId, review.month);
+	return buildOvertimePreview({
+		month: review.month,
+		employee: review.employee,
+		days: review.days,
+		payTerms,
+		agreement,
+		agreementBlocker,
+		timeBlockers: review.blockers
+			.filter((blocker) => blocker.date === null)
+			.map((blocker) => ({
+				code: blocker.code,
+				date: null,
+				message: blocker.message,
+				action: 'Correct the employment dates on the Employee record',
+			})),
+	});
 }

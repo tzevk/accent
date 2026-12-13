@@ -19,6 +19,7 @@ import { downloadFile } from '@/lib/download';
 import { InlineSpinner } from '@/components/LoadingSpinner';
 import { PayrollCompanySheetGrid } from '@/components/payroll/PayrollCompanySheetGrid';
 import { PayrollRunRoster } from '@/components/payroll/PayrollRunRoster';
+import { PayrollOvertimePreview } from '@/components/payroll/PayrollOvertimePreview';
 import {
 	ArrowDownTrayIcon,
 	ArrowPathIcon,
@@ -774,6 +775,16 @@ export default function PayrollRunDashboard() {
 				<PayrollRunRoster
 					readiness={readiness}
 					monthLabel={formatMonth(month)}
+				/>
+
+				{/* Daily overtime preview (issue #507): per-day regular/overtime
+				    split at eight hours, priced at the explicit Overtime rate.
+				    It edits the roster members for the selected month and reads
+				    its own preview endpoint, so it never reprices a slip. */}
+				<PayrollOvertimePreview
+					month={monthSlug}
+					monthLabel={formatMonth(month)}
+					members={readiness?.roster?.members ?? []}
 				/>
 
 				{/* Stats Cards */}
