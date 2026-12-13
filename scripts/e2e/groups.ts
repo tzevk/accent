@@ -247,6 +247,10 @@ export const FULL_SUITE_GROUPS: readonly E2EGroupDefinition[] = [
 		],
 	},
 	{
+		name: 'payroll-time-review',
+		specs: [{ file: 'e2e/specs/payroll-time-review.spec.ts', plannedLogins: 3 }],
+	},
+	{
 		name: 'project-workspace',
 		specs: [{ file: 'e2e/specs/project-workspace.spec.ts', plannedLogins: 4 }],
 	},

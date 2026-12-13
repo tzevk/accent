@@ -7,6 +7,7 @@
  */
 
 import type { SalaryAgreementSource } from '@/lib/salary-profile-timeline';
+import type { SalaryPayTerms } from '@/lib/salary-pay-terms';
 
 export type SalaryCommandOperation =
 	| 'create-initial'
@@ -16,6 +17,17 @@ export type SalaryCommandOperation =
 
 /** Writable supported agreement settings. Omitted fields are preserved/copied. */
 export interface SalaryCommandSettingsInput {
+	/**
+	 * Explicit Pay Basis (#504), chosen independently of Salary Type. Omitted
+	 * preserves the stored value; `monthly` requires `monthly_earnings`,
+	 * `hourly` requires `hourly_wage`, and the other basis amount is cleared.
+	 * No basis with no basis amount is the legacy agreement. The overtime
+	 * rate is stored directly and never derived from a wage or CTC.
+	 */
+	pay_basis?: 'monthly' | 'hourly' | null;
+	monthly_earnings?: number | string | null;
+	hourly_wage?: number | string | null;
+	overtime_rate?: number | string | null;
 	other_allowances?: number | string | null;
 	remarks?: string | null;
 	is_manual_override?: boolean | number | string | null;
@@ -221,6 +233,8 @@ export interface SalaryTimelineAgreementDto {
 	actions: SalaryAction[];
 	action_blockers: SalaryActionBlocker[];
 	ctc: SalaryCtcDto;
+	/** Explicit Pay Basis terms; legacy agreements project every term as missing. */
+	pay_terms: SalaryPayTerms;
 	settings: Record<string, unknown>;
 	legacy_amounts: SalaryLegacyAmountsDto;
 }

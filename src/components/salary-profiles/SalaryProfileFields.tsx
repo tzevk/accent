@@ -6,6 +6,7 @@ import {
 	APPLICABILITY_FIELDS,
 	DURATION_OPTIONS,
 	OVERRIDE_LABELS,
+	PAY_BASIS_OPTIONS,
 	SALARY_TYPE_OPTIONS,
 	monthInputOf,
 	type SalaryDraft,
@@ -339,6 +340,145 @@ export function SalaryProfileFields({
 						/>
 					</FieldShell>
 				</div>
+			</fieldset>
+
+			<fieldset className="min-w-0 border-t border-border pt-4 first:border-t-0 first:pt-0">
+				<legend className="mb-3 text-sm font-semibold text-foreground">
+					Pay terms
+				</legend>
+				<div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+					<FieldShell
+						id="salary-pay-basis"
+						label="Pay Basis"
+						error={errors.pay_basis}
+						help="Independent of Salary Type. Never worked out from CTC."
+					>
+						<select
+							id="salary-pay-basis"
+							value={draft.pay_basis}
+							disabled={disabled}
+							onChange={(event) => {
+								const value = event.target.value;
+								onChange({
+									pay_basis: value,
+									...(value === 'monthly' ? { hourly_wage: '' } : {}),
+									...(value === 'hourly' ? { monthly_earnings: '' } : {}),
+								});
+							}}
+							aria-invalid={Boolean(errors.pay_basis)}
+							aria-describedby={describedBy(
+								'salary-pay-basis',
+								errors.pay_basis,
+								'Independent of Salary Type. Never worked out from CTC.'
+							)}
+							className={INPUT_CLASS}
+						>
+							{PAY_BASIS_OPTIONS.map((option) => (
+								<option key={option.value || 'unset'} value={option.value}>
+									{option.label}
+								</option>
+							))}
+							{!PAY_BASIS_OPTIONS.some(
+								(option) => option.value === draft.pay_basis
+							) && (
+								<option value={draft.pay_basis}>
+									Stored basis: {draft.pay_basis} (unsupported)
+								</option>
+							)}
+						</select>
+					</FieldShell>
+
+					{draft.pay_basis === 'monthly' && (
+						<FieldShell
+							id="salary-monthly-earnings"
+							label="Monthly earnings"
+							error={errors.monthly_earnings}
+							help="Agreed earnings for a full payable month."
+						>
+							<input
+								id="salary-monthly-earnings"
+								type="number"
+								min="0"
+								step="0.01"
+								inputMode="decimal"
+								value={draft.monthly_earnings}
+								disabled={disabled}
+								onChange={(event) =>
+									onChange({ monthly_earnings: event.target.value })
+								}
+								aria-invalid={Boolean(errors.monthly_earnings)}
+								aria-describedby={describedBy(
+									'salary-monthly-earnings',
+									errors.monthly_earnings,
+									'Agreed earnings for a full payable month.'
+								)}
+								className={INPUT_CLASS}
+							/>
+						</FieldShell>
+					)}
+
+					{draft.pay_basis === 'hourly' && (
+						<FieldShell
+							id="salary-hourly-wage"
+							label="Hourly wage"
+							error={errors.hourly_wage}
+							help="Agreed wage per payable hour."
+						>
+							<input
+								id="salary-hourly-wage"
+								type="number"
+								min="0"
+								step="0.01"
+								inputMode="decimal"
+								value={draft.hourly_wage}
+								disabled={disabled}
+								onChange={(event) =>
+									onChange({ hourly_wage: event.target.value })
+								}
+								aria-invalid={Boolean(errors.hourly_wage)}
+								aria-describedby={describedBy(
+									'salary-hourly-wage',
+									errors.hourly_wage,
+									'Agreed wage per payable hour.'
+								)}
+								className={INPUT_CLASS}
+							/>
+						</FieldShell>
+					)}
+
+					<FieldShell
+						id="salary-overtime-rate"
+						label="Overtime rate"
+						error={errors.overtime_rate}
+						help="Full rate for each overtime hour. Enter it directly; it is not calculated from the hourly wage."
+					>
+						<input
+							id="salary-overtime-rate"
+							type="number"
+							min="0"
+							step="0.01"
+							inputMode="decimal"
+							value={draft.overtime_rate}
+							disabled={disabled}
+							onChange={(event) =>
+								onChange({ overtime_rate: event.target.value })
+							}
+							aria-invalid={Boolean(errors.overtime_rate)}
+							aria-describedby={describedBy(
+								'salary-overtime-rate',
+								errors.overtime_rate,
+								'Full rate for each overtime hour. Enter it directly; it is not calculated from the hourly wage.'
+							)}
+							className={INPUT_CLASS}
+						/>
+					</FieldShell>
+				</div>
+				{draft.pay_basis === '' && (
+					<p className="mt-3 text-xs text-muted-foreground">
+						No Pay Basis recorded. Choose Monthly earnings or Hourly wage to
+						record explicit pay terms; payroll never infers them from CTC.
+					</p>
+				)}
 			</fieldset>
 
 			<fieldset className="min-w-0 border-t border-border pt-4 first:border-t-0 first:pt-0">

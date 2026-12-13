@@ -6,6 +6,11 @@ import {
 } from '@/lib/salary-ctc';
 import { R } from '@/lib/money';
 import {
+	salaryPayTermsMessage,
+	salaryPayTermsProblem,
+	type SalaryPayTermField,
+} from '@/lib/salary-pay-terms';
+import {
 	formatCurrency,
 	formatDate,
 	formatMonth,
@@ -44,6 +49,27 @@ export const SALARY_TYPE_OPTIONS = [
 	{ value: 'lumpsum', label: 'Lumpsum' },
 	{ value: 'custom', label: 'Custom (legacy)' },
 ] as const;
+
+export const PAY_BASIS_OPTIONS = [
+	{ value: '', label: 'Not recorded' },
+	{ value: 'monthly', label: 'Monthly earnings' },
+	{ value: 'hourly', label: 'Hourly wage' },
+] as const;
+
+export const PAY_TERM_FIELD_LABELS: Record<SalaryPayTermField, string> = {
+	pay_basis: 'Pay Basis',
+	monthly_earnings: 'Monthly earnings',
+	hourly_wage: 'Hourly wage',
+	overtime_rate: 'Overtime rate',
+};
+
+export const PAY_TERM_CORRECTIVE_ACTIONS: Record<SalaryPayTermField, string> =
+	{
+		pay_basis: 'Choose Monthly earnings or Hourly wage in the agreement terms.',
+		monthly_earnings: 'Enter the agreed monthly earnings.',
+		hourly_wage: 'Enter the agreed hourly wage.',
+		overtime_rate: 'Enter the full overtime rate for overtime hours.',
+	};
 
 export const DURATION_OPTIONS = [
 	{ value: 'monthly', label: 'Monthly' },
@@ -125,6 +151,10 @@ type DraftSalaryCommandInput = SalaryCommandInput & {
 
 export interface SalaryDraft {
 	salary_type: string;
+	pay_basis: string;
+	monthly_earnings: string;
+	hourly_wage: string;
+	overtime_rate: string;
 	effective_from: string;
 	employer_cost: string;
 	std_hours_per_day: string;
@@ -266,6 +296,23 @@ export function salaryTypeLabel(value: string | null | undefined): string {
 	return option?.label ?? raw;
 }
 
+export function payBasisLabel(value: string | null | undefined): string {
+	const option = PAY_BASIS_OPTIONS.find((item) => item.value === (value ?? ''));
+	return option?.label ?? (value || 'Not recorded');
+}
+
+/** Missing recorded terms with the action that fills each one. */
+export function payTermMissingActions(
+	agreement: SalaryTimelineAgreementDto
+): Array<{ field: SalaryPayTermField; label: string; action: string }> {
+	const missing = agreement.pay_terms?.missing_fields ?? [];
+	return missing.map((field) => ({
+		field,
+		label: PAY_TERM_FIELD_LABELS[field],
+		action: PAY_TERM_CORRECTIVE_ACTIONS[field],
+	}));
+}
+
 export function durationLabel(value: string | null | undefined): string {
 	const option = DURATION_OPTIONS.find((item) => item.value === value);
 	return option?.label ?? (value || 'Not recorded');
@@ -400,6 +447,10 @@ function overridesFromSettings(settings: Record<string, unknown>) {
 export function createEmptyDraft(startDate: string): SalaryDraft {
 	return {
 		salary_type: 'monthly',
+		pay_basis: '',
+		monthly_earnings: '',
+		hourly_wage: '',
+		overtime_rate: '',
 		effective_from: startDate,
 		employer_cost: '',
 		std_hours_per_day: '8',
@@ -438,8 +489,27 @@ export function draftFromAgreement(
 ): SalaryDraft {
 	const settings = agreement.settings ?? {};
 	const storedType = textValue(settings.salary_type) || agreement.salary_type;
+	const terms = agreement.pay_terms;
+	const termText = (value: unknown) =>
+		value === null || value === undefined ? '' : String(value);
 	return {
 		salary_type: storedType || 'monthly',
+		pay_basis:
+			terms !== undefined
+				? (terms.pay_basis ?? '')
+				: textValue(settings.pay_basis),
+		monthly_earnings:
+			terms !== undefined
+				? termText(terms.monthly_earnings)
+				: textValue(settings.monthly_earnings),
+		hourly_wage:
+			terms !== undefined
+				? termText(terms.hourly_wage)
+				: textValue(settings.hourly_wage),
+		overtime_rate:
+			terms !== undefined
+				? termText(terms.overtime_rate)
+				: textValue(settings.overtime_rate),
 		effective_from: datePart(agreement.effective_from),
 		employer_cost: textValue(settings.employer_cost),
 		std_hours_per_day: textValue(settings.std_hours_per_day),
@@ -494,6 +564,10 @@ export function draftIsDirty(draft: SalaryDraft, base: SalaryDraft): boolean {
 
 const DRAFT_VALUE_KEYS = [
 	'salary_type',
+	'pay_basis',
+	'monthly_earnings',
+	'hourly_wage',
+	'overtime_rate',
 	'effective_from',
 	'employer_cost',
 	'std_hours_per_day',
@@ -606,6 +680,14 @@ const salaryDraftSchema = z.object({
 			? null
 			: 'Choose a supported Salary Type'
 	),
+	pay_basis: optionalTextField((value) =>
+		value === '' || value === 'monthly' || value === 'hourly'
+			? null
+			: 'Choose Monthly earnings or Hourly wage'
+	),
+	monthly_earnings: optionalMoney,
+	hourly_wage: optionalMoney,
+	overtime_rate: optionalMoney,
 	effective_from: optionalTextField((value) =>
 		isCalendarDate(value) ? null : 'Choose the effective date'
 	),
@@ -703,6 +785,14 @@ export function validateSalaryDraft(
 			if (!errors[key]) errors[key] = issue.message;
 		}
 	}
+	const payTermsProblem = salaryPayTermsProblem({
+		pay_basis: draft.pay_basis || null,
+		monthly_earnings: draft.monthly_earnings,
+		hourly_wage: draft.hourly_wage,
+	});
+	if (payTermsProblem !== null && !errors[payTermsProblem.field]) {
+		errors[payTermsProblem.field] = salaryPayTermsMessage(payTermsProblem);
+	}
 	if (
 		operation === 'revise' &&
 		isCalendarDate(draft.effective_from) &&
@@ -772,6 +862,33 @@ export function buildSalaryCommandInput({
 	if (creating || draft.salary_type !== baseDraft?.salary_type) {
 		input.salary_type = draft.salary_type;
 	}
+
+	const payBasis = clearedOptional(
+		draft.pay_basis,
+		baseDraft?.pay_basis,
+		operation
+	);
+	if (payBasis !== undefined) {
+		input.pay_basis = payBasis === null ? null : (payBasis as 'monthly' | 'hourly');
+	}
+	const monthlyEarnings = clearedOptional(
+		draft.monthly_earnings,
+		baseDraft?.monthly_earnings,
+		operation
+	);
+	if (monthlyEarnings !== undefined) input.monthly_earnings = monthlyEarnings;
+	const hourlyWage = clearedOptional(
+		draft.hourly_wage,
+		baseDraft?.hourly_wage,
+		operation
+	);
+	if (hourlyWage !== undefined) input.hourly_wage = hourlyWage;
+	const overtimeRate = clearedOptional(
+		draft.overtime_rate,
+		baseDraft?.overtime_rate,
+		operation
+	);
+	if (overtimeRate !== undefined) input.overtime_rate = overtimeRate;
 
 	if (operation === 'create-initial' || operation === 'revise') {
 		input.effective_from = draft.effective_from;
@@ -928,7 +1045,14 @@ export interface SalaryReviewRow {
 	changed: boolean;
 }
 
-type ReviewKind = 'money' | 'number' | 'date' | 'boolean' | 'text' | 'type';
+type ReviewKind =
+	| 'money'
+	| 'number'
+	| 'date'
+	| 'boolean'
+	| 'text'
+	| 'type'
+	| 'basis';
 
 const REVIEW_FIELDS: ReadonlyArray<{
 	key: keyof SalaryDraft;
@@ -937,6 +1061,10 @@ const REVIEW_FIELDS: ReadonlyArray<{
 }> = [
 	{ key: 'effective_from', label: 'Effective from', kind: 'date' },
 	{ key: 'salary_type', label: 'Salary Type', kind: 'type' },
+	{ key: 'pay_basis', label: 'Pay Basis', kind: 'basis' },
+	{ key: 'monthly_earnings', label: 'Monthly earnings', kind: 'money' },
+	{ key: 'hourly_wage', label: 'Hourly wage', kind: 'money' },
+	{ key: 'overtime_rate', label: 'Overtime rate', kind: 'money' },
 	{ key: 'employer_cost', label: 'Monthly CTC', kind: 'money' },
 	{ key: 'std_hours_per_day', label: 'Standard daily hours', kind: 'number' },
 	{ key: 'std_working_days', label: 'Standard working days', kind: 'number' },
@@ -975,6 +1103,8 @@ function reviewValue(kind: ReviewKind, value: string | boolean): string {
 			return text === '' ? 'Not recorded' : displayDate(text);
 		case 'type':
 			return text === '' ? 'Not recorded' : salaryTypeLabel(text);
+		case 'basis':
+			return text === '' ? 'Not recorded' : payBasisLabel(text);
 		default:
 			return text === '' ? 'Not recorded' : text;
 	}

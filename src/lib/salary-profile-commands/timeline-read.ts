@@ -9,6 +9,7 @@
 import { getWorkingDaysForMonth } from '@/utils/payroll-calculator';
 import { mul, toNumber } from '@/lib/money';
 import { resolveSalaryCtc, validateDailyHours } from '@/lib/salary-ctc';
+import { payTermsOf } from '@/lib/salary-pay-terms';
 import {
 	buildSalaryAgreementTimeline,
 	normalizeSalaryDate,
@@ -461,6 +462,7 @@ export async function readSalaryTimeline(
 				actions,
 				action_blockers: blockers,
 				ctc: ctcOf(raw),
+				pay_terms: payTermsOf(raw),
 				settings: settingsOf(raw),
 				legacy_amounts: legacyAmountsOf(raw),
 			});

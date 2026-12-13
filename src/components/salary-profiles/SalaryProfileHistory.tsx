@@ -8,10 +8,13 @@ import type {
 	SalaryTimelineDto,
 } from '@/lib/salary-profile-commands';
 import {
+	PAY_TERM_FIELD_LABELS,
 	agreementKey,
 	blockerExplanations,
 	displayDate,
 	formatPeriod,
+	payBasisLabel,
+	payTermMissingActions,
 	salaryTypeLabel,
 } from '@/components/salary-profiles/salary-profile-form';
 
@@ -74,6 +77,49 @@ function CtcValue({ agreement }: { agreement: SalaryTimelineAgreementDto }) {
 				<Badge tone="bg-amber-50 text-amber-900">From {legacySource}</Badge>
 			)}
 		</span>
+	);
+}
+
+function PayTermsValue({ agreement }: { agreement: SalaryTimelineAgreementDto }) {
+	const terms = agreement.pay_terms;
+	if (terms === undefined) return null;
+	if (terms.complete) {
+		const basisAmount =
+			terms.pay_basis === 'monthly' && terms.monthly_earnings !== null
+				? `${formatCurrency(terms.monthly_earnings)} monthly earnings`
+				: terms.pay_basis === 'hourly' && terms.hourly_wage !== null
+					? `${formatCurrency(terms.hourly_wage)} hourly wage`
+					: payBasisLabel(terms.pay_basis);
+		return (
+			<p className="text-sm text-muted-foreground">
+				{basisAmount}
+				{terms.overtime_rate !== null &&
+					` · ${formatCurrency(terms.overtime_rate)} overtime rate`}
+			</p>
+		);
+	}
+	const cancelled = agreement.classification === 'cancelled';
+	if (cancelled) return null;
+	const nextStep = agreement.actions.includes('correct')
+		? 'Correct this agreement to add it.'
+		: 'Add it in a new Salary Revision.';
+	return (
+		<div className="space-y-0.5">
+			{payTermMissingActions(agreement).map(({ field, label, action }) => (
+				<p key={field} className="text-xs font-medium text-amber-900">
+					Missing: {label} — {action} {nextStep}
+				</p>
+			))}
+			{terms.conflicting_fields.length > 0 && (
+				<p className="text-xs font-medium text-amber-900">
+					Conflicting:{' '}
+					{terms.conflicting_fields
+						.map((field) => PAY_TERM_FIELD_LABELS[field])
+						.join(', ')}{' '}
+					— correct the agreement terms. {nextStep}
+				</p>
+			)}
+		</div>
 	);
 }
 
@@ -216,6 +262,7 @@ export function SalaryProfileHistory({
 														</div>
 
 														<CtcValue agreement={agreement} />
+														<PayTermsValue agreement={agreement} />
 														<p className="text-sm text-muted-foreground">
 															{cancelled && !agreement.effective_to
 																? `Planned start: ${displayDate(agreement.effective_from)}`

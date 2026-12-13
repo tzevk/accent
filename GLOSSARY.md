@@ -89,8 +89,20 @@ The pay-agreement category: monthly, hourly, daily, contract, lumpsum, or custom
 _Avoid_: Employee Type, Employment status, Pay type
 
 **Pay Basis**:
-The agreed method for earning pay, such as monthly salary or pay per payable hour. It is independent of Employment Term and Client Deployment.
-_Avoid_: Employee Type, Contract (when meaning a pay formula)
+The agreed method for earning pay recorded on the dated Salary Profile: `monthly` for Monthly earnings, or `hourly` for an Hourly wage. It is chosen independently of Salary Type, Employee Type, Employment Term and Client Deployment, and neither amount is ever inferred from CTC or a legacy amount. An agreement with no Pay Basis is legacy: its pay terms are missing until HR records them.
+_Avoid_: Salary Type, Employee Type, Contract (when meaning a pay formula)
+
+**Monthly earnings**:
+The agreed earnings for a full payable month on a monthly Pay Basis agreement. Recorded explicitly on the Salary Profile; never worked out from CTC.
+_Avoid_: CTC, Gross, Salary (ambiguous)
+
+**Hourly wage**:
+The agreed wage for one payable hour on an hourly Pay Basis agreement. Recorded explicitly on the Salary Profile; never worked out from CTC÷hours or a client billing rate.
+_Avoid_: Hourly rate (when meaning the stored legacy reference), CTC-derived rate
+
+**Overtime rate**:
+The full agreed rate for one overtime hour, recorded separately on the Salary Profile for either Pay Basis. Entered directly; never calculated from the Hourly wage, an OT multiplier, or CTC.
+_Avoid_: OT multiplier, Overtime premium (when meaning the full rate)
 
 **Payable Hours**:
 Worked time, counted in minutes, that HR time review accepts for pricing: Logged Hours minutes from Effective Daily Entries, plus Attendance Record fallback minutes (present = the standard day, half day = half the standard day, plus recorded attendance overtime) that HR has confirmed. A missing or unavailable day has no Payable Hours (`null`) until HR records a Confirmed Zero; it is never silently zero. Payable Hours split per day at the standard day, with every excess minute as overtime. They may differ from unconfirmed Logged Hours and from customer-billable hours.
@@ -113,7 +125,7 @@ An Employee's assignment to work for a client under a manpower arrangement. It d
 _Avoid_: Contract (when meaning deployment), Salary Type
 
 **Salary Profile**:
-The Employee's dated pay agreement for a period — explicit monthly CTC, Salary Type, standard daily hours, supported earnings/deduction/applicability settings, leave entitlement and loan/advance instructions. The input to payroll. Canonical table is `employee_salary_profile`; a legacy Salary Structure is a read-only fallback only when no canonical agreement covers the period. Stored `gross`, `gross_salary` and `contract_amount` are legacy references, not the agreed CTC.
+The Employee's dated pay agreement for a period — explicit monthly CTC, Salary Type, explicit Pay Basis terms (Monthly earnings or Hourly wage, plus the Overtime rate) when recorded, standard daily hours, supported earnings/deduction/applicability settings, leave entitlement and loan/advance instructions. The input to payroll. Canonical table is `employee_salary_profile`; a legacy Salary Structure is a read-only fallback only when no canonical agreement covers the period. Stored `gross`, `gross_salary` and `contract_amount` are legacy references, not the agreed CTC, and absent Pay Basis terms stay missing rather than being inferred from any stored amount.
 _Avoid_: Salary Structure, Compensation, Package, Gross
 
 **Salary Revision**:

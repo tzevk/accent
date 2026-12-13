@@ -461,6 +461,65 @@ describe('salary profile batch and resolve projection', () => {
 		expect(result.missing_ids).toEqual([]);
 	});
 
+	it('projects explicit pay terms and names the missing terms for legacy rows', () => {
+		const withTerms = buildSalaryDirectory({
+			employees: [employees[0], employees[5]],
+			canonical: [
+				profile(100, 1, '2024-01-01', {
+					employer_cost: 50000,
+					pay_basis: 'hourly',
+					hourly_wage: '200.00',
+					overtime_rate: '300.00',
+				}),
+			],
+			legacy: [
+				{
+					id: 502,
+					employee_id: 7,
+					effective_from: '2025-01-01',
+					effective_to: null,
+					is_active: 1,
+					salary_type: 'monthly',
+					gross_salary: 30000,
+					pay_type: 'monthly',
+				},
+			],
+			period: datePeriod('2026-11-15'),
+		});
+
+		expect(rowFor(withTerms, 1).agreement?.pay_terms).toEqual({
+			pay_basis: 'hourly',
+			monthly_earnings: null,
+			hourly_wage: 200,
+			overtime_rate: 300,
+			legacy: false,
+			complete: true,
+			missing_fields: [],
+			conflicting_fields: [],
+		});
+		expect(rowFor(withTerms, 7).agreement?.pay_terms).toMatchObject({
+			pay_basis: null,
+			legacy: true,
+			complete: false,
+			missing_fields: ['pay_basis', 'overtime_rate'],
+		});
+
+		const batch = buildSalaryProfileBatch({
+			employees,
+			canonical,
+			legacy,
+			timelineVersions,
+			useEvidence,
+			period: datePeriod('2026-11-15'),
+			requestedIds: [1],
+		});
+		expect(batch.data['1'].pay_terms).toMatchObject({
+			pay_basis: null,
+			complete: false,
+			missing_fields: ['pay_basis', 'overtime_rate'],
+		});
+	});
+
 	it('reports requested ids that are not live Employees', () => {
 		const result = buildSalaryProfileBatch({
 			employees,
