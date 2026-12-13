@@ -294,7 +294,7 @@ const UNSAVED_SALARY_CONFIRM =
  * Required" overlay when an assigned activity has no daily entry for today.
  * The fixture's in-progress activity has pending entries, so a fresh sign-in
  * session really sees it. It is a native modal <dialog>, which makes the rest
- * of the page inert and blocks the Admin menu, so it must be dismissed before
+ * of the page inert and blocks the navigation menus, so it must be dismissed before
  * any workspace interaction.
  *
  * The prompt is decided by the dashboard's tier-1 activity read and mounts with
@@ -370,9 +370,9 @@ function credentials(identity: {
 }
 
 /**
- * A payroll-only, non-admin session must see the Payroll group and reach the
- * workspace without being shown unrelated Admin groups. The menu is the real
- * navigation path, not a direct URL jump.
+ * A payroll-only, non-admin session must see the HR Payroll group and reach
+ * the workspace without being shown an Admin menu or unrelated Admin groups.
+ * The menu is the real navigation path, not a direct URL jump.
  */
 export async function openSalaryProfilesThroughPayrollMenu(
 	page: Page
@@ -381,14 +381,17 @@ export async function openSalaryProfilesThroughPayrollMenu(
 		name: 'Primary',
 		exact: true,
 	});
-	const adminMenu = primaryNav.getByRole('button', {
-		name: 'Admin',
+	const hrMenu = primaryNav.getByRole('button', {
+		name: 'HR',
 		exact: true,
 	});
-	await adminMenu.hover();
-	await expect(adminMenu).toHaveAttribute('aria-expanded', 'true');
-	await expect(adminMenu).toHaveAttribute('aria-controls', /\S+/);
-	const popupId = await adminMenu.getAttribute('aria-controls');
+	await expect(
+		primaryNav.getByRole('button', { name: 'Admin', exact: true })
+	).toHaveCount(0);
+	await hrMenu.hover();
+	await expect(hrMenu).toHaveAttribute('aria-expanded', 'true');
+	await expect(hrMenu).toHaveAttribute('aria-controls', /\S+/);
+	const popupId = await hrMenu.getAttribute('aria-controls');
 	// The popup renders outside the primary navigation. Follow the trigger's
 	// accessibility relationship so these checks exclude the sidebar.
 	const popup = page.locator(`id=${popupId}`);

@@ -53,22 +53,6 @@ const navigationConfig = [
 const mobilePagesConfig = [
 	{ name: 'Support Tickets', href: '/tickets', icon: TicketIcon },
 	{
-		name: 'Employees',
-		href: '/employees',
-		icon: UserGroupIcon,
-		resource: 'employees',
-	},
-	{
-		name: 'Leave Requests',
-		href: '/employees/leaves',
-		icon: CalendarDaysIcon,
-		resource: 'leaves',
-		requiredPermissions: [
-			{ resource: 'leaves', permission: 'read' },
-			{ resource: 'leaves', permission: 'approve' },
-		],
-	},
-	{
 		name: 'User Master',
 		href: '/masters/users',
 		icon: ShieldCheckIcon,
@@ -141,20 +125,6 @@ const reportsMenuConfig = [
 	// 	reportField: 'project_activities',
 	// },
 	{
-		name: 'Employee Report',
-		href: '/reports/employee-report',
-		icon: UserGroupIcon,
-		resource: 'reports',
-		reportField: 'project_activities',
-	},
-	{
-		name: 'Timesheet Report',
-		href: '/reports/timesheet-report',
-		icon: CalendarDaysIcon,
-		resource: 'reports',
-		reportField: 'project_activities',
-	},
-	{
 		name: 'Manhours Billing',
 		href: '/reports/manhours-billing',
 		icon: ReceiptPercentIcon,
@@ -200,24 +170,6 @@ const reportsMenuConfig = [
 		reportField: 'project_activities', // reuse so existing grants cover the new report
 	},
 	{
-		name: 'Employee Leave Report',
-		href: '/reports/leave-overlaps',
-		icon: CalendarDaysIcon,
-		resource: 'reports',
-		reportField: 'project_activities', // reuse so existing grants cover the new report
-		requiredPermissions: [
-			{ resource: 'leaves', permission: 'read' },
-			{ resource: 'leaves', permission: 'approve' },
-		],
-	},
-	{
-		name: 'Biometric Attendance Report',
-		href: '/reports/attendance-report',
-		icon: FingerPrintIcon,
-		resource: 'reports',
-		reportField: 'project_activities', // reuse so existing grants cover the new report
-	},
-	{
 		name: 'Lead outcomes',
 		href: '/reports/lead-audit',
 		icon: ChartBarIcon,
@@ -257,9 +209,129 @@ function hasReportFieldAccess(user, fieldKey) {
 	return false;
 }
 
+function canSeeReportItem(item, user, can, readPermission) {
+	const opensReportSurface =
+		can(item.resource, readPermission) ||
+		hasReportFieldAccess(user, item.reportField);
+	const hasAdditionalGrants = (item.alsoRequires ?? []).every((resource) =>
+		can(resource, readPermission)
+	);
+	const hasRequiredGrants = (item.requiredPermissions ?? []).every(
+		({ resource, permission }) => can(resource, permission)
+	);
+	return opensReportSurface && hasAdditionalGrants && hasRequiredGrants;
+}
+
 // Quotation naming convention:
 // - /admin/quotation         → Outgoing (Accent → client), from proposals/projects
 // - /admin/quotation-outgoing → Incoming (vendor → Accent), vendor quotations
+
+// HR menu grouped like Admin. Employees and Leave Requests moved here from
+// the mobile Pages list (the sidebar keeps its own quick access to them);
+// the four HR reports moved here from the Reports menu; the Payroll group
+// moved here from the Admin menu. Item gates below are the gates those
+// entries carried in their previous menus.
+const hrMenuGroups = [
+	{
+		key: 'people',
+		name: 'People',
+		icon: UserGroupIcon,
+		items: [
+			{
+				name: 'Employees',
+				href: '/employees',
+				icon: UserGroupIcon,
+				resource: 'employees',
+			},
+			{
+				name: 'Leave Requests',
+				href: '/employees/leaves',
+				icon: CalendarDaysIcon,
+				resource: 'leaves',
+				requiredPermissions: [
+					{ resource: 'leaves', permission: 'read' },
+					{ resource: 'leaves', permission: 'approve' },
+				],
+			},
+		],
+	},
+	{
+		key: 'reports',
+		name: 'Reports',
+		icon: ChartBarIcon,
+		items: [
+			{
+				name: 'Employee Report',
+				href: '/reports/employee-report',
+				icon: UserGroupIcon,
+				resource: 'reports',
+				reportField: 'project_activities',
+			},
+			{
+				name: 'Timesheet Report',
+				href: '/reports/timesheet-report',
+				icon: CalendarDaysIcon,
+				resource: 'reports',
+				reportField: 'project_activities',
+			},
+			{
+				name: 'Employee Leave Report',
+				href: '/reports/leave-overlaps',
+				icon: CalendarDaysIcon,
+				resource: 'reports',
+				reportField: 'project_activities', // reuse so existing grants cover the new report
+				requiredPermissions: [
+					{ resource: 'leaves', permission: 'read' },
+					{ resource: 'leaves', permission: 'approve' },
+				],
+			},
+			{
+				name: 'Biometric Attendance Report',
+				href: '/reports/attendance-report',
+				icon: FingerPrintIcon,
+				resource: 'reports',
+				reportField: 'project_activities', // reuse so existing grants cover the new report
+			},
+		],
+	},
+	{
+		key: 'payroll',
+		name: 'Payroll',
+		icon: ClipboardDocumentCheckIcon,
+		items: [
+			{
+				name: 'Payroll Run',
+				href: '/admin/payroll',
+				icon: ClipboardDocumentCheckIcon,
+			},
+			{
+				name: 'Component Rates',
+				href: '/admin/payroll/rates',
+				icon: BanknotesIcon,
+			},
+			{
+				name: 'DA Rates',
+				href: '/admin/payroll/rates/da',
+				icon: DocumentTextIcon,
+			},
+			{
+				// Issue #434: the salary workspace owns the list and the
+				// per-employee editor; the hub no longer embeds a salary form.
+				// Salary Type selects the stream, so these are view filters.
+				name: 'Salary Profiles',
+				href: '/admin/payroll/salary-profiles?stream=payroll',
+				icon: UserGroupIcon,
+				resource: 'payroll',
+			},
+			{
+				name: 'Contract Pay',
+				href: '/admin/payroll/salary-profiles?stream=contract',
+				icon: BriefcaseIcon,
+				resource: 'payroll',
+			},
+		],
+	},
+];
 
 // Admin menu grouped into categories for the hover-flyout navbar dropdown
 const adminMenuGroups = [
@@ -356,43 +428,6 @@ const adminMenuGroups = [
 		],
 	},
 	{
-		key: 'payroll',
-		name: 'Payroll',
-		icon: ClipboardDocumentCheckIcon,
-		items: [
-			{
-				name: 'Payroll Run',
-				href: '/admin/payroll',
-				icon: ClipboardDocumentCheckIcon,
-			},
-			{
-				name: 'Component Rates',
-				href: '/admin/payroll/rates',
-				icon: BanknotesIcon,
-			},
-			{
-				name: 'DA Rates',
-				href: '/admin/payroll/rates/da',
-				icon: DocumentTextIcon,
-			},
-			{
-				// Issue #434: the salary workspace owns the list and the
-				// per-employee editor; the hub no longer embeds a salary form.
-				// Salary Type selects the stream, so these are view filters.
-				name: 'Salary Profiles',
-				href: '/admin/payroll/salary-profiles?stream=payroll',
-				icon: UserGroupIcon,
-				resource: 'payroll',
-			},
-			{
-				name: 'Contract Pay',
-				href: '/admin/payroll/salary-profiles?stream=contract',
-				icon: BriefcaseIcon,
-				resource: 'payroll',
-			},
-		],
-	},
-	{
 		key: 'procurement',
 		name: 'Procurement',
 		icon: ClipboardDocumentCheckIcon,
@@ -481,8 +516,8 @@ export default function Navbar() {
 	}, [user, userLoading, can, PERMISSIONS]);
 
 	// Broad Admin controls: super admins, admin:read holders and project
-	// administrators. A payroll-only editor is admitted to the Payroll group
-	// alone (ticket #444 guards the workspace pages themselves).
+	// administrators. Broad holders are also admitted to the HR Payroll
+	// group (ticket #444 guards the workspace pages themselves).
 	const showBroadAdminControls = useMemo(() => {
 		if (userLoading || !user) return false; // Hide admin while loading
 		if (user.is_super_admin) return true;
@@ -492,23 +527,14 @@ export default function Navbar() {
 		return can(RESOURCES.ADMIN, PERMISSIONS.READ) || can('admin', 'read');
 	}, [user, userLoading, can, RESOURCES, PERMISSIONS]);
 
-	// Admin menu visibility: the broad Admin controls above, or a payroll
-	// reader who needs the Payroll workspace.
-	const showAdminMenu = useMemo(
-		() =>
-			showBroadAdminControls ||
-			(!userLoading &&
-				Boolean(user) &&
-				can(RESOURCES.PAYROLL, PERMISSIONS.READ)),
-		[showBroadAdminControls, userLoading, user, can, RESOURCES, PERMISSIONS]
-	);
-
 	// Group items without a resource always show; an item naming one shows only
-	// for a holder, and a group left with no items is dropped from the menu. A
-	// payroll-only session sees the Payroll group and nothing else.
+	// for a holder, and a group left with no items is dropped from the menu.
+	// Payroll no longer lives here, so Admin is broad-controls only; a
+	// payroll-only session reaches Payroll through HR instead.
 	const adminMenuGroupsToShow = useMemo(() => {
 		if (user?.is_super_admin) return adminMenuGroups;
-		const groups = adminMenuGroups
+		if (!showBroadAdminControls) return [];
+		return adminMenuGroups
 			.map((group) => ({
 				...group,
 				items: group.items.filter(
@@ -516,31 +542,66 @@ export default function Navbar() {
 				),
 			}))
 			.filter((group) => group.items.length > 0);
-		return showBroadAdminControls
-			? groups
-			: groups.filter((group) => group.key === 'payroll');
 	}, [user, can, PERMISSIONS, showBroadAdminControls]);
+
+	const showAdminMenu =
+		showBroadAdminControls && adminMenuGroupsToShow.length > 0;
+
+	// HR groups keep the gates their entries carried before the move: People
+	// uses the resource + requiredPermissions gate from the mobile Pages
+	// list, Reports uses the report gate, and Payroll keeps its group
+	// admission (broad Admin controls or payroll:read) with the salary
+	// entries gated on payroll:read. Empty groups are dropped, so the HR
+	// menu itself shows only when a group survives.
+	const hrMenuGroupsToShow = useMemo(() => {
+		if (userLoading || !user) return [];
+		if (user.is_super_admin) return hrMenuGroups;
+		const canSeePayrollGroup =
+			showBroadAdminControls || can(RESOURCES.PAYROLL, PERMISSIONS.READ);
+		return hrMenuGroups
+			.map((group) => {
+				if (group.key === 'payroll') {
+					if (!canSeePayrollGroup) return { ...group, items: [] };
+					return {
+						...group,
+						items: group.items.filter(
+							(item) => !item.resource || can(item.resource, PERMISSIONS.READ)
+						),
+					};
+				}
+				if (group.key === 'reports') {
+					return {
+						...group,
+						items: group.items.filter((item) =>
+							canSeeReportItem(item, user, can, PERMISSIONS.READ)
+						),
+					};
+				}
+				return {
+					...group,
+					items: group.items.filter((item) => {
+						const hasResourceGrant =
+							!item.resource || can(item.resource, PERMISSIONS.READ);
+						const hasRequiredGrants = (item.requiredPermissions ?? []).every(
+							({ resource, permission }) => can(resource, permission)
+						);
+						return hasResourceGrant && hasRequiredGrants;
+					}),
+				};
+			})
+			.filter((group) => group.items.length > 0);
+	}, [user, userLoading, can, RESOURCES, PERMISSIONS, showBroadAdminControls]);
+
+	const showHrMenu = hrMenuGroupsToShow.length > 0;
 
 	// Filter reports menu items based on permissions
 	const reportsMenuItems = useMemo(() => {
 		if (userLoading || !user) return []; // Hide reports while loading
 		if (user.is_super_admin) return reportsMenuConfig; // Super admin sees all
 
-		// Filter based on permissions
-		const filteredItems = reportsMenuConfig.filter((item) => {
-			const opensReportSurface =
-				can(item.resource, PERMISSIONS.READ) ||
-				hasReportFieldAccess(user, item.reportField);
-			const hasAdditionalGrants = (item.alsoRequires ?? []).every((resource) =>
-				can(resource, PERMISSIONS.READ)
-			);
-			const hasRequiredGrants = (item.requiredPermissions ?? []).every(
-				({ resource, permission }) => can(resource, permission)
-			);
-			return opensReportSurface && hasAdditionalGrants && hasRequiredGrants;
-		});
-
-		return filteredItems;
+		return reportsMenuConfig.filter((item) =>
+			canSeeReportItem(item, user, can, PERMISSIONS.READ)
+		);
 	}, [user, userLoading, can, PERMISSIONS]);
 
 	const showReportsMenu = reportsMenuItems.length > 0;
@@ -550,6 +611,8 @@ export default function Navbar() {
 	return (
 		<Navigation2
 			navigation={navigation}
+			hrMenuGroups={hrMenuGroupsToShow}
+			showHrMenu={showHrMenu}
 			reportsMenuItems={reportsMenuItems}
 			showReportsMenu={showReportsMenu}
 			adminMenuGroups={adminMenuGroupsToShow}
