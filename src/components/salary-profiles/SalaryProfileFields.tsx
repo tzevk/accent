@@ -5,8 +5,11 @@ import { cn } from '@/lib/cn';
 import {
 	APPLICABILITY_FIELDS,
 	DURATION_OPTIONS,
+	EMPLOYEE_GENDER_OPTIONS,
+	EMPLOYMENT_STATE_OPTIONS,
 	OVERRIDE_LABELS,
 	PAY_BASIS_OPTIONS,
+	PF_WAGE_CEILING_OPTIONS,
 	SALARY_TYPE_OPTIONS,
 	monthInputOf,
 	type SalaryDraft,
@@ -535,6 +538,157 @@ export function SalaryProfileFields({
 						))}
 					</div>
 				</fieldset>
+			</fieldset>
+
+			<fieldset className="min-w-0 border-t border-border pt-4">
+				<legend className="mb-1 text-sm font-semibold text-foreground">
+					Statutory evidence (India)
+				</legend>
+				<p className="mb-3 text-xs text-muted-foreground">
+					Recorded here so payroll prices PF, ESIC, Professional
+					Tax and Labour Welfare from evidence instead of
+					guessing. Missing evidence blocks only that
+					employee&apos;s draft.
+				</p>
+				<div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+					<FieldShell
+						id="salary-employment-state"
+						label="Employment state"
+						error={errors.employment_state}
+						help="State for Professional Tax and Labour Welfare slabs."
+					>
+						<select
+							id="salary-employment-state"
+							value={draft.employment_state}
+							disabled={disabled}
+							onChange={(event) =>
+								onChange({ employment_state: event.target.value })
+							}
+							aria-invalid={Boolean(errors.employment_state)}
+							aria-describedby={describedBy(
+								'salary-employment-state',
+								errors.employment_state,
+								'State for Professional Tax and Labour Welfare slabs.'
+							)}
+							className={INPUT_CLASS}
+						>
+							{EMPLOYMENT_STATE_OPTIONS.map((option) => (
+								<option key={option.value} value={option.value}>
+									{option.label}
+								</option>
+							))}
+						</select>
+					</FieldShell>
+					<FieldShell
+						id="salary-employee-gender"
+						label="Gender"
+						error={errors.employee_gender}
+						help="Used only for the Maharashtra Professional Tax women exemption."
+					>
+						<select
+							id="salary-employee-gender"
+							value={draft.employee_gender}
+							disabled={disabled}
+							onChange={(event) =>
+								onChange({ employee_gender: event.target.value })
+							}
+							aria-invalid={Boolean(errors.employee_gender)}
+							aria-describedby={describedBy(
+								'salary-employee-gender',
+								errors.employee_gender,
+								'Used only for the Maharashtra Professional Tax women exemption.'
+							)}
+							className={INPUT_CLASS}
+						>
+							{EMPLOYEE_GENDER_OPTIONS.map((option) => (
+								<option key={option.value} value={option.value}>
+									{option.label}
+								</option>
+							))}
+						</select>
+					</FieldShell>
+					<FieldShell
+						id="salary-date-of-birth"
+						label="Date of birth"
+						error={errors.date_of_birth}
+						help="For senior-citizen Professional Tax exemption and EPS stopping at 58."
+					>
+						<input
+							id="salary-date-of-birth"
+							type="date"
+							value={draft.date_of_birth}
+							disabled={disabled}
+							onChange={(event) =>
+								onChange({ date_of_birth: event.target.value })
+							}
+							aria-invalid={Boolean(errors.date_of_birth)}
+							aria-describedby={describedBy(
+								'salary-date-of-birth',
+								errors.date_of_birth,
+								'For senior-citizen Professional Tax exemption and EPS stopping at 58.'
+							)}
+							className={INPUT_CLASS}
+						/>
+					</FieldShell>
+					<FieldShell
+						id="salary-pf-wage-ceiling"
+						label="PF wage"
+						error={errors.pf_wage_ceiling}
+						help="Statutory ceiling for the pay period, or the actual PF wage."
+					>
+						<select
+							id="salary-pf-wage-ceiling"
+							value={draft.pf_wage_ceiling}
+							disabled={disabled}
+							onChange={(event) =>
+								onChange({ pf_wage_ceiling: event.target.value })
+							}
+							aria-invalid={Boolean(errors.pf_wage_ceiling)}
+							aria-describedby={describedBy(
+								'salary-pf-wage-ceiling',
+								errors.pf_wage_ceiling,
+								'Statutory ceiling for the pay period, or the actual PF wage.'
+							)}
+							className={INPUT_CLASS}
+						>
+							{PF_WAGE_CEILING_OPTIONS.map((option) => (
+								<option key={option.value} value={option.value}>
+									{option.label}
+								</option>
+							))}
+						</select>
+					</FieldShell>
+				</div>
+				<div className="mt-1 flex flex-wrap gap-x-6">
+					{(
+						[
+							['eps_member', 'EPS member'],
+							[
+								'is_person_with_disability',
+								'Person with disability (higher ESIC ceiling)',
+							],
+							['lwf_exempted', 'Labour Welfare exempt'],
+							['pt_exempted', 'Professional Tax exempt'],
+						] as const
+					).map(([key, label]) => (
+						<label
+							key={key}
+							className="inline-flex min-h-10 items-center gap-2 text-sm"
+						>
+							<input
+								type="checkbox"
+								name={key}
+								checked={draft[key]}
+								disabled={disabled}
+								onChange={(event) =>
+									onChange({ [key]: event.target.checked })
+								}
+								className={CHECK_CLASS}
+							/>
+							{label}
+						</label>
+					))}
+				</div>
 			</fieldset>
 
 			<fieldset className="min-w-0 border-t border-border pt-4">

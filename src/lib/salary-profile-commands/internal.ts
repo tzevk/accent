@@ -95,6 +95,15 @@ export const SETTING_SPECS: readonly SettingSpec[] = [
 	{ column: 'is_manual_override', kind: 'flag' },
 	{ column: 'da_year', kind: 'int', min: 1900, max: 2100 },
 	{ column: 'pf_applicable', kind: 'flag' },
+	{ column: 'pf_wage_ceiling', kind: 'text', maxLength: 20 },
+	{ column: 'employment_state', kind: 'text', maxLength: 64 },
+	{ column: 'employee_gender', kind: 'text', maxLength: 20 },
+	{ column: 'date_of_birth', kind: 'date' },
+	{ column: 'eps_member', kind: 'flag' },
+	{ column: 'contribute_on_actual_pf_wage', kind: 'flag' },
+	{ column: 'is_person_with_disability', kind: 'flag' },
+	{ column: 'lwf_exempted', kind: 'flag' },
+	{ column: 'pt_exempted', kind: 'flag' },
 	{ column: 'esic_applicable', kind: 'flag' },
 	{ column: 'pt_applicable', kind: 'flag' },
 	{ column: 'mlwf_applicable', kind: 'flag' },
@@ -373,6 +382,12 @@ function parseSettingValue(
 		if (typeof value !== 'string') return { ok: false };
 		if (value.length > (spec.maxLength ?? Number.POSITIVE_INFINITY)) {
 			return { ok: false };
+		}
+		if (spec.column === 'pf_wage_ceiling') {
+			const ceiling = value.trim();
+			if (ceiling !== '' && ceiling !== '15000' && ceiling !== 'actual') {
+				return { ok: false };
+			}
 		}
 		return { ok: true, value: value.trim() === '' ? null : value };
 	}
