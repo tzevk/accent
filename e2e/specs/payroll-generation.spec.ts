@@ -1,7 +1,8 @@
 import { test, expect } from '../support/test.ts';
-import type { ResultSetHeader, RowDataPacket } from 'mysql2/promise';
+import type { RowDataPacket } from 'mysql2/promise';
 import {
 	readPayrollGenerationState,
+	seedPaidPreviousMonthSlip,
 	seedPayrollGenerationFixture,
 	setMonthlyEarnings,
 	GENERATION_HOURLY_WAGE,
@@ -70,8 +71,10 @@ test('mixed generation prices explicit terms and names the CTC-only blocker', as
 	db,
 	namespace,
 }) => {
-	const fixture: PayrollGenerationFixture =
-		await seedPayrollGenerationFixture(db, namespace);
+	const fixture: PayrollGenerationFixture = await seedPayrollGenerationFixture(
+		db,
+		namespace
+	);
 	try {
 		page.setDefaultNavigationTimeout(60_000);
 		await signInAsGenerationOperator(page, fixture);
@@ -88,12 +91,12 @@ test('mixed generation prices explicit terms and names the CTC-only blocker', as
 		expect(failures).toHaveLength(1);
 		expect(failures[0].employee_id).toBe(fixture.ctcOnly.id);
 		expect(failures[0].employee_name).toBe(fixture.ctcOnly.name);
+		// An eligibility refusal names its blocker in code/reason; only
+		// draft-seam blocks (time, statutory, tax evidence) carry a
+		// blockers[] array, so `pay_basis_missing` is proved here directly.
 		expect(failures[0].code).toBe('pay_basis_missing');
 		expect(failures[0].reason).toBe(failures[0].code);
 		expect(failures[0].message).toContain('Pay Basis');
-		expect(
-			(failures[0].blockers ?? []).map((blocker) => blocker.code)
-		).toContain('pay_basis_missing');
 		// Legacy errors[] mirror carries the same employee and message.
 		expect(generated.body.results?.errors).toHaveLength(1);
 		expect(generated.body.results?.errors[0].employee_id).toBe(
@@ -181,8 +184,10 @@ test('concurrent generation retries create exactly one slip', async ({
 	db,
 	namespace,
 }) => {
-	const fixture: PayrollGenerationFixture =
-		await seedPayrollGenerationFixture(db, namespace);
+	const fixture: PayrollGenerationFixture = await seedPayrollGenerationFixture(
+		db,
+		namespace
+	);
 	try {
 		page.setDefaultNavigationTimeout(60_000);
 		await signInAsGenerationOperator(page, fixture);
@@ -232,8 +237,10 @@ test('stale drafts are flagged and only explicit regeneration replaces them', as
 	db,
 	namespace,
 }) => {
-	const fixture: PayrollGenerationFixture =
-		await seedPayrollGenerationFixture(db, namespace);
+	const fixture: PayrollGenerationFixture = await seedPayrollGenerationFixture(
+		db,
+		namespace
+	);
 	const regeneratedEarnings = GENERATION_MONTHLY_EARNINGS + 5000;
 	try {
 		page.setDefaultNavigationTimeout(60_000);
@@ -300,8 +307,7 @@ test('stale drafts are flagged and only explicit regeneration replaces them', as
 			regeneratedEarnings
 		);
 		expect(
-			snapshotOf(regeneratedSlips[0]).monthly_preview
-				?.monthly_earnings_prorated
+			snapshotOf(regeneratedSlips[0]).monthly_preview?.monthly_earnings_prorated
 		).toBe(regeneratedEarnings);
 		expect(afterRegenerate.useCountByEmployee.get(fixture.monthly.id)).toBe(1);
 
@@ -321,9 +327,12 @@ test('stale drafts are flagged and only explicit regeneration replaces them', as
 		});
 		expect(blocked.status).toBe(422);
 		expect(blocked.body.success).toBe(false);
-		expect(
-			(blocked.body.blockers ?? []).map((blocker) => blocker.code)
-		).toContain('monthly_earnings_missing');
+		// The eligibility refusal names the blocker at the top level
+		// (code + review_reason, empty blockers[]), unlike a draft-seam
+		// block which carries blockers[]; either way the saved slip below
+		// must survive byte-for-byte.
+		expect(blocked.body.code).toBe('monthly_earnings_missing');
+		expect(blocked.body.review_reason).toBe('monthly_earnings_missing');
 		const afterBlocked = await readPayrollGenerationState(db, fixture);
 		expect(
 			afterBlocked.slips.filter(
@@ -359,17 +368,29 @@ async function postAdjustment(
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify(payload),
 		});
-		return {
-			status: response.status,
-			body: (await response.json()) as AdjustmentPostBody,
-		};
+		// Same tolerant parse as the generation journey: never let an
+		// empty/non-JSON body mask the real HTTP status as a SyntaxError.
+		const text = await response.text();
+		let parsed: AdjustmentPostBody;
+		try {
+			parsed =
+				text.trim() === ''
+					? { success: false, error: 'Empty response body' }
+					: (JSON.parse(text) as AdjustmentPostBody);
+		} catch {
+			parsed = { success: false, error: text.slice(0, 500) };
+		}
+		return { status: response.status, body: parsed };
 	}, body);
 }
 
 // Actor: Payroll operator with payroll read/create/update (never super-admin).
 // Starting state: The mixed month above, plus one existing PAID Payroll Slip
-// for the monthly Employee in the month before it (arranged directly, the way
-// a settled earlier month exists in MariaDB).
+// for the monthly Employee in the month before it, arranged the way a
+// settled earlier month exists in MariaDB: that month's time evidence, the
+// agreement's provenance and explicit zero statutory/TDS amounts on the
+// slip, a version-1 snapshot, and the fixture's explicit tax opening and
+// statutory eligibility evidence covering both months.
 // Action: Record a signed correction from that paid slip into this later open
 // month (replaying the same idempotency key once), generate the monthly slip,
 // then record a second opposite-sign correction, read readiness, and
@@ -383,34 +404,15 @@ test('a later correction from an existing paid slip lands once in the mixed mont
 	db,
 	namespace,
 }) => {
-	const fixture: PayrollGenerationFixture =
-		await seedPayrollGenerationFixture(db, namespace);
+	const fixture: PayrollGenerationFixture = await seedPayrollGenerationFixture(
+		db,
+		namespace
+	);
 	let originalSlipId: number | null = null;
 	try {
 		page.setDefaultNavigationTimeout(60_000);
 
-		const [year, monthNumber] = fixture.month.slice(0, 7).split('-').map(Number);
-		const previous = new Date(Date.UTC(year, monthNumber - 2, 1));
-		const previousMonth = `${previous.getUTCFullYear()}-${String(
-			previous.getUTCMonth() + 1
-		).padStart(2, '0')}-01`;
-		const [insertResult] = await db.execute<ResultSetHeader>(
-			`INSERT INTO payroll_slips (
-				month, employee_id, gross, basic, total_earnings, total_deductions,
-				net_pay, employer_cost, payment_status
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'paid')`,
-			[
-				previousMonth,
-				fixture.monthly.id,
-				GENERATION_MONTHLY_EARNINGS,
-				GENERATION_MONTHLY_EARNINGS,
-				GENERATION_MONTHLY_EARNINGS,
-				0,
-				GENERATION_MONTHLY_EARNINGS,
-				GENERATION_MONTHLY_EARNINGS,
-			]
-		);
-		originalSlipId = Number(insertResult.insertId);
+		originalSlipId = await seedPaidPreviousMonthSlip(db, fixture);
 
 		await signInAsGenerationOperator(page, fixture);
 
@@ -446,9 +448,7 @@ test('a later correction from an existing paid slip lands once in the mixed mont
 			(slip) => slip.employeeId === fixture.monthly.id
 		);
 		expect(monthlySlip?.adjustmentAmount).toBe(1000);
-		expect(monthlySlip?.totalEarnings).toBe(
-			GENERATION_MONTHLY_EARNINGS + 1000
-		);
+		expect(monthlySlip?.totalEarnings).toBe(GENERATION_MONTHLY_EARNINGS + 1000);
 		const snapshot = snapshotOf(monthlySlip);
 		expect(snapshot.adjustments).toHaveLength(1);
 		expect(snapshot.adjustments?.[0]).toMatchObject({
@@ -527,21 +527,27 @@ test('a later correction from an existing paid slip lands once in the mixed mont
 		interface OriginalReadRow extends RowDataPacket {
 			payment_status: string | null;
 			net_pay: string | number | null;
+			tds: string | number | null;
+			salary_profile_id: number | null;
 		}
 		const [originalRows] = await db.execute<OriginalReadRow[]>(
-			`SELECT payment_status, net_pay FROM payroll_slips WHERE id = ?`,
+			`SELECT payment_status, net_pay, tds, salary_profile_id
+			  FROM payroll_slips WHERE id = ?`,
 			[originalSlipId]
 		);
 		expect(originalRows).toHaveLength(1);
 		expect(originalRows[0].payment_status).toBe('paid');
 		expect(Number(originalRows[0].net_pay)).toBe(GENERATION_MONTHLY_EARNINGS);
+		expect(Number(originalRows[0].tds)).toBe(0);
+		expect(originalRows[0].salary_profile_id).toBe(fixture.monthly.profileId);
 
 		await expectSlipListedOnPayrollRun(page, fixture, fixture.monthly.name);
 	} finally {
 		if (originalSlipId !== null) {
-			await db.execute(`DELETE FROM payroll_adjustments WHERE employee_id = ?`, [
-				fixture.monthly.id,
-			]);
+			await db.execute(
+				`DELETE FROM payroll_adjustments WHERE employee_id = ?`,
+				[fixture.monthly.id]
+			);
 			await db.execute(`DELETE FROM payroll_slips WHERE id = ?`, [
 				originalSlipId,
 			]);

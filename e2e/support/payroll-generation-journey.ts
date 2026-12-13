@@ -16,6 +16,7 @@ export interface GenerationResponseBody {
 	message?: string;
 	error?: string;
 	code?: string;
+	review_reason?: string | null;
 	regenerated?: boolean;
 	data?: Record<string, unknown>;
 	results?: {
@@ -29,7 +30,11 @@ export interface GenerationResponseBody {
 			message: string;
 			code: string;
 			reason: string;
-			blockers?: Array<{ code: string; message: string; action: string | null }>;
+			blockers?: Array<{
+				code: string;
+				message: string;
+				action: string | null;
+			}>;
 		}>;
 		errors: Array<{ employee_id: number; error: string }>;
 	};
@@ -61,6 +66,13 @@ export async function signInAsGenerationOperator(
 	});
 }
 
+/*
+ * Every evaluate callback below inlines the same body parse: an empty
+ * or non-JSON body (a dev-server failure once returned empty to
+ * `response.json()`, surfacing only as `Unexpected end of JSON input`)
+ * reads as a failed body carrying the raw text, so the caller's status
+ * assertion names the real HTTP result instead of a SyntaxError.
+ */
 /** POST /api/payroll/generate through the signed-in browser session. */
 export async function postGenerate(
 	page: Page,
@@ -72,10 +84,17 @@ export async function postGenerate(
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify(payload),
 		});
-		return {
-			status: response.status,
-			body: (await response.json()) as GenerationResponseBody,
-		};
+		const text = await response.text();
+		let parsed: GenerationResponseBody;
+		try {
+			parsed =
+				text.trim() === ''
+					? { success: false, error: 'Empty response body' }
+					: (JSON.parse(text) as GenerationResponseBody);
+		} catch {
+			parsed = { success: false, error: text.slice(0, 500) };
+		}
+		return { status: response.status, body: parsed };
 	}, body);
 }
 
@@ -90,10 +109,19 @@ export async function postGenerateConcurrently(
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify(payload),
-			}).then(async (response) => ({
-				status: response.status,
-				body: (await response.json()) as GenerationResponseBody,
-			}));
+			}).then(async (response) => {
+				const text = await response.text();
+				let parsed: GenerationResponseBody;
+				try {
+					parsed =
+						text.trim() === ''
+							? { success: false, error: 'Empty response body' }
+							: (JSON.parse(text) as GenerationResponseBody);
+				} catch {
+					parsed = { success: false, error: text.slice(0, 500) };
+				}
+				return { status: response.status, body: parsed };
+			});
 		return Promise.all([fire(), fire()]);
 	}, body);
 }
@@ -107,7 +135,13 @@ export async function readReadiness(
 		const response = await fetch(
 			`/api/payroll/runs?month=${encodeURIComponent(monthDate)}`
 		);
-		return (await response.json()) as ReadinessBody;
+		const text = await response.text();
+		if (text.trim() === '') return { success: false } as ReadinessBody;
+		try {
+			return JSON.parse(text) as ReadinessBody;
+		} catch {
+			return { success: false } as ReadinessBody;
+		}
 	}, month);
 }
 
