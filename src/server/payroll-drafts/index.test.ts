@@ -78,6 +78,8 @@ const monthlyMember = {
 		monthly_earnings: '31500.00',
 		overtime_rate: '300.00',
 		is_manual_override: 0,
+		// Explicit zero TDS decision (#512): missing evidence would block.
+		tds_percentage: '0.00',
 	},
 };
 
@@ -117,6 +119,7 @@ describe('loadPayrollDraftCalculation', () => {
 					pay_basis: 'hourly',
 					hourly_wage: '200.00',
 					overtime_rate: '300.00',
+					tds_percentage: '0.00',
 				},
 			},
 			'2026-02-01'
@@ -126,6 +129,109 @@ describe('loadPayrollDraftCalculation', () => {
 		// 24 working days x 8h at ₹200, no overtime.
 		expect(draft.slip?.total_earnings).toBe(38400);
 		expect(draft.calculation_snapshot?.monthly_preview).toBeNull();
+	});
+
+	it('resolves period tax evidence from the executor and prices the slab (#512)', async () => {
+		// HR opening through September 2026 plus ₹180000 monthly earnings
+		// reproduces the pinned midyear case: TDS ₹23120 for October.
+		mocks.loadPayrollTime.mockResolvedValue({
+			month: '2026-10',
+			days: Array.from({ length: 31 }, (_, index) =>
+				classifiedDay(`2026-10-${String(index + 1).padStart(2, '0')}`)
+			),
+			employment: { start: '2026-04-01', end: null, invalid: false },
+			blockers: [],
+		});
+		const taxExecutor = {
+			query: vi.fn(async (sql: string) => {
+				if (sql.includes('payroll_tax_openings')) {
+					return [
+						[
+							{
+								tax_slab_name: null,
+								opening_taxable_earnings: '960000.00',
+								opening_tax_deducted: '62000.00',
+								other_incomes: '0.00',
+								opening_through_month: '2026-09-01',
+								note: null,
+								recorded_by: 9,
+							},
+						],
+						undefined,
+					];
+				}
+				return [[], undefined];
+			}),
+		};
+		const draft = await loadPayrollDraftCalculation(
+			taxExecutor as never,
+			{
+				...monthlyMember,
+				employment_start: '2026-04-01',
+				salary_profile: {
+					...monthlyMember.salary_profile,
+					monthly_earnings: '180000.00',
+					tds_percentage: null,
+				},
+			},
+			'2026-10-01'
+		);
+
+		expect(draft.status).toBe('ready');
+		expect(draft.slip?.tds).toBe(23120);
+		expect(draft.calculation_snapshot?.income_tax).toMatchObject({
+			method: 'slab',
+			tax_period_start: '2026-04-01',
+			opening_taxable_earnings: 960000,
+			opening_tax_deducted: 62000,
+			remaining_sub_periods: 6,
+		});
+	});
+
+	it('blocks a monthly draft when no tax evidence or decision is recorded (#512)', async () => {
+		const draft = await loadPayrollDraftCalculation(
+			executor as never,
+			{
+				...monthlyMember,
+				salary_profile: {
+					...monthlyMember.salary_profile,
+					tds_percentage: null,
+				},
+			},
+			'2026-02-01'
+		);
+
+		expect(draft.status).toBe('blocked');
+		expect(draft.slip).toBeNull();
+		expect(draft.blockers).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ code: 'income_tax_evidence_missing' }),
+			])
+		);
+	});
+
+	it('preserves a supplied income_tax alias without reading evidence tables', async () => {
+		const taxExecutor = {
+			query: vi.fn(async (sql: string) => {
+				if (sql.includes('payroll_tax_openings')) {
+					throw new Error('evidence tables must not be read');
+				}
+				return [[], undefined];
+			}),
+		};
+		const draft = await loadPayrollDraftCalculation(
+			taxExecutor as never,
+			monthlyMember,
+			'2026-02-01',
+			{ income_tax: { tds: 4321, tds_percentage: 5 } }
+		);
+
+		expect(draft.status).toBe('ready');
+		expect(draft.slip?.tds).toBe(4321);
+		expect(draft.calculation_snapshot?.income_tax).toMatchObject({
+			method: 'supplied',
+			tds_percentage: 5,
+		});
 	});
 
 	it('turns an unavailable time load into a named draft blocker', async () => {
@@ -215,6 +321,119 @@ describe('loadStalePayrollEmployees', () => {
 
 		expect(stale).toEqual([
 			{ employee_id: 7, employee_name: 'Asha Rao', reason: 'terms_changed' },
+		]);
+	});
+
+	it('flags a slip stale when tax evidence cannot be read (#512)', async () => {
+		const opening = {
+			tax_slab_name: null,
+			opening_taxable_earnings: '0.00',
+			opening_tax_deducted: '0.00',
+			other_incomes: '0.00',
+			tds_exempt: 0,
+			opening_through_month: '2026-01-01',
+			note: null,
+			recorded_by: 9,
+		};
+		const okExecutor = {
+			query: vi.fn(async (sql: string) =>
+				sql.includes('payroll_tax_openings')
+					? [[opening], undefined]
+					: [[], undefined]
+			),
+		};
+		const slabMember = {
+			...monthlyMember,
+			salary_profile: {
+				...monthlyMember.salary_profile,
+				tds_percentage: null,
+			},
+		};
+		const current = await loadPayrollDraftCalculation(
+			okExecutor as never,
+			slabMember,
+			'2026-02-01'
+		);
+		expect(current.calculation_snapshot?.income_tax).toMatchObject({
+			method: 'slab',
+		});
+
+		const failingExecutor = {
+			query: vi.fn(async (sql: string) => {
+				if (sql.includes('payroll_tax_openings')) {
+					throw new Error('evidence table unavailable');
+				}
+				return [[], undefined];
+			}),
+		};
+		const stale = await loadStalePayrollEmployees(
+			failingExecutor as never,
+			'2026-02-01',
+			[slabMember],
+			[
+				{
+					employee_id: 7,
+					name: 'Asha Rao',
+					calculation_snapshot: current.calculation_snapshot,
+				},
+			]
+		);
+
+		expect(stale).toEqual([
+			{ employee_id: 7, employee_name: 'Asha Rao', reason: 'income_tax_changed' },
+		]);
+	});
+
+	it('flags a slip when the recorded tax opening figure changes (#512)', async () => {
+		const opening = {
+			tax_slab_name: null,
+			opening_taxable_earnings: '0.00',
+			opening_tax_deducted: '0.00',
+			other_incomes: '0.00',
+			opening_through_month: '2026-01-01',
+			note: null,
+			recorded_by: 9,
+		};
+		const taxExecutor = {
+			query: vi.fn(async (sql: string) => {
+				if (sql.includes('payroll_tax_openings')) {
+					return [[opening], undefined];
+				}
+				return [[], undefined];
+			}),
+		};
+		const slabMember = {
+			...monthlyMember,
+			salary_profile: {
+				...monthlyMember.salary_profile,
+				tds_percentage: null,
+			},
+		};
+		const current = await loadPayrollDraftCalculation(
+			taxExecutor as never,
+			slabMember,
+			'2026-02-01'
+		);
+		expect(current.calculation_snapshot?.income_tax).toMatchObject({
+			method: 'slab',
+		});
+
+		opening.opening_tax_deducted = '500.00';
+		const stale = await loadStalePayrollEmployees(
+			taxExecutor as never,
+			'2026-02-01',
+			[slabMember],
+			[
+				{
+					employee_id: 7,
+					name: 'Asha Rao',
+					calculation_snapshot: current.calculation_snapshot,
+				},
+			]
+		);
+
+		expect(stale).toEqual([
+			{ employee_id: 7, employee_name: 'Asha Rao', reason: 'income_tax_changed' },
 		]);
 	});
 });

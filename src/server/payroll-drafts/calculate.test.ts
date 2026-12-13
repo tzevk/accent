@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
 	calculatePayrollDraft,
 	findStalePayrollEmployees,
+	incomeTaxEvidenceFingerprint,
 	payrollTimeFingerprint,
 	staleReasonForSlip,
 	type PayrollDraftInput,
+	type PayrollIncomeTaxEvidence,
 } from './calculate';
 
 /** One classified Timesheet Report day, as `loadPayrollTime` returns it. */
@@ -62,7 +64,17 @@ function monthDays(
 }
 
 function baseInput(overrides: Partial<PayrollDraftInput> = {}): PayrollDraftInput {
-	return {
+	// Fixtures record an explicit TDS decision by default (#512): missing
+	// tax evidence blocks, so a wholesale profile override inherits the
+	// explicit zero percentage unless it records its own (including null,
+	// for tests that exercise missing-evidence blockers or slab pricing).
+	const profile = {
+		...(overrides.profile ?? {}),
+	} as Record<string, unknown>;
+	if (!('tds_percentage' in profile)) {
+		profile.tds_percentage = 0;
+	}
+	const input = {
 		month: '2026-02-01',
 		employee_id: 7,
 		employee_name: 'Asha Rao',
@@ -85,6 +97,7 @@ function baseInput(overrides: Partial<PayrollDraftInput> = {}): PayrollDraftInpu
 			monthly_bonus: 0,
 			incentive_applicable: 0,
 			insurance_applicable: 0,
+			tds_percentage: 0,
 		},
 		monthlyComponents: [
 			{
@@ -97,6 +110,8 @@ function baseInput(overrides: Partial<PayrollDraftInput> = {}): PayrollDraftInpu
 		days: monthDays('2026-02'),
 		...overrides,
 	} as PayrollDraftInput;
+	if (overrides.profile) input.profile = profile;
+	return input;
 }
 
 describe('calculatePayrollDraft — monthly basis', () => {
@@ -692,6 +707,7 @@ describe('calculatePayrollDraft — statutory seam', () => {
 					pay_basis: 'monthly',
 					monthly_earnings: 31500,
 					overtime_rate: 300,
+					tds_percentage: null,
 				},
 			})
 		);
@@ -719,9 +735,400 @@ describe('calculatePayrollDraft — statutory seam', () => {
 
 		expect(draft.status).toBe('ready');
 		expect(draft.slip?.tds).toBe(3150);
-		expect(draft.calculation_snapshot?.income_tax).toEqual({
+		expect(draft.calculation_snapshot?.income_tax).toMatchObject({
 			tds: 3150,
 			tds_percentage: 10,
+			method: 'percentage',
+		});
+		expect(
+			draft.calculation_snapshot?.income_tax.evidence_fingerprint
+		).toEqual(expect.any(String));
+	});
+});
+
+describe('calculatePayrollDraft — income tax evidence (#512)', () => {
+	const explicit = (amount: number) =>
+		({ state: 'explicit', amount }) as const;
+
+	// The pinned midyear reference case (India Payroll a9918501): opening
+	// taxable 960000, tax deducted 62000, monthly taxable earnings 180000
+	// from October 2026, six remaining sub-periods. Annual tax 200720 less
+	// 62000 already deducted, spread over six periods, is 23120. Expected
+	// figures are the upstream literals, not recomputed here.
+	// No explicit percentage: slab evidence (or its absence) decides.
+	const noPercentageProfile = {
+		pay_basis: 'monthly',
+		monthly_earnings: 31500,
+		overtime_rate: 300,
+		tds_percentage: null,
+	};
+
+	const midyearEvidence: PayrollIncomeTaxEvidence = {
+		openingTaxableEarnings: explicit(960000),
+		openingTaxDeducted: explicit(62000),
+		otherIncomes: explicit(0),
+		priorSlipMonths: ['2026-04', '2026-05', '2026-06', '2026-07', '2026-08', '2026-09'],
+	};
+
+	it('prices the pinned midyear slab case and saves its evidence', () => {
+		const draft = calculatePayrollDraft(
+			baseInput({
+				month: '2026-10-01',
+				employment_start: '2026-04-01',
+				days: monthDays('2026-10'),
+				profile: {
+					pay_basis: 'monthly',
+					monthly_earnings: 180000,
+					overtime_rate: 300,
+					tds_percentage: null,
+				},
+				monthlyComponents: [
+					{
+						code: 'monthly_earnings',
+						label: 'Monthly earnings',
+						amount: 180000,
+						depends_on_payment_days: true,
+					},
+				],
+				incomeTaxEvidence: midyearEvidence,
+			})
+		);
+
+		expect(draft.status).toBe('ready');
+		expect(draft.slip?.tds).toBe(23120);
+		expect(draft.slip?.tds_percentage).toBeNull();
+		expect(draft.slip?.net_pay).toBe(156880);
+		expect(draft.calculation_snapshot?.income_tax).toMatchObject({
+			tds: 23120,
+			tds_percentage: null,
+			method: 'slab',
+			tax_period_start: '2026-04-01',
+			tax_slab_name: 'New Tax Regime: 2025-2026',
+			tax_slab_effective_from: '2025-04-01',
+			opening_taxable_earnings: 960000,
+			opening_tax_deducted: 62000,
+			other_incomes: 0,
+			current_taxable_earnings: 180000,
+			full_cycle_taxable_earnings: 180000,
+			remaining_sub_periods: 6,
+			payment_days_share: 1,
+			annual_taxable_amount: 1965000,
+			annual_tax: 200720,
+			surcharge: 0,
+			other_charges: 7720,
+		});
+		expect(
+			draft.calculation_snapshot?.income_tax.evidence_fingerprint
+		).toEqual(expect.any(String));
+	});
+
+	it('gives zero tax at the relief limit with explicit zero openings', () => {
+		// March is the last sub-period of FY2025-26: remaining 1, so the
+		// projection is exactly this month's 1275000 less the 75000
+		// standard exemption = the 1200000 relief limit. Tax is zero
+		// because HR recorded explicit zeros, not missing figures.
+		const draft = calculatePayrollDraft(
+			baseInput({
+				month: '2026-03-01',
+				employment_start: '2026-03-01',
+				days: monthDays('2026-03'),
+				profile: {
+					pay_basis: 'monthly',
+					monthly_earnings: 1275000,
+					overtime_rate: 300,
+					tds_percentage: null,
+				},
+				monthlyComponents: [
+					{
+						code: 'monthly_earnings',
+						label: 'Monthly earnings',
+						amount: 1275000,
+						depends_on_payment_days: true,
+					},
+				],
+				incomeTaxEvidence: {
+					openingTaxableEarnings: explicit(0),
+					openingTaxDeducted: explicit(0),
+					otherIncomes: explicit(0),
+				},
+			})
+		);
+
+		expect(draft.status).toBe('ready');
+		expect(draft.slip?.tds).toBe(0);
+		expect(draft.calculation_snapshot?.income_tax).toMatchObject({
+			method: 'slab',
+			tax_period_start: '2025-04-01',
+			remaining_sub_periods: 1,
+			annual_taxable_amount: 1200000,
+			annual_tax: 0,
+		});
+	});
+
+	it('blocks on each missing opening figure by name instead of defaulting to zero', () => {
+		const missingTaxable = calculatePayrollDraft(
+			baseInput({
+				profile: noPercentageProfile,
+				incomeTaxEvidence: {
+					...midyearEvidence,
+					openingTaxableEarnings: { state: 'missing' },
+				},
+			})
+		);
+		expect(missingTaxable.status).toBe('blocked');
+		expect(missingTaxable.slip).toBeNull();
+		expect(missingTaxable.blockers).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					code: 'income_tax_evidence_missing',
+					message: expect.stringContaining('opening taxable earnings'),
+				}),
+			])
+		);
+
+		const missingDeducted = calculatePayrollDraft(
+			baseInput({
+				profile: noPercentageProfile,
+				incomeTaxEvidence: {
+					...midyearEvidence,
+					openingTaxableEarnings: explicit(0),
+					openingTaxDeducted: { state: 'unavailable' },
+				},
+			})
+		);
+		expect(missingDeducted.blockers).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					code: 'income_tax_evidence_unavailable',
+					message: expect.stringContaining('tax deducted'),
+				}),
+			])
+		);
+
+		const missingOther = calculatePayrollDraft(
+			baseInput({
+				profile: noPercentageProfile,
+				incomeTaxEvidence: {
+					...midyearEvidence,
+					otherIncomes: { state: 'missing' },
+				},
+			})
+		);
+		expect(missingOther.blockers).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					code: 'income_tax_evidence_missing',
+					message: expect.stringContaining('other-source income'),
+				}),
+			])
+		);
+	});
+
+	it('blocks when prior months in the tax period have no slip or opening cover', () => {
+		const draft = calculatePayrollDraft(
+			baseInput({
+				profile: noPercentageProfile,
+				incomeTaxEvidence: {
+					...midyearEvidence,
+					missingHistoryMonths: ['2026-08', '2026-09'],
+				},
+			})
+		);
+
+		expect(draft.status).toBe('blocked');
+		expect(draft.blockers).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					code: 'income_tax_history_missing',
+					message: expect.stringContaining('2026-08'),
+				}),
+			])
+		);
+	});
+
+	it('blocks on an unknown or not-yet-effective tax slab instead of pricing it', () => {
+		const unknown = calculatePayrollDraft(
+			baseInput({
+				profile: noPercentageProfile,
+				incomeTaxEvidence: {
+					...midyearEvidence,
+					taxSlabName: 'Bogus Regime',
+				},
+			})
+		);
+		expect(unknown.blockers).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ code: 'income_tax_slab_unsupported' }),
+			])
+		);
+
+		const notYetEffective = calculatePayrollDraft(
+			baseInput({
+				month: '2025-02-01',
+				employment_start: '2025-02-01',
+				days: monthDays('2025-02'),
+				profile: noPercentageProfile,
+				incomeTaxEvidence: {
+					...midyearEvidence,
+					taxSlabName: 'New Tax Regime: 2025-2026',
+				},
+			})
+		);
+		expect(notYetEffective.blockers).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					code: 'income_tax_slab_not_yet_effective',
+				}),
+			])
+		);
+	});
+
+	it('selects the slab covering the tax period start across the April boundary', () => {
+		const evidence: PayrollIncomeTaxEvidence = {
+			openingTaxableEarnings: explicit(0),
+			openingTaxDeducted: explicit(0),
+			otherIncomes: explicit(0),
+		};
+		const february2025 = calculatePayrollDraft(
+			baseInput({
+				month: '2025-02-01',
+				employment_start: '2025-02-01',
+				days: monthDays('2025-02'),
+				profile: noPercentageProfile,
+				incomeTaxEvidence: evidence,
+			})
+		);
+		const april2025 = calculatePayrollDraft(
+			baseInput({
+				month: '2025-04-01',
+				employment_start: '2025-04-01',
+				days: monthDays('2025-04'),
+				profile: noPercentageProfile,
+				incomeTaxEvidence: evidence,
+			})
+		);
+
+		expect(february2025.calculation_snapshot?.income_tax).toMatchObject({
+			tax_period_start: '2024-04-01',
+			tax_slab_name: 'New Tax Regime: 2024-2025',
+			remaining_sub_periods: 2,
+		});
+		expect(april2025.calculation_snapshot?.income_tax).toMatchObject({
+			tax_period_start: '2025-04-01',
+			tax_slab_name: 'New Tax Regime: 2025-2026',
+			remaining_sub_periods: 12,
+		});
+	});
+
+	it('keeps an explicit percentage and a supplied result ahead of slab evidence', () => {
+		const percentage = calculatePayrollDraft(
+			baseInput({
+				salary_type: 'contract',
+				profile: {
+					pay_basis: 'monthly',
+					monthly_earnings: 31500,
+					overtime_rate: 300,
+					tds_percentage: 10,
+				},
+				incomeTaxEvidence: midyearEvidence,
+			})
+		);
+		expect(percentage.calculation_snapshot?.income_tax).toMatchObject({
+			method: 'percentage',
+			tds: 3150,
+		});
+
+		const supplied = calculatePayrollDraft(
+			baseInput({
+				incomeTax: { tds: 1234, tds_percentage: null },
+				incomeTaxEvidence: midyearEvidence,
+			})
+		);
+		expect(supplied.calculation_snapshot?.income_tax).toMatchObject({
+			method: 'supplied',
+			tds: 1234,
+		});
+
+		const suppliedAlias = calculatePayrollDraft(
+			baseInput({
+				income_tax: { tds: 4321, tds_percentage: 5 },
+			})
+		);
+		expect(suppliedAlias.calculation_snapshot?.income_tax).toMatchObject({
+			method: 'supplied',
+			tds: 4321,
+			tds_percentage: 5,
+		});
+	});
+
+	it('blocks a monthly draft with no tax evidence or explicit decision', () => {
+		// Missing evidence must not silently price zero tax: HR records an
+		// explicit percentage (0 valid), opening evidence, or an exemption.
+		const draft = calculatePayrollDraft(
+			baseInput({ profile: noPercentageProfile })
+		);
+		expect(draft.status).toBe('blocked');
+		expect(draft.slip).toBeNull();
+		expect(draft.blockers).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ code: 'income_tax_evidence_missing' }),
+			])
+		);
+	});
+
+	it('prices zero tax only for a reviewed exemption', () => {
+		const draft = calculatePayrollDraft(
+			baseInput({
+				profile: noPercentageProfile,
+				incomeTaxEvidence: {
+					openingTaxableEarnings: { state: 'missing' },
+					openingTaxDeducted: { state: 'missing' },
+					exempt: true,
+				},
+			})
+		);
+		expect(draft.status).toBe('ready');
+		expect(draft.slip?.tds).toBe(0);
+		expect(draft.calculation_snapshot?.income_tax).toMatchObject({
+			method: 'exempt',
+			tds: 0,
+			tds_percentage: null,
+			tax_period_start: '2025-04-01',
+		});
+	});
+
+	it('lets a selected slab override the reviewed exemption', () => {
+		const draft = calculatePayrollDraft(
+			baseInput({
+				month: '2026-10-01',
+				employment_start: '2026-04-01',
+				days: monthDays('2026-10'),
+				profile: {
+					pay_basis: 'monthly',
+					monthly_earnings: 180000,
+					overtime_rate: 300,
+					tds_percentage: null,
+				},
+				monthlyComponents: [
+					{
+						code: 'monthly_earnings',
+						label: 'Monthly earnings',
+						amount: 180000,
+						depends_on_payment_days: true,
+					},
+				],
+				incomeTaxEvidence: {
+					...midyearEvidence,
+					exempt: true,
+					taxSlabName: 'New Tax Regime: 2025-2026',
+				},
+			})
+		);
+		expect(draft.status).toBe('ready');
+		expect(draft.slip?.tds).toBe(23120);
+		expect(draft.calculation_snapshot?.income_tax).toMatchObject({
+			method: 'slab',
+			tds: 23120,
 		});
 	});
 });
@@ -1298,6 +1705,66 @@ describe('stale draft detection', () => {
 				reason: 'agreement_changed',
 			},
 		]);
+	});
+
+	it('flags income_tax_changed when the tax evidence fingerprint moves', () => {
+		const evidence = {
+			openingTaxableEarnings: { state: 'explicit', amount: 960000 },
+			openingTaxDeducted: { state: 'explicit', amount: 62000 },
+			otherIncomes: { state: 'explicit', amount: 0 },
+		} as const;
+		// No explicit percentage on the profile: slab evidence decides, and
+		// the fingerprint helper sees the same profile the draft priced from.
+		const slabProfile = { ...member.salary_profile, tds_percentage: null };
+		const draft = calculatePayrollDraft(
+			baseInput({ profile: slabProfile, incomeTaxEvidence: evidence })
+		);
+		const snapshot = draft.calculation_snapshot as Record<string, unknown>;
+		const current = incomeTaxEvidenceFingerprint({
+			month: '2026-02-01',
+			profile: slabProfile,
+			salaryType: 'monthly',
+			evidence,
+		});
+
+		expect(
+			staleReasonForSlip({
+				member,
+				slip: { calculation_snapshot: snapshot },
+				currentIncomeTaxFingerprint: current,
+			})
+		).toBeNull();
+		expect(
+			staleReasonForSlip({
+				member,
+				slip: { calculation_snapshot: snapshot },
+				currentIncomeTaxFingerprint: 'changed-evidence',
+			})
+		).toBe('income_tax_changed');
+		// Terms still outrank tax evidence.
+		expect(
+			staleReasonForSlip({
+				member: {
+					...member,
+					salary_profile: { ...member.salary_profile, monthly_earnings: 32000 },
+				},
+				slip: { calculation_snapshot: snapshot },
+				currentIncomeTaxFingerprint: 'changed-evidence',
+			})
+		).toBe('terms_changed');
+		// A snapshot recorded before evidence fingerprints existed is stale
+		// for tax once a current fingerprint is supplied.
+		const legacy = {
+			...snapshot,
+			income_tax: { tds: 0, tds_percentage: null },
+		};
+		expect(
+			staleReasonForSlip({
+				member,
+				slip: { calculation_snapshot: legacy },
+				currentIncomeTaxFingerprint: current,
+			})
+		).toBe('income_tax_changed');
 	});
 
 	it('accepts a JSON string snapshot', () => {

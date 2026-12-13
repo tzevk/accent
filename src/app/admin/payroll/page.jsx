@@ -25,6 +25,7 @@ import {
 	staleReasonLabel,
 } from '@/components/payroll/PayrollDraftReview';
 import { PayrollCalculationSnapshot } from '@/components/payroll/PayrollCalculationSnapshot';
+import { PayrollIncomeTaxEvidence } from '@/components/payroll/PayrollIncomeTaxEvidence';
 import { PayrollOvertimePreview } from '@/components/payroll/PayrollOvertimePreview';
 import { MonthlyPayrollPreview } from '@/components/payroll/MonthlyPayrollPreview';
 import {
@@ -909,6 +910,20 @@ export default function PayrollRunDashboard() {
 				    fetches its own preview, so a failure here never breaks
 				    the run dashboard, and overtime stays separate. */}
 				<MonthlyPayrollPreview
+					month={month}
+					members={(readiness?.roster?.members || []).map((member) => ({
+						employee_id: member.employee_id,
+						employee_code: member.employee_code,
+						name: member.name,
+					}))}
+				/>
+
+				{/* Income tax evidence (issue #512): HR-reviewed opening
+				    taxable earnings and tax deducted for the selected month's
+				    tax period. Saving figures here resolves slab-evidence
+				    blockers before generation; recorded slips keep their
+				    saved deduction either way. */}
+				<PayrollIncomeTaxEvidence
 					month={month}
 					members={(readiness?.roster?.members || []).map((member) => ({
 						employee_id: member.employee_id,
