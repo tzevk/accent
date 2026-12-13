@@ -1,6 +1,6 @@
 # drizzle/<timestamp>_<name>/
 
-**Scope:** the six current forward migrations that use Drizzle v1 Kit v3 folder layout.
+**Scope:** the seven current forward migrations that use Drizzle v1 Kit v3 folder layout.
 
 Each folder is one migration. It contains `migration.sql` and `snapshot.json`. The folder name, including its UTC timestamp, is permanent identity.
 
@@ -14,12 +14,14 @@ Each folder is one migration. It contains `migration.sql` and `snapshot.json`. T
 | [20261202064700_repair_leave_lifecycle](../../../drizzle/20261202064700_repair_leave_lifecycle/migration.sql)                     | Employee ownership and half-day evidence on leave applications and attendance; fractional summary rollups; roleless linked-employee self-service.                    | Backfills only exact evidence: `Leave #<id>` marker, approved non-deleted application, matching employee/date, and audit listing that date. Unverified rows stay NULL.                                                          |
 | [20261203162129_deleted_project_activity_entries](../../../drizzle/20261203162129_deleted_project_activity_entries/migration.sql) | Retention table for deleted work periods and legacy daily entries.                                                                                                   | No foreign keys by design, so deleting an assignment, user, or project cannot erase retained evidence. `payload` must be valid JSON.                                                                                            |
 | [20261204091945_proposal_quotation_history](../../../drizzle/20261204091945_proposal_quotation_history/migration.sql)             | One editable draft per Proposal and append-only numbered revisions.                                                                                                  | Unique draft per Proposal. Unique `(proposal_id, revision_number)`. JSON validity checks. Saved revisions are immutable evidence in the module; the SQL enforces uniqueness, not immutability.                                  |
+| [20261213051553_payroll_time_reviews](../../../drizzle/20261213051553_payroll_time_reviews/migration.sql)                         | `payroll_time_reviews`: one current HR confirmation per employee/month/day with outcome, minutes, input fingerprint, confirmer.                                        | Unique `(employee_id, month, work_date)`. Outcome/minutes checks. Cascading FKs: priced history lives on Payroll Slips, not review rows.                                                                                          |
 
 ## Boundaries and decisions
 
 - **Work Periods:** [src/server/work-periods/commands.ts](../../../src/server/work-periods/commands.ts) owns period writes and projection refresh. [deleted-entries.ts](../../../src/server/work-periods/deleted-entries.ts) owns the retention table. [ADR-0038](../../../docs/adr/0038-timesheets-use-recorded-work-periods.md) is the decision record.
 - **Leave lifecycle:** [src/server/leaves/manual-sandwich.ts](../../../src/server/leaves/manual-sandwich.ts) and the leave routes consume the ownership and half-day fields. [ADR-0005](../../../docs/adr/0005-sandwich-leave-warn-then-deduct.md) owns the warning/deduction rule.
 - **Proposal quotation:** [src/server/proposals/quotation.ts](../../../src/server/proposals/quotation.ts) writes drafts and revisions. [src/server/proposals/db-schema.ts](../../../src/server/proposals/db-schema.ts) is a partial mapping, not a generation source.
+- **Payroll time review:** [src/server/payroll-time/reviews.ts](../../../src/server/payroll-time/reviews.ts) owns confirmation writes; the classifier in the same module decides validity against current inputs. [ADR-0040](../../../docs/adr/0040-frappe-payroll-calculation-on-accent-data.md).
 - **Idempotence is local, not runner-owned.** The runner executes each migration once by ledger, but `repair_leave_lifecycle` also guards its data claims against NULLs. Do not rely on re-running a folder after a partial manual edit.
 
 ## Workarounds and traps

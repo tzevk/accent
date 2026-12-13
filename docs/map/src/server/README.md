@@ -14,6 +14,7 @@ The server layer holds domain rules, SQL, and transaction boundaries. Routes aut
 | [reports](reports/README.md)           | Lead Audit report sections, evidence, and workbook                                 | `src/app/api/reports/lead-audit/**`, report page  |
 | [users](users/README.md)               | Permission-editor write and audit                                                  | `src/app/api/users/**`                            |
 | [work-periods](work-periods/README.md) | Work Period commands, persistence, and delete archive                              | `src/app/api/work-periods`                        |
+| [payroll-time](payroll-time/README.md) | Payroll day-minutes loader, HR time-review classification and confirmations        | `src/app/api/payroll/time-review`, Timesheet Report |
 
 ## Boundaries and ownership
 
@@ -31,15 +32,17 @@ Most modules issue hand-written SQL. The Drizzle files are partial mappings for 
 | File                                | What it maps                                       |
 | ----------------------------------- | -------------------------------------------------- |
 | `src/server/leads/db-schema.ts`     | `leads` and `lead_activities` only                 |
-| `src/server/proposals/db-schema.ts` | `proposals`, quotation drafts, quotation revisions |
+| `src/server/proposals/db-schema.ts`     | `proposals`, quotation drafts, quotation revisions |
+| `src/server/payroll-time/db-schema.ts` | `payroll_time_reviews` only                                  |
 
-The Proposal comment says forward migrations author the database. The Lead comment says the file is not a full description. Neither file is a schema source. Follow [CODING_STANDARDS.md](../../../../CODING_STANDARDS.md) and [local database operations](../../../../docs/agents/local-database.md#database-authoring-and-migrations).
+The Proposal comment says forward migrations author the database. The Lead comment says the file is not a full description. Neither file is a schema source. Follow [CODING_STANDARDS.md](../../../../CODING_STANDARDS.md) and [local database operations](../../../../docs/agents/local-database.md#database-authoring-and-migrations). The payroll-time mapping follows the Proposal pattern.
 
 ## Related context
 
 - [Lead activities and conversion decision](../../../../docs/adr/0032-lead-activity-log-and-conversion-handoff.md)
 - [Legacy Lead review and one canonical Proposal](../../../../docs/adr/0031-legacy-lead-review-and-canonical-proposal.md)
 - [Work Periods decision](../../../../docs/adr/0038-timesheets-use-recorded-work-periods.md)
+- [Payroll time review decision](../../../../docs/adr/0040-frappe-payroll-calculation-on-accent-data.md)
 - [Sandwich leave decision](../../../../docs/adr/0005-sandwich-leave-warn-then-deduct.md)
 - [Rich-text trust boundary](../../../../docs/adr/0012-rich-text-trust-boundary.md)
 - [Coding standards](../../../../CODING_STANDARDS.md)
