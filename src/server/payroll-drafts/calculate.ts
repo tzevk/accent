@@ -1436,7 +1436,7 @@ export function calculatePayrollDraft(
 			payTerms.pay_basis === 'hourly'
 				? (overtimePreview.totals.payable_hours ?? 0)
 				: 0,
-		hourly_rate: hourlyRate,
+		hourly_rate: payTerms.pay_basis === 'hourly' ? hourlyRate : 0,
 		logged_hours:
 			payTerms.pay_basis === 'hourly'
 				? round2(overtimePreview.totals.known_minutes / 60)
