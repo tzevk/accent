@@ -17,6 +17,7 @@ The server layer holds domain rules, SQL, and transaction boundaries. Routes aut
 | [payroll-time](payroll-time/README.md)       | Payroll day-minutes loader, HR time-review classification and confirmations                                                         | `src/app/api/payroll/time-review`, Timesheet Report           |
 | [payroll-monthly](payroll-monthly/README.md) | Monthly earnings preview: payable days and prorated explicit components                                                             | `src/app/api/payroll/monthly-preview`, admin payroll page     |
 | [payroll-drafts](payroll-drafts/README.md)   | Draft generation seam: previews + overtime/allowances/recoveries/statutory into slip fields and snapshot v1; stale-draft comparison | `src/utils/payroll-calculator.js`, payroll readiness/finalize |
+| [`client-deployments.ts`](../../../../src/server/client-deployments.ts) | Client Deployments and Client-Confirmed Hours: deployment/report persistence, the payroll-run-first lock ordering, and the `readClientDeploymentForMonth` contract with report fingerprint evidence | `src/app/api/projects/[id]/client-deployments`; payroll (#520) and billing (#521) next |
 
 ## Boundaries and ownership
 
@@ -37,8 +38,9 @@ Most modules issue hand-written SQL. The Drizzle files are partial mappings for 
 | `src/server/proposals/db-schema.ts`      | `proposals`, quotation drafts, quotation revisions |
 | `src/server/payroll-time/db-schema.ts`   | `payroll_time_reviews` only                        |
 | `src/server/payroll-drafts/db-schema.ts` | `payroll_tax_openings` only                        |
+| `src/server/client-deployments.ts` (in-module tables) | `client_deployments` and `client_deployment_reports` only |
 
-The two payroll mappings are live writes, not just mappings: tax-opening upserts (`payroll-drafts/index.ts`) and time-review confirmations/clears (`payroll-time/reviews.ts`) go through Drizzle over the caller's shared-pool connection.
+The payroll mappings and the client-deployment tables are live writes, not just mappings: tax-opening upserts (`payroll-drafts/index.ts`), time-review confirmations/clears (`payroll-time/reviews.ts`), and deployment/report inserts and updates (`client-deployments.ts`) go through Drizzle over the caller's shared-pool connection. Locked reads there stay explicit SQL so the lock order (payroll run, employee, deployments, reports for client deployments) is auditable in one place.
 
 The `payroll_slips.calculation_snapshot` column (#510) is authored by its forward migration and written by hand SQL in `payroll-calculator.js`; it has no Drizzle mapping here.
 
@@ -50,6 +52,7 @@ The Proposal comment says forward migrations author the database. The Lead comme
 - [Legacy Lead review and one canonical Proposal](../../../../docs/adr/0031-legacy-lead-review-and-canonical-proposal.md)
 - [Work Periods decision](../../../../docs/adr/0038-timesheets-use-recorded-work-periods.md)
 - [Payroll time review decision](../../../../docs/adr/0040-frappe-payroll-calculation-on-accent-data.md)
+- [Separate deputation billing, receipts and payouts](../../../../docs/adr/0041-separate-deputation-billing-receipts-and-payouts.md)
 - [Sandwich leave decision](../../../../docs/adr/0005-sandwich-leave-warn-then-deduct.md)
 - [Rich-text trust boundary](../../../../docs/adr/0012-rich-text-trust-boundary.md)
 - [Coding standards](../../../../CODING_STANDARDS.md)

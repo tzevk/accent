@@ -82,6 +82,7 @@ import InputDocumentsTab from './tabs/InputDocumentsTab';
 import DocumentsIssuedTab from './tabs/DocumentsIssuedTab';
 import MeetingTab from './tabs/MeetingTab';
 import ProjectManhoursTab from './tabs/ProjectManhoursTab';
+import ClientDeploymentsPanel from './tabs/ClientDeploymentsPanel';
 import SoftwareTab from './tabs/SoftwareTab';
 import QueryLogTab from './tabs/QueryLogTab';
 import AssumptionTab from './tabs/AssumptionTab';
@@ -4481,6 +4482,20 @@ export default function EditProjectForm() {
 							role="tabpanel"
 							aria-label={`${visibleTabs.find((tab) => tab.id === activeTab)?.label || 'Project'} section`}
 						>
+							{/* Client Deployments (#519) — mutations use the
+							    client-deployments endpoint and never submit project
+							    content, so this panel renders outside the disabled
+							    section fieldset, like Project Team below. HR
+							    confirmation follows payroll:update, not section edit. */}
+							{activeTab === 'project_manhours' && id && (
+								<ClientDeploymentsPanel
+									projectId={id}
+									employees={employeesWithRates}
+									employeesLoading={employeesLoading}
+									canEdit={canEditSection('project_manhours')}
+								/>
+							)}
+
 							<fieldset
 								disabled={!activeSectionEditable}
 								className="m-0 min-w-0 border-0 p-0"

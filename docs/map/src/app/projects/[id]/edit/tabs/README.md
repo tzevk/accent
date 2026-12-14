@@ -22,7 +22,7 @@ A tab is either the implementation of a canonical registry id or a historical re
 | `documents_issued`      | [DocumentsIssuedTab.tsx](../../../../../../../../src/app/projects/%5Bid%5D/edit/tabs/DocumentsIssuedTab.tsx)                 | Local deliverables register with signature permissions.                                                  |
 | `minutes_internal_meet` | [MeetingTab.jsx](../../../../../../../../src/app/projects/%5Bid%5D/edit/tabs/MeetingTab.jsx)                                 | Local kickoff and internal meeting lists with MOM metadata.                                              |
 | `project_handover`      | [ProjectHandoverTab.jsx](../../../../../../../../src/app/projects/%5Bid%5D/edit/tabs/ProjectHandoverTab.jsx)                 | Local handover checklist.                                                                                |
-| `project_manhours`      | [ProjectManhoursTab.jsx](../../../../../../../../src/app/projects/%5Bid%5D/edit/tabs/ProjectManhoursTab.jsx)                 | Local annual manhours rows and money totals.                                                             |
+| `project_manhours`      | [ProjectManhoursTab.jsx](../../../../../../../../src/app/projects/%5Bid%5D/edit/tabs/ProjectManhoursTab.jsx)                 | Local annual manhours rows and money totals. [ClientDeploymentsPanel.tsx](../../../../../../../../src/app/projects/%5Bid%5D/edit/tabs/ClientDeploymentsPanel.tsx), rendered by the form above the grid outside the section fieldset, owns deployment/report writes through its endpoint. |
 | `software`              | [SoftwareTab.jsx](../../../../../../../../src/app/projects/%5Bid%5D/edit/tabs/SoftwareTab.jsx)                               | Local software list built from category, software, and version selections.                               |
 | `query_log`             | [QueryLogTab.jsx](../../../../../../../../src/app/projects/%5Bid%5D/edit/tabs/QueryLogTab.jsx)                               | Local query register.                                                                                    |
 | `assumption`            | [AssumptionTab.jsx](../../../../../../../../src/app/projects/%5Bid%5D/edit/tabs/AssumptionTab.jsx)                           | Local assumption register.                                                                               |
@@ -54,7 +54,7 @@ These files exist and are imported by the edit form, but their tab ids are not i
 ## Shared patterns
 
 - Most tab components are controlled by the parent form. They receive values and change callbacks; they do not fetch or save their own project row.
-- `DiscussionTab` is the exception: it fetches and mutates `/api/projects/[id]/followups` immediately. Import and Discussion writes therefore do not wait for Update Project.
+- `DiscussionTab` is the exception: it fetches and mutates `/api/projects/[id]/followups` immediately. Import and Discussion writes therefore do not wait for Update Project. `ClientDeploymentsPanel` in the manhours tab is the same kind of exception for `/api/projects/[id]/client-deployments`, and the form renders it outside the disabled fieldset for that reason.
 - `DocumentsIssuedTab` reads the deliverable category master through TanStack Query, but still stages row changes in parent state until the form saves.
 - `ProjectTeamTab` is outside the form fieldset because it mutates through `/api/projects/[id]/team`. All other tab bodies sit inside a disabled `fieldset` when the section is not editable.
 - Disabled controls are a UI state. The server's section and field checks are the enforcement boundary.
@@ -72,7 +72,7 @@ These files exist and are imported by the edit form, but their tab ids are not i
 - `ActivitiesTab` and `ProjectActivityTab` are different features. The canonical `project_activity` tab uses the latter; the former is a dead master-list renderer.
 - `TeamTab` and `ProjectTeamTab` are also different. Only `ProjectTeamTab` manages the project's team.
 - A legacy id that is not in `TAB_ALIASES` does not become reachable by typing it in the URL; the form corrects an unknown active tab to the first visible tab.
-- Every tab in this folder is rendered inside the edit form's single Update Project save unless it is Discussion or Project Team.
+- Every tab in this folder is rendered inside the edit form's single Update Project save unless it is Discussion, Project Team, or the client-deployment panel inside Project Manhours.
 
 ## Related context
 

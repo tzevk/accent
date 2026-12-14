@@ -1,6 +1,6 @@
 # drizzle/<timestamp>_<name>/
 
-**Scope:** the twelve current forward migrations that use Drizzle v1 Kit v3 folder layout.
+**Scope:** the thirteen current forward migrations that use Drizzle v1 Kit v3 folder layout.
 
 Each folder is one migration. It contains `migration.sql` and `snapshot.json`. The folder name, including its UTC timestamp, is permanent identity.
 
@@ -20,6 +20,7 @@ Each folder is one migration. It contains `migration.sql` and `snapshot.json`. T
 | [20261213080000_payroll_adjustments](../../../drizzle/20261213080000_payroll_adjustments/migration.sql) | `payroll_adjustments`: one traced signed correction from a paid slip into a later open month (#515), plus `payroll_slips.adjustment_amount`. | Pending until generation prices it once and marks it applied in the same transaction; regeneration detaches first. FKs RESTRICT slip deletion (explicit detach required); unique idempotency key. |
 | [20261213090000_statutory_evidence](../../../drizzle/20261213090000_statutory_evidence/migration.sql) | Nullable statutory-evidence columns on `employee_salary_profile`: employment state, gender, date of birth, EPS membership, actual-PF-wage election, disability, LWF/PT exemptions (#511). | Additive only; no backfill and nothing inferred from earnings or CTC. Drafts needing evidence block by name until HR records it. |
 | [20261213120000_payroll_tax_openings](../../../drizzle/20261213120000_payroll_tax_openings/migration.sql) | `payroll_tax_openings`: HR-reviewed opening taxable earnings, tax deducted and other income, slab choice or exemption, per employee per tax period (#512). | One row per employee/period; NULL blocks by name, explicit 0.00 is evidence. Amounts are never inferred. |
+| [20261214162216_client_deployments](../../../drizzle/20261214162216_client_deployments/migration.sql) | `client_deployments` and `client_deployment_reports`: one client project per employee per work month (start/optional end month) plus one report per month with explicit year/month, hours (explicit 0 is evidence), revision, and HR confirmation evidence (#519). | No FK on `project_id` (projects has two key layouts; the route resolves the canonical numeric row key). Unique per deployment-month and per employee-month backstop the transactional overlap check. |
 
 ## Boundaries and decisions
 
@@ -28,6 +29,7 @@ Each folder is one migration. It contains `migration.sql` and `snapshot.json`. T
 - **Proposal quotation:** [src/server/proposals/quotation.ts](../../../src/server/proposals/quotation.ts) writes drafts and revisions. [src/server/proposals/db-schema.ts](../../../src/server/proposals/db-schema.ts) is a partial mapping, not a generation source.
 - **Payroll time review:** [src/server/payroll-time/reviews.ts](../../../src/server/payroll-time/reviews.ts) owns confirmation writes; the classifier in the same module decides validity against current inputs. [ADR-0040](../../../docs/adr/0040-frappe-payroll-calculation-on-accent-data.md).
 - **Payroll drafts:** [payroll-drafts map](../src/server/payroll-drafts/README.md) owns draft pricing, statutory (#511) and income-tax (#512) evidence, and traced adjustments (#515); the recorded `calculation_snapshot` flags stale drafts without repricing recorded slips.
+- **Client deployments:** [client-deployments.ts](../../../src/server/client-deployments.ts) owns deployment/report writes and the lock order (payroll run row, employee row, deployments, reports) that payroll finalization (#520) and billing close (#521) reuse via `lockClientDeploymentForMonth` / `lockClientDeploymentReportsForProjectMonth`. [ADR-0041](../../../docs/adr/0041-separate-deputation-billing-receipts-and-payouts.md).
 - **Salary pay terms:** the Salary Profile command core writes the four columns; `pay_terms` projections name missing terms without inventing amounts. [ADR-0040](../../../docs/adr/0040-frappe-payroll-calculation-on-accent-data.md) owns the additive agreement decision.
 - **Idempotence is local, not runner-owned.** The runner executes each migration once by ledger, but `repair_leave_lifecycle` also guards its data claims against NULLs. Do not rely on re-running a folder after a partial manual edit.
 

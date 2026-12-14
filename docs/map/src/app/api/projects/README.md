@@ -19,6 +19,7 @@ Most handlers resolve the target through one shared access helper, then enforce 
 | [`[id]/member-details/route.ts`](../../../../../../src/app/api/projects/%5Bid%5D/member-details/route.ts)       | Member assumptions, query log, lessons learnt, and discussion contributions. |
 | [`[id]/work-logs/route.js`](../../../../../../src/app/api/projects/%5Bid%5D/work-logs/route.js)                 | Day-wise effective logged work, grouped by user.                             |
 | [`[id]/team/route.ts`](../../../../../../src/app/api/projects/%5Bid%5D/team/route.ts)                           | Named team operation under a row lock.                                       |
+| [`[id]/client-deployments/route.ts`](../../../../../../src/app/api/projects/%5Bid%5D/client-deployments/route.ts) | Client Deployments and monthly Client-Confirmed Hours for one project (#519). |
 | [`[id]/status/route.js`](../../../../../../src/app/api/projects/%5Bid%5D/status/route.js)                       | Lifecycle or board-column status move.                                       |
 | [`[id]/invoice/route.js`](../../../../../../src/app/api/projects/%5Bid%5D/invoice/route.js)                     | Project invoices and ATS/I numbering.                                        |
 | [`[id]/quotation/route.js`](../../../../../../src/app/api/projects/%5Bid%5D/quotation/route.js)                 | Project quotation and ATSPL/Q numbering.                                     |
@@ -33,6 +34,7 @@ Most handlers resolve the target through one shared access helper, then enforce 
 - The response carries `rights`; `filterProjectForRights` removes unreadable sections and all five protected commercial columns (`budget`, `project_value`, `cost_to_company`, `profitability_estimate`, `actual_profit_loss`) as absent keys.
 - `GET /api/projects` and `/api/projects/list` use `getCurrentUser`, then filter rows through `resolveProjectRights`. They do not require a global `projects:read`; a relationship or scoped grant is enough.
 - Financial document routes require both the document resource grant and the matching `rights.financialAreas` flag. A denied area and a denied project share the same 403.
+- Client deployments split authority deliberately: reads and hour entry use the `project_manhours` section rights, while HR confirmation additionally requires `payroll:update`. Neither surface carries wages, employee cost, client rates or margin. Writes are named operations (`create_deployment`, `record_hours`, `confirm_report`) validated before one READ COMMITTED transaction that locks the month's Payroll Run first (refusing finalized/paid months, including creation over any finalized month in its range), then employee, deployments, reports — the order payroll finalization (#520) and billing close (#521) reuse.
 
 ## Section saves and lifecycle
 
@@ -73,7 +75,7 @@ Most handlers resolve the target through one shared access helper, then enforce 
 
 ## Test evidence
 
-Route tests sit beside each handler: collection, list, mom-upload, detail, activities, followups, work logs, assignments, invoice, quotation, purchase-order, item route, status, team, and member-details. They assert 401/403 bodies, absent commercial keys, typed conflicts, row-lock refusal, and unchanged data after denial. `init-data` has no route test in this folder.
+Route tests sit beside each handler: collection, list, mom-upload, detail, activities, followups, work logs, assignments, invoice, quotation, purchase-order, item route, status, team, client-deployments, and member-details. They assert 401/403 bodies, absent commercial keys, typed conflicts, row-lock refusal, and unchanged data after denial. `init-data` has no route test in this folder.
 
 ## Related context
 
