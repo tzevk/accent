@@ -193,6 +193,7 @@ describe('payroll runs API — month status, totals and derived paid indicator (
 			total_gross: 0,
 			total_deductions: 0,
 			total_net_pay: 0,
+			unpaid_net_pay: 0,
 			total_employer_contribution: 0,
 			paid_slips: 0,
 			is_paid: false,
@@ -228,6 +229,7 @@ describe('payroll runs API — month status, totals and derived paid indicator (
 		// Derived from the slips on every read, so the indicator drops the moment
 		// one slip leaves `paid` — the header can never disagree with them.
 		expect(body.data.summary.paid_slips).toBe(1);
+		expect(body.data.summary.unpaid_net_pay).toBe(100);
 		expect(body.data.summary.is_paid).toBe(false);
 	});
 
@@ -245,6 +247,7 @@ describe('payroll runs API — month status, totals and derived paid indicator (
 
 		const body = await res.json();
 		expect(body.data.summary.paid_slips).toBe(2);
+		expect(body.data.summary.unpaid_net_pay).toBe(0);
 		expect(body.data.summary.is_paid).toBe(true);
 	});
 

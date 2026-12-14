@@ -51,6 +51,7 @@ interface PaidSlipOption {
 export interface PayrollAdjustmentFormProps {
 	/** The Payroll Run page month (`YYYY-MM-01`); the form's default target. */
 	targetMonth?: string;
+	paidCount?: number;
 }
 
 const newIdempotencyKey = (): string => {
@@ -70,6 +71,7 @@ const monthInputOf = (month: string | undefined): string =>
 
 export function PayrollAdjustmentForm({
 	targetMonth,
+	paidCount,
 }: PayrollAdjustmentFormProps) {
 	const [paidSlips, setPaidSlips] = useState<PaidSlipOption[]>([]);
 	const [adjustments, setAdjustments] = useState<RecordedPayrollAdjustment[]>(
@@ -121,11 +123,14 @@ export function PayrollAdjustmentForm({
 					setError('Could not load paid Payroll Slips.');
 				}
 			}
-			await loadAdjustments();
 		})();
 		return () => {
 			cancelled = true;
 		};
+	}, [paidCount]);
+
+	useEffect(() => {
+		void loadAdjustments();
 		// Load once on mount; the list refreshes after each recording.
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, []);

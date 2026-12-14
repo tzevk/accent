@@ -22,7 +22,8 @@ Payroll money is a snapshot. The slip figures stored for the month are the payro
 
 HR → Payroll Slips requires `payroll:read`. The directory and run both link to the same recorded slip. The detail page returns to the originating view with its month and stream.
 
-Overview shows readiness and draft issues. Employees (`view=employees`) groups the selected stream's sheet with the whole-month roster. Daily overtime and Monthly earnings are read-only previews. Accounting & Payment groups tax evidence, adjustments and individual payments.
+Overview shows readiness and draft issues. Employees (`view=employees`) groups the selected stream's sheet with the whole-month roster. Overtime Calculation and Attendance & Salary Calculation are read-only previews. Accounting & Payment groups tax evidence, adjustments and individual payments.
+After finalization, Overview shows unpaid net pay across both streams. Payment changes refresh the run and employee sheet before reporting success.
 
 Queries: `GET /api/payroll/runs?month=` returns run, summary, and readiness (including the whole-month roster review, rendered unfiltered by `PayrollRunRoster`); `GET /api/payroll/slips?month=&salary_type=` returns rows. The Payroll stream requests `include=company-sheet`; Contract does not.
 
@@ -32,7 +33,8 @@ Queries: `GET /api/payroll/runs?month=` returns run, summary, and readiness (inc
 - Finalize re-reads the run, shows eligible count, headcount, gross, deductions, and net, then posts `/api/payroll/runs/finalize`. Finalizing freezes the validated roster and cost allocation and blocks further generation.
 - Stale drafts (`readiness.stale_employees`: `{ employee_id, employee_name, reason }`, reason a code such as `terms_changed` or `missing_snapshot`) are counted in Payroll completeness, listed with a humanized reason, and block Finalize in the page handler before any confirmation; Finalize re-checks under the run lock. Each stale employee regenerates only through the explicit per-employee action, which confirms and posts `{ employee_id, month, regenerate: true }` (single only, draft runs only — the button is disabled for a locked month). Ordinary Generate still skips saved slips.
 - On Employees, a Payroll Slip picker inspects that slip's recorded `calculation_snapshot` (version 1) through `PayrollCalculationSnapshot`: pay basis, terms sections, and the full JSON. A slip with no snapshot or an older version is flagged as an older draft, never presented as current.
-- Mark month paid is available only for a finalized, not-yet-paid run. It posts every slip's payment date to `/api/payroll/runs/mark-paid`; each slip change is audit-logged.
+- Mark month paid is available only for a finalized, not-yet-paid run. `/api/payroll/runs/mark-paid` updates and audits only outstanding slips.
+  `PayrollPaymentConfirmation` requires explicit acknowledgement of both streams and the common payment date before submission.
 - On a locked month, `PayrollIndividualPayment` (#514) records one slip's dated payment ahead of the bulk batch (whole-month unpaid picker, posts `PUT /api/payroll/slips`); the page refetches run and slips on success. Readiness counts agreements without explicit pay terms, never CTC (#514).
 - Reopen is super-admin only, finalized-only, and allowed only while `summary.paid_slips === 0`. It returns the month to draft.
 - Completeness distinguishes live eligibility from a frozen roster. A historical `legacy` run has no saved roster and says coverage cannot be verified.

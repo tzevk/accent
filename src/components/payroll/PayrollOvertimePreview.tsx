@@ -164,10 +164,11 @@ export function PayrollOvertimePreview({
 				id="payroll-overtime-preview-heading"
 				className="scroll-mt-20 text-sm font-semibold text-foreground"
 			>
-				Daily overtime preview{monthLabel ? ` — ${monthLabel}` : ''}
+				Overtime pay{monthLabel ? ` — ${monthLabel}` : ''}
 			</h3>
 			<p className="mt-1 text-xs text-muted-foreground">
-				2h minimum per day above 8h, paid at the normal rate.
+				Work at least 10 hours in a day to earn overtime. Every hour beyond 8
+				counts at the normal hourly rate.
 			</p>
 
 			{members.length === 0 ? (
@@ -236,7 +237,9 @@ export function PayrollOvertimePreview({
 								)}
 								{preview.pay_basis === 'monthly' && (
 									<div>
-										<dt className="text-muted-foreground">Monthly earnings</dt>
+										<dt className="text-muted-foreground">
+											Agreed monthly salary
+										</dt>
 										<dd className="font-semibold text-foreground">
 											{monthlyEarnings !== null
 												? formatCurrency(monthlyEarnings)

@@ -390,7 +390,7 @@ every payroll API additionally checks `RESOURCES.PAYROLL` (generate needs
    Open **Employees** for the roster, slip amounts and saved calculation.
    Select **View slip** to review payment days, earnings, deductions and net pay.
    **Print Preview** shows the printable document.
-   Compare **Daily overtime** and **Monthly earnings** before finalizing.
+   Review **Overtime Calculation** and **Attendance & Salary Calculation** before finalizing.
    Open **Accounting & Payment** for tax evidence, adjustments and individual payments.
 4. **Finalize Payroll Run** — review the **Payroll completeness** section before confirming.
    Eligibility follows employment dates for the selected month, across both pay streams.
@@ -412,7 +412,9 @@ every payroll API additionally checks `RESOURCES.PAYROLL` (generate needs
    If any step fails, the run lock, snapshots and use evidence all roll back.
 5. **Pay** — per-slip `pending/processed/paid/hold` + date + reference from
    `/reports`, or the dashboard's **Mark month paid** with a payment date for
-   the whole month. Accent records the payment and its date; it makes no bank
+   outstanding slips across Payroll and Contract. Confirm the remaining count and date.
+   Already-paid slips keep their payment dates and references.
+   Accent records the payment and its date; it makes no bank
    transfers. The moment any slip is paid the month can no longer be reopened.
    The run badge reads `paid` automatically only when 100 % of
    the month's slips are paid (derived, never stored).

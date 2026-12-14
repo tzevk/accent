@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { test, expect } from '../support/test.ts';
-import type { Dialog, Page } from '@playwright/test';
+import type { Page } from '@playwright/test';
 import ExcelJS from 'exceljs';
 import { signInThroughUi } from '../support/auth.ts';
 import {
@@ -126,17 +126,18 @@ test('finalizing an eligible draft month locks the saved employee roster', async
 	});
 	await expect(finalizeButton).toBeEnabled();
 
-	let dialogMessage = '';
-	page.once('dialog', async (dialog: Dialog) => {
-		dialogMessage = dialog.message();
-		await dialog.accept();
-	});
+	await finalizeButton.click();
+	const finalizeDialog = page.getByRole('dialog');
+	await expect(finalizeDialog).toBeVisible();
+	const dialogMessage = await finalizeDialog.innerText();
 	const finalized = page.waitForResponse(
 		(response) =>
 			new URL(response.url()).pathname === '/api/payroll/runs/finalize' &&
 			response.request().method() === 'POST'
 	);
-	await finalizeButton.click();
+	await finalizeDialog
+		.getByRole('button', { name: 'Finalize Payroll Run', exact: true })
+		.click();
 	expect((await finalized).status()).toBe(200);
 
 	expect(dialogMessage).toContain(`Finalize the Payroll Run for ${month}?`);
@@ -155,6 +156,15 @@ test('finalizing an eligible draft month locks the saved employee roster', async
 	await expect(
 		completeness.getByText('Ready to finalize', { exact: true })
 	).toHaveCount(0);
+	await expect(
+		completeness.getByRole('heading', { name: 'Payment', exact: true })
+	).toBeVisible();
+	await expect(
+		completeness.getByText(
+			`₹${currencyLabel(45_000)} unpaid · 1 employee pending`,
+			{ exact: true }
+		)
+	).toBeVisible();
 
 	const stored = await readPayrollRunState(db, seeded);
 	expect(stored.run).toMatchObject({
@@ -282,24 +292,28 @@ test('marking a finalized month paid records the chosen payment date', async ({
 	).toHaveCount(0);
 	await page.getByLabel('Payment date:', { exact: true }).fill(paymentDate);
 
-	let dialogMessage = '';
-	page.once('dialog', async (dialog: Dialog) => {
-		dialogMessage = dialog.message();
-		await dialog.accept();
+	await page
+		.getByRole('button', { name: 'Mark month paid', exact: true })
+		.click();
+	const markPaidDialog = page.getByRole('dialog');
+	await expect(markPaidDialog).toBeVisible();
+	const dialogMessage = await markPaidDialog.innerText();
+	const confirmPayment = markPaidDialog.getByRole('button', {
+		name: 'Mark month paid',
+		exact: true,
 	});
+	await expect(confirmPayment).toBeDisabled();
+	await markPaidDialog.getByRole('checkbox', { name: /I confirm/ }).check();
+	await expect(confirmPayment).toBeEnabled();
 	const marked = page.waitForResponse(
 		(response) =>
 			new URL(response.url()).pathname === '/api/payroll/runs/mark-paid' &&
 			response.request().method() === 'POST'
 	);
-	await page
-		.getByRole('button', { name: 'Mark month paid', exact: true })
-		.click();
+	await confirmPayment.click();
 	expect((await marked).status()).toBe(200);
 
-	expect(dialogMessage).toContain(
-		`Mark all 1 Payroll Slips for ${month} paid on ${paymentDate}?`
-	);
+	expect(dialogMessage).toContain(`${month} · 1 unpaid slip`);
 	await expect(
 		page.getByText(
 			`1 Payroll Slip for ${month} marked paid on ${paymentDate}.`,

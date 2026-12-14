@@ -1,6 +1,6 @@
 # docs/adr/
 
-**Scope:** 39 architecture decision records under [`docs/adr/`](../../../../docs/adr/). Numbering runs 0001–0036 plus 0038–0040; 0037 is absent.
+**Scope:** 40 architecture decision records under [`docs/adr/`](../../../../docs/adr/). Numbering runs 0001–0036 plus 0038–0041; 0037 is absent.
 
 Decision records own accepted choices and their stated tradeoffs. They are not task status.
 The current code can be ahead of or behind a record; [docs/README.md](../../../../docs/README.md) marks the ones known to be designs rather than shipped behavior.
@@ -38,6 +38,7 @@ Read the record's own status sentence before treating it as implemented.
 | [0038 Recorded Work Periods](../../../../docs/adr/0038-timesheets-use-recorded-work-periods.md)           | Accepted and present in current code (`work_periods`, `src/app/api/work-periods/route.ts`).                                                                                                             |
 | [0039 Agreed Pay Bases](../../../../docs/adr/0039-payroll-uses-agreed-pay-bases.md)                       | Accepted design as amended 2026-12-13 (#503): delivered narrowed — whole-month finalization, HR time review, Payroll Adjustments; per-slip submission, submitted Timesheets and bank entry not adopted.        |
 | [0040 Frappe payroll calculation](../../../../docs/adr/0040-frappe-payroll-calculation-on-accent-data.md) | Accepted as amended 2026-12-13 (#503): implemented #504–#515 on the preserved, writable Salary Profiles table (legacy table stays a read-only fallback); statutory filing files narrowed out. Frappe rules are learned from source in sibling `../frappe-review/`; no live-instance comparison is available. |
+| [0041 Deputation billing, receipts and payouts](../../../../docs/adr/0041-separate-deputation-billing-receipts-and-payouts.md) | Accepted design; not implemented. One monthly run; separate client receipt, deputation payout and regular payroll payment. |
 
 
 ## Financial recognition and close

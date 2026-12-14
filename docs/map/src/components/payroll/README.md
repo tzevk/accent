@@ -7,6 +7,7 @@ These components render server-produced payroll facts. None calculates pay, and 
 ## Entry points
 
 [PayrollTabs.tsx](../../../../../src/components/payroll/PayrollTabs.tsx) provides keyboard navigation and keeps inactive forms mounted on Payroll Run and Payroll Slip.
+[PayrollPaymentConfirmation.tsx](../../../../../src/components/payroll/PayrollPaymentConfirmation.tsx) gates bulk payment on acknowledgement of the selected date and both pay streams.
 
 | File                                                                                                             | Role                                                                                                                                                                                                                                                                                                                                     |
 | ---------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

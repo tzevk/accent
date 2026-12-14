@@ -84,7 +84,7 @@ export function MonthlyPayrollPreview({
 					id="monthly-payroll-preview-heading"
 					className="text-base font-semibold text-foreground"
 				>
-					Monthly earnings preview
+					Salary before overtime and deductions
 				</h2>
 				{members.length > 0 ? (
 					<div className="min-w-0 max-w-full sm:min-w-52">
@@ -178,7 +178,7 @@ export function MonthlyPayrollPreview({
 										This month
 									</th>
 									<th scope="col" className="py-2 font-medium">
-										Basis
+										Calculation
 									</th>
 								</tr>
 							</thead>
@@ -200,9 +200,11 @@ export function MonthlyPayrollPreview({
 												: formatCurrency(component.prorated_amount)}
 										</td>
 										<td className="py-2 text-muted-foreground">
-											{component.depends_on_payment_days
-												? 'Prorated by payable days'
-												: 'Full amount'}
+											{!component.depends_on_payment_days
+												? 'Fixed amount'
+												: component.prorated_amount === null
+													? 'Based on payable days'
+													: `Full amount × ${preview.payable_days} payable days ÷ ${preview.total_working_days} working days`}
 										</td>
 									</tr>
 								))}
@@ -213,7 +215,7 @@ export function MonthlyPayrollPreview({
 										scope="row"
 										className="py-2 pr-3 text-left font-semibold text-foreground"
 									>
-										Monthly earnings
+										Total
 									</th>
 									<td className="py-2 pr-3 font-semibold tabular-nums text-foreground">
 										{formatCurrency(preview.monthly_earnings_full)}

@@ -23,11 +23,8 @@ import {
  *
  * Body: { month: 'YYYY-MM-01', payment_date: 'YYYY-MM-DD', payment_reference? }
  *
- * One bank batch, one click: every slip of the month becomes `paid` with the
- * same payment date, and each slip whose payment state actually changed gets
- * its own audit entry — so a mass change is still traceable slip by slip, and
- * re-running the batch does not manufacture history for slips that were already
- * paid on that date.
+ * Only outstanding slips receive the batch date, optional reference and an
+ * audit entry. A later batch never revises an earlier payment.
  *
  * Refused unless the month's Payroll Run is finalized: payment belongs to a
  * locked month, and a draft month's slips can still be regenerated.
@@ -56,24 +53,13 @@ function paymentDate(value) {
 		: date;
 }
 
-/**
- * A DATE column as `YYYY-MM-DD`, or '' when it was never set. The pool reads
- * dates as strings (`dateStrings: true`), but a driver that hands back a Date
- * must not compare as one either.
- */
-function dateOnly(value) {
-	if (value == null) return '';
-	const match = /^(\d{4}-\d{2}-\d{2})/.exec(String(value));
-	return match ? match[1] : '';
-}
-
 /** The response message, which says what the batch actually did. */
 function markedMessage(total, updated, month, paidOn) {
 	if (total === 0) {
 		return `No Payroll Slips exist for ${month} — nothing to mark paid.`;
 	}
 	if (updated === 0) {
-		return `Every Payroll Slip for ${month} was already paid on ${paidOn} — nothing changed.`;
+		return `Every Payroll Slip for ${month} was already paid — nothing changed.`;
 	}
 	return `${updated} Payroll Slip${
 		updated === 1 ? '' : 's'
@@ -147,97 +133,93 @@ export async function POST(request) {
 				};
 			}
 
-		// The whole month, both Employee Type streams — one run pays both.
-		const slips = await findMonthSlips(db, period.month);
+			// The whole month, both Employee Type streams — one run pays both.
+			const slips = await findMonthSlips(db, period.month);
 
-		const changed = slips.filter(
-			(slip) =>
-				slip.payment_status !== 'paid' ||
-				dateOnly(slip.payment_date) !== paidOn ||
-				(reference !== null && slip.payment_reference !== reference)
-		);
+			const changed = slips.filter((slip) => slip.payment_status !== 'paid');
 
-		if (changed.length > 0) {
-			// One statement for the whole month, and it carries the run's state:
-			// slips may only be paid while their run is finalized, so a reopen
-			// that lands between the check above and this write cannot leave a
-			// draft month holding paid slips. The subquery read is also what makes
-			// the two statements conflict, instead of racing. The COALESCE mirrors
-			// the per-slip PUT contract: an omitted reference leaves each slip's
-			// own reference alone instead of wiping it.
-			const [result] = await db.execute(
-				`UPDATE payroll_slips ps
+			if (changed.length > 0) {
+				// One statement for the whole month, and it carries the run's state:
+				// slips may only be paid while their run is finalized, so a reopen
+				// that lands between the check above and this write cannot leave a
+				// draft month holding paid slips. The subquery read is also what makes
+				// the two statements conflict, instead of racing. The COALESCE mirrors
+				// the per-slip PUT contract: an omitted reference leaves each slip's
+				// own reference alone instead of wiping it.
+				const [result] = await db.execute(
+					`UPDATE payroll_slips ps
             SET ps.payment_status = 'paid',
                 ps.payment_date = ?,
                 ps.payment_reference = COALESCE(?, ps.payment_reference)
           WHERE ps.month = ?
+            AND (ps.payment_status IS NULL OR ps.payment_status <> 'paid')
             AND EXISTS (
               SELECT 1 FROM payroll_runs r
                WHERE r.month = MONTH(ps.month) AND r.year = YEAR(ps.month)
                  AND r.run_number = 1 AND r.status = 'finalized'
             )`,
-				[paidOn, reference, period.month]
-			);
+					[paidOn, reference, period.month]
+				);
 
-			if (result.affectedRows === 0) {
-				// Nothing landed, so nothing is attributed either: the run stopped
-				// being finalized between the check above and this write.
-				return {
-					status: 409,
-					body: {
-						success: false,
-						error: `Cannot mark ${formatMonth(
-							period.month
-						)} paid: its Payroll Run is not finalized.`,
-						code: 'payroll_run_not_finalized',
+				if (result.affectedRows === 0) {
+					// Nothing landed, so nothing is attributed either: the run stopped
+					// being finalized between the check above and this write.
+					return {
+						status: 409,
+						body: {
+							success: false,
+							error: `Cannot mark ${formatMonth(
+								period.month
+							)} paid: its Payroll Run is not finalized.`,
+							code: 'payroll_run_not_finalized',
+						},
+					};
+				}
+
+				for (const slip of changed) {
+					await recordPayrollAudit(db, {
+						entityType: PAYROLL_AUDIT_ENTITY.PAYROLL_SLIP,
+						entityId: slip.id,
+						action: PAYROLL_AUDIT_ACTION.UPDATE,
+						employeeId: slip.employee_id,
+						month: period.monthNumber,
+						year: period.year,
+						performedBy: authResult.user?.id,
+						oldValues: auditSnapshot({
+							payment_status: slip.payment_status,
+							payment_date: slip.payment_date,
+							payment_reference: slip.payment_reference,
+						}),
+						newValues: auditSnapshot({
+							payment_status: 'paid',
+							payment_date: paidOn,
+							payment_reference: reference ?? slip.payment_reference,
+						}),
+					});
+				}
+			}
+
+			return {
+				status: 200,
+				body: {
+					success: true,
+					message: markedMessage(
+						slips.length,
+						changed.length,
+						formatMonth(period.month),
+						paidOn
+					),
+					data: {
+						updated: changed.length,
+						already_paid: slips.length - changed.length,
+						total_slips: slips.length,
+						is_paid: slips.length > 0,
 					},
-				};
-			}
-
-			for (const slip of changed) {
-				await recordPayrollAudit(db, {
-					entityType: PAYROLL_AUDIT_ENTITY.PAYROLL_SLIP,
-					entityId: slip.id,
-					action: PAYROLL_AUDIT_ACTION.UPDATE,
-					employeeId: slip.employee_id,
-					month: period.monthNumber,
-					year: period.year,
-					performedBy: authResult.user?.id,
-					oldValues: auditSnapshot({
-						payment_status: slip.payment_status,
-						payment_date: slip.payment_date,
-						payment_reference: slip.payment_reference,
-					}),
-					newValues: auditSnapshot({
-						payment_status: 'paid',
-						payment_date: paidOn,
-						payment_reference: reference ?? slip.payment_reference,
-					}),
-				});
-			}
-		}
-
-		return {
-			status: 200,
-			body: {
-				success: true,
-				message: markedMessage(
-					slips.length,
-					changed.length,
-					formatMonth(period.month),
-					paidOn
-				),
-				data: {
-					updated: changed.length,
-					already_paid: slips.length - changed.length,
-					total_slips: slips.length,
-					is_paid: slips.length > 0,
 				},
-			},
-		};
-	});
+			};
+		});
 
-	return NextResponse.json(outcome.body, { status: outcome.status });
+		return NextResponse.json(outcome.body, { status: outcome.status });
 	} catch (error) {
 		console.error('POST /api/payroll/runs/mark-paid error:', error);
 		return NextResponse.json(

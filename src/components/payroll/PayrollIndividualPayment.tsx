@@ -33,7 +33,7 @@ export interface PayrollIndividualPaymentProps {
 	/** Payroll month as `YYYY-MM-01` (a `YYYY-MM` value is accepted too). */
 	month: string;
 	/** Called after a payment is recorded, so the page can refetch its reads. */
-	onRecorded?: () => void;
+	onRecorded?: () => void | Promise<unknown>;
 }
 
 const labelOf = (slip: PayrollIndividualPaymentSlip): string =>
@@ -94,6 +94,7 @@ export function PayrollIndividualPayment({
 				payment_status: 'paid',
 				payment_date: paymentDate,
 			});
+			await onRecorded?.();
 			const remaining = slips.filter(
 				(candidate) => String(candidate.id) !== slipId
 			);
@@ -102,7 +103,6 @@ export function PayrollIndividualPayment({
 			setSuccess(
 				`Recorded payment for ${slip ? labelOf(slip) : 'the slip'} on ${paymentDate}.`
 			);
-			onRecorded?.();
 		} catch (err) {
 			setError(
 				err instanceof Error ? err.message : 'Payment could not be recorded.'

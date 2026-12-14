@@ -9,6 +9,8 @@ import {
 	usePayrollPeriod,
 } from '@/components/payroll/PayrollPeriod';
 import { cn } from '@/lib/cn';
+import Modal from '@/components/ui/modal';
+import { PayrollPaymentConfirmation } from '@/components/payroll/PayrollPaymentConfirmation';
 import Navbar from '@/components/Navbar';
 import { useSession } from '@/context/SessionContext';
 import { R, add, toNumber } from '@/lib/money';
@@ -83,8 +85,8 @@ const runStatus = (run) =>
 const PAYROLL_VIEWS = {
 	overview: 'Overview',
 	employees: 'Employees',
-	'daily-overtime': 'Daily overtime',
-	'monthly-earnings': 'Monthly earnings',
+	'daily-overtime': 'Overtime Calculation',
+	'monthly-earnings': 'Attendance & Salary Calculation',
 	accounting: 'Accounting & Payment',
 };
 
@@ -163,6 +165,9 @@ function PayrollRun() {
 	const [generatingEmployeeId, setGeneratingEmployeeId] = useState(null);
 	// The Payroll Slip whose recorded calculation snapshot HR is inspecting.
 	const [snapshotSlipId, setSnapshotSlipId] = useState('');
+	// The one pending money-moving confirmation, shared by every action
+	// below: { title, body lines, confirmLabel, danger?, action }.
+	const [pendingConfirm, setPendingConfirm] = useState(null);
 	const { user } = useSession();
 	const queryClient = useQueryClient();
 
@@ -246,12 +251,18 @@ function PayrollRun() {
 	 * Type on screen: a bulk mark-paid and a reopen move every slip of the
 	 * month, whichever stream the picker happens to be showing.
 	 */
-	const invalidateRunAndSlips = (monthKey) => {
-		queryClient.invalidateQueries({ queryKey: ['payroll', 'run', monthKey] });
-		queryClient.invalidateQueries({
-			queryKey: ['payroll', 'slips', monthKey],
-		});
-	};
+	const invalidateRunAndSlips = (monthKey) =>
+		Promise.all([
+			queryClient.invalidateQueries({ queryKey: ['payroll', 'run', monthKey] }),
+			queryClient.invalidateQueries({
+				queryKey: ['payroll', 'slips', monthKey],
+			}),
+			queryClient.invalidateQueries({
+				queryKey: ['payroll', 'slip-directory', monthKey],
+			}),
+			// Detail keys carry only a slip ID, not the month.
+			queryClient.invalidateQueries({ queryKey: ['payroll', 'slip'] }),
+		]);
 
 	const generateMutation = useMutation({
 		mutationFn: ({ month: runMonth, salary_type }) =>
@@ -308,35 +319,61 @@ function PayrollRun() {
 		onSuccess: (_data, variables) => invalidateRunAndSlips(variables.month),
 	});
 
-	const generateSlips = async () => {
-		if (
-			!confirm(
-				`Generate Payroll Slips for all ${streamLabel} employees for ${formatMonth(month)}?`
-			)
-		)
-			return;
+	// One shared confirmation for every money-moving action below: the handler
+	// stashes its copy and its action, and the Modal at the foot of the page
+	// runs the action only on an explicit confirm. While a mutation is in
+	// flight the modal stays open but inert — Escape, backdrop and both
+	// buttons are disabled, so a slow write can never be half-cancelled.
+	const confirmBusy =
+		generateMutation.isPending ||
+		regenerateMutation.isPending ||
+		generateSlipMutation.isPending ||
+		finalizeMutation.isPending ||
+		markPaidMutation.isPending ||
+		reopenMutation.isPending;
+	const closeConfirm = () => {
+		if (!confirmBusy) setPendingConfirm(null);
+	};
+	const runConfirm = async () => {
+		const action = pendingConfirm?.action;
+		if (!action || confirmBusy) return;
+		await action();
+		setPendingConfirm(null);
+	};
 
-		try {
-			setError('');
+	const generateSlips = () => {
+		setPendingConfirm({
+			title: 'Generate Payroll Slips',
+			body: [
+				`Generate Payroll Slips for all ${streamLabel} employees for ${formatMonth(month)}?`,
+			],
+			confirmLabel: 'Generate Payroll Slips',
+			action: async () => {
+				try {
+					setError('');
 
-			// A first generate also creates the month's Payroll Run; the mutation's
-			// onSuccess refetches the run and the slips, so the header, the reopen
-			// block and the mark-paid confirmation read the month as it now is.
-			const data = await generateMutation.mutateAsync({
-				month,
-				salary_type: stream,
-			});
-			const results = data.results || {};
-			const failures = generationFailuresFromResults(results);
-			setGenerationFailures(failures);
-			const failedCount =
-				typeof results.failed === 'number' ? results.failed : failures.length;
-			toast.success(
-				`Payroll Slips generated for ${streamLabel} employees: ${results.success || 0} created, ${results.skipped || 0} skipped, ${failedCount} failed`
-			);
-		} catch (err) {
-			setError(err.message || 'Failed to generate payroll');
-		}
+					// A first generate also creates the month's Payroll Run; the mutation's
+					// onSuccess refetches the run and the slips, so the header, the reopen
+					// block and the mark-paid confirmation read the month as it now is.
+					const data = await generateMutation.mutateAsync({
+						month,
+						salary_type: stream,
+					});
+					const results = data.results || {};
+					const failures = generationFailuresFromResults(results);
+					setGenerationFailures(failures);
+					const failedCount =
+						typeof results.failed === 'number'
+							? results.failed
+							: failures.length;
+					toast.success(
+						`Payroll Slips generated for ${streamLabel} employees: ${results.success || 0} created, ${results.skipped || 0} skipped, ${failedCount} failed`
+					);
+				} catch (err) {
+					setError(err.message || 'Failed to generate payroll');
+				}
+			},
+		});
 	};
 
 	/**
@@ -345,37 +382,40 @@ function PayrollRun() {
 	 * a locked month offers no button at all — saved slips are never silently
 	 * overwritten, and finalized/paid history is never touched.
 	 */
-	const regenerateSlip = async (employee) => {
-		if (
-			!confirm(
-				`Regenerate the Payroll Slip for ${employee.employee_name} for ${formatMonth(month)}?\n\n` +
-					`Reason: ${staleReasonLabel(employee.reason)}\n\n` +
-					'The saved draft for this employee will be replaced with a freshly calculated one. Other employees are unchanged.'
-			)
-		)
-			return;
-
-		try {
-			setError('');
-			setRegeneratingEmployeeId(employee.employee_id);
-			const data = await regenerateMutation.mutateAsync({
-				month,
-				employee_id: employee.employee_id,
-			});
-			setGenerationFailures((failures) =>
-				failures.filter(
-					(failure) => failure.employee_id !== employee.employee_id
-				)
-			);
-			toast.success(
-				data.message ||
-					`Payroll Slip regenerated for ${employee.employee_name}.`
-			);
-		} catch (err) {
-			setError(err.message || 'Failed to regenerate the Payroll Slip');
-		} finally {
-			setRegeneratingEmployeeId(null);
-		}
+	const regenerateSlip = (employee) => {
+		setPendingConfirm({
+			title: 'Regenerate Payroll Slip',
+			body: [
+				`Regenerate the Payroll Slip for ${employee.employee_name} for ${formatMonth(month)}?`,
+				`Reason: ${staleReasonLabel(employee.reason)}`,
+				'The saved draft for this employee will be replaced with a freshly calculated one. Other employees are unchanged.',
+			],
+			confirmLabel: 'Regenerate',
+			danger: true,
+			action: async () => {
+				try {
+					setError('');
+					setRegeneratingEmployeeId(employee.employee_id);
+					const data = await regenerateMutation.mutateAsync({
+						month,
+						employee_id: employee.employee_id,
+					});
+					setGenerationFailures((failures) =>
+						failures.filter(
+							(failure) => failure.employee_id !== employee.employee_id
+						)
+					);
+					toast.success(
+						data.message ||
+							`Payroll Slip regenerated for ${employee.employee_name}.`
+					);
+				} catch (err) {
+					setError(err.message || 'Failed to regenerate the Payroll Slip');
+				} finally {
+					setRegeneratingEmployeeId(null);
+				}
+			},
+		});
 	};
 
 	/**
@@ -383,33 +423,35 @@ function PayrollRun() {
 	 * regenerate handler above: named confirm, per-employee pending state,
 	 * and the mutation's onSuccess refetches the run and slips.
 	 */
-	const generateSlip = async (employee) => {
+	const generateSlip = (employee) => {
 		const name = employee.employee_name ?? employee.name;
-		if (
-			!confirm(
-				`Generate the Payroll Slip for ${name} for ${formatMonth(month)}?`
-			)
-		)
-			return;
-
-		try {
-			setError('');
-			setGeneratingEmployeeId(employee.employee_id);
-			const data = await generateSlipMutation.mutateAsync({
-				month,
-				employee_id: employee.employee_id,
-			});
-			setGenerationFailures((failures) =>
-				failures.filter(
-					(failure) => failure.employee_id !== employee.employee_id
-				)
-			);
-			toast.success(data.message || `Payroll Slip generated for ${name}.`);
-		} catch (err) {
-			setError(err.message || 'Failed to generate the Payroll Slip');
-		} finally {
-			setGeneratingEmployeeId(null);
-		}
+		setPendingConfirm({
+			title: 'Generate Payroll Slip',
+			body: [
+				`Generate the Payroll Slip for ${name} for ${formatMonth(month)}?`,
+			],
+			confirmLabel: 'Generate slip',
+			action: async () => {
+				try {
+					setError('');
+					setGeneratingEmployeeId(employee.employee_id);
+					const data = await generateSlipMutation.mutateAsync({
+						month,
+						employee_id: employee.employee_id,
+					});
+					setGenerationFailures((failures) =>
+						failures.filter(
+							(failure) => failure.employee_id !== employee.employee_id
+						)
+					);
+					toast.success(data.message || `Payroll Slip generated for ${name}.`);
+				} catch (err) {
+					setError(err.message || 'Failed to generate the Payroll Slip');
+				} finally {
+					setGeneratingEmployeeId(null);
+				}
+			},
+		});
 	};
 
 	// A stale roster blocker names the employee as `name`; the regenerate
@@ -468,31 +510,36 @@ function PayrollRun() {
 				return;
 			}
 
-			if (
-				!confirm(
-					`Finalize the Payroll Run for ${formatMonth(month)}?\n\n` +
-						`Eligible employees: ${formatNumber(monthReadiness?.eligible_count)}\n` +
-						`Payroll Slips: ${formatNumber(monthSummary.headcount)}\n` +
-						`Total Gross: ${formatCurrency(monthSummary.total_gross)}\n` +
-						`Total Deductions: ${formatCurrency(monthSummary.total_deductions)}\n` +
-						`Net Pay: ${formatCurrency(monthSummary.total_net_pay)}\n\n` +
-						'Finalizing saves the validated employee roster and freezes cost allocation. Payroll Slips can no longer be generated.'
-				)
-			)
-				return;
-
-			// The mutation refetches the run and the slips on success, so the
-			// locked month and its summary land in the cache the dialog read.
-			const data = await finalizeMutation.mutateAsync({ month });
-			toast.success(data.message);
+			setPendingConfirm({
+				title: 'Finalize Payroll Run',
+				body: [
+					`Finalize the Payroll Run for ${formatMonth(month)}?`,
+					`Eligible employees: ${formatNumber(monthReadiness?.eligible_count)}`,
+					`Payroll Slips: ${formatNumber(monthSummary.headcount)}`,
+					`Total Gross: ${formatCurrency(monthSummary.total_gross)}`,
+					`Total Deductions: ${formatCurrency(monthSummary.total_deductions)}`,
+					`Net Pay: ${formatCurrency(monthSummary.total_net_pay)}`,
+					'Finalizing saves the validated employee roster and freezes cost allocation. Payroll Slips can no longer be generated.',
+				],
+				confirmLabel: 'Finalize Payroll Run',
+				action: async () => {
+					try {
+						// The mutation refetches the run and the slips on success, so the
+						// locked month and its summary land in the cache the confirmation read.
+						const data = await finalizeMutation.mutateAsync({ month });
+						toast.success(data.message);
+					} catch (err) {
+						setError(err.message || 'Failed to finalize the Payroll Run');
+					}
+				},
+			});
 		} catch (err) {
 			setError(err.message || 'Failed to finalize the Payroll Run');
 		}
 	};
 
 	/**
-	 * One bank batch, one action: every Payroll Slip of the month becomes paid
-	 * on the chosen date, and each change is audit-logged slip by slip.
+	 * Only outstanding slips across both streams receive the batch date.
 	 */
 	const markMonthPaid = async () => {
 		try {
@@ -516,23 +563,27 @@ function PayrollRun() {
 				return;
 			}
 
-			if (
-				!confirm(
-					`Mark all ${monthSummary.headcount} Payroll Slips for ${formatMonth(
-						month
-					)} paid on ${paymentDate}?\n\n` +
-						'Every slip of the month is set to paid with that payment date, and each change is audit-logged.'
-				)
-			)
-				return;
-
-			// Both reads refetch on success: the run's paid indicator moves, and so
-			// does the payment status of every row behind it.
-			const data = await markPaidMutation.mutateAsync({
-				month,
-				payment_date: paymentDate,
+			if (!monthSummary.headcount || monthSummary.is_paid) return;
+			setPendingConfirm({
+				payment: {
+					summary: monthSummary,
+					month: formatMonth(month),
+					paymentDate,
+				},
+				action: async () => {
+					try {
+						// Both reads refetch on success: the run's paid indicator moves, and so
+						// does the payment status of every row behind it.
+						const data = await markPaidMutation.mutateAsync({
+							month,
+							payment_date: paymentDate,
+						});
+						toast.success(data.message);
+					} catch (err) {
+						setError(err.message || 'Failed to mark the month paid');
+					}
+				},
 			});
-			toast.success(data.message);
 		} catch (err) {
 			setError(err.message || 'Failed to mark the month paid');
 		}
@@ -542,25 +593,28 @@ function PayrollRun() {
 	 * Super-admin unlock: the month returns to draft, so a pre-payment error can
 	 * be corrected and Generate works again.
 	 */
-	const reopenRun = async () => {
-		if (
-			!confirm(
-				`Reopen the finalized Payroll Run for ${formatMonth(month)}?\n\n` +
-					'The month returns to draft and its Payroll Slips can be generated again. The reopen is audit-logged.'
-			)
-		)
-			return;
+	const reopenRun = () => {
+		setPendingConfirm({
+			title: 'Reopen Payroll Run',
+			body: [
+				`Reopen the finalized Payroll Run for ${formatMonth(month)}?`,
+				'The month returns to draft and its Payroll Slips can be generated again. The reopen is audit-logged.',
+			],
+			confirmLabel: 'Reopen',
+			danger: true,
+			action: async () => {
+				try {
+					setError('');
 
-		try {
-			setError('');
-
-			// The mutation refetches the run and the slips on success: the month is
-			// draft again and its slips are back in play.
-			const data = await reopenMutation.mutateAsync({ month });
-			toast.success(data.message);
-		} catch (err) {
-			setError(err.message || 'Failed to reopen the Payroll Run');
-		}
+					// The mutation refetches the run and the slips on success: the month is
+					// draft again and its slips are back in play.
+					const data = await reopenMutation.mutateAsync({ month });
+					toast.success(data.message);
+				} catch (err) {
+					setError(err.message || 'Failed to reopen the Payroll Run');
+				}
+			},
+		});
 	};
 
 	const exportToExcel = async () => {
@@ -742,6 +796,10 @@ function PayrollRun() {
 			: []),
 	];
 
+	// Payment covers both streams, even when the sheet shows just one.
+	const frozenPendingCount = summary && summary.headcount - summary.paid_slips;
+	const refreshingPayments = isLocked && (runQuery.isFetching || loading);
+
 	const overviewPanel = (
 		<>
 			<section
@@ -831,6 +889,46 @@ function PayrollRun() {
 							All checks clear.
 						</p>
 					</>
+				) : readiness.basis === 'frozen' ? (
+					<>
+						<h3
+							id="payroll-payment-heading"
+							className="mt-4 text-sm font-semibold text-foreground"
+						>
+							Payment
+						</h3>
+						{refreshingPayments ? (
+							<p role="status">Updating payments…</p>
+						) : summary?.is_paid ? (
+							<div className="mt-2 text-sm font-medium text-foreground">
+								Paid in full
+							</div>
+						) : (
+							<div className="mt-2 text-sm text-foreground">
+								{formatCurrency(summary.unpaid_net_pay)} unpaid ·{' '}
+								{frozenPendingCount} employee
+								{frozenPendingCount === 1 ? '' : 's'} pending
+							</div>
+						)}
+						<div className="mt-3 flex flex-wrap gap-2">
+							{!summary?.is_paid && (
+								<button
+									type="button"
+									onClick={() => changeView('accounting')}
+									className="inline-flex h-9 items-center rounded-md bg-[#64126D] px-3 text-sm font-medium text-white transition-colors hover:bg-[#52105a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+								>
+									Pay individually
+								</button>
+							)}
+							<button
+								type="button"
+								onClick={() => changeView('employees')}
+								className="inline-flex h-9 items-center rounded-md border border-border bg-card px-3 text-sm font-medium hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+							>
+								View employees
+							</button>
+						</div>
+					</>
 				) : null}
 			</section>
 
@@ -875,9 +973,16 @@ function PayrollRun() {
 					name: member.name,
 				}))}
 			/>
-			<PayrollAdjustmentForm targetMonth={month} />
-			{isLocked && (
+			<PayrollAdjustmentForm
+				targetMonth={month}
+				paidCount={summary?.paid_slips}
+			/>
+			{isLocked && isPaid && (
+				<p role="status">All Payroll Slips for this month are paid.</p>
+			)}
+			{isLocked && !isPaid && (
 				<PayrollIndividualPayment
+					key={month}
 					month={month}
 					onRecorded={() => invalidateRunAndSlips(month)}
 				/>
@@ -1073,7 +1178,9 @@ function PayrollRun() {
 
 					<div className="min-w-0 tabular-nums col-span-2 sm:col-span-1">
 						<div className="text-base font-semibold flex flex-wrap items-baseline gap-x-2">
-							{slips.length === 0 ? (
+							{refreshingPayments ? (
+								<span className="text-muted-foreground">Updating…</span>
+							) : slips.length === 0 ? (
 								<span className="text-muted-foreground">—</span>
 							) : (
 								Object.entries(PAYMENT_STATUS)
@@ -1588,6 +1695,51 @@ function PayrollRun() {
 						},
 					]}
 				/>
+				{pendingConfirm?.payment && (
+					<PayrollPaymentConfirmation
+						{...pendingConfirm.payment}
+						busy={confirmBusy}
+						onCancel={closeConfirm}
+						onConfirm={runConfirm}
+					/>
+				)}
+				<Modal
+					open={!!pendingConfirm && !pendingConfirm.payment}
+					onClose={closeConfirm}
+					title={pendingConfirm?.title}
+					size="md"
+					dismissible={!confirmBusy}
+					footer={
+						<>
+							<button
+								type="button"
+								onClick={closeConfirm}
+								disabled={confirmBusy}
+								className="inline-flex h-9 items-center rounded-md border border-border bg-card px-3 text-sm font-medium hover:bg-muted disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+							>
+								Cancel
+							</button>
+							<button
+								type="button"
+								onClick={runConfirm}
+								disabled={confirmBusy}
+								className={
+									pendingConfirm?.danger
+										? 'inline-flex h-9 items-center rounded-md bg-red-700 px-3 text-sm font-medium text-white transition-colors hover:bg-red-800 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
+										: 'inline-flex h-9 items-center rounded-md bg-[#64126D] px-3 text-sm font-medium text-white transition-colors hover:bg-[#52105a] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
+								}
+							>
+								{pendingConfirm?.confirmLabel}
+							</button>
+						</>
+					}
+				>
+					<div className="space-y-2 text-sm text-foreground">
+						{(pendingConfirm?.body ?? []).map((line, index) => (
+							<p key={index}>{line}</p>
+						))}
+					</div>
+				</Modal>
 			</div>
 		</div>
 	);

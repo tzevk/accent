@@ -363,6 +363,9 @@ export function summarizeSlipRows(slips, month) {
 		total_gross: gross,
 		total_deductions: deductions,
 		total_net_pay: sum((slip) => slipFigures(slip).net),
+		unpaid_net_pay: sum((slip) =>
+			slip.payment_status === 'paid' ? 0 : slipFigures(slip).net
+		),
 		total_employer_contribution: sum(
 			(slip) => slip.total_employer_contributions
 		),

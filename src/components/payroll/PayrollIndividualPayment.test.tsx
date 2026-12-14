@@ -44,7 +44,8 @@ beforeEach(() => {
 describe('PayrollIndividualPayment — dated payment for one slip (#514)', () => {
 	it('records a dated payment for the picked unpaid slip only', async () => {
 		mocks.apiPut.mockResolvedValue({ success: true });
-		const onRecorded = vi.fn();
+		const { promise, resolve: finishRefresh } = Promise.withResolvers<void>();
+		const onRecorded = vi.fn(() => promise);
 		render(
 			<PayrollIndividualPayment month="2026-08-01" onRecorded={onRecorded} />
 		);
@@ -66,8 +67,17 @@ describe('PayrollIndividualPayment — dated payment for one slip (#514)', () =>
 			payment_status: 'paid',
 			payment_date: '2026-09-05',
 		});
-		expect(onRecorded).toHaveBeenCalledTimes(1);
-		expect(await screen.findByText(/Asha Rao/i)).toBeTruthy();
+		await waitFor(() => expect(onRecorded).toHaveBeenCalledTimes(1));
+		expect(screen.queryByText(/Recorded payment/)).toBeNull();
+		expect(
+			screen
+				.getByRole('button', { name: 'Recording…' })
+				.hasAttribute('disabled')
+		).toBe(true);
+		finishRefresh();
+		expect(
+			await screen.findByText(/Recorded payment for Asha Rao/i)
+		).toBeTruthy();
 	});
 
 	it('shows the server refusal and keeps the slip payable', async () => {

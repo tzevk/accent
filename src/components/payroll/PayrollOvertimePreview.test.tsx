@@ -91,12 +91,12 @@ describe('PayrollOvertimePreview', () => {
 		expect(await screen.findByText(/Asha Rao/)).toBeInTheDocument();
 		expect(screen.getByText(/Monthly agreement/)).toBeInTheDocument();
 		expect(
-			screen.getByText('Monthly earnings', { selector: 'dt' })
+			screen.getByText('Agreed monthly salary', { selector: 'dt' })
 		).toBeInTheDocument();
 		expect(screen.getByText('₹40,000.00')).toBeInTheDocument();
 		expect(screen.getByText('Normal hourly wage')).toBeInTheDocument();
 		expect(screen.getByText('₹250.00/hour')).toBeInTheDocument();
-		expect(screen.getByText(/2h minimum per day above 8h/)).toBeInTheDocument();
+		expect(screen.getByText(/at least 10 hours in a day/)).toBeInTheDocument();
 		expect(screen.getAllByText('8h 00m').length).toBeGreaterThan(0);
 		expect(screen.getAllByText('2h 00m').length).toBeGreaterThan(0);
 		expect(screen.getAllByText('Recorded time').length).toBeGreaterThan(0);

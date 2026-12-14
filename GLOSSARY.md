@@ -131,9 +131,33 @@ _Avoid_: TDS percentage (when meaning the slab evidence), Tax history (unrecorde
 Whether employment is ongoing or limited to an agreed period. A fixed term does not determine the Pay Basis.
 _Avoid_: Salary Type, Pay Basis
 
+**Office Contract Pay**:
+The fixed monthly salary Accent agrees with a Contract **Employee** for office work. Only calendar days outside the contract reduce it, not attendance.
+_Avoid_: Deputation Pay, hourly wage
+
 **Client Deployment**:
-An Employee's assignment to work for a client under a manpower arrangement. It does not by itself change the employer or Pay Basis.
+An **Employee**'s assignment to one client project from a start month through an optional end month, called deputation at Accent. An employee in either pay stream can be deployed, but cannot mix office work and deputation or have two deployments in one month.
 _Avoid_: Contract (when meaning deployment), Salary Type
+
+**Client-Confirmed Hours**:
+The client's monthly total for one **Employee** on a **Client Deployment**, including approved overtime. These hours determine pay and billing once, without adding internal timesheet hours or reapplying the office overtime rule.
+_Avoid_: Office attendance, estimated hours
+
+**Deputation Pay**:
+The **Client-Confirmed Hours** accepted by HR multiplied by the hourly wage in the **Salary Profile** for the work month. A missing client report is not a confirmed zero, and the **Client Billing Rate** does not determine pay.
+_Avoid_: Client billing, project margin
+
+**Client Billing Rate**:
+The amount a client owes Accent per hour for a specific **Employee** on a **Client Deployment**. It can change independently of employee pay from the first of a month.
+_Avoid_: Employee hourly wage, company cost
+
+**Deputation Billing Close**:
+Finance's confirmation of the amount owed by a client for a project and work month, based on the hours and rates for that month. It is separate from payroll finalization and does not issue an invoice.
+_Avoid_: Invoice, payroll finalization
+
+**Client Payment Receipt**:
+Finance's confirmation that a client has fully paid for a project and work month. It releases the matching **Deputation Pay** for payment but does not record payment to the employee.
+_Avoid_: Deputation payout, billing close
 
 **Salary Profile**:
 The Employee's dated pay agreement for a period — explicit monthly CTC, Salary Type, explicit Pay Basis terms (Monthly earnings or Hourly wage) when recorded, standard daily hours, supported earnings/deduction/applicability settings, leave entitlement and loan/advance instructions. The input to payroll. Canonical table is `employee_salary_profile`; a legacy Salary Structure is a read-only fallback only when no canonical agreement covers the period. Stored `gross`, `gross_salary` and `contract_amount` are legacy references, not the agreed CTC, and absent Pay Basis terms stay missing rather than being inferred from any stored amount.

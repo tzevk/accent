@@ -770,7 +770,7 @@ async function seedEmployee(
         tds_percentage
       ) VALUES (?, ?, ?, ?, NULL, 1, 'monthly', ?, ?, ?, ?, ?, ?, ?, ?, ?,
                 ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 8.0, 26, ?,
-                'monthly', ?, NULL, ?, 0)`,
+                'monthly', ?, NULL, 0)`,
 		[
 			employeeId,
 			seed.money.gross,

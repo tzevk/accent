@@ -249,15 +249,15 @@ describe('payroll mark-paid API — bulk payment for a finalized month (issue #2
 		expect(updates()[0][1]).toEqual(['2026-08-31', null, '2026-08-01']);
 	});
 
-	it('leaves a slip already paid on that date alone', async () => {
+	it('skips earlier payments even with a different batch date and reference', async () => {
 		monthOf(FINALIZED_RUN, [
 			slip({ id: 1, employee_id: 11, payment_status: 'pending' }),
 			slip({
 				id: 2,
 				employee_id: 12,
 				payment_status: 'paid',
-				payment_date: '2026-08-31',
-				payment_reference: 'NEFT-BATCH-42',
+				payment_date: '2026-08-15',
+				payment_reference: 'INDIVIDUAL-12',
 			}),
 		]);
 
@@ -277,14 +277,12 @@ describe('payroll mark-paid API — bulk payment for a finalized month (issue #2
 			total_slips: 2,
 			is_paid: true,
 		});
-		// Re-running the batch must not manufacture history for a slip that was
-		// already paid on that date.
 		const audits = auditRows();
 		expect(audits).toHaveLength(1);
 		expect(audits[0].entityId).toBe(1);
 	});
 
-	it('corrects the date of a slip that is paid on a different day', async () => {
+	it('does not rewrite or audit a fully paid month on a different date', async () => {
 		monthOf(FINALIZED_RUN, [
 			slip({
 				id: 2,
@@ -300,11 +298,14 @@ describe('payroll mark-paid API — bulk payment for a finalized month (issue #2
 
 		expect(res.status).toBe(200);
 		const body = await res.json();
-		expect(body.data.updated).toBe(1);
-		const audits = auditRows();
-		expect(audits).toHaveLength(1);
-		// The pre-write row is what the entry displaced, not what the caller said.
-		expect(audits[0].oldValues).toMatchObject({ payment_date: '2026-08-15' });
+		expect(body.data).toMatchObject({
+			updated: 0,
+			already_paid: 1,
+			is_paid: true,
+		});
+		expect(body.message).not.toContain('2026-08-31');
+		expect(updates()).toHaveLength(0);
+		expect(auditRows()).toHaveLength(0);
 	});
 
 	it('refuses when the run stops being finalized before the write lands', async () => {

@@ -492,10 +492,11 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 		}
 
 		// Partial payment: one dated individual payment, reference kept.
+		const individualDate = `${fixture.monthSlug}-15`;
 		const individual = await putSlipPayment(page, {
 			id: hourlySlip.id,
 			payment_status: 'paid',
-			payment_date: monthEnd,
+			payment_date: individualDate,
 			payment_reference: PARTIAL_PAYMENT_REFERENCE,
 		});
 		expect(individual.status).toBe(200);
@@ -509,7 +510,7 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 		);
 		expect(hourlyAfterPartial).toMatchObject({
 			paymentStatus: 'paid',
-			paymentDate: monthEnd,
+			paymentDate: individualDate,
 			paymentReference: PARTIAL_PAYMENT_REFERENCE,
 		});
 		expect(
@@ -539,8 +540,7 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 		expect(reopenPartial.status).toBe(403);
 		expect(reopenPartial.body.error).toContain('super-admin');
 
-		// Bulk payment completes the month on the same date: the already
-		// paid slip keeps its own reference and gains no second audit.
+		// The month-end batch must preserve the earlier payment and its audit.
 		const bulk = await postMarkPaid(page, {
 			month,
 			payment_date: monthEnd,
@@ -561,7 +561,7 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 		for (const slip of monthState.slips) {
 			expect(slip).toMatchObject({
 				paymentStatus: 'paid',
-				paymentDate: monthEnd,
+				paymentDate: slip.id === hourlySlip.id ? individualDate : monthEnd,
 			});
 		}
 		expect(

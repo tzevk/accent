@@ -83,13 +83,22 @@ describe('MonthlyPayrollPreview', () => {
 	it('explains payable days and prorated components for the chosen employee', async () => {
 		renderPreview();
 
-		expect(await screen.findByText('Monthly earnings preview')).toBeTruthy();
+		expect(
+			await screen.findByRole('heading', {
+				name: 'Salary before overtime and deductions',
+			})
+		).toBeTruthy();
 		expect(mocks.apiGet).toHaveBeenCalledWith('/api/payroll/monthly-preview', {
 			employee_id: 11,
 			month: '2026-02-01',
 		});
 		expect(await screen.findByText('9.5')).toBeTruthy();
 		expect(screen.getByText('Basic')).toBeTruthy();
+		expect(
+			within(screen.getByText('Basic').closest('tr')!).getByText(
+				/Full amount × 9.5 payable days ÷ 23 working days/
+			)
+		).toBeTruthy();
 		expect(screen.getByText('HRA')).toBeTruthy();
 		expect(screen.getByText(/13,891/)).toBeTruthy();
 		expect(screen.getByText(/120 minutes/)).toBeTruthy();
