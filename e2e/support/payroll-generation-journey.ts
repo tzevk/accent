@@ -162,7 +162,10 @@ export async function expectSlipListedOnPayrollRun(
 	);
 	await page.getByLabel('Month:', { exact: true }).fill(fixture.monthSlug);
 	await slipsResponse;
+	await page.getByRole('tab', { name: 'Employees', exact: true }).click();
 	await expect(
-		page.getByRole('link', { name: employeeName, exact: true })
+		page
+			.getByRole('region', { name: 'Company payroll sheet' })
+			.getByRole('link', { name: employeeName, exact: true })
 	).toBeVisible();
 }

@@ -123,8 +123,8 @@ export function PayrollCalculationSnapshot({
 			<div className="rounded-lg border border-amber-200 bg-amber-50 p-3">
 				<h4 className="text-sm font-semibold text-amber-900">{heading}</h4>
 				<p className="mt-1 text-sm text-amber-900">
-					No calculation snapshot is recorded for this Payroll Slip. It is an
-					older draft: regenerate it explicitly before finalizing.
+					No calculation snapshot recorded. It is an older draft: regenerate it
+					before finalizing.
 				</p>
 			</div>
 		);
@@ -136,10 +136,9 @@ export function PayrollCalculationSnapshot({
 			<div className="rounded-lg border border-amber-200 bg-amber-50 p-3">
 				<h4 className="text-sm font-semibold text-amber-900">{heading}</h4>
 				<p className="mt-1 text-sm text-amber-900">
-					This Payroll Slip was calculated with snapshot version{' '}
-					{version == null ? 'unknown' : String(version)}, not the current
-					version {CURRENT_CALCULATION_SNAPSHOT_VERSION}. Regenerate it
-					explicitly before finalizing.
+					Snapshot version {version == null ? 'unknown' : String(version)}, not
+					the current version {CURRENT_CALCULATION_SNAPSHOT_VERSION}. Regenerate
+					it before finalizing.
 				</p>
 			</div>
 		);
@@ -151,8 +150,7 @@ export function PayrollCalculationSnapshot({
 		<div className="rounded-lg border border-gray-200 bg-white p-3">
 			<h4 className="text-sm font-semibold text-gray-900">{heading}</h4>
 			<p className="mt-1 text-sm text-gray-600">
-				Recorded calculation snapshot version{' '}
-				{CURRENT_CALCULATION_SNAPSHOT_VERSION}
+				Snapshot version {CURRENT_CALCULATION_SNAPSHOT_VERSION}
 				{payBasis ? (
 					<>
 						{' '}
@@ -185,12 +183,12 @@ export function PayrollCalculationSnapshot({
 			})}
 			{Array.isArray(parsed.allowances) && parsed.allowances.length > 0 && (
 				<p className="mt-2 text-sm text-gray-600">
-					{parsed.allowances.length} allowances recorded.
+					Allowances: {parsed.allowances.length}.
 				</p>
 			)}
 			{Array.isArray(parsed.recoveries) && parsed.recoveries.length > 0 && (
 				<p className="mt-2 text-sm text-gray-600">
-					{parsed.recoveries.length} recoveries recorded.
+					Recoveries: {parsed.recoveries.length}.
 				</p>
 			)}
 			{Array.isArray(parsed.adjustments) && parsed.adjustments.length > 0 && (
@@ -224,7 +222,7 @@ export function PayrollCalculationSnapshot({
 
 			<details className="mt-3">
 				<summary className="cursor-pointer text-sm font-medium text-[#64126D]">
-					Full calculation snapshot
+					Full snapshot
 				</summary>
 				<pre className="mt-2 max-h-96 overflow-auto rounded-lg bg-gray-50 p-3 text-xs text-gray-800">
 					{JSON.stringify(parsed, null, 2)}

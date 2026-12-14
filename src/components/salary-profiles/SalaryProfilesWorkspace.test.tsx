@@ -1880,12 +1880,21 @@ describe('SalaryProfileEditor', () => {
 
 		await openEditor();
 
-		expect(await screen.findByText(/Missing: Pay Basis/)).toBeInTheDocument();
 		expect(
-			screen.getByText(
-				/Choose Monthly earnings or Hourly wage in the agreement terms/
-			)
+			await screen.findByText('Payroll blocked — Pay Basis missing')
 		).toBeInTheDocument();
+		expect(
+			screen.getByText('Choose Monthly earnings or Hourly wage.')
+		).toBeInTheDocument();
+		expect(screen.queryByText(/Missing: Pay Basis/)).not.toBeInTheDocument();
+
+		await userEvent.click(
+			screen.getByRole('button', { name: 'Add pay terms' })
+		);
+		await waitFor(() => {
+			expect(screen.getByLabelText('Pay Basis')).not.toBeDisabled();
+			expect(screen.getByLabelText('Pay Basis')).toHaveFocus();
+		});
 	});
 
 	it('saves an hourly Pay Basis with its wage, whichever the Salary Type', async () => {

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { render, screen } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
 import {
 	PayrollRunRoster,
 	type PayrollRunRosterReadiness,
@@ -125,13 +125,18 @@ const liveReadiness: PayrollRunRosterReadiness = {
 
 describe('PayrollRunRoster', () => {
 	it('shows every stream, employment dates and partial months for the whole month', () => {
-		render(<PayrollRunRoster readiness={liveReadiness} monthLabel="October 2026" />);
+		render(
+			<PayrollRunRoster readiness={liveReadiness} monthLabel="October 2026" />
+		);
 
-		expect(screen.getByText('Payroll Run Roster — October 2026')).toBeTruthy();
+		expect(screen.getByText('Employees — October 2026')).toBeTruthy();
+		expect(screen.getByText('Updated now')).toBeTruthy();
 		// Both streams are listed; the slips stream filter is not applied here.
 		expect(screen.getAllByText('Contract').length).toBeGreaterThan(0);
 		expect(screen.getAllByText('Payroll').length).toBeGreaterThan(0);
-		expect(screen.getAllByText(/Unresolved agreement/).length).toBeGreaterThan(0);
+		expect(screen.getAllByText(/Unresolved agreement/).length).toBeGreaterThan(
+			0
+		);
 		// Employment dates and partial-month markers.
 		expect(screen.getAllByText(/2026-10-12/).length).toBeGreaterThan(0);
 		expect(screen.getByText(/Joins 2026-10-12/)).toBeTruthy();
@@ -141,21 +146,198 @@ describe('PayrollRunRoster', () => {
 	});
 
 	it('names blockers with corrective actions, including the other stream', () => {
-		render(<PayrollRunRoster readiness={liveReadiness} monthLabel="October 2026" />);
+		render(
+			<PayrollRunRoster readiness={liveReadiness} monthLabel="October 2026" />
+		);
 
+		expect(screen.getByText('Fix before finalizing')).toBeTruthy();
 		expect(screen.getAllByText(/Kabir Shah/).length).toBeGreaterThan(0);
-		expect(screen.getAllByText(/Create a Salary Profile for Kabir Shah/).length)
-			.toBeGreaterThan(0);
-		expect(screen.getAllByText(/Generate a Payroll Slip for Tara Menon/).length)
-			.toBeGreaterThan(0);
+		expect(
+			screen.getByText(/No Salary Profile covers 2026-10-01/)
+		).toBeTruthy();
+		// A salary blocker links to that employee's Salary Profile at this
+		// month instead of trailing the corrective action as prose.
+		expect(
+			screen.getByRole('link', { name: 'Salary Profiles for Kabir Shah' })
+		).toHaveAttribute(
+			'href',
+			'/admin/payroll/salary-profiles/12?date=2026-10-01'
+		);
+		expect(
+			screen.queryByText(/Create a Salary Profile for Kabir Shah/)
+		).toBeNull();
+		// A blocker with no other destination keeps its action as the short line.
+		expect(
+			screen.getAllByText(/Generate a Payroll Slip for Tara Menon/).length
+		).toBeGreaterThan(0);
+		// Without a callback there is no button to click.
+		expect(
+			screen.queryByRole('button', {
+				name: 'Generate Payroll Slip for Tara Menon',
+			})
+		).toBeNull();
 		expect(screen.getByText(/Left Before Month/)).toBeTruthy();
+	});
+
+	it('offers a Generate slip button for a missing slip and calls back with the blocker', () => {
+		const onGenerateSlip = vi.fn();
+		render(
+			<PayrollRunRoster
+				readiness={liveReadiness}
+				monthLabel="October 2026"
+				onGenerateSlip={onGenerateSlip}
+			/>
+		);
+
+		const button = screen.getByRole('button', {
+			name: 'Generate Payroll Slip for Tara Menon',
+		});
+		expect(button.textContent).toBe('Generate slip');
+		expect(
+			screen.queryByText(
+				/Generate a Payroll Slip for Tara Menon for this month\./
+			)
+		).toBeNull();
+		// The salary blocker beside it keeps its Salary Profiles link.
+		expect(
+			screen.getByRole('link', { name: 'Salary Profiles for Kabir Shah' })
+		).toBeTruthy();
+
+		fireEvent.click(button);
+		expect(onGenerateSlip).toHaveBeenCalledTimes(1);
+		expect(onGenerateSlip.mock.calls[0][0]).toMatchObject({
+			employee_id: 13,
+			name: 'Tara Menon',
+			code: 'missing_slip',
+		});
+	});
+
+	it('offers a Regenerate slip button for a stale blocker and calls back with the blocker', () => {
+		const onRegenerateSlip = vi.fn();
+		render(
+			<PayrollRunRoster
+				readiness={{
+					...liveReadiness,
+					blockers: [
+						{
+							employee_id: 11,
+							employee_code: 'EMP-1',
+							name: 'Asha Rao',
+							pay_stream: 'payroll',
+							code: 'stale_draft',
+							message: 'Saved draft is stale',
+							action: 'Regenerate the Payroll Slip for Asha Rao.',
+						},
+					],
+				}}
+				monthLabel="October 2026"
+				onRegenerateSlip={onRegenerateSlip}
+			/>
+		);
+
+		const button = screen.getByRole('button', {
+			name: 'Regenerate Payroll Slip for Asha Rao',
+		});
+		expect(button.textContent).toBe('Regenerate slip');
+		expect(
+			screen.queryByText(/Regenerate the Payroll Slip for Asha Rao\./)
+		).toBeNull();
+
+		fireEvent.click(button);
+		expect(onRegenerateSlip).toHaveBeenCalledTimes(1);
+		expect(onRegenerateSlip.mock.calls[0][0]).toMatchObject({
+			employee_id: 11,
+			name: 'Asha Rao',
+			code: 'stale_draft',
+		});
+	});
+
+	it('disables the Generate slip button while generate is disabled', () => {
+		const onGenerateSlip = vi.fn();
+		render(
+			<PayrollRunRoster
+				readiness={liveReadiness}
+				monthLabel="October 2026"
+				onGenerateSlip={onGenerateSlip}
+				generateDisabled
+			/>
+		);
+		expect(
+			screen.getByRole('button', {
+				name: 'Generate Payroll Slip for Tara Menon',
+			})
+		).toBeDisabled();
+	});
+
+	it('disables slip buttons for a frozen (locked) roster', () => {
+		const taraBlockers =
+			liveReadiness.roster?.members.find((member) => member.employee_id === 13)
+				?.blockers ?? [];
+		render(
+			<PayrollRunRoster
+				readiness={{
+					...liveReadiness,
+					basis: 'frozen',
+					blockers: taraBlockers.map((b) => ({
+						...b,
+						employee_id: 13,
+						employee_code: 'EMP-3',
+						name: 'Tara Menon',
+						pay_stream: 'contract' as const,
+					})),
+					roster: { ...liveReadiness.roster, basis: 'frozen' },
+				}}
+				monthLabel="October 2026"
+				onGenerateSlip={vi.fn()}
+			/>
+		);
+		expect(
+			screen.getByRole('button', {
+				name: 'Generate Payroll Slip for Tara Menon',
+			})
+		).toBeDisabled();
+	});
+
+	it('links a missing pay-basis blocker to Salary Profiles for that month', () => {
+		render(
+			<PayrollRunRoster
+				readiness={{
+					...liveReadiness,
+					blockers: [
+						{
+							employee_id: 11,
+							employee_code: 'EMP-1',
+							name: 'Asha Rao',
+							pay_stream: 'payroll',
+							code: 'pay_basis_missing',
+							message: 'Salary Profile 10 has no explicit Pay Basis',
+							action:
+								'Record Monthly earnings or an Hourly wage on Salary Profile 10 — payroll never infers pay from CTC.',
+						},
+					],
+				}}
+				monthLabel="October 2026"
+			/>
+		);
+
+		expect(
+			screen.getByText(
+				/Asha Rao \(EMP-1\) — Salary Profile 10 has no explicit Pay Basis/
+			)
+		).toBeTruthy();
+		expect(
+			screen.getByRole('link', { name: 'Salary Profiles for Asha Rao' })
+		).toHaveAttribute(
+			'href',
+			'/admin/payroll/salary-profiles/11?date=2026-10-01&stream=payroll'
+		);
+		expect(screen.queryByText(/payroll never infers pay from CTC/)).toBeNull();
 	});
 
 	it('presents a frozen roster as saved history, not live data', () => {
 		const taraBlockers =
-			liveReadiness.roster?.members.find(
-				(member) => member.employee_id === 13
-			)?.blockers ?? [];
+			liveReadiness.roster?.members.find((member) => member.employee_id === 13)
+				?.blockers ?? [];
 		const frozen: PayrollRunRosterReadiness = {
 			...liveReadiness,
 			basis: 'frozen',
@@ -176,6 +358,7 @@ describe('PayrollRunRoster', () => {
 		render(<PayrollRunRoster readiness={frozen} monthLabel="October 2026" />);
 
 		expect(screen.getByText(/Saved at finalization/)).toBeTruthy();
+		expect(screen.getByText(/2026-11-01 09:00:00/)).toBeTruthy();
 		expect(screen.getByText(/version 2/)).toBeTruthy();
 		expect(screen.getAllByText(/2026-10-12/).length).toBeGreaterThan(0);
 	});

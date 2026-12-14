@@ -118,7 +118,7 @@ export function PayrollAdjustmentForm({
 				}
 			} catch {
 				if (!cancelled) {
-					setError('Paid Payroll Slips could not be loaded.');
+					setError('Could not load paid Payroll Slips.');
 				}
 			}
 			await loadAdjustments();
@@ -160,13 +160,13 @@ export function PayrollAdjustmentForm({
 			const recorded = res.data;
 			setSuccess(
 				recorded
-					? `Payroll adjustment recorded: ${recorded.amount} for ${monthInput}.`
-					: 'Payroll adjustment recorded.'
+					? `Adjustment recorded: ${recorded.amount} · ${monthInput}.`
+					: 'Adjustment recorded.'
 			);
 			if (recorded?.destination?.status === 'unavailable') {
 				setDestinationWarning(
 					recorded.destination.message ??
-						'The target month cannot receive this adjustment yet.'
+						'Target month cannot receive this adjustment yet.'
 				);
 			}
 			// Only a recorded success rotates the key; a retry after a
@@ -198,9 +198,6 @@ export function PayrollAdjustmentForm({
 			>
 				Payroll adjustments
 			</h3>
-			<p className="mt-1 text-sm text-muted-foreground">
-				Apply a correction to a later open month without changing the paid slip.
-			</p>
 
 			<form
 				onSubmit={handleSubmit}
@@ -211,7 +208,7 @@ export function PayrollAdjustmentForm({
 						htmlFor="payroll-adjustment-original-slip"
 						className="block text-sm font-medium text-foreground"
 					>
-						Original paid Payroll Slip
+						Paid Payroll Slip
 					</label>
 					<select
 						id="payroll-adjustment-original-slip"
@@ -252,7 +249,7 @@ export function PayrollAdjustmentForm({
 						htmlFor="payroll-adjustment-amount"
 						className="block text-sm font-medium text-foreground"
 					>
-						Adjustment amount
+						Amount
 					</label>
 					<input
 						id="payroll-adjustment-amount"
@@ -276,7 +273,6 @@ export function PayrollAdjustmentForm({
 						type="text"
 						className={inputClass}
 						value={reason}
-						placeholder="Why this correction is needed"
 						onChange={(e) => setReason(e.target.value)}
 					/>
 				</div>
@@ -320,7 +316,7 @@ export function PayrollAdjustmentForm({
 							) : item.destination?.status === 'unavailable' ? (
 								<> · {item.destination.message}</>
 							) : (
-								<> · Waiting for the target month slip</>
+								<> · Waiting for target slip</>
 							)}
 						</li>
 					))}

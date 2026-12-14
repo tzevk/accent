@@ -257,9 +257,69 @@ export async function expectFrozenIdentityAtFinancialEnd(
 	);
 }
 
-/** The existing Payroll Slip document opened through the Full Name link. */
+/** The exact Payroll Slip tab labels; the panels are named from them. */
+export type SlipTabLabel =
+	| 'Details'
+	| 'Payment Days'
+	| 'Earnings & Deductions'
+	| 'Net Pay Info'
+	| 'Print Preview';
+
+/**
+ * Select one Payroll Slip tab through the real tab strip and return its
+ * visible panel. PayrollTabs keeps every panel mounted but hidden, so the
+ * role query scopes each assertion to the selected panel.
+ */
+export async function openSlipTab(
+	page: Page,
+	label: SlipTabLabel
+): Promise<Locator> {
+	const tab = page
+		.getByRole('tablist', { name: 'Payroll Slip' })
+		.getByRole('tab', { name: label, exact: true });
+	await expect(tab).toBeVisible();
+	await tab.click();
+	await expect(tab).toHaveAttribute('aria-selected', 'true');
+	const panel = page.getByRole('tabpanel', { name: label, exact: true });
+	await expect(panel).toBeVisible();
+	return panel;
+}
+
+function escapeRegExp(value: string): string {
+	return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * One stored amount as the slip can print it: en-IN grouped numbers with an
+ * optional rupee mark, or the plain two-decimal form the document uses.
+ */
+export function storedMoneyPattern(value: number): RegExp {
+	const grouped = new Intl.NumberFormat('en-IN', {
+		minimumFractionDigits: 2,
+		maximumFractionDigits: 2,
+	}).format(value);
+	const forms = [...new Set([grouped, value.toFixed(2)])]
+		.map(escapeRegExp)
+		.join('|');
+	return new RegExp(`(?:₹\\s?)?(?:${forms})(?!\\d)`);
+}
+
+/** One saved day count, printed with or without a two-decimal suffix. */
+export function storedCountPattern(value: number): RegExp {
+	const forms = [...new Set([String(value), value.toFixed(2)])]
+		.map(escapeRegExp)
+		.join('|');
+	return new RegExp(`(?<![\\d.,])(?:${forms})(?![\\d.])`);
+}
+
+/**
+ * The existing Payroll Slip document opened through the Full Name link. Now
+ * that the slip page is tabbed, its content is asserted inside Print Preview
+ * while the URL still proves the originating run period.
+ */
 export async function expectSlipDocument(
 	page: Page,
+	preview: Locator,
 	fixture: PayrollReviewFixture
 ): Promise<void> {
 	await expect(page).toHaveURL(
@@ -273,7 +333,10 @@ export async function expectSlipDocument(
 		page.getByRole('heading', { name: 'Payroll Slip', exact: true })
 	).toBeVisible();
 	await expect(
-		page.getByRole('cell', { name: fixture.employee.fullName, exact: true })
+		preview.getByRole('cell', {
+			name: fixture.employee.fullName,
+			exact: true,
+		})
 	).toBeVisible();
 	const monthHeading = new Intl.DateTimeFormat('en-IN', {
 		month: 'long',
@@ -282,24 +345,24 @@ export async function expectSlipDocument(
 		.format(new Date(`${fixture.month}T00:00:00`))
 		.toUpperCase();
 	await expect(
-		page.getByText(`PAYROLL SLIP FOR THE MONTH OF ${monthHeading}`, {
+		preview.getByText(`PAYROLL SLIP FOR THE MONTH OF ${monthHeading}`, {
 			exact: true,
 		})
 	).toBeVisible();
 	// The existing document keeps its plain two-decimal amounts, not grid currency.
 	await expect(
-		page.getByText('TOTAL DEDUCTION', { exact: true })
+		preview.getByText('TOTAL DEDUCTION', { exact: true })
 	).toBeVisible();
 	await expect(
-		page.getByText(fixture.expected.money.totalDeductions.toFixed(2), {
+		preview.getByText(fixture.expected.money.totalDeductions.toFixed(2), {
 			exact: true,
 		})
 	).toBeVisible();
 	await expect(
-		page.getByText('NET SALARY PAYABLE', { exact: true })
+		preview.getByText('NET SALARY PAYABLE', { exact: true })
 	).toBeVisible();
 	await expect(
-		page.getByText(fixture.expected.money.netSal.toFixed(2), { exact: true })
+		preview.getByText(fixture.expected.money.netSal.toFixed(2), { exact: true })
 	).toBeVisible();
 }
 

@@ -1,6 +1,7 @@
 'use client';
 
 import type { ReactNode } from 'react';
+import { AlertTriangle } from 'lucide-react';
 import { cn } from '@/lib/cn';
 import { formatCurrency } from '@/lib/format';
 import type {
@@ -101,9 +102,16 @@ function PayTermsValue({
 	const nextStep = agreement.actions.includes('correct')
 		? 'Correct this agreement to add it.'
 		: 'Add it in a new Salary Revision.';
+	const missingActions = payTermMissingActions(agreement).filter(
+		({ field }) =>
+			!(agreement.classification === 'current' && field === 'pay_basis')
+	);
+	if (missingActions.length === 0 && terms.conflicting_fields.length === 0) {
+		return null;
+	}
 	return (
 		<div className="space-y-0.5">
-			{payTermMissingActions(agreement).map(({ field, label, action }) => (
+			{missingActions.map(({ field, label, action }) => (
 				<p key={field} className="text-xs font-medium text-amber-900">
 					Missing: {label} — {action} {nextStep}
 				</p>
@@ -116,6 +124,65 @@ function PayTermsValue({
 						.join(', ')}{' '}
 					— correct the agreement terms. {nextStep}
 				</p>
+			)}
+		</div>
+	);
+}
+
+function PayBasisBlockedCallout({
+	agreement,
+	busy,
+	canCorrect,
+	canRevise,
+	onCorrect,
+	onRevise,
+}: {
+	agreement: SalaryTimelineAgreementDto;
+	busy: boolean;
+	canCorrect: boolean;
+	canRevise: boolean;
+	onCorrect: (agreement: SalaryTimelineAgreementDto) => void;
+	onRevise: (agreement: SalaryTimelineAgreementDto) => void;
+}) {
+	const addPayTerms = () => {
+		if (canCorrect) {
+			onCorrect(agreement);
+		} else if (canRevise) {
+			onRevise(agreement);
+		} else {
+			return;
+		}
+		window.requestAnimationFrame(() => {
+			document.getElementById('salary-pay-basis')?.focus();
+		});
+	};
+
+	return (
+		<div className="mb-3 flex flex-wrap items-center gap-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-3 dark:border-amber-700 dark:bg-amber-950">
+			<AlertTriangle
+				aria-hidden="true"
+				className="h-5 w-5 shrink-0 text-amber-700 dark:text-amber-300"
+			/>
+			<div className="min-w-0 flex-1">
+				<p className="text-base font-bold text-amber-950 dark:text-amber-100">
+					Payroll blocked — Pay Basis missing
+				</p>
+				<p className="text-sm text-amber-900 dark:text-amber-200">
+					Choose Monthly earnings or Hourly wage.
+				</p>
+			</div>
+			{(canCorrect || canRevise) && (
+				<button
+					type="button"
+					disabled={busy}
+					onClick={addPayTerms}
+					className={cn(
+						ACTION_BUTTON_CLASS,
+						'bg-primary px-4 text-sm text-primary-foreground hover:bg-primary/90'
+					)}
+				>
+					Add pay terms
+				</button>
 			)}
 		</div>
 	);
@@ -206,6 +273,12 @@ export function SalaryProfileHistory({
 											canUpdate && agreement.actions.includes('revise');
 										const canCancel =
 											canDelete && agreement.actions.includes('cancel');
+										const payTerms = agreement.pay_terms;
+										const missingPayBasis =
+											current &&
+											payTerms !== undefined &&
+											!payTerms.complete &&
+											payTerms.missing_fields.includes('pay_basis');
 										return (
 											<li
 												key={agreementKey(agreement)}
@@ -214,6 +287,16 @@ export function SalaryProfileHistory({
 													current && 'px-3 sm:px-4'
 												)}
 											>
+												{missingPayBasis && (
+													<PayBasisBlockedCallout
+														agreement={agreement}
+														busy={busy}
+														canCorrect={canCorrect}
+														canRevise={canRevise}
+														onCorrect={onCorrect}
+														onRevise={onRevise}
+													/>
+												)}
 												<div className="flex min-w-0 flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
 													<div className="min-w-0 space-y-1.5">
 														<div className="flex flex-wrap items-center gap-2">

@@ -69,6 +69,18 @@ function payBasisLabel(preview: PayrollOvertimePreviewData): string {
 	return 'Pay Basis not recorded';
 }
 
+function uniqueBlockers(
+	blockers: PayrollOvertimePreviewData['blockers']
+): PayrollOvertimePreviewData['blockers'] {
+	const seen = new Set<string>();
+	return blockers.filter((blocker) => {
+		const key = `${blocker.code}|${blocker.date ?? ''}|${blocker.message}`;
+		if (seen.has(key)) return false;
+		seen.add(key);
+		return true;
+	});
+}
+
 export function PayrollOvertimePreview({
 	month,
 	monthLabel,
@@ -150,14 +162,12 @@ export function PayrollOvertimePreview({
 		>
 			<h3
 				id="payroll-overtime-preview-heading"
-				className="text-sm font-semibold text-foreground"
+				className="scroll-mt-20 text-sm font-semibold text-foreground"
 			>
 				Daily overtime preview{monthLabel ? ` — ${monthLabel}` : ''}
 			</h3>
-			<p className="mt-1 text-sm text-muted-foreground">
-				Overtime starts after eight hours each day. The whole daily excess is
-				paid at the normal hourly wage once it reaches two hours; a shorter
-				excess is recorded but unpaid.
+			<p className="mt-1 text-xs text-muted-foreground">
+				2h minimum per day above 8h, paid at the normal rate.
 			</p>
 
 			{members.length === 0 ? (
@@ -207,27 +217,46 @@ export function PayrollOvertimePreview({
 
 					{!loading && !error && preview && (
 						<>
-							<p className="mt-3 text-sm text-foreground">
-								<strong>{preview.employee?.name}</strong> —{' '}
-								{payBasisLabel(preview)}.{' '}
-								{preview.pay_basis === 'hourly'
-									? hourlyWage !== null
-										? `Hourly wage ${formatCurrency(hourlyWage)}/hour.`
-										: 'Hourly wage missing.'
-									: preview.pay_basis === 'monthly'
-										? monthlyEarnings !== null
-											? `Monthly earnings ${formatCurrency(monthlyEarnings)}.`
-											: 'Monthly earnings missing.'
-										: ''}{' '}
-								{preview.pay_basis === 'monthly' &&
-									(normalHourlyRate !== null
-										? `Normal hourly wage ${formatCurrency(normalHourlyRate)}/hour.`
-										: monthlyEarnings !== null
-											? 'Normal hourly wage unavailable: scheduled working days are unknown.'
-											: '')}
-							</p>
-
 							<dl className="mt-3 flex flex-wrap gap-x-6 gap-y-3 text-sm">
+								<div>
+									<dt className="text-muted-foreground">Pay basis</dt>
+									<dd className="font-semibold text-foreground">
+										{payBasisLabel(preview)}
+									</dd>
+								</div>
+								{preview.pay_basis === 'hourly' && (
+									<div>
+										<dt className="text-muted-foreground">Hourly wage</dt>
+										<dd className="font-semibold text-foreground">
+											{hourlyWage !== null
+												? `${formatCurrency(hourlyWage)}/hour`
+												: 'Missing'}
+										</dd>
+									</div>
+								)}
+								{preview.pay_basis === 'monthly' && (
+									<div>
+										<dt className="text-muted-foreground">Monthly earnings</dt>
+										<dd className="font-semibold text-foreground">
+											{monthlyEarnings !== null
+												? formatCurrency(monthlyEarnings)
+												: 'Missing'}
+										</dd>
+									</div>
+								)}
+								{preview.pay_basis === 'monthly' &&
+									(normalHourlyRate !== null || monthlyEarnings !== null) && (
+										<div>
+											<dt className="text-muted-foreground">
+												Normal hourly wage
+											</dt>
+											<dd className="font-semibold text-foreground">
+												{normalHourlyRate !== null
+													? `${formatCurrency(normalHourlyRate)}/hour`
+													: 'Unavailable: scheduled working days unknown'}
+											</dd>
+										</div>
+									)}
 								<div>
 									<dt className="text-muted-foreground">Recorded time</dt>
 									<dd className="font-semibold text-foreground">
@@ -290,15 +319,19 @@ export function PayrollOvertimePreview({
 							{preview.blockers.length > 0 && (
 								<div className="mt-4 rounded-md border border-amber-200 bg-amber-50 p-3">
 									<h4 className="text-sm font-semibold text-amber-900">
-										Overtime preview blockers
+										Blockers
 									</h4>
 									<ul className="mt-1 list-disc space-y-1 pl-5 text-sm text-amber-900">
-										{preview.blockers.map((blocker, index) => (
+										{uniqueBlockers(preview.blockers).map((blocker, index) => (
 											<li
 												key={`${blocker.code}-${blocker.date ?? 'month'}-${index}`}
 											>
 												{blocker.message}
-												{blocker.action && <> Action: {blocker.action}</>}
+												{blocker.action && (
+													<span className="block text-amber-800">
+														{blocker.action}
+													</span>
+												)}
 											</li>
 										))}
 									</ul>
@@ -339,12 +372,6 @@ export function PayrollOvertimePreview({
 														{formatMinutes(
 															day.minutes ?? day.candidate_minutes
 														)}
-														{day.needs_review &&
-															day.candidate_minutes !== null && (
-																<span className="block text-xs text-amber-800">
-																	Needs review
-																</span>
-															)}
 													</td>
 													<td className="px-2 py-2 text-gray-800">
 														{formatMinutes(

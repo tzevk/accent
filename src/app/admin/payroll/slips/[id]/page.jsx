@@ -9,6 +9,8 @@ import { Button } from '@/components/ui/button';
 import Navbar from '@/components/Navbar';
 import { InlineSpinner } from '@/components/LoadingSpinner';
 import PayrollSlipDocument from '@/components/payroll/PayrollSlipDocument';
+import { PayrollTabs } from '@/components/payroll/PayrollTabs';
+import PayrollSlipDetails from '@/components/payroll/PayrollSlipDetails';
 import { formatMonth } from '@/lib/format';
 import { apiGet } from '@/lib/api-client';
 import { downloadFile } from '@/lib/download';
@@ -17,8 +19,10 @@ import { ArrowLeft, Download, Printer } from 'lucide-react';
 import { useSearchParams } from 'next/navigation';
 /**
  * Single Payroll Slip — the focused inspect/print view for one slip id.
- * Reached from the Payroll Run dashboard's rows; the document itself is
- * PayrollSlipDocument, so the slip has exactly one rendering.
+ * Reached from the Payroll Run dashboard's rows or the Payroll Slips
+ * directory. The recorded slip is read in tabs (PayrollSlipDetails); the
+ * printable document is PayrollSlipDocument, shown in Print Preview and
+ * again in a print-only copy, so printing from any tab prints the slip.
  */
 export default function PayrollSlipDetailPage() {
 	return (
@@ -39,6 +43,7 @@ function SlipDetail() {
 
 	const [downloadError, setDownloadError] = useState('');
 	const [downloading, setDownloading] = useState(false);
+	const [activeTab, setActiveTab] = useState('details');
 
 	const slipQuery = useQuery({
 		queryKey: ['payroll', 'slip', slipId],
@@ -74,12 +79,13 @@ function SlipDetail() {
 		}
 	};
 
+	const fromRun = paramsFromList.get('from') === 'run';
 	const back = fromDirectory
 		? `/admin/payroll/slips?${directory}`
-		: paramsFromList.has('month')
-			? `/admin/payroll?${period}`
+		: fromRun || paramsFromList.has('month')
+			? `/admin/payroll?${period}&view=employees`
 			: slip?.month
-				? `/admin/payroll?month=${slip.month.slice(0, 7)}&stream=${slip.salary_context?.salary_type === 'contract' ? 'contract' : 'payroll'}`
+				? `/admin/payroll?month=${slip.month.slice(0, 7)}&stream=${slip.salary_context?.salary_type === 'contract' ? 'contract' : 'payroll'}&view=employees`
 				: '/admin/payroll';
 	return (
 		<div className="mx-auto w-full min-w-0 max-w-5xl px-4 pb-10 pt-6 text-foreground sm:px-6 print:max-w-none print:p-0">
@@ -144,14 +150,69 @@ function SlipDetail() {
 				</p>
 			)}
 			{slip && (
-				<div
-					className="overflow-x-auto print:overflow-visible"
-					role="region"
-					aria-label="Payroll slip document"
-					tabIndex={0}
-				>
-					<PayrollSlipDocument slip={slip} />
-				</div>
+				<>
+					<div className="print:hidden">
+						<PayrollTabs
+							label="Payroll Slip"
+							active={activeTab}
+							onChange={setActiveTab}
+							items={[
+								{
+									id: 'details',
+									label: 'Details',
+									content: <PayrollSlipDetails slip={slip} section="details" />,
+								},
+								{
+									id: 'payment-days',
+									label: 'Payment Days',
+									content: (
+										<PayrollSlipDetails slip={slip} section="payment-days" />
+									),
+								},
+								{
+									id: 'earnings-deductions',
+									label: 'Earnings & Deductions',
+									content: (
+										<PayrollSlipDetails
+											slip={slip}
+											section="earnings-deductions"
+										/>
+									),
+								},
+								{
+									id: 'net-pay-info',
+									label: 'Net Pay Info',
+									content: (
+										<PayrollSlipDetails slip={slip} section="net-pay-info" />
+									),
+								},
+								{
+									id: 'print-preview',
+									label: 'Print Preview',
+									content: (
+										<div
+											className="overflow-x-auto print:overflow-visible"
+											role="region"
+											aria-label="Payroll slip document"
+											tabIndex={0}
+										>
+											<PayrollSlipDocument slip={slip} />
+										</div>
+									),
+								},
+							]}
+						/>
+					</div>
+					{/* Print-only copy: hidden on screen, so window.print() from any
+					    tab prints the full document, not the open panel. */}
+					<div
+						className="hidden print:block"
+						role="region"
+						aria-label="Payroll slip document"
+					>
+						<PayrollSlipDocument slip={slip} />
+					</div>
+				</>
 			)}
 		</div>
 	);

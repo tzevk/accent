@@ -11,7 +11,6 @@ import {
 	type ExpandedState,
 } from '@tanstack/react-table';
 import {
-	ArrowRightIcon,
 	CheckCircleIcon,
 	ChevronDownIcon,
 	ChevronRightIcon,
@@ -334,17 +333,6 @@ function AttendanceSection({
 					)}
 				</div>
 			)}
-			<p className="mt-3 text-xs leading-relaxed text-foreground">
-				Company Days Paid = Days Present + Leave + Paid Holiday + WeekOff ={' '}
-				{formatNumber(buckets.days_paid)}. It is an attendance credit; it is not
-				the salary Payable Day. Payable Day counts Present-equivalent working
-				days: P = 1, HD = 0.5 and paid leave = 1; Holidays, Weekly Off, absence
-				and unpaid leave count 0.
-			</p>
-			<p className="mt-1 text-xs leading-relaxed text-foreground">
-				OT Hours use the existing payable-overtime gate and are not Logged
-				Hours. They never add days or change pay.
-			</p>
 		</section>
 	);
 }
@@ -363,8 +351,7 @@ function DeductionDetailsList({
 				Recorded deductions
 			</h4>
 			<p className="mt-1 text-xs text-muted-foreground">
-				Extra recorded deductions that the company columns do not show appear
-				here. They are already part of the stored TOTAL DED.
+				Already part of the stored TOTAL DED.
 			</p>
 			{recorded.length === 0 ? (
 				<p className="mt-2 text-xs text-muted-foreground">
@@ -488,14 +475,8 @@ function ExpandedDetails({
 							className="h-5 w-5 shrink-0 text-primary"
 							aria-hidden="true"
 						/>
-						Current attendance — generated payroll amounts are unchanged
+						Current attendance
 					</h3>
-					<p className="mt-1 max-w-3xl text-xs leading-relaxed text-muted-foreground">
-						Attendance counts come from the month&apos;s current Attendance
-						Records. They can change after the Payroll Slip was generated. The
-						amounts in this sheet are the recorded Payroll Slip snapshot and do
-						not change with attendance.
-					</p>
 				</div>
 				<button
 					type="button"
@@ -539,10 +520,6 @@ function ExpandedDetails({
 							<span>No payment date recorded.</span>
 						)}
 					</div>
-					<p className="mt-2 text-xs text-muted-foreground">
-						Payment state is recorded on the Payroll Slip and does not change
-						the amounts in this sheet.
-					</p>
 				</section>
 			</div>
 
@@ -609,21 +586,23 @@ export function PayrollCompanySheetGrid({
 								>
 									{cell.state === 'text' ? cell.value : 'Not available'}
 								</Link>
-								<span
-									className={cn(
-										'mt-0.5 inline-flex rounded-full px-1.5 py-0 text-[11px] font-medium',
-										status.badge
-									)}
-								>
-									{status.label}
-								</span>
-								<Link
-									href={href}
-									className="ml-2 inline-flex text-xs font-medium text-primary underline underline-offset-2 focus-visible:ring-2 focus-visible:ring-ring"
-								>
-									View slip
-									<span className="sr-only"> for {employeeName(sheet)}</span>
-								</Link>
+								<div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+									<span
+										className={cn(
+											'inline-flex rounded-full px-1.5 py-0 text-[11px] font-medium',
+											status.badge
+										)}
+									>
+										{status.label}
+									</span>
+									<Link
+										href={href}
+										className="inline-flex text-xs font-medium text-primary underline underline-offset-2 focus-visible:ring-2 focus-visible:ring-ring"
+									>
+										View slip{' '}
+										<span className="sr-only">for {employeeName(sheet)}</span>
+									</Link>
+								</div>
 							</div>
 						);
 					}
@@ -649,15 +628,9 @@ export function PayrollCompanySheetGrid({
 
 	return (
 		<div className="relative rounded-b-xl" style={SHEET_WIDTH_STYLE}>
-			<div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted px-3 py-2">
-				<p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-					<ArrowRightIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
-					Scroll horizontally for all 51 company columns. Employee Code and Full
-					Name stay frozen.
-				</p>
+			<div className="border-b border-border bg-muted px-3 py-2">
 				<p className="text-xs text-muted-foreground">
-					Attendance is current evidence; amounts are the generated Payroll
-					Slip.
+					Live attendance · Saved pay
 				</p>
 			</div>
 

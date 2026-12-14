@@ -47,9 +47,7 @@ describe('PayrollCalculationSnapshot — inspect the recorded calculation (#510)
 				name: /^Calculation snapshot — Asha Rao$/,
 			})
 		).toBeTruthy();
-		const summaryLine = screen.getByText(
-			/Recorded calculation snapshot version 1/
-		);
+		const summaryLine = screen.getByText(/Snapshot version 1/);
 		expect(summaryLine.textContent).toContain('Pay basis: monthly');
 		expect(visibleValueForTerm('pay_basis')).toBe('monthly');
 		expect(visibleValueForTerm('monthly_earnings')).toBe('40000.00');
@@ -107,9 +105,9 @@ describe('PayrollCalculationSnapshot — inspect the recorded calculation (#510)
 		expect(screen.getByText(/Payroll adjustments/)).toBeTruthy();
 		// The reason also appears in the full JSON dump below, so the visible
 		// adjustment line is proven by presence, not uniqueness.
-		expect(
-			screen.getAllByText(/Loan recovered twice/).length
-		).toBeGreaterThan(0);
+		expect(screen.getAllByText(/Loan recovered twice/).length).toBeGreaterThan(
+			0
+		);
 		expect(screen.getByText(/Original slip #99/)).toBeTruthy();
 		expect(visibleValueForTerm('adjustment_amount')).toBe('-500');
 	});
@@ -120,30 +118,26 @@ describe('PayrollCalculationSnapshot — inspect the recorded calculation (#510)
 		expect(
 			screen.getByRole('heading', { name: /^Calculation snapshot$/ })
 		).toBeTruthy();
+		expect(screen.getByText(/No calculation snapshot recorded\./)).toBeTruthy();
 		expect(
 			screen.getByText(
-				/No calculation snapshot is recorded for this Payroll Slip\./
-			)
-		).toBeTruthy();
-		expect(
-			screen.getByText(
-				/It is an older draft: regenerate it explicitly before finalizing\./
+				/It is an older draft: regenerate it before finalizing\./
 			)
 		).toBeTruthy();
 	});
 
 	it('flags a snapshot from an older version instead of presenting it as current', () => {
 		render(
-			<PayrollCalculationSnapshot snapshot={{ version: 0, pay_basis: 'monthly' }} />
+			<PayrollCalculationSnapshot
+				snapshot={{ version: 0, pay_basis: 'monthly' }}
+			/>
 		);
 
 		expect(
 			screen.getByRole('heading', { name: /^Calculation snapshot$/ })
 		).toBeTruthy();
 		expect(
-			screen.getByText(
-				/calculated with snapshot version 0, not the current version 1\./
-			)
+			screen.getByText(/Snapshot version 0, not the current version 1\./)
 		).toBeTruthy();
 	});
 });

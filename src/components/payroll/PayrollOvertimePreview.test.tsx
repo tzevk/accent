@@ -91,12 +91,12 @@ describe('PayrollOvertimePreview', () => {
 		expect(await screen.findByText(/Asha Rao/)).toBeInTheDocument();
 		expect(screen.getByText(/Monthly agreement/)).toBeInTheDocument();
 		expect(
-			screen.getByText(/Monthly earnings ₹40,000\.00/)
+			screen.getByText('Monthly earnings', { selector: 'dt' })
 		).toBeInTheDocument();
-		expect(
-			screen.getByText(/Normal hourly wage ₹250\.00\/hour/)
-		).toBeInTheDocument();
-		expect(screen.getByText(/once it reaches two hours/)).toBeInTheDocument();
+		expect(screen.getByText('₹40,000.00')).toBeInTheDocument();
+		expect(screen.getByText('Normal hourly wage')).toBeInTheDocument();
+		expect(screen.getByText('₹250.00/hour')).toBeInTheDocument();
+		expect(screen.getByText(/2h minimum per day above 8h/)).toBeInTheDocument();
 		expect(screen.getAllByText('8h 00m').length).toBeGreaterThan(0);
 		expect(screen.getAllByText('2h 00m').length).toBeGreaterThan(0);
 		expect(screen.getAllByText('Recorded time').length).toBeGreaterThan(0);
@@ -176,7 +176,7 @@ describe('PayrollOvertimePreview', () => {
 		expect(await screen.findByText(/Hourly wage/)).toBeInTheDocument();
 		expect(screen.getAllByText(/1,600\.00/).length).toBeGreaterThan(0);
 		expect(screen.getAllByText(/600\.00/).length).toBeGreaterThan(0);
-		expect(screen.getByText(/Hourly wage ₹200\.00\/hour/)).toBeInTheDocument();
+		expect(screen.getByText('₹200.00/hour')).toBeInTheDocument();
 		expect(screen.queryByText(/Overtime rate/)).not.toBeInTheDocument();
 		// Per-day regular pay column and the combined hourly total.
 		expect(
@@ -264,8 +264,8 @@ describe('PayrollOvertimePreview', () => {
 		expect(
 			screen.getByText(/Hourly wage is missing from the Salary Profile/)
 		).toBeInTheDocument();
-		expect(screen.getByText(/Needs review/)).toBeInTheDocument();
-		expect(screen.getByText(/Hourly wage missing/)).toBeInTheDocument();
+		expect(screen.getByText(/needs review/i)).toBeInTheDocument();
+		expect(screen.getByText('Missing')).toBeInTheDocument();
 	});
 
 	it('shows candidate regular pay for review but no priced hourly total while unresolved', async () => {

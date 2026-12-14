@@ -80,17 +80,12 @@ export function MonthlyPayrollPreview({
 			className="border-t border-border py-5"
 		>
 			<div className="flex flex-wrap items-end justify-between gap-3">
-				<div>
-					<h2
-						id="monthly-payroll-preview-heading"
-						className="text-base font-semibold text-foreground"
-					>
-						Monthly earnings preview
-					</h2>
-					<p className="mt-1 max-w-2xl text-sm text-muted-foreground">
-						Monthly earnings exclude overtime.
-					</p>
-				</div>
+				<h2
+					id="monthly-payroll-preview-heading"
+					className="text-base font-semibold text-foreground"
+				>
+					Monthly earnings preview
+				</h2>
 				{members.length > 0 ? (
 					<div className="min-w-0 max-w-full sm:min-w-52">
 						<label
@@ -157,6 +152,8 @@ export function MonthlyPayrollPreview({
 							['Paid leave days', String(preview.paid_leave_days)],
 							['Unpaid leave days', String(preview.unpaid_leave_days)],
 							['Absent days', String(preview.absent_days)],
+							['Half days', String(preview.half_days)],
+							['Project time', hoursText(preview.project_minutes_known)],
 						].map(([label, value]) => (
 							<div key={label} className="border-b border-border py-2">
 								<dt className="text-xs text-muted-foreground">{label}</dt>
@@ -166,14 +163,6 @@ export function MonthlyPayrollPreview({
 							</div>
 						))}
 					</dl>
-
-					<p className="mt-3 text-sm text-muted-foreground">
-						Employed {preview.employment.clip_start ?? '—'} –{' '}
-						{preview.employment.clip_end ?? '—'} in this month. Half days:{' '}
-						{preview.half_days}. Project time recorded:{' '}
-						{hoursText(preview.project_minutes_known)} — project time does not
-						change monthly earnings.
-					</p>
 
 					<div className="mt-4 overflow-x-auto">
 						<table className="w-full text-left text-sm">

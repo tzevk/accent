@@ -383,6 +383,7 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 		await expect(
 			page.getByRole('heading', { name: /^Payroll Run/ })
 		).toBeVisible();
+		await page.getByRole('tab', { name: 'Employees', exact: true }).click();
 		const slipsRead = page.waitForResponse(
 			(response) =>
 				new URL(response.url()).pathname === '/api/payroll/slips' &&
@@ -390,6 +391,9 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 		);
 		await page.getByLabel('Month:', { exact: true }).fill(fixture.monthSlug);
 		expect((await slipsRead).ok()).toBe(true);
+		const companySheet = page.getByRole('region', {
+			name: 'Company payroll sheet',
+		});
 		for (const [employee, net] of [
 			[fixture.monthly, monthlyNet],
 			[fixture.hourly, hourlyNet],
@@ -399,7 +403,7 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 				(slip) => slip.employeeId === employee.id
 			);
 			if (!recorded) throw new Error(`No recorded slip for ${employee.name}.`);
-			const row = page.getByRole('row').filter({
+			const row = companySheet.getByRole('row').filter({
 				has: page.getByRole('link', {
 					name: employee.name,
 					exact: true,
@@ -474,7 +478,16 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 			await expect(
 				page.getByRole('heading', { name: 'Payroll Slip', exact: true })
 			).toBeVisible();
-			const earningsRow = page.getByRole('row').filter({ hasText: label });
+			await page
+				.getByRole('tab', { name: 'Print Preview', exact: true })
+				.click();
+			const slipDocument = page.getByRole('region', {
+				name: 'Payroll slip document',
+			});
+			await expect(slipDocument).toBeVisible();
+			const earningsRow = slipDocument
+				.getByRole('row')
+				.filter({ hasText: label });
 			await expect(earningsRow).toContainText(amount.toFixed(2));
 		}
 

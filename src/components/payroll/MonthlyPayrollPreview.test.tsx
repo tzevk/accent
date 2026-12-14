@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -17,11 +17,34 @@ const readyPreview = {
 	monthly_earnings_full: 31500,
 	monthly_earnings_prorated: 13891.3,
 	components: [
-		{ code: 'basic', label: 'Basic', full_amount: 20000, depends_on_payment_days: true, prorated_amount: 8260.87 },
-		{ code: 'hra', label: 'HRA', full_amount: 10000, depends_on_payment_days: true, prorated_amount: 4130.43 },
-		{ code: 'transport', label: 'Transport', full_amount: 1500, depends_on_payment_days: false, prorated_amount: 1500 },
+		{
+			code: 'basic',
+			label: 'Basic',
+			full_amount: 20000,
+			depends_on_payment_days: true,
+			prorated_amount: 8260.87,
+		},
+		{
+			code: 'hra',
+			label: 'HRA',
+			full_amount: 10000,
+			depends_on_payment_days: true,
+			prorated_amount: 4130.43,
+		},
+		{
+			code: 'transport',
+			label: 'Transport',
+			full_amount: 1500,
+			depends_on_payment_days: false,
+			prorated_amount: 1500,
+		},
 	],
-	employment: { start: '2026-02-16', end: null, clip_start: '2026-02-16', clip_end: '2026-02-28' },
+	employment: {
+		start: '2026-02-16',
+		end: null,
+		clip_start: '2026-02-16',
+		clip_end: '2026-02-28',
+	},
 	total_working_days: 23,
 	employed_working_days: 12,
 	payable_days: 9.5,
@@ -71,17 +94,18 @@ describe('MonthlyPayrollPreview', () => {
 		expect(screen.getByText(/13,891/)).toBeTruthy();
 		expect(screen.getByText(/120 minutes/)).toBeTruthy();
 		expect(screen.getByText(/not included/i)).toBeTruthy();
-		expect(screen.getByText(/does not change monthly earnings/i)).toBeTruthy();
+		expect(screen.getByText('Project time')).toBeTruthy();
+		expect(screen.getByText('12 hours')).toBeTruthy();
+		const halfDays = screen.getByText('Half days').closest('div');
+		expect(halfDays).not.toBeNull();
+		expect(within(halfDays as HTMLElement).getByText('1')).toBeTruthy();
 	});
 
 	it('fetches the preview for the employee picked in the selector', async () => {
 		renderPreview();
 		await screen.findByText('9.5');
 
-		await userEvent.selectOptions(
-			screen.getByLabelText('Employee'),
-			'12'
-		);
+		await userEvent.selectOptions(screen.getByLabelText('Employee'), '12');
 
 		await waitFor(() =>
 			expect(mocks.apiGet).toHaveBeenCalledWith(
@@ -104,7 +128,8 @@ describe('MonthlyPayrollPreview', () => {
 					{
 						code: 'missing_attendance',
 						message: 'No attendance record for 2026-02-16',
-						action: 'Record attendance for the missing days, then reload the preview.',
+						action:
+							'Record attendance for the missing days, then reload the preview.',
 					},
 				],
 			},

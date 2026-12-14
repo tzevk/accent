@@ -866,11 +866,14 @@ export async function generateSingleEmployeePayrollThroughBrowser(
 	);
 	await page.getByLabel('Month:', { exact: true }).fill(fixture.monthSlug);
 	await generatedSlips;
+	await page.getByRole('tab', { name: 'Employees', exact: true }).click();
 	await expect(
-		page.getByRole('link', {
-			name: fixture.employees.noProfile.fullName,
-			exact: true,
-		})
+		page
+			.getByRole('region', { name: 'Company payroll sheet' })
+			.getByRole('link', {
+				name: fixture.employees.noProfile.fullName,
+				exact: true,
+			})
 	).toBeVisible();
 	return result.body;
 }
@@ -1110,10 +1113,13 @@ export async function expectEarlierSlipUnchanged(
 	await page.getByLabel('Month:', { exact: true }).fill(fixture.monthSlug);
 	await slipsForMonth;
 
-	const name = page.getByRole('link', {
-		name: fixture.employees.noProfile.fullName,
-		exact: true,
-	});
+	await page.getByRole('tab', { name: 'Employees', exact: true }).click();
+	const name = page
+		.getByRole('region', { name: 'Company payroll sheet' })
+		.getByRole('link', {
+			name: fixture.employees.noProfile.fullName,
+			exact: true,
+		});
 	await expect(name).toBeVisible();
 	const payrollWrites = guardPayrollWrites(page);
 	try {
@@ -1122,20 +1128,31 @@ export async function expectEarlierSlipUnchanged(
 		await expect(
 			page.getByRole('heading', { name: 'Payroll Slip', exact: true })
 		).toBeVisible();
+		await page.getByRole('tab', { name: 'Print Preview', exact: true }).click();
+		const slipDocument = page.getByRole('region', {
+			name: 'Payroll slip document',
+		});
+		await expect(slipDocument).toBeVisible();
 		// The recorded slip shows the employee name in its header and in the
 		// identity row, so the proof is that the name is present, not unique.
 		await expect(
-			page.getByText(fixture.employees.noProfile.fullName).first()
+			slipDocument
+				.getByText(fixture.employees.noProfile.fullName)
+				.filter({ visible: true })
+				.first()
 		).toBeVisible();
 		await expect(
-			page.getByText('NET SALARY PAYABLE', { exact: true })
+			slipDocument
+				.getByText('NET SALARY PAYABLE', { exact: true })
+				.filter({ visible: true })
 		).toBeVisible();
 		await expect(
 			page.getByRole('button', { name: 'Download PDF', exact: true })
 		).toBeVisible();
 		await expect(
-			page
+			slipDocument
 				.getByText(/^HOURS LOGGED :$/)
+				.filter({ visible: true })
 				.locator('xpath=following-sibling::td[1]')
 		).toContainText(String(fixture.amounts.loggedHours));
 	} finally {

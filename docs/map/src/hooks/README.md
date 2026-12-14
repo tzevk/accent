@@ -16,7 +16,6 @@ These hooks orchestrate browser state and HTTP calls. They do not authorize API 
 | [`useSalaryProfiles.ts`](../../../../src/hooks/useSalaryProfiles.ts)           | Salary directory, timeline, and commands, preserving server refusal details.                                   | [`SalaryProfileList.tsx`](../../../../src/components/salary-profiles/SalaryProfileList.tsx) and [`SalaryProfileEditor.tsx`](../../../../src/components/salary-profiles/SalaryProfileEditor.tsx) |
 | [`usePayrollPreview.js`](../../../../src/hooks/usePayrollPreview.js)           | Memoized payroll preview with CTC and daily-hours guards.                                                      | Only [`salary-ctc.test.ts`](../../../../src/lib/salary-ctc.test.ts) in the inspected tree                                                                                                       |
 | [`use-mobile.ts`](../../../../src/hooks/use-mobile.ts)                         | `matchMedia` breakpoint hook exported as `useIsMobile`.                                                        | [`ui/sidebar.tsx`](../../../../src/components/ui/sidebar.tsx)                                                                                                                                   |
-| [`useSpellCheck.js`](../../../../src/hooks/useSpellCheck.js)                   | Enables spell check on text controls, including controls added later.                                          | [`src/app/layout.jsx`](../../../../src/app/layout.jsx)                                                                                                                                          |
 
 The colocated tests are [`useActivityLogReminder.test.tsx`](../../../../src/hooks/useActivityLogReminder.test.tsx) and [`useActivityTracker.test.tsx`](../../../../src/hooks/useActivityTracker.test.tsx).
 
@@ -53,8 +52,6 @@ The colocated tests are [`useActivityLogReminder.test.tsx`](../../../../src/hook
 
 `use-mobile.ts` exports `useIsMobile`, not `useMobile`. It matches the mobile breakpoint, returns false before its effect runs, and updates on media-query changes.
 
-`useSpellCheck` sets `spellcheck` on text, email, search, and untyped inputs, textareas, and `contenteditable="true"` nodes. Its `MutationObserver` watches added nodes; it does not react to later attribute changes. `SpellCheckProvider` returns its children unchanged.
-
 ## Workarounds and traps
 
 - The employee dashboard mounts `useIdleMonitor` while the app shell mounts `useActivityTracker`; both run on that page. They measure different spans and post different `resourceType` values to the same endpoint.
@@ -68,7 +65,7 @@ The colocated tests are [`useActivityLogReminder.test.tsx`](../../../../src/hook
 - [`useActivityLogReminder.test.tsx`](../../../../src/hooks/useActivityLogReminder.test.tsx) covers threshold, snooze, remount persistence, server baselines, user isolation, and storage failure.
 - [`useActivityTracker.test.tsx`](../../../../src/hooks/useActivityTracker.test.tsx) covers only the immediate entry request and its silent failure; intervals, batching, and page views are untested.
 - [`salary-ctc.test.ts`](../../../../src/lib/salary-ctc.test.ts) exercises `usePayrollPreview` and the salary preview component.
-- No colocated test was found for `useEmployeeDirectory`, `useEmployeeForm`, `useSalaryProfiles`, `use-mobile`, or `useSpellCheck`.
+- No colocated test was found for `useEmployeeDirectory`, `useEmployeeForm`, `useSalaryProfiles`, or `use-mobile`.
 
 ## Related context
 

@@ -169,7 +169,7 @@ export function PayrollIncomeTaxEvidence({
 			return data.data;
 		},
 		onSuccess: async () => {
-			setSavedMessage('Income tax evidence saved for this tax period.');
+			setSavedMessage('Income tax evidence saved.');
 			await queryClient.invalidateQueries({
 				queryKey: ['payroll', 'income-tax-evidence', month],
 			});
@@ -219,12 +219,10 @@ export function PayrollIncomeTaxEvidence({
 			</div>
 
 			{evidenceQuery.isPending && selected ? (
-				<p className="mt-4 text-sm text-muted-foreground">
-					Loading income tax evidence…
-				</p>
+				<p className="mt-4 text-sm text-muted-foreground">Loading…</p>
 			) : evidenceQuery.isError ? (
 				<p className="mt-4 text-sm text-red-600">
-					Income tax evidence could not be loaded.
+					Could not load income tax evidence.
 				</p>
 			) : evidence ? (
 				<>
@@ -237,7 +235,7 @@ export function PayrollIncomeTaxEvidence({
 						</div>
 						<div>
 							<dt className="text-muted-foreground">
-								Opening taxable earnings (incl. recorded slips)
+								Opening taxable earnings (incl. slips)
 							</dt>
 							<dd className="font-medium text-foreground">
 								{figureLabel(evidence.opening_taxable_earnings)}
@@ -245,7 +243,7 @@ export function PayrollIncomeTaxEvidence({
 						</div>
 						<div>
 							<dt className="text-muted-foreground">
-								Tax deducted till date (incl. recorded slips)
+								Tax deducted till date (incl. slips)
 							</dt>
 							<dd className="font-medium text-foreground">
 								{figureLabel(evidence.opening_tax_deducted)}
@@ -255,7 +253,7 @@ export function PayrollIncomeTaxEvidence({
 
 					{evidence.prior_slips.length > 0 ? (
 						<p className="mt-2 text-sm text-muted-foreground">
-							Recorded slips in this period:{' '}
+							Recorded slips:{' '}
 							{evidence.prior_slips.map((slip) => slip.month).join(', ')}
 						</p>
 					) : null}
@@ -263,15 +261,15 @@ export function PayrollIncomeTaxEvidence({
 					{evidence.missing_history_months.length > 0 ? (
 						<p className="mt-2 text-sm text-red-600" role="alert">
 							No recorded slip or opening cover for{' '}
-							{evidence.missing_history_months.join(', ')} — record opening
-							figures through those months before generating this draft.
+							{evidence.missing_history_months.join(', ')}. Record opening
+							figures through those months before generating.
 						</p>
 					) : null}
 
 					{evidence.unavailable ? (
 						<p className="mt-2 text-sm text-red-600" role="alert">
-							Income tax evidence is unavailable, so the affected draft cannot
-							be priced yet.
+							Income tax evidence unavailable; the affected draft cannot be
+							priced.
 						</p>
 					) : null}
 
@@ -295,7 +293,7 @@ export function PayrollIncomeTaxEvidence({
 								onChange={(event) => setTaxSlabName(event.target.value)}
 								className={inputClassName}
 							>
-								<option value="">Covering regime for the tax period</option>
+								<option value="">Select covering regime</option>
 								{evidence.slabs.map((slab) => (
 									<option key={slab.name} value={slab.name}>
 										{slab.name} (from {slab.effective_from})
@@ -315,8 +313,7 @@ export function PayrollIncomeTaxEvidence({
 								htmlFor="income-tax-evidence-exempt"
 								className="text-sm text-foreground"
 							>
-								Reviewed exempt from income tax for this period (selecting a
-								slab above overrides the exemption)
+								Exempt this period (a selected slab overrides)
 							</label>
 						</div>
 						<div>
@@ -324,7 +321,7 @@ export function PayrollIncomeTaxEvidence({
 								htmlFor="income-tax-evidence-through"
 								className="mb-1 block text-xs font-medium text-muted-foreground"
 							>
-								Opening figures cover through
+								Figures cover through
 							</label>
 							<input
 								id="income-tax-evidence-through"
@@ -416,7 +413,7 @@ export function PayrollIncomeTaxEvidence({
 							) : null}
 							{saveMutation.isError ? (
 								<p className="text-sm text-red-600">
-									Income tax evidence failed to save.
+									Could not save income tax evidence.
 								</p>
 							) : null}
 						</div>

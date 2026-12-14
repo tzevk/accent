@@ -13,8 +13,7 @@ vi.mock('@/lib/api-client', () => ({
 	apiPut: mocks.apiPut,
 }));
 
-const { PayrollIndividualPayment } =
-	await import('./PayrollIndividualPayment');
+const { PayrollIndividualPayment } = await import('./PayrollIndividualPayment');
 
 const SLIPS = [
 	{
@@ -54,10 +53,7 @@ describe('PayrollIndividualPayment — dated payment for one slip (#514)', () =>
 		// The already-paid colleague is not offered for a second payment.
 		expect(screen.queryByRole('option', { name: /Ravi Kumar/ })).toBeNull();
 
-		await userEvent.selectOptions(
-			screen.getByLabelText('Employee to mark paid'),
-			'42'
-		);
+		await userEvent.selectOptions(screen.getByLabelText('Employee'), '42');
 		await userEvent.clear(screen.getByLabelText('Payment date'));
 		await userEvent.type(screen.getByLabelText('Payment date'), '2026-09-05');
 		await userEvent.click(
@@ -75,16 +71,11 @@ describe('PayrollIndividualPayment — dated payment for one slip (#514)', () =>
 	});
 
 	it('shows the server refusal and keeps the slip payable', async () => {
-		mocks.apiPut.mockRejectedValue(
-			new Error('Payroll Run is not finalized')
-		);
+		mocks.apiPut.mockRejectedValue(new Error('Payroll Run is not finalized'));
 		render(<PayrollIndividualPayment month="2026-08-01" />);
 
 		await screen.findByRole('option', { name: /Asha Rao/ });
-		await userEvent.selectOptions(
-			screen.getByLabelText('Employee to mark paid'),
-			'42'
-		);
+		await userEvent.selectOptions(screen.getByLabelText('Employee'), '42');
 		await userEvent.click(
 			screen.getByRole('button', { name: 'Record individual payment' })
 		);
@@ -92,6 +83,6 @@ describe('PayrollIndividualPayment — dated payment for one slip (#514)', () =>
 		expect(
 			await screen.findByText(/Payroll Run is not finalized/)
 		).toBeTruthy();
-		expect(screen.getByLabelText('Employee to mark paid')).toBeTruthy();
+		expect(screen.getByLabelText('Employee')).toBeTruthy();
 	});
 });

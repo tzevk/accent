@@ -70,7 +70,7 @@ export function PayrollIndividualPayment({
 				setSlipId(unpaid[0] ? String(unpaid[0].id) : '');
 			} catch {
 				if (!cancelled) {
-					setError('Payroll Slips for this month could not be loaded.');
+					setError('Could not load Payroll Slips.');
 				}
 			}
 		})();
@@ -105,9 +105,7 @@ export function PayrollIndividualPayment({
 			onRecorded?.();
 		} catch (err) {
 			setError(
-				err instanceof Error
-					? err.message
-					: 'The individual payment could not be recorded.'
+				err instanceof Error ? err.message : 'Payment could not be recorded.'
 			);
 		} finally {
 			setSubmitting(false);
@@ -122,12 +120,9 @@ export function PayrollIndividualPayment({
 			<h2 className="text-base font-semibold text-foreground mb-1">
 				Individual payment
 			</h2>
-			<p className="text-sm text-muted-foreground mb-4">
-				Record payment for one employee.
-			</p>
 			{slips.length === 0 ? (
 				<p className="text-sm text-muted-foreground">
-					Every Payroll Slip for this month is already paid.
+					All Payroll Slips for this month are paid.
 				</p>
 			) : (
 				<form
@@ -139,7 +134,7 @@ export function PayrollIndividualPayment({
 							htmlFor="payroll-individual-payment-slip"
 							className="block text-sm font-medium text-foreground mb-1"
 						>
-							Employee to mark paid
+							Employee
 						</label>
 						<select
 							id="payroll-individual-payment-slip"

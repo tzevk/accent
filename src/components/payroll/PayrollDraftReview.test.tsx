@@ -28,19 +28,20 @@ describe('PayrollDraftReview — stale drafts and named generation failures (#51
 			/>
 		);
 
-		// Exact text matches the employee name in the row, not the same
-		// name repeated in that employee's Regenerate button.
+		// The row names the employee; the compact button keeps the full
+		// accessible name.
 		expect(screen.getByText('Asha Rao', { exact: true })).toBeTruthy();
 		expect(
 			screen.getByText(/Payroll terms changed after this draft was generated/)
 		).toBeTruthy();
 		expect(screen.getByText('Ravi Kumar', { exact: true })).toBeTruthy();
 
-		await userEvent.click(
-			screen.getByRole('button', {
-				name: /^Regenerate Asha Rao Payroll Slip$/,
-			})
-		);
+		const regenerate = screen.getByRole('button', {
+			name: /^Regenerate Asha Rao Payroll Slip$/,
+		});
+		expect(regenerate).toHaveTextContent('Regenerate');
+
+		await userEvent.click(regenerate);
 
 		expect(onRegenerate).toHaveBeenCalledTimes(1);
 		expect(onRegenerate.mock.calls[0][0]).toMatchObject({
@@ -81,7 +82,9 @@ describe('PayrollDraftReview — stale drafts and named generation failures (#51
 			screen.getByText(/No calculation snapshot is recorded \(older draft\)/)
 		).toBeTruthy();
 		expect(
-			screen.getByText(/signed payroll adjustment was recorded after this draft/)
+			screen.getByText(
+				/signed payroll adjustment was recorded after this draft/
+			)
 		).toBeTruthy();
 		expect(screen.queryByText(/terms_changed/)).toBeNull();
 	});

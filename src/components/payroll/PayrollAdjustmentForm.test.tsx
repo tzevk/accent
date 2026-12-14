@@ -13,8 +13,7 @@ vi.mock('@/lib/api-client', () => ({
 	apiPost: mocks.apiPost,
 }));
 
-const { PayrollAdjustmentForm } =
-	await import('./PayrollAdjustmentForm');
+const { PayrollAdjustmentForm } = await import('./PayrollAdjustmentForm');
 
 const PAID_SLIP = {
 	id: 99,
@@ -53,7 +52,8 @@ describe('PayrollAdjustmentForm — signed correction from a paid slip (#515)', 
 				destination: {
 					status: 'unavailable',
 					code: 'employee_departed',
-					message: 'Asha Rao left before August 2026, so no later Payroll Slip can carry this adjustment.',
+					message:
+						'Asha Rao left before August 2026, so no later Payroll Slip can carry this adjustment.',
 				},
 			},
 		});
@@ -62,14 +62,11 @@ describe('PayrollAdjustmentForm — signed correction from a paid slip (#515)', 
 		// The paid-slip picker is populated from the paid listing.
 		await screen.findByRole('option', { name: /Asha Rao/ });
 		await userEvent.selectOptions(
-			screen.getByLabelText('Original paid Payroll Slip'),
+			screen.getByLabelText('Paid Payroll Slip'),
 			'99'
 		);
-		await userEvent.clear(screen.getByLabelText('Adjustment amount'));
-		await userEvent.type(
-			screen.getByLabelText('Adjustment amount'),
-			'-500'
-		);
+		await userEvent.clear(screen.getByLabelText('Amount'));
+		await userEvent.type(screen.getByLabelText('Amount'), '-500');
 		await userEvent.type(
 			screen.getByLabelText('Reason'),
 			'Loan recovered twice'
@@ -112,11 +109,11 @@ describe('PayrollAdjustmentForm — signed correction from a paid slip (#515)', 
 
 		await screen.findByRole('option', { name: /Asha Rao/ });
 		await userEvent.selectOptions(
-			screen.getByLabelText('Original paid Payroll Slip'),
+			screen.getByLabelText('Paid Payroll Slip'),
 			'99'
 		);
-		await userEvent.clear(screen.getByLabelText('Adjustment amount'));
-		await userEvent.type(screen.getByLabelText('Adjustment amount'), '250');
+		await userEvent.clear(screen.getByLabelText('Amount'));
+		await userEvent.type(screen.getByLabelText('Amount'), '250');
 		await userEvent.type(
 			screen.getByLabelText('Reason'),
 			'July overtime missed'
@@ -163,11 +160,7 @@ describe('PayrollAdjustmentForm — signed correction from a paid slip (#515)', 
 		});
 		render(<PayrollAdjustmentForm targetMonth="2026-08-01" />);
 
-		expect(
-			await screen.findByText(/Loan recovered twice/)
-		).toBeTruthy();
-		expect(
-			screen.getByText(/left before August 2026/)
-		).toBeTruthy();
+		expect(await screen.findByText(/Loan recovered twice/)).toBeTruthy();
+		expect(screen.getByText(/left before August 2026/)).toBeTruthy();
 	});
 });

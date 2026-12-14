@@ -2,6 +2,7 @@
 
 import { Suspense, useState } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
 	PayrollPeriod,
@@ -16,8 +17,10 @@ import { normalizedSlipFigures, recordedSlipComponents } from '@/lib/payroll';
 import { PAYMENT_STATUS, paymentStatusBadge } from '@/lib/payment-status';
 import { apiGet, apiPost } from '@/lib/api-client';
 import { downloadFile } from '@/lib/download';
+import toast from 'react-hot-toast';
 import { InlineSpinner } from '@/components/LoadingSpinner';
 import { PayrollCompanySheetGrid } from '@/components/payroll/PayrollCompanySheetGrid';
+import { PayrollTabs } from '@/components/payroll/PayrollTabs';
 import { PayrollRunRoster } from '@/components/payroll/PayrollRunRoster';
 import {
 	PayrollDraftReview,
@@ -72,6 +75,34 @@ const runStatus = (run) =>
 			}
 		: { label: 'Not generated', badge: 'bg-muted text-muted-foreground' };
 
+/**
+ * The Payroll Run views. `view` in the URL selects one, so the Employees sheet
+ * is linkable (?view=employees) and a slip can return to it. Overview is the
+ * default and keeps the URL clean by omitting the parameter.
+ */
+const PAYROLL_VIEWS = {
+	overview: 'Overview',
+	employees: 'Employees',
+	'daily-overtime': 'Daily overtime',
+	'monthly-earnings': 'Monthly earnings',
+	accounting: 'Accounting & Payment',
+};
+
+const viewFromParam = (value) =>
+	typeof value === 'string' && Object.hasOwn(PAYROLL_VIEWS, value)
+		? value
+		: 'overview';
+
+/** A completeness state: a coloured dot and its one-word label. */
+function CompletenessState({ label, dot }) {
+	return (
+		<span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-muted px-2 py-0.5 text-xs font-medium text-foreground">
+			<span aria-hidden="true" className={cn('size-1.5 rounded-full', dot)} />
+			{label}
+		</span>
+	);
+}
+
 /** Today as a `type="date"` input wants it — local, like the month picker. */
 const todayInput = () => {
 	const now = new Date();
@@ -109,14 +140,27 @@ function PayrollRun() {
 	const filters = usePayrollPeriod();
 	const { stream, period } = filters;
 	const month = `${filters.month}-01`;
+	const searchParams = useSearchParams();
+	const view = viewFromParam(searchParams.get('view'));
+	/**
+	 * Keep every other query parameter: the month, the pay stream and any
+	 * search stay exactly as the period picker left them.
+	 */
+	const changeView = (next) => {
+		const url = new URL(window.location.href);
+		if (next === 'overview') url.searchParams.delete('view');
+		else url.searchParams.set('view', next);
+		window.history.replaceState(null, '', url);
+	};
 	const [exporting, setExporting] = useState(false);
 	const [error, setError] = useState('');
-	const [success, setSuccess] = useState('');
 	const [paymentDate, setPaymentDate] = useState(todayInput);
 	// Per-employee failures of the last Generate (#510), named with the
 	// server's message so one blocked employee never hides behind a count.
 	const [generationFailures, setGenerationFailures] = useState([]);
 	const [regeneratingEmployeeId, setRegeneratingEmployeeId] = useState(null);
+	// The employee whose missing slip is being generated from the roster.
+	const [generatingEmployeeId, setGeneratingEmployeeId] = useState(null);
 	// The Payroll Slip whose recorded calculation snapshot HR is inspecting.
 	const [snapshotSlipId, setSnapshotSlipId] = useState('');
 	const { user } = useSession();
@@ -232,6 +276,17 @@ function PayrollRun() {
 		onSuccess: (_data, variables) => invalidateRunAndSlips(variables.month),
 	});
 
+	// Single-employee generate for a missing slip named by the roster
+	// blocker: the same endpoint as regeneration, without its flag.
+	const generateSlipMutation = useMutation({
+		mutationFn: ({ month: runMonth, employee_id }) =>
+			apiPost('/api/payroll/generate', {
+				employee_id,
+				month: runMonth,
+			}),
+		onSuccess: (_data, variables) => invalidateRunAndSlips(variables.month),
+	});
+
 	const finalizeMutation = useMutation({
 		mutationFn: ({ month: runMonth }) =>
 			apiPost('/api/payroll/runs/finalize', { month: runMonth }),
@@ -263,7 +318,6 @@ function PayrollRun() {
 
 		try {
 			setError('');
-			setSuccess('');
 
 			// A first generate also creates the month's Payroll Run; the mutation's
 			// onSuccess refetches the run and the slips, so the header, the reopen
@@ -277,7 +331,7 @@ function PayrollRun() {
 			setGenerationFailures(failures);
 			const failedCount =
 				typeof results.failed === 'number' ? results.failed : failures.length;
-			setSuccess(
+			toast.success(
 				`Payroll Slips generated for ${streamLabel} employees: ${results.success || 0} created, ${results.skipped || 0} skipped, ${failedCount} failed`
 			);
 		} catch (err) {
@@ -303,7 +357,6 @@ function PayrollRun() {
 
 		try {
 			setError('');
-			setSuccess('');
 			setRegeneratingEmployeeId(employee.employee_id);
 			const data = await regenerateMutation.mutateAsync({
 				month,
@@ -314,7 +367,7 @@ function PayrollRun() {
 					(failure) => failure.employee_id !== employee.employee_id
 				)
 			);
-			setSuccess(
+			toast.success(
 				data.message ||
 					`Payroll Slip regenerated for ${employee.employee_name}.`
 			);
@@ -325,10 +378,56 @@ function PayrollRun() {
 		}
 	};
 
+	/**
+	 * Generate one missing slip from its roster blocker. Mirrors the
+	 * regenerate handler above: named confirm, per-employee pending state,
+	 * and the mutation's onSuccess refetches the run and slips.
+	 */
+	const generateSlip = async (employee) => {
+		const name = employee.employee_name ?? employee.name;
+		if (
+			!confirm(
+				`Generate the Payroll Slip for ${name} for ${formatMonth(month)}?`
+			)
+		)
+			return;
+
+		try {
+			setError('');
+			setGeneratingEmployeeId(employee.employee_id);
+			const data = await generateSlipMutation.mutateAsync({
+				month,
+				employee_id: employee.employee_id,
+			});
+			setGenerationFailures((failures) =>
+				failures.filter(
+					(failure) => failure.employee_id !== employee.employee_id
+				)
+			);
+			toast.success(data.message || `Payroll Slip generated for ${name}.`);
+		} catch (err) {
+			setError(err.message || 'Failed to generate the Payroll Slip');
+		} finally {
+			setGeneratingEmployeeId(null);
+		}
+	};
+
+	// A stale roster blocker names the employee as `name`; the regenerate
+	// handler reads the stale entry's `employee_name`/`reason`, so adapt here.
+	const regenerateRosterSlip = (blocker) => {
+		const stale = staleEmployees.find(
+			(employee) => employee.employee_id === blocker.employee_id
+		);
+		return regenerateSlip({
+			employee_id: blocker.employee_id,
+			employee_name: blocker.name,
+			reason: stale?.reason ?? blocker.message,
+		});
+	};
+
 	const finalizeRun = async () => {
 		try {
 			setError('');
-			setSuccess('');
 
 			// Re-read the run so the confirmation signs off on current numbers.
 			// Through the cache, so the badge above and the dialog can never quote
@@ -359,12 +458,12 @@ function PayrollRun() {
 				setError(
 					`Cannot finalize ${formatMonth(month)}: ${freshStale.length} ` +
 						`${freshStale.length === 1 ? 'Payroll Slip is' : 'Payroll Slips are'} ` +
-						`old or stale — ${freshStale
+						`stale — ${freshStale
 							.map(
 								(employee) =>
 									`${employee.employee_name}: ${staleReasonLabel(employee.reason)}`
 							)
-							.join('; ')}. Regenerate each one explicitly first.`
+							.join('; ')}. Regenerate each one first.`
 				);
 				return;
 			}
@@ -385,7 +484,7 @@ function PayrollRun() {
 			// The mutation refetches the run and the slips on success, so the
 			// locked month and its summary land in the cache the dialog read.
 			const data = await finalizeMutation.mutateAsync({ month });
-			setSuccess(data.message);
+			toast.success(data.message);
 		} catch (err) {
 			setError(err.message || 'Failed to finalize the Payroll Run');
 		}
@@ -398,7 +497,6 @@ function PayrollRun() {
 	const markMonthPaid = async () => {
 		try {
 			setError('');
-			setSuccess('');
 
 			// Re-read the run before asking, the way Finalize does: the
 			// confirmation names the number of slips this batch will touch, so it
@@ -434,7 +532,7 @@ function PayrollRun() {
 				month,
 				payment_date: paymentDate,
 			});
-			setSuccess(data.message);
+			toast.success(data.message);
 		} catch (err) {
 			setError(err.message || 'Failed to mark the month paid');
 		}
@@ -455,12 +553,11 @@ function PayrollRun() {
 
 		try {
 			setError('');
-			setSuccess('');
 
 			// The mutation refetches the run and the slips on success: the month is
 			// draft again and its slips are back in play.
 			const data = await reopenMutation.mutateAsync({ month });
-			setSuccess(data.message);
+			toast.success(data.message);
 		} catch (err) {
 			setError(err.message || 'Failed to reopen the Payroll Run');
 		}
@@ -476,7 +573,7 @@ function PayrollRun() {
 				`${streamLabel}_Run_${monthSlug}.xlsx`
 			);
 
-			setSuccess('Excel file downloaded successfully');
+			toast.success('Excel file downloaded successfully');
 		} catch (err) {
 			setError(err.message || 'Failed to export Excel');
 		} finally {
@@ -494,7 +591,7 @@ function PayrollRun() {
 				`${streamLabel}_Slips_${monthSlug}.pdf`
 			);
 
-			setSuccess(`PDF downloaded for ${formatMonth(month)}`);
+			toast.success(`PDF downloaded for ${formatMonth(month)}`);
 		} catch (err) {
 			setError(err.message || 'Failed to export PDF');
 		} finally {
@@ -548,6 +645,245 @@ function PayrollRun() {
 		counts[status] = (counts[status] || 0) + 1;
 		return counts;
 	}, {});
+
+	const salaryProfilesHref = `/admin/payroll/salary-profiles?stream=${stream}&date=${month}`;
+	/** A short next step beside a blocker count, never a paragraph. */
+	const blockerActionClass =
+		'rounded text-xs font-medium text-primary underline underline-offset-2 hover:no-underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#64126D]';
+	const employeesAction = (
+		<button
+			type="button"
+			onClick={() => changeView('employees')}
+			className={blockerActionClass}
+		>
+			View employees
+		</button>
+	);
+	const salaryProfilesAction = (
+		<Link href={salaryProfilesHref} className={blockerActionClass}>
+			Salary Profiles
+		</Link>
+	);
+	const missingSlipCount = readiness?.missing_slip_count ?? 0;
+	const missingProfileCount = readiness?.missing_profile_count ?? 0;
+	const conflictingAgreementCount = readiness?.ambiguous_salary_count ?? 0;
+	const unpricedAgreementCount = readiness?.unpriced_salary_count ?? 0;
+	const employmentIssueCount = readiness?.employment_issue_count ?? 0;
+	const unexpectedSlipCount = readiness?.unexpected_slip_count ?? 0;
+	const staleDraftCount = staleEmployees.length;
+	/** Only non-zero problems render here; counts live in the Employees roster. */
+	const problemRows = [
+		...(missingSlipCount > 0
+			? [
+					{
+						key: 'missing-slips',
+						label: `${missingSlipCount} missing slip${missingSlipCount === 1 ? '' : 's'}`,
+						action: employeesAction,
+					},
+				]
+			: []),
+		...(missingProfileCount > 0
+			? [
+					{
+						key: 'missing-profiles',
+						label: `${missingProfileCount} missing profile${missingProfileCount === 1 ? '' : 's'}`,
+						action: salaryProfilesAction,
+					},
+				]
+			: []),
+		...(conflictingAgreementCount > 0
+			? [
+					{
+						key: 'conflicting-agreements',
+						label: `${conflictingAgreementCount} conflicting agreement${conflictingAgreementCount === 1 ? '' : 's'}`,
+						action: salaryProfilesAction,
+					},
+				]
+			: []),
+		...(unpricedAgreementCount > 0
+			? [
+					{
+						key: 'unpriced-agreements',
+						label: `${unpricedAgreementCount} agreement${unpricedAgreementCount === 1 ? '' : 's'} without explicit pay terms`,
+						action: salaryProfilesAction,
+					},
+				]
+			: []),
+		...(employmentIssueCount > 0
+			? [
+					{
+						key: 'employment-dates',
+						label: `${employmentIssueCount} employment date${employmentIssueCount === 1 ? '' : 's'} to review`,
+						action: employeesAction,
+					},
+				]
+			: []),
+		...(unexpectedSlipCount > 0
+			? [
+					{
+						key: 'unexpected-slips',
+						label: `${unexpectedSlipCount} slip${unexpectedSlipCount === 1 ? '' : 's'} outside eligibility`,
+						action: employeesAction,
+					},
+				]
+			: []),
+		...(staleDraftCount > 0
+			? [
+					{
+						key: 'stale-drafts',
+						label: `${staleDraftCount} stale draft${staleDraftCount === 1 ? '' : 's'}`,
+						action: (
+							<a href="#payroll-draft-review" className={blockerActionClass}>
+								Review drafts
+							</a>
+						),
+					},
+				]
+			: []),
+	];
+
+	const overviewPanel = (
+		<>
+			<section
+				aria-labelledby="payroll-completeness-heading"
+				className="border-t border-border py-5"
+			>
+				<div className="flex flex-wrap items-center gap-2">
+					<h2
+						id="payroll-completeness-heading"
+						className="text-sm font-semibold text-foreground"
+					>
+						Payroll completeness
+					</h2>
+					{!runQuery.isError && readiness && (
+						<>
+							<CompletenessState
+								label={
+									readiness.basis === 'legacy'
+										? 'Historical'
+										: readiness.basis === 'frozen'
+											? 'Frozen'
+											: 'Live'
+								}
+								dot={
+									readiness.basis === 'legacy'
+										? 'bg-muted-foreground'
+										: readiness.basis === 'frozen'
+											? 'bg-blue-500'
+											: 'bg-primary'
+								}
+							/>
+							{readiness.basis === 'live' && (
+								<CompletenessState
+									label={readiness.can_finalize ? 'Ready' : 'Blocked'}
+									dot={readiness.can_finalize ? 'bg-green-600' : 'bg-amber-500'}
+								/>
+							)}
+						</>
+					)}
+				</div>
+				{runQuery.isError ? (
+					<p
+						role="alert"
+						className="mt-2 flex flex-wrap items-center gap-2 text-sm text-red-700"
+					>
+						Completeness unavailable. Refresh before finalizing.
+						<button
+							type="button"
+							onClick={() => runQuery.refetch()}
+							className={blockerActionClass}
+						>
+							Retry
+						</button>
+					</p>
+				) : !readiness ? (
+					<p className="mt-2 text-sm text-muted-foreground">Checking…</p>
+				) : readiness.basis === 'legacy' ? (
+					<p className="mt-2 text-sm text-foreground">
+						No saved roster; coverage cannot be verified.
+					</p>
+				) : readiness.basis === 'live' && problemRows.length > 0 ? (
+					<ul className="mt-3 space-y-2">
+						{problemRows.map((row) => (
+							<li
+								key={row.key}
+								className="flex flex-wrap items-center gap-2 text-sm text-foreground"
+							>
+								<ExclamationCircleIcon
+									aria-hidden="true"
+									className="w-4 h-4 shrink-0 text-amber-600"
+								/>
+								<span>{row.label}</span>
+								{row.action}
+							</li>
+						))}
+					</ul>
+				) : readiness.basis === 'live' && readiness.can_finalize ? (
+					<>
+						<div className="mt-3 flex items-center gap-2 rounded-md border border-green-200 bg-green-50 px-3 py-2 text-sm font-medium text-green-800">
+							<CheckCircleIcon
+								aria-hidden="true"
+								className="w-4 h-4 shrink-0"
+							/>
+							Ready to finalize
+						</div>
+						<p className="mt-2 text-sm text-muted-foreground">
+							All checks clear.
+						</p>
+					</>
+				) : null}
+			</section>
+
+			<div id="payroll-draft-review">
+				<PayrollDraftReview
+					staleEmployees={staleEmployees}
+					generationFailures={generationFailures}
+					onRegenerate={regenerateSlip}
+					regeneratingEmployeeId={regeneratingEmployeeId}
+					regenerateDisabled={isLocked || regenerateMutation.isPending}
+				/>
+			</div>
+		</>
+	);
+
+	const overtimePanel = (
+		<PayrollOvertimePreview
+			month={monthSlug}
+			monthLabel={formatMonth(month)}
+			members={readiness?.roster?.members ?? []}
+		/>
+	);
+
+	const earningsPanel = (
+		<MonthlyPayrollPreview
+			month={month}
+			members={(readiness?.roster?.members || []).map((member) => ({
+				employee_id: member.employee_id,
+				employee_code: member.employee_code,
+				name: member.name,
+			}))}
+		/>
+	);
+
+	const accountingPanel = (
+		<>
+			<PayrollIncomeTaxEvidence
+				month={month}
+				members={(readiness?.roster?.members || []).map((member) => ({
+					employee_id: member.employee_id,
+					employee_code: member.employee_code,
+					name: member.name,
+				}))}
+			/>
+			<PayrollAdjustmentForm targetMonth={month} />
+			{isLocked && (
+				<PayrollIndividualPayment
+					month={month}
+					onRecorded={() => invalidateRunAndSlips(month)}
+				/>
+			)}
+		</>
+	);
 
 	return (
 		<div className="min-h-screen min-w-0 bg-background text-foreground">
@@ -706,16 +1042,6 @@ function PayrollRun() {
 					</div>
 				)}
 
-				{success && (
-					<div
-						role="status"
-						className="mb-4 p-3 bg-green-50 border border-green-200 rounded-md flex items-center gap-2 text-green-700"
-					>
-						<CheckCircleIcon className="w-5 h-5 flex-shrink-0" />
-						<span className="text-sm">{success}</span>
-					</div>
-				)}
-
 				<div className="grid grid-cols-2 gap-3 border-t border-border py-3 sm:grid-cols-3 lg:grid-cols-5">
 					<div className="min-w-0 tabular-nums">
 						<div className="text-base font-semibold text-foreground">
@@ -763,630 +1089,505 @@ function PayrollRun() {
 					</div>
 				</div>
 
-				{/* Table */}
-				<div className="mb-5 overflow-hidden rounded-xl border border-border bg-card">
-					<div
-						role="status"
-						className="px-4 py-3 border-b border-border text-sm text-muted-foreground"
-					>
-						{loading
-							? `Loading Payroll Slips...`
-							: `Showing ${slips.length} ${stream} ${slips.length === 1 ? 'employee' : 'employees'} for ${formatMonth(month)}`}
-					</div>
-
-					{loading ? (
-						<div className="flex items-center justify-center py-12">
-							<InlineSpinner className="w-8 h-8" />
-						</div>
-					) : slips.length === 0 ? (
-						<div className="text-center py-12 text-muted-foreground">
-							<p>
-								No {stream} slips for {formatMonth(month)}.
-							</p>
-						</div>
-					) : stream === 'payroll' ? (
-						<>
-							{missingCompanySheet && (
-								<p
-									role="alert"
-									className="border-b border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
-								>
-									Company sheet details could not be loaded for every row.
-									Refresh the page. Recorded Payroll Slip amounts are unchanged.
-								</p>
-							)}
-							{companySheetMeta?.issues?.length > 0 && (
-								<div
-									role="status"
-									className="border-b border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"
-								>
-									<p className="font-medium">Company sheet data needs review</p>
-									<ul className="mt-1 list-disc space-y-1 pl-5">
-										{companySheetMeta.issues.map((issue, index) => (
-											<li key={`${issue.code}-${index}`}>{issue.message}</li>
-										))}
-									</ul>
-								</div>
-							)}
-							{companySheetRows.length > 0 && (
-								<PayrollCompanySheetGrid
-									rows={companySheetRows}
-									period={period}
-								/>
-							)}
-						</>
-					) : (
-						<div className="overflow-x-auto">
-							<table className="w-full text-sm">
-								<thead className="bg-muted border-b border-border">
-									<tr>
-										<th className="px-3 py-3 text-left font-semibold text-foreground sticky left-0 bg-muted z-10">
-											#
-										</th>
-										<th className="px-3 py-3 text-left font-semibold text-foreground sticky left-8 bg-muted z-10 min-w-[160px]">
-											Employee
-										</th>
-										<th className="px-3 py-3 text-left font-semibold text-foreground min-w-[100px]">
-											Department
-										</th>
-										<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[80px]">
-											Days
-										</th>
-										<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[80px]">
-											Present
-										</th>
-										<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[70px]">
-											Hrs Logged
-										</th>
-										<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[80px]">
-											Rate/Hr
-										</th>
-										<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[90px]">
-											Basic
-										</th>
-										<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[80px]">
-											HRA
-										</th>
-										<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[70px]">
-											DA
-										</th>
-										<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[90px]">
-											Conveyance
-										</th>
-										<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[90px]">
-											Call Allow
-										</th>
-										<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[90px]">
-											Other Allow
-										</th>
-										<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[80px]">
-											Bonus
-										</th>
-										<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[80px]">
-											Incentive
-										</th>
-										<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[80px]">
-											OT Amount
-										</th>
-										<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[90px]">
-											Adjustments
-										</th>
-										<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[90px] bg-green-50">
-											Gross
-										</th>
-										<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[70px]">
-											PF
-										</th>
-										<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[70px]">
-											ESIC
-										</th>
-										<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[60px]">
-											PT
-										</th>
-										<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[70px]">
-											MLWF
-										</th>
-										<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[70px]">
-											TDS
-										</th>
-										<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[80px]">
-											Retention
-										</th>
-										<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[80px]">
-											LOP
-										</th>
-										<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[80px]">
-											Loan
-										</th>
-										<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[80px]">
-											Advance
-										</th>
-										<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[90px]">
-											Other Ded.
-										</th>
-										<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[90px] bg-red-50">
-											Deductions
-										</th>
-										<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[100px] bg-green-100 sticky right-0 z-10">
-											Net Pay
-										</th>
-										<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[100px]">
-											Employer Cost
-										</th>
-										<th className="px-3 py-3 text-center font-semibold text-foreground min-w-[80px]">
-											Status
-										</th>
-									</tr>
-								</thead>
-								<tbody className="divide-y divide-border">
-									{slips.map((slip, idx) => (
-										<tr key={slip.id} className="hover:bg-muted">
-											<td className="px-3 py-3 text-muted-foreground sticky left-0 bg-card z-10">
-												{idx + 1}
-											</td>
-											<td className="px-3 py-3 sticky left-8 bg-card z-10">
-												<Link
-													href={`/admin/payroll/slips/${slip.id}?from=run&${period}`}
-													className="font-medium text-foreground hover:text-primary hover:underline"
-												>
-													{slip.employee_name}
-												</Link>
-												<div className="text-xs text-muted-foreground">
-													{slip.employee_code}{' '}
-													<Link
-														className="ml-2 font-medium text-primary underline underline-offset-2"
-														href={`/admin/payroll/slips/${slip.id}?from=run&${period}`}
-													>
-														View slip
-														<span className="sr-only">
-															{' '}
-															for {slip.employee_name}
-														</span>
-													</Link>
-												</div>
-											</td>
-											<td className="px-3 py-3 text-muted-foreground">
-												{slip.department || '-'}
-											</td>
-											<td className="px-3 py-3 text-right text-muted-foreground">
-												{slip.standard_working_days || 0}
-											</td>
-											<td className="px-3 py-3 text-right text-muted-foreground">
-												{slip.payable_days || slip.standard_working_days || 0}
-											</td>
-											<td className="px-3 py-3 text-right text-muted-foreground">
-												{slip.logged_hours || 0}
-											</td>
-											<td className="px-3 py-3 text-right text-muted-foreground">
-												{slip.hourly_rate
-													? formatCurrency(slip.hourly_rate)
-													: '—'}
-											</td>
-											<td className="px-3 py-3 text-right text-foreground">
-												{formatCurrency(calcBasic(slip))}
-											</td>
-											<td className="px-3 py-3 text-right text-foreground">
-												{formatCurrency(slip.hra)}
-											</td>
-											<td className="px-3 py-3 text-right text-foreground">
-												{formatCurrency(calcDa(slip))}
-											</td>
-											<td className="px-3 py-3 text-right text-foreground">
-												{formatCurrency(slip.conveyance)}
-											</td>
-											<td className="px-3 py-3 text-right text-foreground">
-												{formatCurrency(slip.call_allowance)}
-											</td>
-											<td className="px-3 py-3 text-right text-foreground">
-												{formatCurrency(slip.other_allowances)}
-											</td>
-											<td className="px-3 py-3 text-right text-foreground">
-												{formatCurrency(slip.bonus)}
-											</td>
-											<td className="px-3 py-3 text-right text-foreground">
-												{formatCurrency(slip.incentive)}
-											</td>
-											<td className="px-3 py-3 text-right text-foreground">
-												{formatCurrency(calcOvertime(slip))}
-											</td>
-											<td className="px-3 py-3 text-right text-foreground">
-												{formatCurrency(calcAdjustment(slip))}
-											</td>
-											<td className="px-3 py-3 text-right font-semibold text-foreground bg-green-50">
-												{formatCurrency(calcGross(slip))}
-											</td>
-											<td className="px-3 py-3 text-right text-red-600">
-												{formatCurrency(slip.pf_employee)}
-											</td>
-											<td className="px-3 py-3 text-right text-red-600">
-												{formatCurrency(slip.esic_employee)}
-											</td>
-											<td className="px-3 py-3 text-right text-red-600">
-												{formatCurrency(components(slip).pt)}
-											</td>
-											<td className="px-3 py-3 text-right text-red-600">
-												{formatCurrency(slip.mlwf)}
-											</td>
-											<td className="px-3 py-3 text-right text-red-600">
-												{formatCurrency(slip.tds)}
-											</td>
-											<td className="px-3 py-3 text-right text-red-600">
-												{formatCurrency(slip.retention)}
-											</td>
-											<td className="px-3 py-3 text-right text-red-600">
-												{formatCurrency(slip.lop_deduction)}
-											</td>
-											<td className="px-3 py-3 text-right text-red-600">
-												{formatCurrency(calcLoan(slip))}
-											</td>
-											<td className="px-3 py-3 text-right text-red-600">
-												{formatCurrency(calcAdvance(slip))}
-											</td>
-											<td className="px-3 py-3 text-right text-red-600">
-												{formatCurrency(calcOtherDeductions(slip))}
-											</td>
-											<td className="px-3 py-3 text-right font-semibold text-red-600 bg-red-50">
-												{formatCurrency(calcDeductions(slip))}
-											</td>
-											<td className="px-3 py-3 text-right font-bold text-green-700 bg-green-100 sticky right-0 z-10">
-												{formatCurrency(calcNet(slip))}
-											</td>
-											<td className="px-3 py-3 text-right text-foreground">
-												{formatCurrency(calcEmployerCost(slip))}
-											</td>
-											<td className="px-3 py-3 text-center">
-												<span
-													className={`inline-flex px-2 py-0.5 rounded-full text-xs font-medium ${paymentStatusBadge(slip.payment_status).badge}`}
-												>
-													{paymentStatusBadge(slip.payment_status).label}
-												</span>
-											</td>
-										</tr>
-									))}
-								</tbody>
-								<tfoot className="bg-muted border-t-2 border-border">
-									<tr className="font-bold">
-										<td
-											colSpan="3"
-											className="px-3 py-3 text-right text-foreground sticky left-0 bg-muted z-10"
+				<PayrollTabs
+					label="Payroll Run"
+					active={view}
+					onChange={changeView}
+					items={[
+						{
+							id: 'overview',
+							label: PAYROLL_VIEWS.overview,
+							content: overviewPanel,
+						},
+						{
+							id: 'employees',
+							label: PAYROLL_VIEWS.employees,
+							content: (
+								<>
+									{/* Table */}
+									<div className="mb-5 overflow-hidden rounded-xl border border-border bg-card">
+										<div
+											role="status"
+											className="px-4 py-3 border-b border-border text-sm text-muted-foreground"
 										>
-											TOTALS:
-										</td>
-										<td colSpan="2" className="px-3 py-3"></td>
-										<td className="px-3 py-3 text-right text-foreground">
-											{totalHours}
-										</td>
-										<td className="px-3 py-3"></td>
-										<td className="px-3 py-3 text-right text-foreground">
-											{formatCurrency(sumBy(calcBasic))}
-										</td>
-										<td className="px-3 py-3 text-right text-foreground">
-											{formatCurrency(columnTotal('hra'))}
-										</td>
-										<td className="px-3 py-3 text-right text-foreground">
-											{formatCurrency(sumBy(calcDa))}
-										</td>
-										<td className="px-3 py-3 text-right text-foreground">
-											{formatCurrency(columnTotal('conveyance'))}
-										</td>
-										<td className="px-3 py-3 text-right text-foreground">
-											{formatCurrency(columnTotal('call_allowance'))}
-										</td>
-										<td className="px-3 py-3 text-right text-foreground">
-											{formatCurrency(columnTotal('other_allowances'))}
-										</td>
-										<td className="px-3 py-3 text-right text-foreground">
-											{formatCurrency(columnTotal('bonus'))}
-										</td>
-										<td className="px-3 py-3 text-right text-foreground">
-											{formatCurrency(columnTotal('incentive'))}
-										</td>
-										<td className="px-3 py-3 text-right text-foreground">
-											{formatCurrency(sumBy(calcOvertime))}
-										</td>
-										<td className="px-3 py-3 text-right text-foreground">
-											{formatCurrency(sumBy(calcAdjustment))}
-										</td>
-										<td className="px-3 py-3 text-right text-foreground bg-green-50">
-											{formatCurrency(totalGross)}
-										</td>
-										<td className="px-3 py-3 text-right text-red-600">
-											{formatCurrency(columnTotal('pf_employee'))}
-										</td>
-										<td className="px-3 py-3 text-right text-red-600">
-											{formatCurrency(columnTotal('esic_employee'))}
-										</td>
-										<td className="px-3 py-3 text-right text-red-600">
-											{formatCurrency(sumBy((s) => components(s).pt))}
-										</td>
-										<td className="px-3 py-3 text-right text-red-600">
-											{formatCurrency(columnTotal('mlwf'))}
-										</td>
-										<td className="px-3 py-3 text-right text-red-600">
-											{formatCurrency(columnTotal('tds'))}
-										</td>
-										<td className="px-3 py-3 text-right text-red-600">
-											{formatCurrency(columnTotal('retention'))}
-										</td>
-										<td className="px-3 py-3 text-right text-red-600">
-											{formatCurrency(columnTotal('lop_deduction'))}
-										</td>
-										<td className="px-3 py-3 text-right text-red-600">
-											{formatCurrency(sumBy(calcLoan))}
-										</td>
-										<td className="px-3 py-3 text-right text-red-600">
-											{formatCurrency(sumBy(calcAdvance))}
-										</td>
-										<td className="px-3 py-3 text-right text-red-600">
-											{formatCurrency(sumBy(calcOtherDeductions))}
-										</td>
-										<td className="px-3 py-3 text-right text-red-600 bg-red-50">
-											{formatCurrency(totalDeductions)}
-										</td>
-										<td className="px-3 py-3 text-right text-green-700 bg-green-100 sticky right-0 z-10">
-											{formatCurrency(totalNet)}
-										</td>
-										<td className="px-3 py-3 text-right text-foreground">
-											{formatCurrency(sumBy(calcEmployerCost))}
-										</td>
-										<td></td>
-									</tr>
-								</tfoot>
-							</table>
-						</div>
-					)}
-				</div>
-				<section
-					aria-labelledby="payroll-completeness-heading"
-					className="border-t border-border py-5"
-				>
-					<h2
-						id="payroll-completeness-heading"
-						className="text-sm font-semibold text-foreground"
-					>
-						Payroll completeness
-					</h2>
-					{runQuery.isError ? (
-						<p role="alert" className="mt-2 text-sm text-red-700">
-							Unable to check payroll completeness. Refresh the page before
-							finalizing.
-						</p>
-					) : !readiness ? (
-						<p className="mt-2 text-sm text-muted-foreground">
-							Checking employee eligibility…
-						</p>
-					) : readiness.basis === 'legacy' ? (
-						<p className="mt-2 text-sm text-foreground">
-							This historical run has no saved employee roster. Existing slips
-							and payments remain recorded, but employee coverage cannot be
-							verified.
-						</p>
-					) : (
-						<>
-							<p className="mt-1 text-sm text-muted-foreground">
-								{readiness.basis === 'frozen'
-									? 'Employee coverage saved at finalization. Later employee changes do not change this roster.'
-									: 'Eligibility follows employment dates for this month, across Payroll and Contract pay streams.'}
-							</p>
-							<dl className="mt-3 flex flex-wrap gap-x-6 gap-y-3 text-sm">
-								<div>
-									<dt className="text-muted-foreground">Eligible employees</dt>
-									<dd className="font-semibold text-foreground">
-										{formatNumber(readiness.eligible_count)}
-									</dd>
-								</div>
-								<div>
-									<dt className="text-muted-foreground">Payroll Slips</dt>
-									<dd className="font-semibold text-foreground">
-										{formatNumber(readiness.slip_count)}
-									</dd>
-								</div>
-								{readiness.basis === 'live' && (
-									<>
-										<div>
-											<dt className="text-muted-foreground">Missing slips</dt>
-											<dd className="font-semibold text-foreground">
-												{formatNumber(readiness.missing_slip_count)}
-											</dd>
+											{loading
+												? 'Loading Payroll Slips…'
+												: `${slips.length} ${stream} ${slips.length === 1 ? 'employee' : 'employees'} · ${formatMonth(month)}`}
 										</div>
-										<div>
-											<dt className="text-muted-foreground">
-												Missing profiles
-											</dt>
-											<dd className="font-semibold text-foreground">
-												{formatNumber(readiness.missing_profile_count)}
-											</dd>
-										</div>
-										<div>
-											<dt className="text-muted-foreground">
-												Conflicting agreements
-											</dt>
-											<dd className="font-semibold text-foreground">
-												{formatNumber(readiness.ambiguous_salary_count ?? 0)}
-											</dd>
-										</div>
-										<div>
-											<dt className="text-muted-foreground">
-												Agreements without explicit pay terms
-											</dt>
-											<dd className="font-semibold text-foreground">
-												{formatNumber(readiness.unpriced_salary_count ?? 0)}
-											</dd>
-										</div>
-										<div>
-											<dt className="text-muted-foreground">
-												Employment dates to review
-											</dt>
-											<dd className="font-semibold text-foreground">
-												{formatNumber(readiness.employment_issue_count)}
-											</dd>
-										</div>
-										<div>
-											<dt className="text-muted-foreground">
-												Slips outside eligibility
-											</dt>
-											<dd className="font-semibold text-foreground">
-												{formatNumber(readiness.unexpected_slip_count)}
-											</dd>
-										</div>
-										<div>
-											<dt className="text-muted-foreground">
-												Employees excluded
-											</dt>
-											<dd className="font-semibold text-foreground">
-												{formatNumber(readiness.excluded_count)}
-											</dd>
-										</div>
-										<div>
-											<dt className="text-muted-foreground">
-												Old or stale drafts
-											</dt>
-											<dd className="font-semibold text-foreground">
-												{formatNumber((readiness.stale_employees ?? []).length)}
-											</dd>
-										</div>
-									</>
-								)}
-							</dl>
-							{readiness.basis === 'live' && (
-								<p className="mt-3 text-sm text-foreground">
-									{readiness.can_finalize
-										? 'Every eligible employee has a covering Salary Profile and Payroll Slip. The run is ready for final review.'
-										: (readiness.stale_employees ?? []).length > 0
-											? 'Regenerate each old or stale Payroll Slip explicitly before finalizing. Resolve missing profiles, slips, or employment-date issues too — Finalize names the employees needing attention.'
-											: 'Resolve missing profiles, slips, or employment-date issues before finalizing. Finalize names the employees needing attention.'}
-								</p>
-							)}
-						</>
-					)}
-				</section>
 
-				{/* Whole-month roster review (issue #506): both streams, employment
+										{loading ? (
+											<div className="flex items-center justify-center py-12">
+												<InlineSpinner className="w-8 h-8" />
+											</div>
+										) : slips.length === 0 ? (
+											<div className="text-center py-12 text-muted-foreground">
+												<p>
+													No {stream} slips for {formatMonth(month)}.
+												</p>
+											</div>
+										) : stream === 'payroll' ? (
+											<>
+												{missingCompanySheet && (
+													<p
+														role="alert"
+														className="border-b border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
+													>
+														Company sheet details missing for some rows.
+														Refresh. Recorded Payroll Slip amounts are
+														unchanged.
+													</p>
+												)}
+												{companySheetMeta?.issues?.length > 0 && (
+													<div
+														role="status"
+														className="border-b border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"
+													>
+														<p className="font-medium">
+															Company sheet data needs review
+														</p>
+														<ul className="mt-1 list-disc space-y-1 pl-5">
+															{companySheetMeta.issues.map((issue, index) => (
+																<li key={`${issue.code}-${index}`}>
+																	{issue.message}
+																</li>
+															))}
+														</ul>
+													</div>
+												)}
+												{companySheetRows.length > 0 && (
+													<PayrollCompanySheetGrid
+														rows={companySheetRows}
+														period={period}
+													/>
+												)}
+											</>
+										) : (
+											<div className="overflow-x-auto">
+												<table className="w-full text-sm">
+													<thead className="bg-muted border-b border-border">
+														<tr>
+															<th className="px-3 py-3 text-left font-semibold text-foreground sticky left-0 bg-muted z-10">
+																#
+															</th>
+															<th className="px-3 py-3 text-left font-semibold text-foreground sticky left-8 bg-muted z-10 min-w-[160px]">
+																Employee
+															</th>
+															<th className="px-3 py-3 text-left font-semibold text-foreground min-w-[100px]">
+																Department
+															</th>
+															<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[80px]">
+																Days
+															</th>
+															<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[80px]">
+																Present
+															</th>
+															<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[70px]">
+																Hrs Logged
+															</th>
+															<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[80px]">
+																Rate/Hr
+															</th>
+															<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[90px]">
+																Basic
+															</th>
+															<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[80px]">
+																HRA
+															</th>
+															<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[70px]">
+																DA
+															</th>
+															<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[90px]">
+																Conveyance
+															</th>
+															<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[90px]">
+																Call Allow
+															</th>
+															<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[90px]">
+																Other Allow
+															</th>
+															<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[80px]">
+																Bonus
+															</th>
+															<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[80px]">
+																Incentive
+															</th>
+															<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[80px]">
+																OT Amount
+															</th>
+															<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[90px]">
+																Adjustments
+															</th>
+															<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[90px] bg-green-50">
+																Gross
+															</th>
+															<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[70px]">
+																PF
+															</th>
+															<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[70px]">
+																ESIC
+															</th>
+															<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[60px]">
+																PT
+															</th>
+															<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[70px]">
+																MLWF
+															</th>
+															<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[70px]">
+																TDS
+															</th>
+															<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[80px]">
+																Retention
+															</th>
+															<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[80px]">
+																LOP
+															</th>
+															<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[80px]">
+																Loan
+															</th>
+															<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[80px]">
+																Advance
+															</th>
+															<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[90px]">
+																Other Ded.
+															</th>
+															<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[90px] bg-red-50">
+																Deductions
+															</th>
+															<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[100px] bg-green-100 sticky right-0 z-10">
+																Net Pay
+															</th>
+															<th className="px-3 py-3 text-right font-semibold text-foreground min-w-[100px]">
+																Employer Cost
+															</th>
+															<th className="px-3 py-3 text-center font-semibold text-foreground min-w-[80px]">
+																Status
+															</th>
+														</tr>
+													</thead>
+													<tbody className="divide-y divide-border">
+														{slips.map((slip, idx) => (
+															<tr key={slip.id} className="hover:bg-muted">
+																<td className="px-3 py-3 text-muted-foreground sticky left-0 bg-card z-10">
+																	{idx + 1}
+																</td>
+																<td className="px-3 py-3 sticky left-8 bg-card z-10">
+																	<Link
+																		href={`/admin/payroll/slips/${slip.id}?from=run&${period}`}
+																		className="font-medium text-foreground hover:text-primary hover:underline"
+																	>
+																		{slip.employee_name}
+																	</Link>
+																	<div className="text-xs text-muted-foreground">
+																		{slip.employee_code}{' '}
+																		<Link
+																			className="ml-2 font-medium text-primary underline underline-offset-2"
+																			href={`/admin/payroll/slips/${slip.id}?from=run&${period}`}
+																		>
+																			View slip
+																			<span className="sr-only">
+																				{' '}
+																				for {slip.employee_name}
+																			</span>
+																		</Link>
+																	</div>
+																</td>
+																<td className="px-3 py-3 text-muted-foreground">
+																	{slip.department || '-'}
+																</td>
+																<td className="px-3 py-3 text-right text-muted-foreground">
+																	{slip.standard_working_days || 0}
+																</td>
+																<td className="px-3 py-3 text-right text-muted-foreground">
+																	{slip.payable_days ||
+																		slip.standard_working_days ||
+																		0}
+																</td>
+																<td className="px-3 py-3 text-right text-muted-foreground">
+																	{slip.logged_hours || 0}
+																</td>
+																<td className="px-3 py-3 text-right text-muted-foreground">
+																	{slip.hourly_rate
+																		? formatCurrency(slip.hourly_rate)
+																		: '—'}
+																</td>
+																<td className="px-3 py-3 text-right text-foreground">
+																	{formatCurrency(calcBasic(slip))}
+																</td>
+																<td className="px-3 py-3 text-right text-foreground">
+																	{formatCurrency(slip.hra)}
+																</td>
+																<td className="px-3 py-3 text-right text-foreground">
+																	{formatCurrency(calcDa(slip))}
+																</td>
+																<td className="px-3 py-3 text-right text-foreground">
+																	{formatCurrency(slip.conveyance)}
+																</td>
+																<td className="px-3 py-3 text-right text-foreground">
+																	{formatCurrency(slip.call_allowance)}
+																</td>
+																<td className="px-3 py-3 text-right text-foreground">
+																	{formatCurrency(slip.other_allowances)}
+																</td>
+																<td className="px-3 py-3 text-right text-foreground">
+																	{formatCurrency(slip.bonus)}
+																</td>
+																<td className="px-3 py-3 text-right text-foreground">
+																	{formatCurrency(slip.incentive)}
+																</td>
+																<td className="px-3 py-3 text-right text-foreground">
+																	{formatCurrency(calcOvertime(slip))}
+																</td>
+																<td className="px-3 py-3 text-right text-foreground">
+																	{formatCurrency(calcAdjustment(slip))}
+																</td>
+																<td className="px-3 py-3 text-right font-semibold text-foreground bg-green-50">
+																	{formatCurrency(calcGross(slip))}
+																</td>
+																<td className="px-3 py-3 text-right text-red-600">
+																	{formatCurrency(slip.pf_employee)}
+																</td>
+																<td className="px-3 py-3 text-right text-red-600">
+																	{formatCurrency(slip.esic_employee)}
+																</td>
+																<td className="px-3 py-3 text-right text-red-600">
+																	{formatCurrency(components(slip).pt)}
+																</td>
+																<td className="px-3 py-3 text-right text-red-600">
+																	{formatCurrency(slip.mlwf)}
+																</td>
+																<td className="px-3 py-3 text-right text-red-600">
+																	{formatCurrency(slip.tds)}
+																</td>
+																<td className="px-3 py-3 text-right text-red-600">
+																	{formatCurrency(slip.retention)}
+																</td>
+																<td className="px-3 py-3 text-right text-red-600">
+																	{formatCurrency(slip.lop_deduction)}
+																</td>
+																<td className="px-3 py-3 text-right text-red-600">
+																	{formatCurrency(calcLoan(slip))}
+																</td>
+																<td className="px-3 py-3 text-right text-red-600">
+																	{formatCurrency(calcAdvance(slip))}
+																</td>
+																<td className="px-3 py-3 text-right text-red-600">
+																	{formatCurrency(calcOtherDeductions(slip))}
+																</td>
+																<td className="px-3 py-3 text-right font-semibold text-red-600 bg-red-50">
+																	{formatCurrency(calcDeductions(slip))}
+																</td>
+																<td className="px-3 py-3 text-right font-bold text-green-700 bg-green-100 sticky right-0 z-10">
+																	{formatCurrency(calcNet(slip))}
+																</td>
+																<td className="px-3 py-3 text-right text-foreground">
+																	{formatCurrency(calcEmployerCost(slip))}
+																</td>
+																<td className="px-3 py-3 text-center">
+																	<span
+																		className={`inline-flex px-2 py-0.5 rounded-full text-xs font-medium ${paymentStatusBadge(slip.payment_status).badge}`}
+																	>
+																		{
+																			paymentStatusBadge(slip.payment_status)
+																				.label
+																		}
+																	</span>
+																</td>
+															</tr>
+														))}
+													</tbody>
+													<tfoot className="bg-muted border-t-2 border-border">
+														<tr className="font-bold">
+															<td
+																colSpan="3"
+																className="px-3 py-3 text-right text-foreground sticky left-0 bg-muted z-10"
+															>
+																TOTALS:
+															</td>
+															<td colSpan="2" className="px-3 py-3"></td>
+															<td className="px-3 py-3 text-right text-foreground">
+																{totalHours}
+															</td>
+															<td className="px-3 py-3"></td>
+															<td className="px-3 py-3 text-right text-foreground">
+																{formatCurrency(sumBy(calcBasic))}
+															</td>
+															<td className="px-3 py-3 text-right text-foreground">
+																{formatCurrency(columnTotal('hra'))}
+															</td>
+															<td className="px-3 py-3 text-right text-foreground">
+																{formatCurrency(sumBy(calcDa))}
+															</td>
+															<td className="px-3 py-3 text-right text-foreground">
+																{formatCurrency(columnTotal('conveyance'))}
+															</td>
+															<td className="px-3 py-3 text-right text-foreground">
+																{formatCurrency(columnTotal('call_allowance'))}
+															</td>
+															<td className="px-3 py-3 text-right text-foreground">
+																{formatCurrency(
+																	columnTotal('other_allowances')
+																)}
+															</td>
+															<td className="px-3 py-3 text-right text-foreground">
+																{formatCurrency(columnTotal('bonus'))}
+															</td>
+															<td className="px-3 py-3 text-right text-foreground">
+																{formatCurrency(columnTotal('incentive'))}
+															</td>
+															<td className="px-3 py-3 text-right text-foreground">
+																{formatCurrency(sumBy(calcOvertime))}
+															</td>
+															<td className="px-3 py-3 text-right text-foreground">
+																{formatCurrency(sumBy(calcAdjustment))}
+															</td>
+															<td className="px-3 py-3 text-right text-foreground bg-green-50">
+																{formatCurrency(totalGross)}
+															</td>
+															<td className="px-3 py-3 text-right text-red-600">
+																{formatCurrency(columnTotal('pf_employee'))}
+															</td>
+															<td className="px-3 py-3 text-right text-red-600">
+																{formatCurrency(columnTotal('esic_employee'))}
+															</td>
+															<td className="px-3 py-3 text-right text-red-600">
+																{formatCurrency(sumBy((s) => components(s).pt))}
+															</td>
+															<td className="px-3 py-3 text-right text-red-600">
+																{formatCurrency(columnTotal('mlwf'))}
+															</td>
+															<td className="px-3 py-3 text-right text-red-600">
+																{formatCurrency(columnTotal('tds'))}
+															</td>
+															<td className="px-3 py-3 text-right text-red-600">
+																{formatCurrency(columnTotal('retention'))}
+															</td>
+															<td className="px-3 py-3 text-right text-red-600">
+																{formatCurrency(columnTotal('lop_deduction'))}
+															</td>
+															<td className="px-3 py-3 text-right text-red-600">
+																{formatCurrency(sumBy(calcLoan))}
+															</td>
+															<td className="px-3 py-3 text-right text-red-600">
+																{formatCurrency(sumBy(calcAdvance))}
+															</td>
+															<td className="px-3 py-3 text-right text-red-600">
+																{formatCurrency(sumBy(calcOtherDeductions))}
+															</td>
+															<td className="px-3 py-3 text-right text-red-600 bg-red-50">
+																{formatCurrency(totalDeductions)}
+															</td>
+															<td className="px-3 py-3 text-right text-green-700 bg-green-100 sticky right-0 z-10">
+																{formatCurrency(totalNet)}
+															</td>
+															<td className="px-3 py-3 text-right text-foreground">
+																{formatCurrency(sumBy(calcEmployerCost))}
+															</td>
+															<td></td>
+														</tr>
+													</tfoot>
+												</table>
+											</div>
+										)}
+									</div>
+
+									{/* Whole-month roster review (issue #506): both streams, employment
 				    dates, partial months and named blockers. It receives no stream
 				    filter, so the Payroll/Contract toggle below cannot hide a
 				    readiness problem in the other stream. */}
-				<PayrollRunRoster
-					readiness={readiness}
-					monthLabel={formatMonth(month)}
-				/>
+									<PayrollRunRoster
+										readiness={readiness}
+										monthLabel={formatMonth(month)}
+										onGenerateSlip={generateSlip}
+										onRegenerateSlip={regenerateRosterSlip}
+										generateDisabled={
+											isLocked ||
+											generateSlipMutation.isPending ||
+											generateMutation.isPending
+										}
+										regenerateDisabled={
+											isLocked || regenerateMutation.isPending
+										}
+										generatingEmployeeId={generatingEmployeeId}
+										regeneratingEmployeeId={regeneratingEmployeeId}
+									/>
 
-				{/* Stale drafts and named generation failures (issue #510):
-				    old or stale Payroll Slips are regenerated one employee at a
-				    time through the explicit command; a locked month offers no
-				    regeneration. Failures name the employee and the message. */}
-				<PayrollDraftReview
-					staleEmployees={staleEmployees}
-					generationFailures={generationFailures}
-					onRegenerate={regenerateSlip}
-					regeneratingEmployeeId={regeneratingEmployeeId}
-					regenerateDisabled={isLocked || regenerateMutation.isPending}
-				/>
-
-				{/* Daily overtime preview (issue #507): per-day regular/eligible
-				    split at eight hours, the whole excess paid from two hours at
-				    the normal hourly wage. It edits the roster members for the
-				    selected month and reads its own preview endpoint, so it
-				    never reprices a slip. */}
-				<PayrollOvertimePreview
-					month={monthSlug}
-					monthLabel={formatMonth(month)}
-					members={readiness?.roster?.members ?? []}
-				/>
-
-				{/* Monthly earnings preview (issue #508): payable days and
-				    prorated explicit components for one roster employee. It
-				    fetches its own preview, so a failure here never breaks
-				    the run dashboard, and overtime stays separate. */}
-				<MonthlyPayrollPreview
-					month={month}
-					members={(readiness?.roster?.members || []).map((member) => ({
-						employee_id: member.employee_id,
-						employee_code: member.employee_code,
-						name: member.name,
-					}))}
-				/>
-
-				{/* Income tax evidence (issue #512): HR-reviewed opening
-				    taxable earnings and tax deducted for the selected month's
-				    tax period. Saving figures here resolves slab-evidence
-				    blockers before generation; recorded slips keep their
-				    saved deduction either way. */}
-				<PayrollIncomeTaxEvidence
-					month={month}
-					members={(readiness?.roster?.members || []).map((member) => ({
-						employee_id: member.employee_id,
-						employee_code: member.employee_code,
-						name: member.name,
-					}))}
-				/>
-				{/* Individual dated payment (issue #514): only a locked month can
-				    pay, one slip at a time ahead of the bulk batch. The server
-				    owns the run-lock and paid-slip safeguards. */}
-				{isLocked && (
-					<PayrollIndividualPayment
-						month={month}
-						onRecorded={() => invalidateRunAndSlips(month)}
-					/>
-				)}
-
-				{/* Signed adjustment from an existing paid slip into this open
-				    month (issue #515): recorded here, priced once into the
-				    target slip at generation; the original is never rewritten. */}
-				<PayrollAdjustmentForm targetMonth={month} />
-
-				{/* Calculation snapshot inspection (issue #510): the recorded
+									{/* Calculation snapshot inspection (issue #510): the recorded
 				    terms, time evidence, components and totals one Payroll Slip
 				    was priced from — read back, never recomputed. */}
-				{slips.length > 0 && (
-					<section
-						aria-labelledby="payroll-calculation-snapshot-heading"
-						className="border-t border-border py-5"
-					>
-						<div className="flex flex-wrap items-center gap-3">
-							<h2
-								id="payroll-calculation-snapshot-heading"
-								className="text-sm font-semibold text-foreground"
-							>
-								Calculation snapshot
-							</h2>
-							<label
-								htmlFor="payroll-snapshot-slip"
-								className="text-sm font-medium text-foreground"
-							>
-								Payroll Slip:
-							</label>
-							<select
-								id="payroll-snapshot-slip"
-								value={
-									slips.find((slip) => String(slip.id) === snapshotSlipId)
-										?.id ?? slips[0].id
-								}
-								onChange={(e) => setSnapshotSlipId(e.target.value)}
-								className="max-w-full px-3 py-1.5 border border-input rounded-md text-sm focus:ring-2 focus:ring-ring focus:border-ring"
-							>
-								{slips.map((slip) => (
-									<option key={slip.id} value={slip.id}>
-										{slip.employee_name}
-										{slip.employee_code ? ` (${slip.employee_code})` : ''}
-									</option>
-								))}
-							</select>
-						</div>
-						<div className="mt-3">
-							{(() => {
-								const selectedSlip =
-									slips.find((slip) => String(slip.id) === snapshotSlipId) ??
-									slips[0];
-								return (
-									<PayrollCalculationSnapshot
-										employeeName={selectedSlip.employee_name}
-										snapshot={selectedSlip.calculation_snapshot}
-									/>
-								);
-							})()}
-						</div>
-					</section>
-				)}
+									{slips.length > 0 && (
+										<section
+											aria-labelledby="payroll-calculation-snapshot-heading"
+											className="border-t border-border py-5"
+										>
+											<div className="flex flex-wrap items-center gap-3">
+												<h2
+													id="payroll-calculation-snapshot-heading"
+													className="text-sm font-semibold text-foreground"
+												>
+													Calculation snapshot
+												</h2>
+												<label
+													htmlFor="payroll-snapshot-slip"
+													className="text-sm font-medium text-foreground"
+												>
+													Payroll Slip:
+												</label>
+												<select
+													id="payroll-snapshot-slip"
+													value={
+														slips.find(
+															(slip) => String(slip.id) === snapshotSlipId
+														)?.id ?? slips[0].id
+													}
+													onChange={(e) => setSnapshotSlipId(e.target.value)}
+													className="max-w-full px-3 py-1.5 border border-input rounded-md text-sm focus:ring-2 focus:ring-ring focus:border-ring"
+												>
+													{slips.map((slip) => (
+														<option key={slip.id} value={slip.id}>
+															{slip.employee_name}
+															{slip.employee_code
+																? ` (${slip.employee_code})`
+																: ''}
+														</option>
+													))}
+												</select>
+											</div>
+											<div className="mt-3">
+												{(() => {
+													const selectedSlip =
+														slips.find(
+															(slip) => String(slip.id) === snapshotSlipId
+														) ?? slips[0];
+													return (
+														<PayrollCalculationSnapshot
+															employeeName={selectedSlip.employee_name}
+															snapshot={selectedSlip.calculation_snapshot}
+														/>
+													);
+												})()}
+											</div>
+										</section>
+									)}
+								</>
+							),
+						},
+						{
+							id: 'daily-overtime',
+							label: PAYROLL_VIEWS['daily-overtime'],
+							content: overtimePanel,
+						},
+						{
+							id: 'monthly-earnings',
+							label: PAYROLL_VIEWS['monthly-earnings'],
+							content: earningsPanel,
+						},
+						{
+							id: 'accounting',
+							label: PAYROLL_VIEWS.accounting,
+							content: accountingPanel,
+						},
+					]}
+				/>
 			</div>
 		</div>
 	);

@@ -159,15 +159,7 @@ describe('PayrollCompanySheetGrid', () => {
 		await user.keyboard('{Enter}');
 
 		expect(expand).toHaveAttribute('aria-expanded', 'true');
-		expect(
-			screen.getByText(
-				'Current attendance — generated payroll amounts are unchanged'
-			)
-		).toBeInTheDocument();
-		expect(
-			screen.getByText(/Company Days Paid = Days Present/)
-		).toBeInTheDocument();
-		expect(screen.getByText(/not Logged Hours/)).toBeInTheDocument();
+		expect(screen.getByText('Current attendance')).toBeInTheDocument();
 		expect(screen.getByText('Other deductions')).toBeInTheDocument();
 		expect(screen.getByText('₹500.00')).toBeInTheDocument();
 		expect(
@@ -177,6 +169,25 @@ describe('PayrollCompanySheetGrid', () => {
 		).toBeInTheDocument();
 		expect(screen.getAllByText('pending').length).toBeGreaterThan(0);
 		expect(screen.getByText(/Nov 2026/)).toBeInTheDocument();
+	});
+
+	it('keeps both row slip links pointing back to the run with its period', () => {
+		render(
+			<PayrollCompanySheetGrid
+				rows={[gridRow()]}
+				period={'month=2026-11&stream=payroll'}
+			/>
+		);
+
+		const href =
+			'/admin/payroll/slips/901?from=run&month=2026-11&stream=payroll';
+		expect(screen.getByRole('link', { name: 'Asha Rao' })).toHaveAttribute(
+			'href',
+			href
+		);
+		expect(
+			screen.getByRole('link', { name: /view slip for asha rao/i })
+		).toHaveAttribute('href', href);
 	});
 
 	it('keeps stored money visible when attendance evidence is unavailable', async () => {

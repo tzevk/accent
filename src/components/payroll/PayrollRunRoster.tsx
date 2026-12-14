@@ -1,23 +1,14 @@
 /**
  * PayrollRunRoster — the whole-month roster review for a Payroll Run
- * (issue #506), rendered from the readiness payload of
- * `GET /api/payroll/runs`.
- *
- * It deliberately receives no stream filter: every expected employee in both
- * the Payroll and Contract streams is listed, with employment dates, partial
- * months, and every blocker named with its corrective action, so the slips
- * table's stream toggle can never hide a whole-month readiness problem.
- *
- * A finalized run's roster is the snapshot saved at finalization — later
- * employee or Salary Profile changes do not rewrite it. A legacy run with no
- * saved roster says so instead of inventing membership.
- *
- * The input shapes are the roster lib's review types
- * (`src/lib/payroll-run-roster.ts`); the counts are the readiness panel's
- * existing API fields, carried on the same payload.
+ * (issue #506), from the readiness payload of `GET /api/payroll/runs`.
+ * It takes no stream filter, so the slips table's Payroll/Contract toggle
+ * can never hide a whole-month blocker. A finalized run renders its saved
+ * snapshot; a legacy run says no roster was saved instead of inventing one.
  */
 
-import type { ReactNode } from 'react';
+import { AlertTriangle } from 'lucide-react';
+import Link from 'next/link';
+import { salaryWorkspaceHref } from '@/components/salary-profiles/salary-workspace-url';
 import type {
 	PayrollRunNamedBlocker,
 	PayrollRunPayStream,
@@ -67,6 +58,17 @@ export interface PayrollRunRosterReadiness {
 export interface PayrollRunRosterProps {
 	readonly readiness?: PayrollRunRosterReadiness | null;
 	readonly monthLabel?: string;
+	/** Generate one missing Payroll Slip; the page owns the write. */
+	readonly onGenerateSlip?: (employee: PayrollRunNamedBlocker) => void;
+	/** Regenerate one stale draft slip; the page owns the write. */
+	readonly onRegenerateSlip?: (employee: PayrollRunNamedBlocker) => void;
+	/** Locked or pending month: slip actions stay visible but disabled. */
+	readonly generateDisabled?: boolean;
+	readonly regenerateDisabled?: boolean;
+	/** The employee whose slip is currently being generated, if any. */
+	readonly generatingEmployeeId?: number | null;
+	/** The employee whose slip is currently being regenerated, if any. */
+	readonly regeneratingEmployeeId?: number | null;
 }
 
 const STREAM_LABELS: Record<PayrollRunPayStream, string> = {
@@ -80,6 +82,39 @@ const EMPTY_STREAM_COUNTS: PayrollRunRosterReview['stream_counts'] = {
 	contract: 0,
 	unresolved: 0,
 };
+
+/**
+ * Blockers fixed in the Salary Profiles workspace: a missing or conflicting
+ * agreement, an unusable CTC, or missing explicit Pay Basis terms. Their
+ * corrective action is a link to that employee's Salary Profile at this
+ * month, never a prose sentence trailing the blocker name.
+ */
+const SALARY_BLOCKER_CODES: Record<string, true> = {
+	salary_profile_missing: true,
+	salary_profile_ambiguous: true,
+	salary_ctc_missing: true,
+	salary_ctc_invalid: true,
+	pay_basis_missing: true,
+	monthly_earnings_missing: true,
+	hourly_wage_missing: true,
+	pay_basis_conflicting: true,
+};
+
+const PRIMARY_ACTION_CLASS =
+	'inline-flex shrink-0 items-center rounded-md bg-[#64126D] px-2.5 py-1 text-xs font-medium text-white transition-colors hover:bg-[#52105a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2';
+
+function salaryBlockerHref(
+	blocker: PayrollRunNamedBlocker,
+	month: string | undefined
+): string | null {
+	if (!SALARY_BLOCKER_CODES[blocker.code]) return null;
+	return salaryWorkspaceHref({
+		employeeId: blocker.employee_id,
+		date: month ?? null,
+		stream:
+			blocker.pay_stream === 'unresolved' ? undefined : blocker.pay_stream,
+	});
+}
 
 function employmentDates(member: PayrollRunReviewMember): string {
 	const start = member.employment_start;
@@ -103,6 +138,12 @@ function partialLabel(member: PayrollRunReviewMember): string | null {
 export function PayrollRunRoster({
 	readiness,
 	monthLabel,
+	onGenerateSlip,
+	onRegenerateSlip,
+	generateDisabled = false,
+	regenerateDisabled = false,
+	generatingEmployeeId = null,
+	regeneratingEmployeeId = null,
 }: PayrollRunRosterProps) {
 	if (!readiness) return null;
 
@@ -122,6 +163,9 @@ export function PayrollRunRoster({
 	const staleEmployeeIds = new Set(
 		(readiness.stale_employees ?? []).map((employee) => employee.employee_id)
 	);
+	// A frozen roster is saved history for a locked month: its blockers stay
+	// readable, but no slip may be generated or regenerated for it.
+	const actionsLocked = basis !== 'live';
 
 	return (
 		<section
@@ -132,22 +176,18 @@ export function PayrollRunRoster({
 				id="payroll-run-roster-heading"
 				className="text-sm font-semibold text-foreground"
 			>
-				Payroll Run Roster{monthLabel ? ` — ${monthLabel}` : ''}
+				Employees{monthLabel ? ` — ${monthLabel}` : ''}
 			</h3>
 
 			{basis === 'legacy' ? (
 				<p className="mt-2 text-sm text-foreground">
-					This historical run has no saved employee roster. Existing slips and
-					payments remain recorded, but employee coverage cannot be verified for
-					this month.
+					No saved employee roster for this historical run; coverage cannot be
+					verified.
 				</p>
 			) : (
 				<>
 					<p className="mt-1 text-sm text-muted-foreground">
 						{rosterNote(basis, roster)}
-					</p>
-					<p className="mt-1 text-sm text-muted-foreground">
-						Roster includes both pay streams.
 					</p>
 
 					<dl className="mt-3 flex flex-wrap gap-x-6 gap-y-3 text-sm">
@@ -163,19 +203,90 @@ export function PayrollRunRoster({
 					</dl>
 
 					{blockers.length > 0 && (
-						<div className="mt-4 rounded-md border border-amber-200 bg-amber-50 p-3">
-							<h4 className="text-sm font-semibold text-amber-900">
-								Needs attention before this month can finalize
+						<div className="mt-4 rounded-md border border-amber-300 bg-amber-50 p-3">
+							<h4 className="text-sm font-semibold text-amber-950">
+								Fix before finalizing
 							</h4>
-							<ul className="mt-1 list-disc space-y-1 pl-5 text-sm text-amber-900">
-								{blockers.map((blocker, index) => (
-									<li key={`${blocker.employee_id}-${blocker.code}-${index}`}>
-										<strong>
-											{blocker.name} ({blocker.employee_code})
-										</strong>{' '}
-										— {blocker.message}. Action: {blocker.action}
-									</li>
-								))}
+							<ul className="mt-1 divide-y divide-amber-200">
+								{blockers.map((blocker, index) => {
+									const salaryHref = salaryBlockerHref(blocker, roster?.month);
+									const showGenerateSlip =
+										salaryHref === null &&
+										blocker.code === 'missing_slip' &&
+										!!onGenerateSlip;
+									const showRegenerateSlip =
+										salaryHref === null &&
+										blocker.code.includes('stale') &&
+										!!onRegenerateSlip;
+									const showAction =
+										salaryHref === null &&
+										!showGenerateSlip &&
+										!showRegenerateSlip &&
+										!!blocker.action;
+									const generating =
+										generatingEmployeeId === blocker.employee_id;
+									const regenerating =
+										regeneratingEmployeeId === blocker.employee_id;
+									return (
+										<li
+											key={`${blocker.employee_id}-${blocker.code}-${index}`}
+											className="flex flex-wrap items-center gap-2 py-2"
+										>
+											<AlertTriangle
+												aria-hidden="true"
+												className="size-4 shrink-0 text-amber-700"
+											/>
+											<div className="min-w-0 flex-1">
+												<strong className="text-sm font-semibold text-amber-950">
+													{blocker.name} ({blocker.employee_code}) —{' '}
+													{blocker.message}
+												</strong>
+												{showAction && (
+													<span className="block text-sm text-amber-900">
+														{blocker.action}
+													</span>
+												)}
+											</div>
+											{showGenerateSlip && (
+												<button
+													type="button"
+													onClick={() => onGenerateSlip?.(blocker)}
+													disabled={
+														actionsLocked || generateDisabled || generating
+													}
+													aria-busy={generating || undefined}
+													aria-label={`Generate Payroll Slip for ${blocker.name}`}
+													className={`${PRIMARY_ACTION_CLASS} disabled:opacity-50`}
+												>
+													{generating ? 'Generating…' : 'Generate slip'}
+												</button>
+											)}
+											{showRegenerateSlip && (
+												<button
+													type="button"
+													onClick={() => onRegenerateSlip?.(blocker)}
+													disabled={
+														actionsLocked || regenerateDisabled || regenerating
+													}
+													aria-busy={regenerating || undefined}
+													aria-label={`Regenerate Payroll Slip for ${blocker.name}`}
+													className={`${PRIMARY_ACTION_CLASS} disabled:opacity-50`}
+												>
+													{regenerating ? 'Regenerating…' : 'Regenerate slip'}
+												</button>
+											)}
+											{salaryHref !== null && (
+												<Link
+													href={salaryHref}
+													className={PRIMARY_ACTION_CLASS}
+												>
+													Salary Profiles{' '}
+													<span className="sr-only">for {blocker.name}</span>
+												</Link>
+											)}
+										</li>
+									);
+								})}
 							</ul>
 						</div>
 					)}
@@ -272,17 +383,13 @@ export function PayrollRunRoster({
 function rosterNote(
 	basis: PayrollRunRosterBasis,
 	roster: PayrollRunRosterData | undefined
-): ReactNode {
+): string {
 	if (basis === 'frozen') {
-		return (
-			<>
-				Saved at finalization
-				{roster?.version ? ` (version ${roster.version})` : ''}. Later employee
-				or Salary Profile changes do not rewrite this roster.
-			</>
-		);
+		const savedAt = roster?.frozen_at ? ` · ${roster.frozen_at}` : '';
+		const version = roster?.version ? ` · version ${roster.version}` : '';
+		return `Saved at finalization${savedAt}${version}`;
 	}
-	return 'Live roster for this month — eligibility follows employment dates and pay agreements as they stand now.';
+	return 'Updated now';
 }
 
 interface StreamCountProps {
