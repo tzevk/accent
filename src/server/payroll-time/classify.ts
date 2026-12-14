@@ -31,11 +31,15 @@
  * inputs therefore invalidate review instead of being silently repriced.
  *
  * Regular/overtime split: minutes up to the standard day are regular,
- * every minute beyond it is overtime (ADR-0040 time rules). Month totals
+ * the entire excess qualifies only from two hours (ADR-0040). Month totals
  * are `null` while any day is blocked — a partial total must never be
  * priced as if it were the month.
  */
 
+import {
+	eligibleOvertimeMinutes,
+	OVERTIME_SPLIT_MINUTES_PER_DAY,
+} from './overtime';
 import { createHash } from 'node:crypto';
 import { statusKind } from '@/lib/leave-classification';
 import type { TsDay } from '@/app/reports/timesheet-report/data-source';
@@ -173,10 +177,7 @@ export function payrollDayFingerprint(parts: {
 	standardMinutesPerDay: number;
 }): string {
 	const evidence = [...parts.projectEvidence]
-		.map(
-			(p) =>
-				`${p.project_code}|${p.activity_name}|${p.minutes}`
-		)
+		.map((p) => `${p.project_code}|${p.activity_name}|${p.minutes}`)
 		.sort()
 		.join(';');
 	const payload = JSON.stringify([
@@ -362,9 +363,11 @@ export function classifyPayrollTime(
 			minutes,
 			candidate_minutes: candidateMinutes,
 			regular_minutes:
-				minutes === null ? null : Math.min(minutes, standardMinutesPerDay),
+				minutes === null
+					? null
+					: Math.min(minutes, OVERTIME_SPLIT_MINUTES_PER_DAY),
 			overtime_minutes:
-				minutes === null ? null : Math.max(0, minutes - standardMinutesPerDay),
+				minutes === null ? null : eligibleOvertimeMinutes(minutes),
 			evidence: {
 				attendance: {
 					status: day.status,
@@ -405,7 +408,6 @@ export function classifyPayrollTime(
 	}
 
 	const ready = blockers.length === 0;
-	const payableMinutes = ready ? knownMinutes : null;
 	let regularMinutes: number | null = null;
 	let overtimeMinutes: number | null = null;
 	if (ready) {
@@ -430,7 +432,10 @@ export function classifyPayrollTime(
 		blockers,
 		ready,
 		totals: {
-			payable_minutes: payableMinutes,
+			payable_minutes:
+				regularMinutes !== null && overtimeMinutes !== null
+					? regularMinutes + overtimeMinutes
+					: null,
 			regular_minutes: regularMinutes,
 			overtime_minutes: overtimeMinutes,
 			known_minutes: knownMinutes,

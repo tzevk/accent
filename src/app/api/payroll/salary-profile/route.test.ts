@@ -238,7 +238,6 @@ describe('salary-profile route — command mapping (issue #437)', () => {
 				std_hours_per_day: 8,
 				pay_basis: 'hourly',
 				hourly_wage: 200,
-				overtime_rate: 300,
 			})
 		);
 
@@ -253,7 +252,6 @@ describe('salary-profile route — command mapping (issue #437)', () => {
 			expect.objectContaining({
 				pay_basis: 'hourly',
 				hourly_wage: 200,
-				overtime_rate: 300,
 			}),
 			{ actorId: 9 }
 		);

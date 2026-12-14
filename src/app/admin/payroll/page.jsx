@@ -1282,10 +1282,11 @@ function PayrollRun() {
 					regenerateDisabled={isLocked || regenerateMutation.isPending}
 				/>
 
-				{/* Daily overtime preview (issue #507): per-day regular/overtime
-				    split at eight hours, priced at the explicit Overtime rate.
-				    It edits the roster members for the selected month and reads
-				    its own preview endpoint, so it never reprices a slip. */}
+				{/* Daily overtime preview (issue #507): per-day regular/eligible
+				    split at eight hours, the whole excess paid from two hours at
+				    the normal hourly wage. It edits the roster members for the
+				    selected month and reads its own preview endpoint, so it
+				    never reprices a slip. */}
 				<PayrollOvertimePreview
 					month={monthSlug}
 					monthLabel={formatMonth(month)}

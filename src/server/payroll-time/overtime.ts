@@ -1,32 +1,22 @@
 /**
- * Daily overtime preview — pure builder over one classified payroll-time
- * month (`classify.ts`) plus the explicit Pay Basis terms on the covering
- * Salary Profile (`salary-pay-terms.ts`). Issue #507; extended by the
- * hourly earnings preview (#509), which reuses this same split, days and
- * totals instead of duplicating them. Generation (#510) consumes the
- * month `totals` recorded here, so the preview and the slip can never
- * drift into two different hourly formulas.
+ * Daily overtime and hourly earnings preview — pure builder over one
+ * classified payroll-time month (`classify.ts`) plus the explicit Pay Basis
+ * terms on the covering Salary Profile (`salary-pay-terms.ts`).
  *
- * Hourly earnings (#509): regular minutes earn the explicit Hourly wage
- * and overtime minutes the full Overtime rate, each minute exactly once.
- * A confirmed zero prices at zero; unresolved fallback/missing time
- * blocks every month amount (candidate amounts are shown for review
- * only). No payment-days proration and no second absence deduction ever
- * apply to hourly amounts — Payable Hours already are the priced time.
- *
- * Rules (ADR-0040 time portion, issue #503):
- * - Project minutes are already summed per Timesheet day by the loader
- *   (`buildPayrollTimeReview`), across every project on that day.
- * - The split is fixed at 480 minutes (8 hours) for both Pay Bases,
- *   regardless of the Salary Profile's standard daily hours or the
- *   Timesheet Report standard day. The first 480 minutes of a day are
- *   regular time; every minute past 480 is overtime. There is no
- *   two-hour Payable OT gate and no netting across days: a short day
- *   never cancels another day's overtime.
- * - Every overtime minute earns the full agreed Overtime rate. Monthly
- *   staff receive that amount on top of day-based earnings; hourly staff
- *   have overtime minutes priced at the Overtime rate instead of the
- *   Hourly wage. The Overtime rate is required only when overtime exists.
+ * Overtime policy: there is no configured Overtime rate or multiplier.
+ * - The first 480 minutes (eight hours) of a day are regular time.
+ * - Every minute past 480 is the day's excess. An excess of 1–119
+ *   minutes is recorded on the accepted minutes but is not paid; from
+ *   120 minutes the entire excess is paid.
+ * - Every paid overtime minute earns the normal hourly rate: the Hourly
+ *   wage on an hourly agreement, or Monthly earnings spread over the
+ *   month's scheduled working days at eight hours each on a monthly
+ *   agreement. Scheduled working days must be known to derive the
+ *   monthly rate; otherwise overtime pricing is blocked by
+ *   `scheduled_days_missing`.
+ * - Monthly staff receive overtime on top of day-based earnings; hourly
+ *   staff are paid regular minutes at the Hourly wage and paid overtime
+ *   minutes at the same normal hourly rate, each minute exactly once.
  * - Unreviewed fallback and missing days keep `minutes: null`: their
  *   regular/overtime amounts stay unpriced (candidate split is shown for
  *   review), month totals stay `null`, and the day's named blocker is
@@ -34,18 +24,53 @@
  *
  * Money is decimal: each day's amount is `minutes / 60 × rate`, rounded
  * half-up to paise; month amounts are the sums of the rounded day amounts,
- * so the visible day rows always add up to the total.
+ * so the visible day rows always add up to the total. The normal hourly
+ * rate itself is returned unrounded.
  */
 
 import { R, toNumber } from '@/lib/money';
 import type { SalaryPayBasis, SalaryPayTerms } from '@/lib/salary-pay-terms';
-import type {
-	PayrollDaySource,
-	PayrollTimeProjectEvidence,
-} from './classify';
+import type { PayrollDaySource, PayrollTimeProjectEvidence } from './classify';
 
-/** Fixed daily split: the first eight hours are regular, the rest overtime. */
+/** Fixed daily split: the first eight hours are regular. */
 export const OVERTIME_SPLIT_MINUTES_PER_DAY = 480;
+
+/** Daily excess below two hours is recorded but not paid. */
+const OVERTIME_MINIMUM_EXCESS_MINUTES = 120;
+
+/**
+ * Paid overtime minutes for one day's worked minutes. The first 480
+ * minutes are regular; an excess of 1–119 minutes is recorded but
+ * unpaid; from 120 minutes the entire excess is paid.
+ */
+export function eligibleOvertimeMinutes(workedMinutes: number): number {
+	const excess = workedMinutes - OVERTIME_SPLIT_MINUTES_PER_DAY;
+	return excess >= OVERTIME_MINIMUM_EXCESS_MINUTES ? excess : 0;
+}
+
+/**
+ * The normal hourly rate agreed for one Employee, unrounded. Hourly
+ * agreements use the recorded Hourly wage. Monthly agreements spread
+ * Monthly earnings over the month's scheduled working days at eight
+ * hours each, so the caller must pass that day count.
+ */
+export function normalHourlyRate(
+	payTerms: SalaryPayTerms,
+	scheduledDays?: number
+): number | null {
+	if (payTerms.pay_basis === 'hourly') return payTerms.hourly_wage;
+	if (payTerms.pay_basis !== 'monthly' || payTerms.monthly_earnings === null) {
+		return null;
+	}
+	if (
+		scheduledDays === undefined ||
+		!Number.isFinite(scheduledDays) ||
+		scheduledDays <= 0
+	) {
+		return null;
+	}
+	return toNumber(R(payTerms.monthly_earnings).div(R(scheduledDays).times(8)));
+}
 
 /** One classified day, narrowed to what the overtime split reads. */
 export interface OvertimePreviewDayInput {
@@ -63,12 +88,17 @@ export interface OvertimePreviewDayInput {
 export interface PayrollOvertimePreviewDay {
 	date: string;
 	source: PayrollDaySource;
-	/** Accepted minutes; null while the day needs review. */
+	/** Accepted worked minutes; null while the day needs review. */
 	minutes: number | null;
 	regular_minutes: number | null;
+	/**
+	 * Eligible overtime minutes: zero for a 1–119 minute excess, the
+	 * entire excess from 120. Null while the day needs review.
+	 */
 	overtime_minutes: number | null;
 	candidate_minutes: number | null;
 	candidate_regular_minutes: number | null;
+	/** Eligible overtime in the candidate minutes, for review only. */
 	candidate_overtime_minutes: number | null;
 	/** True while fallback/missing time still blocks pricing. */
 	needs_review: boolean;
@@ -76,11 +106,11 @@ export interface PayrollOvertimePreviewDay {
 	projects: PayrollTimeProjectEvidence[];
 	/** Decimal regular hours (`regular_minutes / 60`); null while unreviewed. */
 	regular_hours: number | null;
-	/** Decimal overtime hours (`overtime_minutes / 60`); null while unreviewed. */
+	/** Decimal eligible overtime hours; null while unreviewed. */
 	overtime_hours: number | null;
 	/** Hourly regular earnings for the day; null on a monthly agreement. */
 	regular_amount: number | null;
-	/** Overtime earnings for the day at the full Overtime rate. */
+	/** Eligible overtime earnings for the day at the normal hourly rate. */
 	overtime_amount: number | null;
 	/** Candidate regular value, shown for review but never priced. */
 	candidate_regular_amount: number | null;
@@ -114,6 +144,11 @@ export interface PayrollOvertimePreview {
 	employee: { id: number; employee_id: string; name: string } | null;
 	pay_basis: SalaryPayBasis | null;
 	pay_terms: SalaryPayTerms;
+	/**
+	 * Normal hourly rate for the month, unrounded; null when the agreed
+	 * terms or the month's scheduled working days cannot derive it.
+	 */
+	normal_hourly_rate?: number | null;
 	agreement: PayrollOvertimeAgreementInfo | null;
 	split_minutes_per_day: typeof OVERTIME_SPLIT_MINUTES_PER_DAY;
 	/** No blockers of any kind: time reviewed and every required term present. */
@@ -122,26 +157,29 @@ export interface PayrollOvertimePreview {
 	time_ready: boolean;
 	days: PayrollOvertimePreviewDay[];
 	totals: {
+		/** Paid minutes: regular plus eligible overtime. */
 		payable_minutes: number | null;
 		regular_minutes: number | null;
+		/** Eligible overtime minutes. */
 		overtime_minutes: number | null;
+		/** Every accepted worked minute, including unpaid overtime excess. */
 		known_minutes: number;
-		/** Overtime minutes sitting in unreviewed candidate time. */
+		/** Eligible overtime minutes sitting in unreviewed candidate time. */
 		candidate_overtime_minutes: number;
-		/** Decimal payable hours; null while any day needs review. */
+		/** Decimal paid hours; null while any day needs review. */
 		payable_hours: number | null;
 		/** Decimal regular hours; null while any day needs review. */
 		regular_hours: number | null;
-		/** Decimal overtime hours; null while any day needs review. */
+		/** Decimal eligible overtime hours; null while any day needs review. */
 		overtime_hours: number | null;
 		/** Hourly regular earnings; null for monthly agreements or blocked time. */
 		regular_amount: number | null;
 		/** Overtime earnings on top of regular pay; null while unpriced. */
 		overtime_amount: number | null;
 		/**
-		 * Combined hourly earnings (regular + overtime) for generation
-		 * (#510); null for monthly agreements or while either part is
-		 * unpriced. Monthly overtime stays in `overtime_amount` alone.
+		 * Combined hourly earnings (regular + overtime) for generation;
+		 * null for monthly agreements or while either part is unpriced.
+		 * Monthly overtime stays in `overtime_amount` alone.
 		 */
 		total_amount: number | null;
 	};
@@ -154,15 +192,13 @@ function splitMinutes(minutes: number): {
 } {
 	return {
 		regular: Math.min(minutes, OVERTIME_SPLIT_MINUTES_PER_DAY),
-		overtime: Math.max(0, minutes - OVERTIME_SPLIT_MINUTES_PER_DAY),
+		overtime: eligibleOvertimeMinutes(minutes),
 	};
 }
 
 /** `minutes / 60 × ratePerHour`, half-up to paise, as a JSON number. */
 function amountForMinutes(minutes: number, ratePerHour: number): number {
-	return toNumber(
-		R(ratePerHour).times(minutes).div(60).toDecimalPlaces(2)
-	);
+	return toNumber(R(ratePerHour).times(minutes).div(60).toDecimalPlaces(2));
 }
 
 /** Decimal hours for a minute count, to 4dp; amounts always price minutes. */
@@ -175,7 +211,9 @@ function hoursForMinutes(minutes: number | null): number | null {
 function sumAmounts(amounts: readonly (number | null)[]): number | null {
 	if (amounts.some((amount) => amount === null)) return null;
 	return toNumber(
-		amounts.reduce((total, amount) => total.plus(amount ?? 0), R(0)).toDecimalPlaces(2)
+		amounts
+			.reduce((total, amount) => total.plus(amount ?? 0), R(0))
+			.toDecimalPlaces(2)
 	);
 }
 
@@ -193,11 +231,14 @@ export function buildOvertimePreview(input: {
 	employee?: { id: number; employee_id: string; name: string } | null;
 	days: readonly OvertimePreviewDayInput[];
 	payTerms: SalaryPayTerms;
+	/** Scheduled working days in the month; needed to price monthly overtime. */
+	scheduledDays?: number;
 	agreement?: PayrollOvertimeAgreementInfo | null;
 	agreementBlocker?: PayrollOvertimeBlocker | null;
 	timeBlockers?: readonly PayrollOvertimeBlocker[];
 }): PayrollOvertimePreview {
 	const { payTerms } = input;
+	const normalRate = normalHourlyRate(payTerms, input.scheduledDays);
 	const days: PayrollOvertimePreviewDay[] = [];
 	let knownMinutes = 0;
 	let candidateOvertimeMinutes = 0;
@@ -223,8 +264,8 @@ export function buildOvertimePreview(input: {
 			resolved !== null
 				? resolved.overtime === 0
 					? 0
-					: payTerms.overtime_rate !== null
-						? amountForMinutes(resolved.overtime, payTerms.overtime_rate)
+					: normalRate !== null
+						? amountForMinutes(resolved.overtime, normalRate)
 						: null
 				: null;
 		days.push({
@@ -254,16 +295,12 @@ export function buildOvertimePreview(input: {
 				needsReview &&
 				candidate !== null &&
 				candidate.overtime > 0 &&
-				payTerms.overtime_rate !== null
-					? amountForMinutes(candidate.overtime, payTerms.overtime_rate)
+				normalRate !== null
+					? amountForMinutes(candidate.overtime, normalRate)
 					: null,
 			total_amount:
 				regularAmount !== null && overtimeAmount !== null
-					? toNumber(
-							R(regularAmount)
-								.plus(overtimeAmount)
-								.toDecimalPlaces(2)
-						)
+					? toNumber(R(regularAmount).plus(overtimeAmount).toDecimalPlaces(2))
 					: null,
 		});
 	}
@@ -275,6 +312,10 @@ export function buildOvertimePreview(input: {
 	const overtimeMinutes = timeReady
 		? days.reduce((sum, day) => sum + (day.overtime_minutes ?? 0), 0)
 		: null;
+	const payableMinutes =
+		regularMinutes !== null && overtimeMinutes !== null
+			? regularMinutes + overtimeMinutes
+			: null;
 
 	const blockers: PayrollOvertimeBlocker[] = [];
 	if (input.agreementBlocker) {
@@ -303,7 +344,8 @@ export function buildOvertimePreview(input: {
 				code: 'pay_basis_conflicting',
 				date: null,
 				message: `The Salary Profile records conflicting Pay Basis amounts (${payTerms.conflicting_fields.join(', ')}), so the agreed basis cannot be trusted`,
-				action: 'Correct the Salary Profile so only the chosen Pay Basis amount is recorded',
+				action:
+					'Correct the Salary Profile so only the chosen Pay Basis amount is recorded',
 			});
 		} else if (payTerms.pay_basis === null) {
 			blockers.push({
@@ -341,22 +383,26 @@ export function buildOvertimePreview(input: {
 			overtimeMinutes ??
 			days.reduce((sum, day) => sum + (day.overtime_minutes ?? 0), 0);
 		if (
-			payTerms.overtime_rate === null &&
-			(knownOvertime > 0 || candidateOvertimeMinutes > 0)
+			normalRate === null &&
+			(knownOvertime > 0 || candidateOvertimeMinutes > 0) &&
+			payTerms.pay_basis === 'monthly' &&
+			payTerms.monthly_earnings !== null
 		) {
 			blockers.push({
-				code: 'overtime_rate_missing',
+				code: 'scheduled_days_missing',
 				date: null,
 				message:
-					'Overtime exists but no Overtime rate is recorded, so overtime cannot be priced',
-				action: 'Record the agreed full Overtime rate on the Salary Profile',
+					"Overtime exists but the month's scheduled working days are unknown, so the normal hourly rate cannot be derived from Monthly earnings",
+				action:
+					'Review the month roster or timesheet calendar so scheduled working days are known',
 			});
 		}
 	}
 
-	const regularAmount = timeReady && payTerms.pay_basis === 'hourly'
-		? sumAmounts(days.map((day) => day.regular_amount))
-		: null;
+	const regularAmount =
+		timeReady && payTerms.pay_basis === 'hourly'
+			? sumAmounts(days.map((day) => day.regular_amount))
+			: null;
 	const overtimeAmount = timeReady
 		? sumAmounts(days.map((day) => day.overtime_amount))
 		: null;
@@ -365,31 +411,26 @@ export function buildOvertimePreview(input: {
 		employee: input.employee ?? null,
 		pay_basis: payTerms.pay_basis,
 		pay_terms: payTerms,
+		normal_hourly_rate: normalRate,
 		agreement: input.agreement ?? null,
 		split_minutes_per_day: OVERTIME_SPLIT_MINUTES_PER_DAY,
 		ready: blockers.length === 0 && timeReady,
 		time_ready: timeReady,
 		days,
 		totals: {
-			payable_minutes: timeReady ? knownMinutes : null,
+			payable_minutes: payableMinutes,
 			regular_minutes: regularMinutes,
 			overtime_minutes: overtimeMinutes,
 			known_minutes: knownMinutes,
 			candidate_overtime_minutes: candidateOvertimeMinutes,
-			payable_hours: hoursForMinutes(
-				timeReady ? knownMinutes : null
-			),
+			payable_hours: hoursForMinutes(payableMinutes),
 			regular_hours: hoursForMinutes(regularMinutes),
 			overtime_hours: hoursForMinutes(overtimeMinutes),
 			regular_amount: regularAmount,
 			overtime_amount: overtimeAmount,
 			total_amount:
 				regularAmount !== null && overtimeAmount !== null
-					? toNumber(
-							R(regularAmount)
-								.plus(overtimeAmount)
-								.toDecimalPlaces(2)
-						)
+					? toNumber(R(regularAmount).plus(overtimeAmount).toDecimalPlaces(2))
 					: null,
 		},
 		blockers,

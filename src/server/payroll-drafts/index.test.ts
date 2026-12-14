@@ -98,15 +98,15 @@ describe('loadPayrollDraftCalculation', () => {
 			'2026-02-01'
 		);
 
-		expect(mocks.loadPayrollTime).toHaveBeenCalledWith(
-			7,
-			'2026-02',
-			executor
-		);
+		expect(mocks.loadPayrollTime).toHaveBeenCalledWith(7, '2026-02', executor);
 		expect(draft.status).toBe('ready');
 		expect(draft.slip?.net_pay).toBe(31500);
 		expect(draft.calculation_snapshot?.monthly_preview).not.toBeNull();
 		expect(draft.calculation_snapshot?.overtime_preview).not.toBeNull();
+		// The stored legacy column is retired: the priced terms carry null.
+		expect(
+			draft.calculation_snapshot?.pay_terms.overtime_rate ?? null
+		).toBeNull();
 	});
 
 	it('prices an hourly member without a monthly preview', async () => {
@@ -129,6 +129,41 @@ describe('loadPayrollDraftCalculation', () => {
 		// 24 working days x 8h at ₹200, no overtime.
 		expect(draft.slip?.total_earnings).toBe(38400);
 		expect(draft.calculation_snapshot?.monthly_preview).toBeNull();
+	});
+
+	it('keeps actual logged hours but pays only qualifying overtime', async () => {
+		const time = februaryTime();
+		mocks.loadPayrollTime.mockResolvedValue({
+			...time,
+			days: time.days.map((day) =>
+				day.date === '2026-02-02' ? { ...day, minutes: 599 } : day
+			),
+		});
+		const draft = await loadPayrollDraftCalculation(
+			executor as never,
+			{
+				...monthlyMember,
+				salary_type: 'hourly',
+				salary_profile: {
+					pay_basis: 'hourly',
+					hourly_wage: '200.00',
+					overtime_rate: '900.00',
+					tds_percentage: '0.00',
+				},
+			},
+			'2026-02-01'
+		);
+
+		expect(draft.status).toBe('ready');
+		// 119 excess minutes stay recorded in Logged Hours but are unpaid;
+		// the retired ₹900 Overtime rate is ignored in favour of ₹200.
+		expect(draft.slip).toMatchObject({
+			total_earnings: 38400,
+			hourly_rate: 200,
+			ot_rate: 200,
+			basis_hours: 192,
+			logged_hours: 193.98,
+		});
 	});
 
 	it('resolves pending traced adjustments from the executor when none are supplied (#515)', async () => {
@@ -343,7 +378,12 @@ describe('loadStalePayrollEmployees', () => {
 		);
 		const members = [
 			monthlyMember,
-			{ ...monthlyMember, employee_id: 8, name: 'Legacy Person', profile_id: 4 },
+			{
+				...monthlyMember,
+				employee_id: 8,
+				name: 'Legacy Person',
+				profile_id: 4,
+			},
 		];
 		const slips = [
 			{
@@ -366,7 +406,11 @@ describe('loadStalePayrollEmployees', () => {
 		);
 
 		expect(stale).toEqual([
-			{ employee_id: 8, employee_name: 'Legacy Person', reason: 'missing_snapshot' },
+			{
+				employee_id: 8,
+				employee_name: 'Legacy Person',
+				reason: 'missing_snapshot',
+			},
 		]);
 	});
 
@@ -401,7 +445,11 @@ describe('loadStalePayrollEmployees', () => {
 		);
 
 		expect(stale).toEqual([
-			{ employee_id: 7, employee_name: 'Asha Rao', reason: 'adjustments_changed' },
+			{
+				employee_id: 7,
+				employee_name: 'Asha Rao',
+				reason: 'adjustments_changed',
+			},
 		]);
 	});
 
@@ -430,6 +478,36 @@ describe('loadStalePayrollEmployees', () => {
 					calculation_snapshot: current.calculation_snapshot,
 				},
 			]
+		);
+
+		expect(stale).toEqual([
+			{ employee_id: 7, employee_name: 'Asha Rao', reason: 'terms_changed' },
+		]);
+	});
+
+	it('flags a draft priced with a legacy overtime rate', async () => {
+		const current = await loadPayrollDraftCalculation(
+			executor as never,
+			monthlyMember,
+			'2026-02-01'
+		);
+		const snapshot = current.calculation_snapshot as unknown as Record<
+			string,
+			unknown
+		>;
+		const legacy = {
+			...snapshot,
+			pay_terms: {
+				...((snapshot.pay_terms ?? {}) as Record<string, unknown>),
+				overtime_rate: 300,
+			},
+		};
+
+		const stale = await loadStalePayrollEmployees(
+			executor as never,
+			'2026-02-01',
+			[monthlyMember],
+			[{ employee_id: 7, name: 'Asha Rao', calculation_snapshot: legacy }]
 		);
 
 		expect(stale).toEqual([
@@ -493,7 +571,11 @@ describe('loadStalePayrollEmployees', () => {
 		);
 
 		expect(stale).toEqual([
-			{ employee_id: 7, employee_name: 'Asha Rao', reason: 'income_tax_changed' },
+			{
+				employee_id: 7,
+				employee_name: 'Asha Rao',
+				reason: 'income_tax_changed',
+			},
 		]);
 	});
 
@@ -554,7 +636,11 @@ describe('loadStalePayrollEmployees', () => {
 		);
 
 		expect(stale).toEqual([
-			{ employee_id: 7, employee_name: 'Asha Rao', reason: 'adjustments_changed' },
+			{
+				employee_id: 7,
+				employee_name: 'Asha Rao',
+				reason: 'adjustments_changed',
+			},
 		]);
 	});
 
@@ -607,7 +693,11 @@ describe('loadStalePayrollEmployees', () => {
 		);
 
 		expect(stale).toEqual([
-			{ employee_id: 7, employee_name: 'Asha Rao', reason: 'income_tax_changed' },
+			{
+				employee_id: 7,
+				employee_name: 'Asha Rao',
+				reason: 'income_tax_changed',
+			},
 		]);
 	});
 });

@@ -135,11 +135,6 @@ export const PAYROLL_CONFIG = {
 	 */
 	STANDARD_HOURS_PER_DAY: 8,
 
-	/**
-	 * Overtime multiplier
-	 */
-	OT_MULTIPLIER: 1.5,
-
 	// ═══════════════════════════════════════════════════════════════════
 	// FIXED ALLOWANCES (Optional - can be overridden)
 	// ═══════════════════════════════════════════════════════════════════

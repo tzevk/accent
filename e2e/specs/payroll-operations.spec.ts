@@ -4,7 +4,6 @@ import ExcelJS from 'exceljs';
 import { signInThroughUi } from '../support/auth.ts';
 import {
 	GENERATION_MONTHLY_EARNINGS,
-	GENERATION_OVERTIME_RATE,
 	readPayrollGenerationState,
 	seedPayrollGenerationFixture,
 	setMonthlyEarnings,
@@ -252,10 +251,11 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 		// Resolve the blocker the HR way: record explicit terms, then
 		// generate that draft for real — concurrently, so exactly one
 		// request creates it and the retry is a duplicate refusal.
-		await setExplicitMonthlyTerms(db, fixture.ctcOnly.profileId, {
-			monthlyEarnings: RESOLVED_MONTHLY_EARNINGS,
-			overtimeRate: GENERATION_OVERTIME_RATE,
-		});
+		await setExplicitMonthlyTerms(
+			db,
+			fixture.ctcOnly.profileId,
+			RESOLVED_MONTHLY_EARNINGS
+		);
 		const concurrentGenerate = await postGenerateConcurrently(page, {
 			employee_id: fixture.ctcOnly.id,
 			month,

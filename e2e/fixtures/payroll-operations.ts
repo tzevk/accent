@@ -102,7 +102,6 @@ export const PAYROLL_OPERATIONS_MONEY = {
 	standardWorkingDays: 26,
 	/** Explicit Pay Basis terms (#510) the seeded draft slip was priced from. */
 	monthlyEarnings: 50000,
-	overtimeRate: 0,
 } as const;
 
 export interface PayrollOperationsEmployee {
@@ -847,14 +846,13 @@ export async function readPayrollMonthState(
 export async function setExplicitMonthlyTerms(
 	connection: Connection,
 	profileId: number,
-	terms: { monthlyEarnings: number; overtimeRate: number }
+	monthlyEarnings: number
 ): Promise<void> {
 	await connection.execute(
 		`UPDATE employee_salary_profile
-        SET pay_basis = 'monthly', monthly_earnings = ?, hourly_wage = NULL,
-            overtime_rate = ?
+        SET pay_basis = 'monthly', monthly_earnings = ?, hourly_wage = NULL
       WHERE id = ?`,
-		[terms.monthlyEarnings, terms.overtimeRate, profileId]
+		[monthlyEarnings, profileId]
 	);
 }
 
@@ -1051,11 +1049,11 @@ async function seedEmployee(
         pf_employer, esic_employer, total_earnings, total_deductions,
         net_pay, employer_cost, pt, mlwf, retention, bonus, incentive,
         std_hours_per_day, std_working_days, da_year,
-        pay_basis, monthly_earnings, hourly_wage, overtime_rate,
+        pay_basis, monthly_earnings, hourly_wage,
         tds_percentage
       ) VALUES (?, ?, ?, ?, ?, 1, 'monthly', ?, ?, ?, ?, ?, ?, ?, ?, ?,
                 ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 8.0, 26, ?,
-                'monthly', ?, NULL, ?, 0)`,
+                'monthly', ?, NULL, 0)`,
 		[
 			employeeId,
 			money.contractualGross,
@@ -1084,7 +1082,6 @@ async function seedEmployee(
 			money.incentive,
 			slot.year,
 			money.monthlyEarnings,
-			money.overtimeRate,
 		]
 	);
 	const salaryProfileId = Number(profileResult.insertId);
@@ -1164,7 +1161,6 @@ async function authoredSnapshot(
 			pay_basis: 'monthly',
 			monthly_earnings: money.monthlyEarnings,
 			hourly_wage: null,
-			overtime_rate: money.overtimeRate,
 			legacy: false,
 			complete: true,
 			missing_fields: [],

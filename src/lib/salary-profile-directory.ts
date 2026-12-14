@@ -823,7 +823,6 @@ function batchProfile(
 		'pay_basis',
 		'monthly_earnings',
 		'hourly_wage',
-		'overtime_rate',
 	]) {
 		if (key in profile) lightweight[key] = profile[key];
 	}

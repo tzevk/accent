@@ -4,14 +4,14 @@
  * from `GET /api/payroll/overtime-preview`.
  *
  * The first 480 minutes (8 hours) of each Timesheet day are regular time.
- * Every minute after that is overtime at the full agreed Overtime rate:
- * no two-hour gate, and a short day never cancels another day's overtime.
- * Hourly agreements price regular minutes at the explicit Hourly wage and
- * overtime minutes at the Overtime rate, each minute exactly once, with a
- * combined hourly total. Unreviewed attendance fallback and missing time
- * stay flagged for HR review (candidate amounts are labelled unreviewed),
- * a confirmed zero prices at zero, and a missing rate is named instead of
- * guessed — no Overtime rate is needed when a month has no overtime.
+ * A day's excess is recorded whenever it exists but paid only from two
+ * hours: the whole excess then earns the normal hourly wage, while a
+ * shorter excess stays unpaid. Days never combine, and a short day never
+ * cancels another day's overtime. Paid minutes are regular plus eligible
+ * overtime, each priced exactly once, with a combined hourly total.
+ * Unreviewed attendance fallback and missing time stay flagged for HR
+ * review (candidate amounts are labelled unreviewed), a confirmed zero
+ * prices at zero, and a missing wage is named instead of guessed.
  *
  * This is a read-only preview. It never writes a Payroll Slip and never
  * reprices a recorded one.
@@ -64,8 +64,8 @@ function sourceLabel(day: PayrollOvertimePreviewDay): string {
 }
 
 function payBasisLabel(preview: PayrollOvertimePreviewData): string {
-	if (preview.pay_basis === 'monthly') return 'Monthly earnings';
-	if (preview.pay_basis === 'hourly') return 'Hourly wage';
+	if (preview.pay_basis === 'monthly') return 'Monthly agreement';
+	if (preview.pay_basis === 'hourly') return 'Hourly agreement';
 	return 'Pay Basis not recorded';
 }
 
@@ -133,11 +133,15 @@ export function PayrollOvertimePreview({
 		};
 	}, [employeeId, monthSlug]);
 
-	const overtimeRate = preview?.pay_terms.overtime_rate ?? null;
 	const hourlyWage =
 		preview?.pay_basis === 'hourly'
 			? (preview.pay_terms.hourly_wage ?? null)
 			: null;
+	const monthlyEarnings =
+		preview?.pay_basis === 'monthly'
+			? (preview.pay_terms.monthly_earnings ?? null)
+			: null;
+	const normalHourlyRate = preview?.normal_hourly_rate ?? null;
 
 	return (
 		<section
@@ -151,7 +155,9 @@ export function PayrollOvertimePreview({
 				Daily overtime preview{monthLabel ? ` — ${monthLabel}` : ''}
 			</h3>
 			<p className="mt-1 text-sm text-muted-foreground">
-				Overtime starts after eight hours each day.
+				Overtime starts after eight hours each day. The whole daily excess is
+				paid at the normal hourly wage once it reaches two hours; a shorter
+				excess is recorded but unpaid.
 			</p>
 
 			{members.length === 0 ? (
@@ -204,16 +210,30 @@ export function PayrollOvertimePreview({
 							<p className="mt-3 text-sm text-foreground">
 								<strong>{preview.employee?.name}</strong> —{' '}
 								{payBasisLabel(preview)}.{' '}
-								{preview.pay_basis === 'hourly' &&
-									(hourlyWage !== null
-										? `Hourly wage ${formatCurrency(hourlyWage)}/hour. `
-										: 'Hourly wage missing. ')}
-								{overtimeRate !== null
-									? `Overtime rate ${formatCurrency(overtimeRate)}/hour.`
-									: 'Overtime rate missing.'}
+								{preview.pay_basis === 'hourly'
+									? hourlyWage !== null
+										? `Hourly wage ${formatCurrency(hourlyWage)}/hour.`
+										: 'Hourly wage missing.'
+									: preview.pay_basis === 'monthly'
+										? monthlyEarnings !== null
+											? `Monthly earnings ${formatCurrency(monthlyEarnings)}.`
+											: 'Monthly earnings missing.'
+										: ''}{' '}
+								{preview.pay_basis === 'monthly' &&
+									(normalHourlyRate !== null
+										? `Normal hourly wage ${formatCurrency(normalHourlyRate)}/hour.`
+										: monthlyEarnings !== null
+											? 'Normal hourly wage unavailable: scheduled working days are unknown.'
+											: '')}
 							</p>
 
 							<dl className="mt-3 flex flex-wrap gap-x-6 gap-y-3 text-sm">
+								<div>
+									<dt className="text-muted-foreground">Recorded time</dt>
+									<dd className="font-semibold text-foreground">
+										{formatMinutes(preview.totals.known_minutes)}
+									</dd>
+								</div>
 								<div>
 									<dt className="text-muted-foreground">Regular time</dt>
 									<dd className="font-semibold text-foreground">
@@ -221,9 +241,19 @@ export function PayrollOvertimePreview({
 									</dd>
 								</div>
 								<div>
-									<dt className="text-muted-foreground">Overtime time</dt>
+									<dt className="text-muted-foreground">Eligible overtime</dt>
 									<dd className="font-semibold text-foreground">
 										{formatMinutes(preview.totals.overtime_minutes)}
+									</dd>
+								</div>
+								<div>
+									<dt className="text-muted-foreground">Paid time</dt>
+									<dd className="font-semibold text-foreground">
+										{preview.totals.payable_hours === null
+											? '—'
+											: formatMinutes(
+													Math.round(preview.totals.payable_hours * 60)
+												)}
 									</dd>
 								</div>
 								{preview.pay_basis === 'hourly' && (
@@ -282,8 +312,11 @@ export function PayrollOvertimePreview({
 											<tr>
 												<th className="px-2 py-2 font-medium">Date</th>
 												<th className="px-2 py-2 font-medium">Time source</th>
+												<th className="px-2 py-2 font-medium">Recorded time</th>
 												<th className="px-2 py-2 font-medium">Regular time</th>
-												<th className="px-2 py-2 font-medium">Overtime time</th>
+												<th className="px-2 py-2 font-medium">
+													Eligible overtime
+												</th>
 												{preview.pay_basis === 'hourly' && (
 													<th className="px-2 py-2 font-medium">Regular pay</th>
 												)}
@@ -304,15 +337,20 @@ export function PayrollOvertimePreview({
 													</td>
 													<td className="px-2 py-2 text-gray-800">
 														{formatMinutes(
-															day.regular_minutes ??
-																day.candidate_regular_minutes
+															day.minutes ?? day.candidate_minutes
 														)}
 														{day.needs_review &&
-															day.candidate_regular_minutes !== null && (
+															day.candidate_minutes !== null && (
 																<span className="block text-xs text-amber-800">
 																	Needs review
 																</span>
 															)}
+													</td>
+													<td className="px-2 py-2 text-gray-800">
+														{formatMinutes(
+															day.regular_minutes ??
+																day.candidate_regular_minutes
+														)}
 													</td>
 													<td className="px-2 py-2 text-gray-800">
 														{formatMinutes(

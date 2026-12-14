@@ -8,8 +8,10 @@ import { moneyOrNull } from '@/lib/money';
  * independent of Salary Type, and neither amount is ever worked out from
  * monthly CTC (`employer_cost`), a legacy gross, or a legacy hourly rate.
  *
- * The overtime rate is separate: the full agreed rate for one overtime hour,
- * stored directly rather than derived from the wage or an OT multiplier.
+ * Overtime is not an agreement term: it is priced by payroll-time from the
+ * normal hourly wage under the fixed daily split. The stored `overtime_rate`
+ * column is legacy; the read shape keeps it for historical consumers and
+ * always projects null.
  *
  * An agreement with no Pay Basis is legacy. It keeps its recorded terms, the
  * missing terms stay missing, and no amount is invented for it. These helpers
@@ -21,17 +23,20 @@ export type SalaryPayBasis = 'monthly' | 'hourly';
 export type SalaryPayTermField =
 	| 'pay_basis'
 	| 'monthly_earnings'
-	| 'hourly_wage'
-	| 'overtime_rate';
+	| 'hourly_wage';
 
 export interface SalaryPayTerms {
 	pay_basis: SalaryPayBasis | null;
 	monthly_earnings: number | null;
 	hourly_wage: number | null;
-	overtime_rate: number | null;
+	/**
+	 * Retired term kept for historical types and fixtures. New reads always
+	 * project null; overtime pay no longer reads it.
+	 */
+	overtime_rate?: number | null;
 	/** True when no Pay Basis is recorded and no basis amount is present. */
 	legacy: boolean;
-	/** True only when the chosen basis, its amount and the overtime rate are recorded without conflict. */
+	/** True only when the chosen basis and its amount are recorded without conflict. */
 	complete: boolean;
 	missing_fields: SalaryPayTermField[];
 	/** Amounts recorded for the basis the agreement does not use. */
@@ -109,7 +114,6 @@ export function payTermsOf(
 	const payBasis = isSalaryPayBasis(storedBasis) ? storedBasis : null;
 	const monthlyEarnings = moneyOrNull(profile?.monthly_earnings);
 	const hourlyWage = moneyOrNull(profile?.hourly_wage);
-	const overtimeRate = moneyOrNull(profile?.overtime_rate);
 
 	const missingFields: SalaryPayTermField[] = [];
 	const conflictingFields: SalaryPayTermField[] = [];
@@ -124,13 +128,11 @@ export function payTermsOf(
 		if (hourlyWage === null) missingFields.push('hourly_wage');
 		if (monthlyEarnings !== null) conflictingFields.push('monthly_earnings');
 	}
-	if (overtimeRate === null) missingFields.push('overtime_rate');
-
 	return {
 		pay_basis: payBasis,
 		monthly_earnings: monthlyEarnings,
 		hourly_wage: hourlyWage,
-		overtime_rate: overtimeRate,
+		overtime_rate: null,
 		legacy:
 			!isSalaryPayTermPresent(storedBasis) &&
 			monthlyEarnings === null &&
@@ -146,8 +148,7 @@ export function payTermsOf(
  *
  * - no Pay Basis and no basis amounts is the legacy agreement;
  * - a basis amount without a Pay Basis is ambiguous and refused;
- * - the selected basis requires its amount, and only its amount;
- * - the overtime rate is independent and carries no cross-field rule here.
+ * - the selected basis requires its amount, and only its amount.
  *
  * Value-shape checks (negative, non-finite, more than 2 decimals) belong to
  * the caller's money validator.

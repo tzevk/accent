@@ -59,6 +59,15 @@ export const LEGACY_REFERENCE_FIELDS = [
 /** Attendance-derived live usage; read-only, never part of an agreement write. */
 export const LIVE_USAGE_FIELDS = ['pl_used', 'pl_balance'] as const;
 
+/**
+ * Retired overtime settings. Overtime is priced by payroll-time from the
+ * normal hourly wage, so an agreement write no longer configures it.
+ */
+export const RETIRED_OVERTIME_FIELDS = [
+	'overtime_rate',
+	'ot_multiplier',
+] as const;
+
 type SettingKind =
 	| 'money'
 	| 'flag'
@@ -89,7 +98,6 @@ export const SETTING_SPECS: readonly SettingSpec[] = [
 	{ column: 'pay_basis', kind: 'basis' },
 	{ column: 'monthly_earnings', kind: 'money' },
 	{ column: 'hourly_wage', kind: 'money' },
-	{ column: 'overtime_rate', kind: 'money' },
 	{ column: 'other_allowances', kind: 'money', max: 99_999_999.99 },
 	{ column: 'remarks', kind: 'text' },
 	{ column: 'is_manual_override', kind: 'flag' },
@@ -134,7 +142,6 @@ export const SETTING_SPECS: readonly SettingSpec[] = [
 	{ column: 'hourly_rate', kind: 'money' },
 	{ column: 'std_in_time', kind: 'time' },
 	{ column: 'std_out_time', kind: 'time' },
-	{ column: 'ot_multiplier', kind: 'decimal', min: 0.01, max: 99.99 },
 	{ column: 'daily_rate', kind: 'money' },
 	{ column: 'std_working_days', kind: 'int', min: 1, max: 31 },
 	{ column: 'contract_duration', kind: 'text', maxLength: 20 },
@@ -509,7 +516,6 @@ export interface ResolvedPayTerms {
 	pay_basis: string | null;
 	monthly_earnings: string | null;
 	hourly_wage: string | null;
-	overtime_rate: string | null;
 }
 
 function storedMoneyText(value: unknown): string | null {
@@ -518,9 +524,7 @@ function storedMoneyText(value: unknown): string | null {
 	}
 	try {
 		const amount = new Decimal(String(value));
-		return amount.isFinite() && !amount.isNegative()
-			? amount.toFixed(2)
-			: null;
+		return amount.isFinite() && !amount.isNegative() ? amount.toFixed(2) : null;
 	} catch {
 		return null;
 	}
@@ -537,10 +541,12 @@ function storedMoneyText(value: unknown): string | null {
 export function resolveProvidedPayTerms(
 	provided: Record<string, unknown>,
 	existing: Record<string, unknown> | null
-): {
-	ok: true;
-	values: ResolvedPayTerms;
-} | { ok: false; failure: SalaryCommandFailure } {
+):
+	| {
+			ok: true;
+			values: ResolvedPayTerms;
+	  }
+	| { ok: false; failure: SalaryCommandFailure } {
 	const pick = (key: string): unknown =>
 		Object.prototype.hasOwnProperty.call(provided, key)
 			? provided[key]
@@ -570,7 +576,6 @@ export function resolveProvidedPayTerms(
 			pay_basis: basis,
 			monthly_earnings: basis === 'monthly' ? storedMoneyText(monthly) : null,
 			hourly_wage: basis === 'hourly' ? storedMoneyText(hourly) : null,
-			overtime_rate: storedMoneyText(pick('overtime_rate')),
 		},
 	};
 }

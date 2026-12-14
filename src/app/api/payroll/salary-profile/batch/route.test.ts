@@ -77,7 +77,7 @@ const batchResult = {
 				overtime_rate: null,
 				legacy: true,
 				complete: false,
-				missing_fields: ['pay_basis', 'overtime_rate'],
+				missing_fields: ['pay_basis'],
 				conflicting_fields: [],
 			},
 			timeline_version: 0,

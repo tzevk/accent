@@ -100,16 +100,11 @@ _Avoid_: CTC, Gross, Salary (ambiguous)
 The agreed wage for one payable hour on an hourly Pay Basis agreement. Recorded explicitly on the Salary Profile; never worked out from CTC÷hours or a client billing rate.
 _Avoid_: Hourly rate (when meaning the stored legacy reference), CTC-derived rate
 
-**Overtime rate**:
-The full agreed rate for one overtime hour, recorded separately on the Salary Profile for either Pay Basis. Entered directly; never calculated from the Hourly wage, an OT multiplier, or CTC.
-_Avoid_: OT multiplier, Overtime premium (when meaning the full rate)
-
 **Daily Overtime**:
-Every Payable Hours minute past the first 480 minutes (8 hours) of a Timesheet day, priced at the full Overtime rate. Project minutes from all projects on the day are summed before the split. There is no two-hour gate and no netting across days, so a short day never cancels another day's overtime, and no Overtime rate is required when a day has no Daily Overtime. Monthly staff earn it on top of day-based earnings; hourly staff earn it instead of the Hourly wage for those minutes.
-_Avoid_: Payable OT (the legacy gate), Monthly netting, Overtime premium
+Sum all projects for each day. The first eight hours are regular. When the excess reaches two hours, pay the entire excess at the normal hourly rate. Shorter excess remains recorded but unpaid. Never combine days to qualify. Use the Hourly wage for hourly staff. For monthly staff, divide full Monthly earnings by eight times the full month’s scheduled working days. Pay qualifying overtime on top of monthly earnings. Round each day’s amount to paise, not the intermediate rate.
 
 **Payable Hours**:
-Worked time, counted in minutes, that HR time review accepts for pricing: Logged Hours minutes from Effective Daily Entries, plus Attendance Record fallback minutes (present = the standard day, half day = half the standard day, plus recorded attendance overtime) that HR has confirmed. A missing or unavailable day has no Payable Hours (`null`) until HR records a Confirmed Zero; it is never silently zero. For payroll pricing, Payable Hours split per day at a fixed 480 minutes (8 hours) for both Pay Bases, with every excess minute as Daily Overtime; the Salary Profile standard daily hours do not move that split. They may differ from unconfirmed Logged Hours and from customer-billable hours.
+Worked time, counted in minutes, that HR time review accepts for pricing: Logged Hours minutes from Effective Daily Entries, plus Attendance Record fallback minutes (present = the standard day, half day = half the standard day, plus recorded attendance overtime) that HR has confirmed. A missing or unavailable day has no Payable Hours (`null`) until HR records a Confirmed Zero; it is never silently zero. For payroll pricing, Payable Hours split per day at a fixed 480 minutes (8 hours) for both Pay Bases, with only qualifying Daily Overtime included; the Salary Profile standard daily hours do not move that split. They may differ from unconfirmed Logged Hours and from customer-billable hours.
 _Avoid_: Logged Hours (when meaning hours approved for pay), Billable hours, Submitted timesheet hours
 
 **Payable Days**:
@@ -141,7 +136,7 @@ An Employee's assignment to work for a client under a manpower arrangement. It d
 _Avoid_: Contract (when meaning deployment), Salary Type
 
 **Salary Profile**:
-The Employee's dated pay agreement for a period — explicit monthly CTC, Salary Type, explicit Pay Basis terms (Monthly earnings or Hourly wage, plus the Overtime rate) when recorded, standard daily hours, supported earnings/deduction/applicability settings, leave entitlement and loan/advance instructions. The input to payroll. Canonical table is `employee_salary_profile`; a legacy Salary Structure is a read-only fallback only when no canonical agreement covers the period. Stored `gross`, `gross_salary` and `contract_amount` are legacy references, not the agreed CTC, and absent Pay Basis terms stay missing rather than being inferred from any stored amount.
+The Employee's dated pay agreement for a period — explicit monthly CTC, Salary Type, explicit Pay Basis terms (Monthly earnings or Hourly wage) when recorded, standard daily hours, supported earnings/deduction/applicability settings, leave entitlement and loan/advance instructions. The input to payroll. Canonical table is `employee_salary_profile`; a legacy Salary Structure is a read-only fallback only when no canonical agreement covers the period. Stored `gross`, `gross_salary` and `contract_amount` are legacy references, not the agreed CTC, and absent Pay Basis terms stay missing rather than being inferred from any stored amount.
 _Avoid_: Salary Structure, Compensation, Package, Gross
 
 **Salary Revision**:
@@ -203,7 +198,7 @@ established positive-only `gross_salary`, then `gross` fallback and disclose
 that legacy basis; an invalid canonical value is never replaced by a legacy
 amount. On historical Payroll Slips priced under ADR-0010 it was apportioned
 over the month's Basis Hours to give the Hourly Rate. It never supplies a
-missing Monthly earnings amount, Hourly wage or Overtime rate on a new
+missing Monthly earnings amount or Hourly wage on a new
 explicit-Pay-Basis slip, and no reader re-prices a recorded slip from it.
 Employer contributions on new slips are calculated from recorded statutory
 eligibility and recorded on the slip; they never reduce net pay (ADR-0040, #511).
@@ -432,7 +427,7 @@ Attendance credit toward salary — `P` = 1, `HD` = 0.5, paid leave (`PL`/`CL`/`
 _Avoid_: Present day, Working day
 
 **Payable OT** (legacy):
-The former attendance-grid payability gate — daily excess over 8h counted only when it exceeded 2h (ADR-0006). It no longer gates payroll pricing: payroll Daily Overtime counts every minute past 8 hours. Records created under the gate keep their historical meaning.
+The former attendance-grid payability gate — daily excess over 8h counted only when it exceeded 2h (ADR-0006). It no longer gates payroll pricing: payroll Daily Overtime includes exactly two hours of excess, unlike the former strict gate. Records created under the gate keep their historical meaning.
 _Avoid_: Daily Overtime (payroll pricing), OT (ambiguous)
 
 **Session**:

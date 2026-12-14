@@ -21,13 +21,11 @@ export interface SalaryCommandSettingsInput {
 	 * Explicit Pay Basis (#504), chosen independently of Salary Type. Omitted
 	 * preserves the stored value; `monthly` requires `monthly_earnings`,
 	 * `hourly` requires `hourly_wage`, and the other basis amount is cleared.
-	 * No basis with no basis amount is the legacy agreement. The overtime
-	 * rate is stored directly and never derived from a wage or CTC.
+	 * No basis with no basis amount is the legacy agreement.
 	 */
 	pay_basis?: 'monthly' | 'hourly' | null;
 	monthly_earnings?: number | string | null;
 	hourly_wage?: number | string | null;
-	overtime_rate?: number | string | null;
 	other_allowances?: number | string | null;
 	remarks?: string | null;
 	is_manual_override?: boolean | number | string | null;
@@ -77,7 +75,6 @@ export interface SalaryCommandSettingsInput {
 	hourly_rate?: number | string | null;
 	std_in_time?: string | null;
 	std_out_time?: string | null;
-	ot_multiplier?: number | string | null;
 	daily_rate?: number | string | null;
 	std_working_days?: number | string | null;
 	contract_duration?: string | null;

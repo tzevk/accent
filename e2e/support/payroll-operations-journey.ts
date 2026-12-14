@@ -131,7 +131,6 @@ export function expectStoredSlipsMatchAuthoredFixture(
 			pay_basis: 'monthly',
 			monthly_earnings: money.monthlyEarnings,
 			hourly_wage: null,
-			overtime_rate: money.overtimeRate,
 			legacy: false,
 			complete: true,
 			missing_fields: [],

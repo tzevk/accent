@@ -84,7 +84,6 @@ export const CORRECTED_OTHER_ALLOWANCES_COMPONENT = CORRECTED_MONTHLY_EARNINGS;
 export const REVISION_OTHER_ALLOWANCES_COMPONENT = REVISION_MONTHLY_EARNINGS;
 export const CONTRACT_OTHER_ALLOWANCES_COMPONENT = CONTRACT_MONTHLY_EARNINGS;
 export const USED_OTHER_ALLOWANCES_COMPONENT = USED_MONTHLY_EARNINGS;
-export const FIXTURE_OVERTIME_RATE = 300;
 export const FIXTURE_PL_ENTITLEMENT = 21;
 export const FIXTURE_PL_USED = 2;
 /**
@@ -188,7 +187,6 @@ export interface SalaryProfilesFixture {
 		revisionOtherAllowancesComponent: number;
 		contractOtherAllowancesComponent: number;
 		usedOtherAllowancesComponent: number;
-		overtimeRate: number;
 		/** Explicit TDS percentage recorded on every priced agreement. */
 		tdsPercentage: number;
 		/** Project minutes seeded from the joining date: 8h per working day. */
@@ -220,7 +218,6 @@ export interface SalaryAgreementRow {
 	basic: number | null;
 	otherAllowances: number | null;
 	hourlyWage: number | null;
-	overtimeRate: number | null;
 	pfApplicable: number | null;
 	tdsPercentage: number | null;
 	isManualOverride: number | null;
@@ -548,7 +545,6 @@ export async function seedSalaryProfilesFixture(
 				revisionOtherAllowancesComponent: REVISION_OTHER_ALLOWANCES_COMPONENT,
 				contractOtherAllowancesComponent: CONTRACT_OTHER_ALLOWANCES_COMPONENT,
 				usedOtherAllowancesComponent: USED_OTHER_ALLOWANCES_COMPONENT,
-				overtimeRate: FIXTURE_OVERTIME_RATE,
 				tdsPercentage: FIXTURE_TDS_PERCENTAGE,
 				loggedHours: timeDays.length * 8,
 				plEntitlement: FIXTURE_PL_ENTITLEMENT,
@@ -626,7 +622,7 @@ export async function readSalaryProfilesState(
             cancelled_at, cancelled_by, cancelled_reason, std_hours_per_day,
             std_working_days, pl_total, pay_basis, monthly_earnings,
             basic, other_allowances,
-            hourly_wage, overtime_rate, pf_applicable, tds_percentage,
+            hourly_wage, pf_applicable, tds_percentage,
             is_manual_override, esic_applicable, pt_applicable, mlwf_applicable,
             retention_applicable, insurance_applicable, bonus_applicable,
             incentive_applicable, employment_state, employee_gender,
@@ -953,19 +949,19 @@ async function seedAgreement(
 	// evidence text is recorded because no head is applicable. Other
 	// allowances records the sole explicit earning component (the agreed
 	// Monthly earnings), matching the UI-created agreements in the journey.
-	// 32 columns, 32 values.
+	// 31 columns, 31 values.
 	return insertRow(
 		connection,
 		`INSERT INTO employee_salary_profile (
         employee_id, employer_cost, std_hours_per_day, std_working_days,
         da_year, effective_from, effective_to, is_active, salary_type, pl_total,
-        pay_basis, monthly_earnings, hourly_wage, overtime_rate, other_allowances,
+        pay_basis, monthly_earnings, hourly_wage, other_allowances,
         pf_applicable, esic_applicable, pt_applicable, mlwf_applicable,
         retention_applicable, insurance_applicable, bonus_applicable,
         incentive_applicable, tds_percentage, is_manual_override, eps_member,
         is_person_with_disability, lwf_exempted, pt_exempted,
         cancelled_at, cancelled_by, cancelled_reason
-      ) VALUES (?, ?, 8.0, 26, ?, ?, NULL, 1, ?, ?, 'monthly', ?, NULL, ?, ?, 0, 0, 0, 0, 0, 0, 0, 0, ?, 0, 0, 0, 0, 0, NULL, NULL, NULL)`,
+      ) VALUES (?, ?, 8.0, 26, ?, ?, NULL, 1, ?, ?, 'monthly', ?, NULL, ?, 0, 0, 0, 0, 0, 0, 0, 0, ?, 0, 0, 0, 0, 0, NULL, NULL, NULL)`,
 		[
 			input.employeeId,
 			input.employerCost,
@@ -974,7 +970,6 @@ async function seedAgreement(
 			input.salaryType,
 			input.plTotal,
 			input.monthlyEarnings,
-			FIXTURE_OVERTIME_RATE,
 			input.monthlyEarnings,
 			FIXTURE_TDS_PERCENTAGE,
 		]
@@ -1153,7 +1148,6 @@ function mapAgreement(row: AgreementReadRow): SalaryAgreementRow {
 		basic: nullableNumber(row.basic),
 		otherAllowances: nullableNumber(row.other_allowances),
 		hourlyWage: nullableNumber(row.hourly_wage),
-		overtimeRate: nullableNumber(row.overtime_rate),
 		pfApplicable: nullableInteger(row.pf_applicable),
 		tdsPercentage: nullableNumber(row.tds_percentage),
 		isManualOverride: nullableInteger(row.is_manual_override),
@@ -1246,7 +1240,6 @@ interface AgreementReadRow extends RowDataPacket {
 	basic: string | number | null;
 	other_allowances: string | number | null;
 	hourly_wage: string | number | null;
-	overtime_rate: string | number | null;
 	pf_applicable: number | null;
 	tds_percentage: string | number | null;
 	is_manual_override: number | null;

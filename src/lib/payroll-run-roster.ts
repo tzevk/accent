@@ -88,8 +88,8 @@ export type PayrollRunSalaryIssue =
  * Explicit Pay Basis readiness (#514), separate from the CTC `salary_issue`
  * above. Generation prices only Monthly earnings or an Hourly wage, so a
  * selected agreement whose terms are missing or conflicting cannot finalize
- * even when its CTC resolves. The overtime rate is deliberately excluded:
- * it is required only when overtime exists, which draft pricing checks.
+ * even when its CTC resolves. Overtime is not an agreement term: it is
+ * priced from the normal hourly wage under the daily overtime rule.
  */
 export type PayrollRunPayTermsIssue = PayTermsIssue;
 

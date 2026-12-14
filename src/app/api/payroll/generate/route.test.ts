@@ -87,7 +87,8 @@ const ELIGIBLE_MEMBER = {
 	salary_profile: {
 		pay_basis: 'monthly',
 		monthly_earnings: 26_000,
-		overtime_rate: 300,
+		// Retired term: only a legacy stored column, never read as a term.
+		overtime_rate: null,
 	},
 	profile_source: 'employee_salary_profile',
 	profile_id: 3,
@@ -392,6 +393,29 @@ describe('payroll generate API — roster eligibility and Payroll Run lock (issu
 		expect(
 			runStatements().some((sql) => sql.includes('INSERT INTO payroll_runs'))
 		).toBe(false);
+	});
+
+	it('forwards a legacy stored overtime rate instead of treating it as a term', async () => {
+		grant('payroll:create');
+		mocks.mockCalculateEmployeePayroll.mockResolvedValue({ net_pay: 100 });
+		const legacyProfile = {
+			...ELIGIBLE_MEMBER.salary_profile,
+			overtime_rate: 300,
+		};
+		mocks.mockLoadPayrollRunRoster.mockResolvedValue(
+			roster([{ ...ELIGIBLE_MEMBER, salary_profile: legacyProfile }])
+		);
+
+		const res = await POST(
+			jsonRequest({ month: '2026-08-01', employee_id: 7, preview: true })
+		);
+
+		expect(res.status).toBe(200);
+		expect(mocks.mockCalculateEmployeePayroll).toHaveBeenCalledWith(
+			7,
+			'2026-08-01',
+			expect.objectContaining({ salaryProfile: legacyProfile })
+		);
 	});
 
 	it('refuses a blocked preview with its named draft blockers', async () => {

@@ -21,6 +21,7 @@ function monthlyPreview() {
 			month: '2026-03',
 			employee: { id: 9, employee_id: 'EMP009', name: 'Asha Rao' },
 			pay_basis: 'monthly',
+			normal_hourly_rate: 250,
 			pay_terms: {
 				pay_basis: 'monthly',
 				monthly_earnings: 40000,
@@ -80,21 +81,68 @@ describe('PayrollOvertimePreview', () => {
 		apiGet.mockResolvedValue(monthlyPreview());
 	});
 
-	it('shows the daily split and ₹600 overtime for a 10h monthly day', async () => {
-		render(
-			<PayrollOvertimePreview month="2026-03" members={members} />
-		);
+	it('shows the daily split and eligible overtime pay for a 10h monthly day', async () => {
+		render(<PayrollOvertimePreview month="2026-03" members={members} />);
 
 		expect(apiGet).toHaveBeenCalledWith('/api/payroll/overtime-preview', {
 			employee_id: 9,
 			month: '2026-03',
 		});
 		expect(await screen.findByText(/Asha Rao/)).toBeInTheDocument();
-		expect(screen.getByText(/Monthly earnings/)).toBeInTheDocument();
+		expect(screen.getByText(/Monthly agreement/)).toBeInTheDocument();
+		expect(
+			screen.getByText(/Monthly earnings ₹40,000\.00/)
+		).toBeInTheDocument();
+		expect(
+			screen.getByText(/Normal hourly wage ₹250\.00\/hour/)
+		).toBeInTheDocument();
+		expect(screen.getByText(/once it reaches two hours/)).toBeInTheDocument();
 		expect(screen.getAllByText('8h 00m').length).toBeGreaterThan(0);
 		expect(screen.getAllByText('2h 00m').length).toBeGreaterThan(0);
+		expect(screen.getAllByText('Recorded time').length).toBeGreaterThan(0);
+		expect(screen.getByText('Paid time')).toBeInTheDocument();
 		expect(screen.getAllByText(/600\.00/).length).toBeGreaterThan(0);
 		expect(screen.getByText(/2026-03-02/)).toBeInTheDocument();
+		// The stored Overtime rate is legacy data, never an instruction.
+		expect(screen.queryByText(/Overtime rate/)).not.toBeInTheDocument();
+	});
+
+	it('records a sub-two-hour excess without paying it', async () => {
+		apiGet.mockResolvedValue({
+			success: true,
+			data: {
+				...monthlyPreview().data,
+				days: [
+					{
+						...monthlyPreview().data.days[0],
+						minutes: 540,
+						regular_minutes: 480,
+						overtime_minutes: 0,
+						overtime_hours: 0,
+						overtime_amount: 0,
+					},
+				],
+				totals: {
+					...monthlyPreview().data.totals,
+					payable_minutes: 480,
+					known_minutes: 540,
+					overtime_minutes: 0,
+					overtime_hours: 0,
+					payable_hours: 8,
+					overtime_amount: 0,
+					total_amount: null,
+				},
+			},
+		});
+		render(<PayrollOvertimePreview month="2026-03" members={members} />);
+
+		expect(await screen.findByText(/Asha Rao/)).toBeInTheDocument();
+		// Nine hours are recorded, eight are paid: the one-hour excess
+		// is visible as recorded time but never as eligible overtime.
+		expect(screen.getAllByText('9h 00m').length).toBeGreaterThan(0);
+		expect(screen.getAllByText('8h 00m').length).toBeGreaterThan(0);
+		expect(screen.getAllByText('0h 00m').length).toBeGreaterThan(0);
+		expect(screen.queryByText('1h 00m')).not.toBeInTheDocument();
 	});
 
 	it('shows regular pay next to overtime pay for hourly staff', async () => {
@@ -123,18 +171,13 @@ describe('PayrollOvertimePreview', () => {
 				},
 			},
 		});
-		render(
-			<PayrollOvertimePreview month="2026-03-01" members={members} />
-		);
+		render(<PayrollOvertimePreview month="2026-03-01" members={members} />);
 
 		expect(await screen.findByText(/Hourly wage/)).toBeInTheDocument();
 		expect(screen.getAllByText(/1,600\.00/).length).toBeGreaterThan(0);
 		expect(screen.getAllByText(/600\.00/).length).toBeGreaterThan(0);
-		// The agreed hourly wage is named next to the overtime rate.
 		expect(screen.getByText(/Hourly wage ₹200\.00\/hour/)).toBeInTheDocument();
-		expect(
-			screen.getByText(/Overtime rate ₹300\.00\/hour/)
-		).toBeInTheDocument();
+		expect(screen.queryByText(/Overtime rate/)).not.toBeInTheDocument();
 		// Per-day regular pay column and the combined hourly total.
 		expect(
 			screen.getByRole('columnheader', { name: 'Regular pay' })
@@ -148,16 +191,19 @@ describe('PayrollOvertimePreview', () => {
 		});
 	});
 
-	it('flags unreviewed fallback time and a missing overtime rate by name', async () => {
+	it('flags unreviewed fallback time and a missing hourly wage by name', async () => {
 		apiGet.mockResolvedValue({
 			success: true,
 			data: {
 				...monthlyPreview().data,
+				pay_basis: 'hourly',
 				ready: false,
 				time_ready: false,
 				pay_terms: {
 					...monthlyPreview().data.pay_terms,
-					overtime_rate: null,
+					pay_basis: 'hourly',
+					monthly_earnings: null,
+					hourly_wage: null,
 					complete: false,
 				},
 				days: [
@@ -169,7 +215,7 @@ describe('PayrollOvertimePreview', () => {
 						overtime_minutes: null,
 						candidate_minutes: 570,
 						candidate_regular_minutes: 480,
-						candidate_overtime_minutes: 90,
+						candidate_overtime_minutes: 0,
 						needs_review: true,
 						blocker: {
 							code: 'fallback_unconfirmed',
@@ -187,7 +233,7 @@ describe('PayrollOvertimePreview', () => {
 					regular_minutes: null,
 					overtime_minutes: null,
 					known_minutes: 0,
-					candidate_overtime_minutes: 90,
+					candidate_overtime_minutes: 0,
 					regular_amount: null,
 					overtime_amount: null,
 				},
@@ -201,27 +247,25 @@ describe('PayrollOvertimePreview', () => {
 							'Confirm the fallback minutes or a genuine zero in Payroll Time Review',
 					},
 					{
-						code: 'overtime_rate_missing',
+						code: 'hourly_wage_missing',
 						date: null,
 						message:
-							'Overtime exists but no Overtime rate is recorded, so overtime cannot be priced',
-						action: 'Record the agreed full Overtime rate on the Salary Profile',
+							'The Hourly wage is missing from the Salary Profile for this hourly agreement',
+						action: 'Record the agreed Hourly wage on the Salary Profile',
 					},
 				],
 			},
 		});
-		render(
-			<PayrollOvertimePreview month="2026-03" members={members} />
-		);
+		render(<PayrollOvertimePreview month="2026-03" members={members} />);
 
 		expect(
 			await screen.findByText(/attendance fallback time needs HR confirmation/)
 		).toBeInTheDocument();
 		expect(
-			screen.getByText(/no Overtime rate is recorded/)
+			screen.getByText(/Hourly wage is missing from the Salary Profile/)
 		).toBeInTheDocument();
 		expect(screen.getByText(/Needs review/)).toBeInTheDocument();
-		expect(screen.getByText(/Overtime rate missing/)).toBeInTheDocument();
+		expect(screen.getByText(/Hourly wage missing/)).toBeInTheDocument();
 	});
 
 	it('shows candidate regular pay for review but no priced hourly total while unresolved', async () => {
@@ -280,34 +324,33 @@ describe('PayrollOvertimePreview', () => {
 				blockers: [],
 			},
 		});
-		render(
-			<PayrollOvertimePreview month="2026-03" members={members} />
-		);
+		render(<PayrollOvertimePreview month="2026-03" members={members} />);
 
 		expect(await screen.findByText(/Hourly wage/)).toBeInTheDocument();
 		// Candidate amounts are labelled unreviewed, never settled pay.
-		expect(screen.getAllByText(/1,600\.00 \(unreviewed\)/).length).toBeGreaterThan(0);
-		expect(screen.getAllByText(/600\.00 \(unreviewed\)/).length).toBeGreaterThan(0);
+		expect(
+			screen.getAllByText(/1,600\.00 \(unreviewed\)/).length
+		).toBeGreaterThan(0);
+		expect(
+			screen.getAllByText(/600\.00 \(unreviewed\)/).length
+		).toBeGreaterThan(0);
 		expect(screen.getByText(/Total hourly pay/)).toBeInTheDocument();
 		expect(screen.getAllByText('Not priced').length).toBeGreaterThan(0);
 	});
 
 	it('refetches when the employee selection changes', async () => {
-		render(
-			<PayrollOvertimePreview month="2026-03" members={members} />
-		);
+		render(<PayrollOvertimePreview month="2026-03" members={members} />);
 		await screen.findByText(/Asha Rao/);
 
-		fireEvent.change(
-			screen.getByLabelText('Employee for overtime preview'),
-			{ target: { value: '10' } }
-		);
+		fireEvent.change(screen.getByLabelText('Employee for overtime preview'), {
+			target: { value: '10' },
+		});
 
 		expect(await screen.findByText(/Asha Rao/)).toBeInTheDocument();
-		expect(apiGet).toHaveBeenLastCalledWith(
-			'/api/payroll/overtime-preview',
-			{ employee_id: 10, month: '2026-03' }
-		);
+		expect(apiGet).toHaveBeenLastCalledWith('/api/payroll/overtime-preview', {
+			employee_id: 10,
+			month: '2026-03',
+		});
 	});
 
 	it('previews the first employee once the roster arrives', async () => {
@@ -327,9 +370,7 @@ describe('PayrollOvertimePreview', () => {
 
 	it('states there is nothing to preview when no employees are expected', () => {
 		render(<PayrollOvertimePreview month="2026-03" members={[]} />);
-		expect(
-			screen.getByText(/no overtime to preview/i)
-		).toBeInTheDocument();
+		expect(screen.getByText(/no overtime to preview/i)).toBeInTheDocument();
 		expect(apiGet).not.toHaveBeenCalled();
 	});
 });

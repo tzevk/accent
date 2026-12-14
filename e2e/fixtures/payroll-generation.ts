@@ -4,11 +4,12 @@
  * One month holds three Payroll Employees whose Salary Profiles are bounded
  * to that month:
  *
- * - a monthly-basis Employee with explicit Monthly earnings and an Overtime
- *   rate (its employer_cost/CTC is deliberately unrelated, so generation can
- *   only price the explicit terms);
- * - an hourly-basis Employee with an explicit Hourly wage and Overtime rate
- *   and one 10-hour working day (8 regular + 2 overtime hours);
+ * - a monthly-basis Employee with explicit Monthly earnings (its
+ *   employer_cost/CTC is deliberately unrelated, so generation can only
+ *   price the explicit terms);
+ * - an hourly-basis Employee with an explicit Hourly wage and one 10-hour
+ *   working day (8 regular + 2 overtime hours, paid at the normal hourly
+ *   wage);
  * - a CTC-only Employee with no explicit Pay Basis terms, who must be named
  *   as blocked while the other two still generate.
  *
@@ -72,7 +73,6 @@ const EMPLOYEE_CODE_PREFIX = 'E2E510';
 
 export const GENERATION_MONTHLY_EARNINGS = 40000;
 export const GENERATION_HOURLY_WAGE = 200;
-export const GENERATION_OVERTIME_RATE = 300;
 /** Deliberately unrelated CTC on the monthly agreement: never a pay source. */
 export const GENERATION_MONTHLY_UNRELATED_CTC = 123456;
 export const GENERATION_HOURLY_UNRELATED_CTC = 654321;
@@ -141,15 +141,6 @@ export interface PayrollGenerationSlipRow {
 export interface PayrollGenerationState {
 	slips: PayrollGenerationSlipRow[];
 	useCountByEmployee: Map<number, number>;
-	profileTerms: Map<
-		number,
-		{
-			payBasis: string | null;
-			monthlyEarnings: number | null;
-			hourlyWage: number | null;
-			overtimeRate: number | null;
-		}
-	>;
 }
 
 /** Company weekly-off rule mirrored for fixture dates (Sundays, 2nd/4th Saturdays). */
@@ -310,7 +301,6 @@ export async function seedPayrollGenerationFixture(
 			payBasis: 'monthly',
 			monthlyEarnings: GENERATION_MONTHLY_EARNINGS,
 			hourlyWage: null,
-			overtimeRate: GENERATION_OVERTIME_RATE,
 			employerCost: GENERATION_MONTHLY_UNRELATED_CTC,
 		});
 		const monthlyDays = await seedPayrollTimeEvidence(connection, {
@@ -340,7 +330,6 @@ export async function seedPayrollGenerationFixture(
 			payBasis: 'hourly',
 			monthlyEarnings: null,
 			hourlyWage: GENERATION_HOURLY_WAGE,
-			overtimeRate: GENERATION_OVERTIME_RATE,
 			employerCost: GENERATION_HOURLY_UNRELATED_CTC,
 		});
 		const overtimeDate = monthlyDays[0];
@@ -374,7 +363,6 @@ export async function seedPayrollGenerationFixture(
 			payBasis: null,
 			monthlyEarnings: null,
 			hourlyWage: null,
-			overtimeRate: null,
 			employerCost: GENERATION_CTC_ONLY_AMOUNT,
 		});
 		await seedPayrollTimeEvidence(connection, {
@@ -404,7 +392,7 @@ export async function seedPayrollGenerationFixture(
 				regularMinutes: workingDayCount * 480,
 				regularAmount: workingDayCount * 8 * GENERATION_HOURLY_WAGE,
 				overtimeAmount:
-					(GENERATION_OVERTIME_MINUTES / 60) * GENERATION_OVERTIME_RATE,
+					(GENERATION_OVERTIME_MINUTES / 60) * GENERATION_HOURLY_WAGE,
 			},
 			ctcOnly: { ...ctcOnly, profileId: ctcOnlyProfileId },
 			async dispose(): Promise<void> {
@@ -471,21 +459,6 @@ export async function readPayrollGenerationState(
 		employeeIds
 	);
 
-	interface ProfileReadRow extends RowDataPacket {
-		id: number;
-		pay_basis: string | null;
-		monthly_earnings: string | number | null;
-		hourly_wage: string | number | null;
-		overtime_rate: string | number | null;
-	}
-	const [profileRows] = await connection.execute<ProfileReadRow[]>(
-		`SELECT id, pay_basis, monthly_earnings, hourly_wage, overtime_rate
-       FROM employee_salary_profile
-      WHERE id IN (?, ?, ?)
-      ORDER BY id`,
-		employees.map((employee) => employee.profileId)
-	);
-
 	return {
 		slips: slipRows.map((row) => ({
 			id: Number(row.id),
@@ -503,17 +476,6 @@ export async function readPayrollGenerationState(
 		})),
 		useCountByEmployee: new Map(
 			useRows.map((row) => [Number(row.employee_id), Number(row.total)])
-		),
-		profileTerms: new Map(
-			profileRows.map((row) => [
-				Number(row.id),
-				{
-					payBasis: textOrNull(row.pay_basis),
-					monthlyEarnings: nullableNumber(row.monthly_earnings),
-					hourlyWage: nullableNumber(row.hourly_wage),
-					overtimeRate: nullableNumber(row.overtime_rate),
-				},
-			])
 		),
 	};
 }
@@ -636,7 +598,6 @@ export async function seedPaidPreviousMonthSlip(
 			pay_basis: 'monthly',
 			monthly_earnings: GENERATION_MONTHLY_EARNINGS,
 			hourly_wage: null,
-			overtime_rate: GENERATION_OVERTIME_RATE,
 			legacy: false,
 			complete: true,
 			missing_fields: [],
@@ -836,7 +797,6 @@ async function seedProfile(
 		payBasis: 'monthly' | 'hourly' | null;
 		monthlyEarnings: number | null;
 		hourlyWage: number | null;
-		overtimeRate: number | null;
 		employerCost: number;
 	}
 ): Promise<number> {
@@ -858,7 +818,7 @@ async function seedProfile(
         employee_id, employer_cost, gross, gross_salary,
         std_hours_per_day, std_working_days, da_year,
         effective_from, effective_to, is_active, salary_type, pl_total,
-        pay_basis, monthly_earnings, hourly_wage, overtime_rate,
+        pay_basis, monthly_earnings, hourly_wage,
         pf_applicable, esic_applicable, pt_applicable, mlwf_applicable,
         retention_applicable, insurance_applicable, bonus_applicable,
         incentive_applicable, tds_percentage, is_manual_override,
@@ -866,7 +826,7 @@ async function seedProfile(
         contribute_on_actual_pf_wage, is_person_with_disability,
         lwf_exempted, pt_exempted,
         cancelled_at, cancelled_by, cancelled_reason
-      ) VALUES (?, ?, ?, ?, 8.0, 26, ?, ?, ?, 1, ?, 21, ?, ?, ?, ?, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL)`,
+      ) VALUES (?, ?, ?, ?, 8.0, 26, ?, ?, ?, 1, ?, 21, ?, ?, ?, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL)`,
 		[
 			input.employeeId,
 			input.employerCost,
@@ -879,7 +839,6 @@ async function seedProfile(
 			input.payBasis,
 			input.monthlyEarnings,
 			input.hourlyWage,
-			input.overtimeRate,
 			GENERATION_STATUTORY_EVIDENCE.employment_state,
 			GENERATION_STATUTORY_EVIDENCE.employee_gender,
 			GENERATION_STATUTORY_EVIDENCE.date_of_birth,

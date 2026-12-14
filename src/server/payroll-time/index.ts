@@ -346,13 +346,13 @@ async function resolveOvertimeAgreement(
 					date: null,
 					message: `More than one Salary Profile covers ${month} for this employee (${conflictIds
 						.map((id) => `#${id}`)
-						.join(', ')}), so no single agreed Overtime rate can be trusted`,
+						.join(', ')})`,
 					action: 'Resolve the conflicting Salary Profiles for this month',
 				}
 			: {
 					code: 'salary_agreement_missing',
 					date: null,
-					message: `No Salary Profile covers ${month} for this employee, so no agreed Overtime rate is recorded`,
+					message: `No Salary Profile covers ${month} for this employee`,
 					action: 'Record a Salary Profile covering this month',
 				},
 	};
@@ -378,6 +378,10 @@ export async function loadOvertimePreview(
 	const { payTerms, agreement, agreementBlocker } =
 		await resolveOvertimeAgreement(executor, employeeId, review.month);
 	return buildOvertimePreview({
+		scheduledDays: review.days.reduce(
+			(count, day) => count + Number(day.day_type === 'working'),
+			0
+		),
 		month: review.month,
 		employee: review.employee,
 		days: review.days,

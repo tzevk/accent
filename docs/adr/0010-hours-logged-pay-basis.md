@@ -97,6 +97,8 @@ drafts generated under the explicit Pay Basis rules.
 
 ## Amendment: hourly earnings preview (#509, 2026-12-13)
 
+> Historical pricing. [ADR-0040](0040-frappe-payroll-calculation-on-accent-data.md#amendment-daily-overtime-eligibility-and-pricing) supersedes the overtime threshold, rate, and examples below.
+
 For an hourly Pay Basis agreement priced under ADR-0039/ADR-0040, the
 preview in `src/server/payroll-time/overtime.ts` (the same builder and
 loader as the #507 daily overtime preview; no second formula) prices

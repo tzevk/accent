@@ -599,9 +599,6 @@ export async function createInitialSalaryAgreement(
 	await page
 		.getByLabel('Monthly earnings', { exact: true })
 		.fill(String(fixture.amounts.initialMonthlyEarnings));
-	await page
-		.getByLabel('Overtime rate', { exact: true })
-		.fill(String(fixture.amounts.overtimeRate));
 	await page.getByLabel('Standard daily hours', { exact: true }).fill('8');
 	await page.getByLabel('PL entitlement (days)', { exact: true }).fill('21');
 	await expect(page.getByLabel('Effective from', { exact: true })).toHaveValue(
@@ -1437,7 +1434,6 @@ export function expectSeededUsedAgreementState(
 		fixture.amounts.usedOtherAllowancesComponent
 	);
 	expect(agreement.hourlyWage).toBeNull();
-	expect(agreement.overtimeRate).toBe(fixture.amounts.overtimeRate);
 	expect(agreement.pfApplicable).toBe(0);
 	expect(agreement.tdsPercentage).toBe(fixture.amounts.tdsPercentage);
 	expect(agreement.isManualOverride).toBe(0);
@@ -1507,7 +1503,6 @@ export function expectInitialState(
 		fixture.amounts.contractOtherAllowancesComponent
 	);
 	expect(contract.hourlyWage).toBeNull();
-	expect(contract.overtimeRate).toBe(fixture.amounts.overtimeRate);
 	expect(contract.pfApplicable).toBe(0);
 	expect(contract.tdsPercentage).toBe(fixture.amounts.tdsPercentage);
 	expect(contract.isManualOverride).toBe(0);
@@ -1520,7 +1515,6 @@ export function expectInitialState(
 	expect(zero.payBasis).toBe('monthly');
 	expect(zero.monthlyEarnings).toBe(0);
 	expectExplicitEarningComponent(zero, 0);
-	expect(zero.overtimeRate).toBe(fixture.amounts.overtimeRate);
 	expect(zero.pfApplicable).toBe(0);
 	expect(zero.tdsPercentage).toBe(fixture.amounts.tdsPercentage);
 	expect(zero.isManualOverride).toBe(0);
@@ -1560,7 +1554,6 @@ export function expectCreatedState(
 		fixture.amounts.initialOtherAllowancesComponent
 	);
 	expect(agreement.hourlyWage).toBeNull();
-	expect(agreement.overtimeRate).toBe(fixture.amounts.overtimeRate);
 	// The UI-recorded statutory terms persist exactly: PF exempt, explicit
 	// 0% TDS (the override that puts the profile in manual-override mode).
 	expect(agreement.pfApplicable).toBe(0);
@@ -1702,7 +1695,6 @@ export function expectGeneratedState(
 			pay_basis: 'monthly',
 			monthly_earnings: fixture.amounts.correctedMonthlyEarnings,
 			hourly_wage: null,
-			overtime_rate: fixture.amounts.overtimeRate,
 		},
 		monthly_preview: {
 			monthly_earnings_full: fixture.amounts.correctedMonthlyEarnings,

@@ -460,10 +460,7 @@ export async function seedPayrollReviewFixture(
 		const role = await ensurePayrollOnlyAdminRole(connection);
 		owned.roleId = role.id;
 
-		const adminUsername = fitIdentifier(
-			`${fixtureNamespace}-admin`,
-			50
-		);
+		const adminUsername = fitIdentifier(`${fixtureNamespace}-admin`, 50);
 		const adminEmail = `${fitIdentifier(
 			`${fixtureNamespace}-admin`,
 			80
@@ -519,8 +516,7 @@ export async function seedPayrollReviewFixture(
 		try {
 			await cleanupOwnedIds(connection, owned);
 		} catch (cleanupError) {
-			const original =
-				error instanceof Error ? error.message : String(error);
+			const original = error instanceof Error ? error.message : String(error);
 			const cleanup =
 				cleanupError instanceof Error
 					? cleanupError.message
@@ -681,9 +677,7 @@ async function ensurePayrollOnlyAdminRole(
 	}
 }
 
-async function findAdminRole(
-	connection: Connection
-): Promise<RoleRow | null> {
+async function findAdminRole(connection: Connection): Promise<RoleRow | null> {
 	const rows = await queryRows<RoleRow>(
 		connection,
 		`SELECT id, role_code, permissions
@@ -726,10 +720,7 @@ async function seedEmployee(
 	seed: EmployeeSeedDefinition
 ): Promise<PayrollReviewFixtureEmployee> {
 	const key = sha256(namespace).slice(0, 8);
-	const employeeCode = fitIdentifier(
-		`${EMPLOYEE_CODE_PREFIX}-${key}`,
-		20
-	);
+	const employeeCode = fitIdentifier(`${EMPLOYEE_CODE_PREFIX}-${key}`, 20);
 	const firstName = 'E2E';
 	const lastName = `Reviewer-${key.slice(0, 4)}`;
 	const fullName = `${firstName} ${lastName}`;
@@ -755,9 +746,7 @@ async function seedEmployee(
 			seed.department,
 			isoDate(run.year, run.month, seed.hireDay),
 			isoDate(run.year, run.month, seed.joiningDay),
-			seed.exitDay === null
-				? null
-				: isoDate(run.year, run.month, seed.exitDay),
+			seed.exitDay === null ? null : isoDate(run.year, run.month, seed.exitDay),
 			seed.status,
 			'E2E',
 			seed.position,
@@ -777,7 +766,7 @@ async function seedEmployee(
         pf_employer, esic_employer, total_earnings, total_deductions,
         net_pay, employer_cost, pt, mlwf, retention, bonus, incentive,
         std_hours_per_day, std_working_days, da_year,
-        pay_basis, monthly_earnings, hourly_wage, overtime_rate,
+        pay_basis, monthly_earnings, hourly_wage,
         tds_percentage
       ) VALUES (?, ?, ?, ?, NULL, 1, 'monthly', ?, ?, ?, ?, ?, ?, ?, ?, ?,
                 ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 8.0, 26, ?,
@@ -809,7 +798,6 @@ async function seedEmployee(
 			seed.money.incentive,
 			run.year,
 			seed.money.gross,
-			seed.money.otRate,
 		]
 	);
 
@@ -846,9 +834,7 @@ async function seedEmployee(
 		department: seed.department,
 		joiningDate: isoDate(run.year, run.month, seed.joiningDay),
 		exitDate:
-			seed.exitDay === null
-				? null
-				: isoDate(run.year, run.month, seed.exitDay),
+			seed.exitDay === null ? null : isoDate(run.year, run.month, seed.exitDay),
 		uan: seed.uan,
 		pfNo: seed.pfNo,
 		esiNo: seed.esiNo,
@@ -960,10 +946,9 @@ async function cleanupOwnedIds(
 		if (owned.userId !== undefined) {
 			// The FK cascade would also remove sessions, but the fixture owns
 			// them explicitly and must not rely on a cascade for cleanup.
-			await connection.execute(
-				'DELETE FROM sessions WHERE user_id = ?',
-				[owned.userId]
-			);
+			await connection.execute('DELETE FROM sessions WHERE user_id = ?', [
+				owned.userId,
+			]);
 		}
 		await deleteByIds(connection, 'payroll_slips', 'id', owned.slipIds);
 		await deleteByIds(
@@ -1018,9 +1003,7 @@ async function deleteByIds(
 	column: string,
 	ids: readonly number[]
 ): Promise<void> {
-	const owned = ids.filter(
-		(id) => Number.isInteger(id) && id > 0
-	);
+	const owned = ids.filter((id) => Number.isInteger(id) && id > 0);
 	if (owned.length === 0) return;
 	const placeholders = owned.map(() => '?').join(', ');
 	await connection.execute(
@@ -1042,9 +1025,7 @@ function mapRunState(row: PayrollRunRow): PayrollReviewRunState {
 		totalGross: nullableNumber(row.total_gross),
 		totalDeductions: nullableNumber(row.total_deductions),
 		totalNetPay: nullableNumber(row.total_net_pay),
-		totalEmployerContribution: nullableNumber(
-			row.total_employer_contribution
-		),
+		totalEmployerContribution: nullableNumber(row.total_employer_contribution),
 		finalizedBy: nullableInteger(row.finalized_by),
 		finalizedAt: dateTimeText(row.finalized_at),
 		paymentDate: dateOnly(row.payment_date),
@@ -1218,9 +1199,7 @@ async function insertRow(
 function isDuplicateKey(error: unknown): boolean {
 	if (typeof error !== 'object' || error === null) return false;
 	const candidate = error as { errno?: unknown; code?: unknown };
-	return (
-		candidate.errno === 1062 || candidate.code === 'ER_DUP_ENTRY'
-	);
+	return candidate.errno === 1062 || candidate.code === 'ER_DUP_ENTRY';
 }
 
 function parseJsonObject(value: unknown): Record<string, unknown> | null {
@@ -1282,9 +1261,7 @@ function parseStringArray(value: unknown): string[] {
 		}
 	}
 	if (!Array.isArray(parsed)) return [];
-	return parsed.filter(
-		(entry): entry is string => typeof entry === 'string'
-	);
+	return parsed.filter((entry): entry is string => typeof entry === 'string');
 }
 
 function nullableNumber(value: unknown): number | null {

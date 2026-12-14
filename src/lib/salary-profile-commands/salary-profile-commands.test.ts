@@ -1491,7 +1491,7 @@ describe('salary timeline read (#437)', () => {
 });
 
 describe('salary pay terms — explicit Pay Basis (#504)', () => {
-	it('saves a monthly basis independently of Salary Type, with a separate overtime rate', async () => {
+	it('saves a monthly basis independently of Salary Type', async () => {
 		const state = createState({
 			canonical: [unusedAgreement({ hourly_rate: '125.00' })],
 		});
@@ -1503,7 +1503,6 @@ describe('salary pay terms — explicit Pay Basis (#504)', () => {
 				salary_type: 'hourly',
 				pay_basis: 'monthly',
 				monthly_earnings: 40000,
-				overtime_rate: 300,
 			},
 			{ actorId: 9, now: NOW }
 		);
@@ -1514,11 +1513,9 @@ describe('salary pay terms — explicit Pay Basis (#504)', () => {
 		expect(state.canonical[0].pay_basis).toBe('monthly');
 		expect(Number(state.canonical[0].monthly_earnings)).toBe(40000);
 		expect(state.canonical[0].hourly_wage ?? null).toBeNull();
-		expect(Number(state.canonical[0].overtime_rate)).toBe(300);
 		// The wage is never worked out from CTC or the legacy hourly rate.
 		expect(state.canonical[0].hourly_rate).toBe('125.00');
 		expect(state.audit[0].newValues?.pay_basis).toBe('monthly');
-		expect(Number(state.audit[0].newValues?.overtime_rate)).toBe(300);
 	});
 
 	it('saves an hourly basis with an explicit hourly wage', async () => {
@@ -1531,7 +1528,6 @@ describe('salary pay terms — explicit Pay Basis (#504)', () => {
 				salary_type: 'monthly',
 				pay_basis: 'hourly',
 				hourly_wage: 200,
-				overtime_rate: 300,
 			},
 			{ actorId: 9, now: NOW }
 		);
@@ -1541,7 +1537,6 @@ describe('salary pay terms — explicit Pay Basis (#504)', () => {
 		expect(state.canonical[0].pay_basis).toBe('hourly');
 		expect(Number(state.canonical[0].hourly_wage)).toBe(200);
 		expect(state.canonical[0].monthly_earnings ?? null).toBeNull();
-		expect(Number(state.canonical[0].overtime_rate)).toBe(300);
 	});
 
 	it('rejects a chosen basis without its amount and writes nothing', async () => {
@@ -1630,17 +1625,15 @@ describe('salary pay terms — explicit Pay Basis (#504)', () => {
 		expect(state.canonical[0].pay_basis ?? null).toBeNull();
 		expect(state.canonical[0].monthly_earnings ?? null).toBeNull();
 		expect(state.canonical[0].hourly_wage ?? null).toBeNull();
-		expect(state.canonical[0].overtime_rate ?? null).toBeNull();
 		expect(state.canonical[0].hourly_rate).toBe('125.00');
 	});
 
-	it('switching basis clears the inactive amount only on an explicit clear, and preserves the overtime rate', async () => {
+	it('switching basis clears the inactive amount only on an explicit clear', async () => {
 		const state = createState({
 			canonical: [
 				unusedAgreement({
 					pay_basis: 'monthly',
 					monthly_earnings: '40000.00',
-					overtime_rate: '300.00',
 				}),
 			],
 		});
@@ -1661,10 +1654,9 @@ describe('salary pay terms — explicit Pay Basis (#504)', () => {
 		expect(state.canonical[0].pay_basis).toBe('hourly');
 		expect(Number(state.canonical[0].hourly_wage)).toBe(250);
 		expect(state.canonical[0].monthly_earnings ?? null).toBeNull();
-		expect(Number(state.canonical[0].overtime_rate)).toBe(300);
 	});
 
-	it('copies pay terms into a dated revision', async () => {
+	it('copies pay terms into a dated revision without the retired overtime rate', async () => {
 		const state = createState({
 			canonical: [
 				unusedAgreement({
@@ -1698,7 +1690,7 @@ describe('salary pay terms — explicit Pay Basis (#504)', () => {
 		expect(revision?.pay_basis).toBe('monthly');
 		expect(Number(revision?.monthly_earnings)).toBe(40000);
 		expect(revision?.hourly_wage ?? null).toBeNull();
-		expect(Number(revision?.overtime_rate)).toBe(300);
+		expect(revision?.overtime_rate ?? null).toBeNull();
 	});
 
 	it('still refuses pay-term changes on an agreement payroll already used', async () => {
@@ -1731,6 +1723,38 @@ describe('salary pay terms — explicit Pay Basis (#504)', () => {
 		expect(state.canonical[0].pay_basis).toBe('monthly');
 	});
 
+	it('refuses retired overtime settings and writes nothing', async () => {
+		const rateState = createState();
+		const rate = await runSalaryCommand(
+			fakeDb(rateState),
+			{
+				...correctionInput,
+				overtime_rate: 300,
+			} as unknown as typeof correctionInput,
+			{ actorId: 9, now: NOW }
+		);
+		expect(rate.ok).toBe(false);
+		if (rate.ok) throw new Error('expected invalid input');
+		expect(rate.code).toBe('invalid_input');
+		expect(rate.message).toContain('overtime_rate');
+		expect(rateState.updates).toHaveLength(0);
+
+		const multiplierState = createState();
+		const multiplier = await runSalaryCommand(
+			fakeDb(multiplierState),
+			{
+				...correctionInput,
+				ot_multiplier: 1.5,
+			} as unknown as typeof correctionInput,
+			{ actorId: 9, now: NOW }
+		);
+		expect(multiplier.ok).toBe(false);
+		if (multiplier.ok) throw new Error('expected invalid input');
+		expect(multiplier.code).toBe('invalid_input');
+		expect(multiplier.message).toContain('ot_multiplier');
+		expect(multiplierState.updates).toHaveLength(0);
+	});
+
 	it('projects complete, legacy and partly-missing pay terms on the timeline read', async () => {
 		const state = createState({
 			canonical: [
@@ -1748,7 +1772,6 @@ describe('salary pay terms — explicit Pay Basis (#504)', () => {
 					id: 72,
 					effective_from: '2026-12-01',
 					pay_basis: 'monthly',
-					monthly_earnings: '40000.00',
 				}),
 			],
 		});
@@ -1770,7 +1793,7 @@ describe('salary pay terms — explicit Pay Basis (#504)', () => {
 			pay_basis: 'hourly',
 			monthly_earnings: null,
 			hourly_wage: 200,
-			overtime_rate: 300,
+			overtime_rate: null,
 			legacy: false,
 			complete: true,
 			missing_fields: [],
@@ -1783,12 +1806,12 @@ describe('salary pay terms — explicit Pay Basis (#504)', () => {
 			overtime_rate: null,
 			legacy: true,
 			complete: false,
-			missing_fields: ['pay_basis', 'overtime_rate'],
+			missing_fields: ['pay_basis'],
 		});
 		expect(byId.get(72)?.pay_terms).toMatchObject({
 			pay_basis: 'monthly',
 			complete: false,
-			missing_fields: ['overtime_rate'],
+			missing_fields: ['monthly_earnings'],
 		});
 	});
 });

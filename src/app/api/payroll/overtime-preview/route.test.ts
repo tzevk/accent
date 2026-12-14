@@ -114,7 +114,11 @@ describe('payroll overtime-preview route', () => {
 
 	it('rejects a missing or non-integer employee_id before loading', async () => {
 		grant('payroll:read');
-		for (const query of ['month=2026-03', 'employee_id=abc&month=2026-03', 'employee_id=0&month=2026-03']) {
+		for (const query of [
+			'month=2026-03',
+			'employee_id=abc&month=2026-03',
+			'employee_id=0&month=2026-03',
+		]) {
 			const res = await GET(getRequest(query));
 			expect(res.status).toBe(400);
 		}
@@ -148,16 +152,16 @@ describe('payroll overtime-preview route', () => {
 			ready: false,
 			blockers: [
 				{
-					code: 'overtime_rate_missing',
+					code: 'hourly_wage_missing',
 					date: null,
-					message: 'Overtime exists but no Overtime rate is recorded',
-					action: 'Record the agreed full Overtime rate',
+					message: 'The Hourly wage is missing from the Salary Profile',
+					action: 'Record the agreed Hourly wage on the Salary Profile',
 				},
 			],
 		});
 		const res = await GET(getRequest('employee_id=9&month=2026-03'));
 		expect(res.status).toBe(200);
 		const body = await res.json();
-		expect(body.data.blockers[0].code).toBe('overtime_rate_missing');
+		expect(body.data.blockers[0].code).toBe('hourly_wage_missing');
 	});
 });

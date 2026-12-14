@@ -128,7 +128,6 @@ export async function createInitialAgreement(
 		// Explicit Pay Basis terms (#510): generation prices these, never CTC.
 		pay_basis: 'monthly',
 		monthly_earnings: employerCost,
-		overtime_rate: 300,
 		std_hours_per_day: 8,
 		// Explicit statutory eligibility (#510): every statutory flag off, so
 		// generation prices the explicit monthly terms above. Omitting these

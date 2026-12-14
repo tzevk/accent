@@ -80,7 +80,11 @@ function CtcValue({ agreement }: { agreement: SalaryTimelineAgreementDto }) {
 	);
 }
 
-function PayTermsValue({ agreement }: { agreement: SalaryTimelineAgreementDto }) {
+function PayTermsValue({
+	agreement,
+}: {
+	agreement: SalaryTimelineAgreementDto;
+}) {
 	const terms = agreement.pay_terms;
 	if (terms === undefined) return null;
 	if (terms.complete) {
@@ -90,13 +94,7 @@ function PayTermsValue({ agreement }: { agreement: SalaryTimelineAgreementDto })
 				: terms.pay_basis === 'hourly' && terms.hourly_wage !== null
 					? `${formatCurrency(terms.hourly_wage)} hourly wage`
 					: payBasisLabel(terms.pay_basis);
-		return (
-			<p className="text-sm text-muted-foreground">
-				{basisAmount}
-				{terms.overtime_rate !== null &&
-					` · ${formatCurrency(terms.overtime_rate)} overtime rate`}
-			</p>
-		);
+		return <p className="text-sm text-muted-foreground">{basisAmount}</p>;
 	}
 	const cancelled = agreement.classification === 'cancelled';
 	if (cancelled) return null;
@@ -211,7 +209,10 @@ export function SalaryProfileHistory({
 										return (
 											<li
 												key={agreementKey(agreement)}
-												className={cn('min-w-0 py-4', current && 'px-3 sm:px-4')}
+												className={cn(
+													'min-w-0 py-4',
+													current && 'px-3 sm:px-4'
+												)}
 											>
 												<div className="flex min-w-0 flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
 													<div className="min-w-0 space-y-1.5">

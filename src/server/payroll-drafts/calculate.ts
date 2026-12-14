@@ -52,6 +52,7 @@ import {
 } from '@/server/payroll-monthly/calculate';
 import {
 	buildOvertimePreview,
+	normalHourlyRate,
 	type PayrollOvertimePreview,
 } from '@/server/payroll-time/overtime';
 import type { PayrollTimeDay } from '@/server/payroll-time/classify';
@@ -937,7 +938,9 @@ export function calculatePayrollDraft(
 		})),
 	});
 
+	const scheduledDays = monthlyPreview.total_working_days;
 	const overtimePreview = buildOvertimePreview({
+		scheduledDays,
 		month,
 		employee: input.employee_id
 			? {
@@ -969,8 +972,7 @@ export function calculatePayrollDraft(
 				: {
 						code: 'salary_agreement_missing',
 						date: null,
-						message:
-							'No Salary Profile provenance is recorded, so no single agreed Overtime rate can be trusted',
+						message: 'No Salary Profile is recorded for this employee',
 						action: 'Resolve the Salary Profile for this employee.',
 					},
 	});
@@ -1010,8 +1012,8 @@ export function calculatePayrollDraft(
 		}
 		for (const blocker of overtimePreview.blockers) {
 			// Term blockers are already named by the monthly preview; keep the
-			// overtime-rate and per-day time-review blockers.
-			if (blocker.code === 'overtime_rate_missing' || blocker.date !== null) {
+			// per-day time-review blockers. The calendar already checks working days.
+			if (blocker.date !== null) {
 				blockers.push({
 					code: blocker.code,
 					message: blocker.message,
@@ -1424,6 +1426,7 @@ export function calculatePayrollDraft(
 
 	const plTotal = integerOr(profile.pl_total, 21);
 	const plUsed = integerOr(profile.pl_used, 0);
+	const hourlyRate = round2(normalHourlyRate(payTerms, scheduledDays) ?? 0);
 	const slip: PayrollDraftSlip = {
 		month,
 		employee_id: input.employee_id,
@@ -1433,10 +1436,10 @@ export function calculatePayrollDraft(
 			payTerms.pay_basis === 'hourly'
 				? (overtimePreview.totals.payable_hours ?? 0)
 				: 0,
-		hourly_rate: payTerms.hourly_wage ?? 0,
+		hourly_rate: hourlyRate,
 		logged_hours:
 			payTerms.pay_basis === 'hourly'
-				? (overtimePreview.totals.payable_hours ?? 0)
+				? round2(overtimePreview.totals.known_minutes / 60)
 				: round2(monthlyPreview.project_minutes_known / 60),
 		da_used: da,
 		da,
@@ -1448,7 +1451,7 @@ export function calculatePayrollDraft(
 		other_allowances: otherAllowancesColumn,
 		bonus,
 		incentive,
-		ot_rate: payTerms.overtime_rate ?? 0,
+		ot_rate: hourlyRate,
 		total_earnings: totalEarnings,
 		pf_employee: statutory.pf_employee,
 		esic_employee: statutory.esic_employee,
@@ -1584,8 +1587,8 @@ function termsEqual(
 				: round2(right.monthly_earnings)) &&
 		moneyOrNull(left.hourly_wage ?? null) ===
 			(right.hourly_wage === null ? null : round2(right.hourly_wage)) &&
-		moneyOrNull(left.overtime_rate ?? null) ===
-			(right.overtime_rate === null ? null : round2(right.overtime_rate)) &&
+		// Drafts priced with a separate rate require explicit regeneration.
+		left.overtime_rate == null &&
 		fields(left.conflicting_fields).join(',') ===
 			[...right.conflicting_fields].sort().join(',')
 	);

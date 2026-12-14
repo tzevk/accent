@@ -24,10 +24,9 @@ An unused agreement may be corrected in place; payroll-used, Previous and
 Cancelled agreements stay read-only, and a genuine pay change is a new dated
 Revision. Salary writes never regenerate recorded Payroll Slips.
 
-Choose Monthly earnings or an Hourly wage independently of Salary Type, and
-record the full overtime rate separately. Recorded terms are explicit only:
-legacy CTC (`employer_cost`), gross amounts and stored hourly rates never
-supply a missing Monthly earnings amount, Hourly wage or overtime rate.
+Choose Monthly earnings or an Hourly wage independently of Salary Type.
+Neither CTC nor legacy rates supply missing terms. The stored overtime rate
+and multiplier are historical only.
 
 The workspace names each missing term and its corrective action (correct the
 unused agreement, or record a new Revision once payroll has used it). Once
@@ -71,12 +70,13 @@ inputs invalidate the confirmation: the day becomes stale, needs review
 again, and blocks pricing until re-confirmed. Payroll totals are unavailable
 while any day is blocked — a partial sum is never priced as the month.
 
-Accepted minutes split per day at the standard day: every minute beyond it
-is overtime, with no two-hour threshold and no netting across days. This is
-the Timesheet Report's worked-hours overtime; the attendance grid's Payable
-OT gate (ADR-0006) remains a display rule there only. The employee
-self-service timesheet stays a view of recorded time; it gains no submission
-workflow, and review actions require payroll permissions.
+## Amendment: Daily Overtime eligibility and pricing
+
+This supersedes the separate rate and minute-by-minute eligibility in ADR-0010 and the earlier time rule here.
+
+Sum all projects for each day. The first eight hours are regular. When the excess reaches two hours, pay the entire excess at the normal hourly rate. Shorter excess remains recorded but unpaid. Never combine days to qualify. Use the Hourly wage for hourly staff. For monthly staff, divide full Monthly earnings by eight times the full month’s scheduled working days. Pay qualifying overtime on top of monthly earnings. Round each day’s amount to paise, not the intermediate rate.
+
+Timesheets keep actual hours. Existing slips retain recorded amounts. Regenerate affected drafts before finalizing.
 
 ## Prepare statutory files for review
 

@@ -18,15 +18,16 @@ function failure(status: number, error: string, code: string) {
  * GET /api/payroll/overtime-preview?employee_id=&month=
  *
  * Daily overtime preview for one employee/month (issue #507), extended
- * with the hourly earnings breakdown (#509) from the same loader: Payable
- * Hours summed per Timesheet day, split at a fixed 480 minutes, with
- * regular and overtime minutes, decimal hours and amounts priced from the
- * covering Salary Profile's explicit Hourly wage and full Overtime rate,
- * plus the combined `totals.total_amount` generation (#510) reuses.
- * Confirmed zero prices at zero; unreviewed fallback, missing time, and
- * missing required rates are named in `data.blockers` and leave month
- * amounts null; they are data for HR to resolve, not an error response.
- * Read-only under `payroll:read`.
+ * with the hourly earnings breakdown (#509) from the same loader: the
+ * first 480 minutes of each Timesheet day are regular, and the whole daily
+ * excess is eligible from two hours at the normal hourly wage (a shorter
+ * excess stays recorded but unpaid). It returns regular and eligible
+ * overtime minutes, actual recorded time, paid hours, decimal hours and
+ * amounts, plus the combined `totals.total_amount` generation (#510)
+ * reuses. Confirmed zero prices at zero; unreviewed fallback, missing
+ * time, and a missing normal wage are named in `data.blockers` and leave
+ * month amounts null; they are data for HR to resolve, not an error
+ * response. Read-only under `payroll:read`.
  */
 export async function GET(request: Request) {
 	const authResult = await ensurePermission(

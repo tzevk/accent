@@ -7,7 +7,6 @@ import {
 	setMonthlyEarnings,
 	GENERATION_HOURLY_WAGE,
 	GENERATION_MONTHLY_EARNINGS,
-	GENERATION_OVERTIME_RATE,
 	type PayrollGenerationFixture,
 	type PayrollGenerationSlipRow,
 } from '../fixtures/payroll-generation.ts';
@@ -29,7 +28,6 @@ function snapshotOf(slip: PayrollGenerationSlipRow | undefined): {
 		pay_basis?: string;
 		monthly_earnings?: number | null;
 		hourly_wage?: number | null;
-		overtime_rate?: number | null;
 	};
 	monthly_preview?: { monthly_earnings_prorated?: number | null } | null;
 	overtime_preview?: {
@@ -125,9 +123,6 @@ test('mixed generation prices explicit terms and names the CTC-only blocker', as
 		expect(monthlySnapshot.pay_terms?.pay_basis).toBe('monthly');
 		expect(monthlySnapshot.pay_terms?.monthly_earnings).toBe(
 			GENERATION_MONTHLY_EARNINGS
-		);
-		expect(monthlySnapshot.pay_terms?.overtime_rate).toBe(
-			GENERATION_OVERTIME_RATE
 		);
 		// Full month employed and present: prorated equals the agreed amount.
 		expect(monthlySnapshot.monthly_preview?.monthly_earnings_prorated).toBe(
@@ -448,8 +443,7 @@ test('a later correction from an existing paid slip lands once in the mixed mont
 		// slip is the one in the fixture month.
 		const monthlySlip = state.slips.find(
 			(slip) =>
-				slip.employeeId === fixture.monthly.id &&
-				slip.month === fixture.month
+				slip.employeeId === fixture.monthly.id && slip.month === fixture.month
 		);
 		expect(monthlySlip?.adjustmentAmount).toBe(1000);
 		expect(monthlySlip?.totalEarnings).toBe(GENERATION_MONTHLY_EARNINGS + 1000);
@@ -508,8 +502,7 @@ test('a later correction from an existing paid slip lands once in the mixed mont
 		const afterRegenerate = await readPayrollGenerationState(db, fixture);
 		const regeneratedSlips = afterRegenerate.slips.filter(
 			(slip) =>
-				slip.employeeId === fixture.monthly.id &&
-				slip.month === fixture.month
+				slip.employeeId === fixture.monthly.id && slip.month === fixture.month
 		);
 		expect(regeneratedSlips).toHaveLength(1);
 		expect(regeneratedSlips[0].adjustmentAmount).toBe(750);

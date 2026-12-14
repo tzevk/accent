@@ -80,7 +80,7 @@ describe('classifyPayrollTime project days', () => {
 		expect(result.totals.overtime_minutes).toBe(121);
 	});
 
-	it('does not let a short next day cancel overtime', () => {
+	it('keeps actual minutes but pays only qualifying daily excess', () => {
 		const result = classifyPayrollTime({
 			month: '2026-03',
 			days: [
@@ -93,7 +93,9 @@ describe('classifyPayrollTime project days', () => {
 			employmentEnd: null,
 		});
 		expect(result.totals.regular_minutes).toBe(960);
-		expect(result.totals.overtime_minutes).toBe(121);
+		expect(result.totals.overtime_minutes).toBe(120);
+		expect(result.totals.known_minutes).toBe(1081);
+		expect(result.totals.payable_minutes).toBe(1080);
 	});
 });
 
@@ -101,7 +103,10 @@ describe('classifyPayrollTime attendance fallback', () => {
 	it('withholds fallback minutes until HR confirms them', () => {
 		const result = classifyPayrollTime({
 			month: '2026-03',
-			days: [present('2026-03-02'), day({ date: '2026-03-03', status: 'HD', hours: 4 })],
+			days: [
+				present('2026-03-02'),
+				day({ date: '2026-03-03', status: 'HD', hours: 4 }),
+			],
 			projectMinutesByDate: {},
 			projectEvidenceByDate: {},
 			employmentStart: null,
@@ -255,8 +260,19 @@ describe('classifyPayrollTime calendar and authored zero days', () => {
 		const result = classifyPayrollTime({
 			month: '2026-03',
 			days: [
-				day({ date: '2026-03-01', weekday: 'Sun', is_weekly_off: true, day_type: 'weekly_off' }),
-				day({ date: '2026-03-26', status: 'H', is_holiday: true, holiday_name: 'Festival', day_type: 'holiday' }),
+				day({
+					date: '2026-03-01',
+					weekday: 'Sun',
+					is_weekly_off: true,
+					day_type: 'weekly_off',
+				}),
+				day({
+					date: '2026-03-26',
+					status: 'H',
+					is_holiday: true,
+					holiday_name: 'Festival',
+					day_type: 'holiday',
+				}),
 			],
 			projectMinutesByDate: {},
 			projectEvidenceByDate: {},

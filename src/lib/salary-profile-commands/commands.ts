@@ -36,6 +36,7 @@ import {
 	isEligibleAgreement,
 	LEGACY_REFERENCE_FIELDS,
 	LIVE_USAGE_FIELDS,
+	RETIRED_OVERTIME_FIELDS,
 	monthOf,
 	parseEffectiveFrom,
 	parseProvidedSettings,
@@ -154,6 +155,24 @@ function parseCommandInput(
 					'invalid_input',
 					400,
 					`${field} is live attendance usage and is read-only`
+				),
+			};
+		}
+	}
+	for (const field of RETIRED_OVERTIME_FIELDS) {
+		const raw = record[field];
+		if (
+			Object.hasOwn(record, field) &&
+			raw !== undefined &&
+			raw !== null &&
+			String(raw).trim() !== ''
+		) {
+			return {
+				ok: false,
+				failure: sqlFailure(
+					'invalid_input',
+					400,
+					`${field} is no longer an agreement setting; overtime pay follows the daily overtime rule`
 				),
 			};
 		}

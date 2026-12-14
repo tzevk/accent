@@ -103,16 +103,13 @@ export const PAY_TERM_FIELD_LABELS: Record<SalaryPayTermField, string> = {
 	pay_basis: 'Pay Basis',
 	monthly_earnings: 'Monthly earnings',
 	hourly_wage: 'Hourly wage',
-	overtime_rate: 'Overtime rate',
 };
 
-export const PAY_TERM_CORRECTIVE_ACTIONS: Record<SalaryPayTermField, string> =
-	{
-		pay_basis: 'Choose Monthly earnings or Hourly wage in the agreement terms.',
-		monthly_earnings: 'Enter the agreed monthly earnings.',
-		hourly_wage: 'Enter the agreed hourly wage.',
-		overtime_rate: 'Enter the full overtime rate for overtime hours.',
-	};
+export const PAY_TERM_CORRECTIVE_ACTIONS: Record<SalaryPayTermField, string> = {
+	pay_basis: 'Choose Monthly earnings or Hourly wage in the agreement terms.',
+	monthly_earnings: 'Enter the agreed monthly earnings.',
+	hourly_wage: 'Enter the agreed hourly wage.',
+};
 
 export const DURATION_OPTIONS = [
 	{ value: 'monthly', label: 'Monthly' },
@@ -197,13 +194,11 @@ export interface SalaryDraft {
 	pay_basis: string;
 	monthly_earnings: string;
 	hourly_wage: string;
-	overtime_rate: string;
 	effective_from: string;
 	employer_cost: string;
 	std_hours_per_day: string;
 	std_in_time: string;
 	std_out_time: string;
-	ot_multiplier: string;
 	std_working_days: string;
 	da_year: string;
 	other_allowances: string;
@@ -501,13 +496,11 @@ export function createEmptyDraft(startDate: string): SalaryDraft {
 		pay_basis: '',
 		monthly_earnings: '',
 		hourly_wage: '',
-		overtime_rate: '',
 		effective_from: startDate,
 		employer_cost: '',
 		std_hours_per_day: '8',
 		std_in_time: '09:00',
 		std_out_time: '17:30',
-		ot_multiplier: '',
 		std_working_days: '',
 		da_year: '',
 		other_allowances: '',
@@ -565,16 +558,11 @@ export function draftFromAgreement(
 			terms !== undefined
 				? termText(terms.hourly_wage)
 				: textValue(settings.hourly_wage),
-		overtime_rate:
-			terms !== undefined
-				? termText(terms.overtime_rate)
-				: textValue(settings.overtime_rate),
 		effective_from: datePart(agreement.effective_from),
 		employer_cost: textValue(settings.employer_cost),
 		std_hours_per_day: textValue(settings.std_hours_per_day),
 		std_in_time: timePart(settings.std_in_time),
 		std_out_time: timePart(settings.std_out_time),
-		ot_multiplier: textValue(settings.ot_multiplier),
 		std_working_days: textValue(settings.std_working_days),
 		da_year: textValue(settings.da_year),
 		other_allowances: textValue(settings.other_allowances),
@@ -638,13 +626,11 @@ const DRAFT_VALUE_KEYS = [
 	'pay_basis',
 	'monthly_earnings',
 	'hourly_wage',
-	'overtime_rate',
 	'effective_from',
 	'employer_cost',
 	'std_hours_per_day',
 	'std_in_time',
 	'std_out_time',
-	'ot_multiplier',
 	'std_working_days',
 	'da_year',
 	'other_allowances',
@@ -766,7 +752,6 @@ const salaryDraftSchema = z.object({
 	),
 	monthly_earnings: optionalMoney,
 	hourly_wage: optionalMoney,
-	overtime_rate: optionalMoney,
 	effective_from: optionalTextField((value) =>
 		isCalendarDate(value) ? null : 'Choose the effective date'
 	),
@@ -806,14 +791,6 @@ const salaryDraftSchema = z.object({
 		value.trim() === '' || TIME_PATTERN.test(value.trim())
 			? null
 			: 'Enter a time as HH:MM'
-	),
-	ot_multiplier: optionalTextField((value) =>
-		value.trim() === '' ||
-		(/^\d+(\.\d{1,2})?$/.test(value.trim()) &&
-			Number(value) >= 0.01 &&
-			Number(value) <= 99.99)
-			? null
-			: 'Enter a multiplier between 0.01 and 99.99'
 	),
 	std_working_days: optionalInteger(
 		1,
@@ -970,7 +947,8 @@ export function buildSalaryCommandInput({
 		operation
 	);
 	if (payBasis !== undefined) {
-		input.pay_basis = payBasis === null ? null : (payBasis as 'monthly' | 'hourly');
+		input.pay_basis =
+			payBasis === null ? null : (payBasis as 'monthly' | 'hourly');
 	}
 	const monthlyEarnings = clearedOptional(
 		draft.monthly_earnings,
@@ -984,13 +962,6 @@ export function buildSalaryCommandInput({
 		operation
 	);
 	if (hourlyWage !== undefined) input.hourly_wage = hourlyWage;
-	const overtimeRate = clearedOptional(
-		draft.overtime_rate,
-		baseDraft?.overtime_rate,
-		operation
-	);
-	if (overtimeRate !== undefined) input.overtime_rate = overtimeRate;
-
 	if (operation === 'create-initial' || operation === 'revise') {
 		input.effective_from = draft.effective_from;
 	} else if (
@@ -1063,12 +1034,6 @@ export function buildSalaryCommandInput({
 		operation
 	);
 	if (outTime !== undefined) input.std_out_time = outTime;
-	const otMultiplier = clearedOptional(
-		draft.ot_multiplier,
-		baseDraft?.ot_multiplier,
-		operation
-	);
-	if (otMultiplier !== undefined) input.ot_multiplier = otMultiplier;
 	const workingDays = clearedOptional(
 		draft.std_working_days,
 		baseDraft?.std_working_days,
@@ -1198,14 +1163,12 @@ const REVIEW_FIELDS: ReadonlyArray<{
 	{ key: 'pay_basis', label: 'Pay Basis', kind: 'basis' },
 	{ key: 'monthly_earnings', label: 'Monthly earnings', kind: 'money' },
 	{ key: 'hourly_wage', label: 'Hourly wage', kind: 'money' },
-	{ key: 'overtime_rate', label: 'Overtime rate', kind: 'money' },
 	{ key: 'employer_cost', label: 'Monthly CTC', kind: 'money' },
 	{ key: 'std_hours_per_day', label: 'Standard daily hours', kind: 'number' },
 	{ key: 'std_working_days', label: 'Standard working days', kind: 'number' },
 	{ key: 'other_allowances', label: 'Other allowances', kind: 'money' },
 	{ key: 'std_in_time', label: 'Standard in time', kind: 'text' },
 	{ key: 'std_out_time', label: 'Standard out time', kind: 'text' },
-	{ key: 'ot_multiplier', label: 'OT multiplier', kind: 'number' },
 	{ key: 'da_year', label: 'DA year', kind: 'number' },
 	{ key: 'pl_total', label: 'PL entitlement (days)', kind: 'number' },
 	{ key: 'loan_active', label: 'Loan deduction', kind: 'boolean' },
@@ -1222,7 +1185,11 @@ const REVIEW_FIELDS: ReadonlyArray<{
 	{ key: 'date_of_birth', label: 'Date of birth', kind: 'date' },
 	{ key: 'pf_wage_ceiling', label: 'PF wage', kind: 'text' },
 	{ key: 'eps_member', label: 'EPS member', kind: 'boolean' },
-	{ key: 'is_person_with_disability', label: 'Person with disability', kind: 'boolean' },
+	{
+		key: 'is_person_with_disability',
+		label: 'Person with disability',
+		kind: 'boolean',
+	},
 	{ key: 'lwf_exempted', label: 'Labour Welfare exempt', kind: 'boolean' },
 	{ key: 'pt_exempted', label: 'Professional Tax exempt', kind: 'boolean' },
 	{ key: 'remarks', label: 'Remarks', kind: 'text' },

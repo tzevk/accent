@@ -80,7 +80,7 @@ function directoryAgreement(
 			pay_basis: 'monthly',
 			monthly_earnings: 45000,
 			hourly_wage: null,
-			overtime_rate: 300,
+			overtime_rate: null,
 			legacy: false,
 			complete: true,
 			missing_fields: [],
@@ -177,7 +177,7 @@ function agreement(
 			pay_basis: 'monthly',
 			monthly_earnings: 45000,
 			hourly_wage: null,
-			overtime_rate: 300,
+			overtime_rate: null,
 			legacy: false,
 			complete: true,
 			missing_fields: [],
@@ -189,9 +189,7 @@ function agreement(
 			salary_type: 'monthly',
 			std_in_time: '09:00',
 			std_out_time: '17:30',
-			ot_multiplier: 1.5,
 			monthly_earnings: 45000,
-			overtime_rate: 300,
 			std_working_days: 26,
 			pl_total: 21,
 			pf_applicable: true,
@@ -1009,13 +1007,8 @@ describe('SalaryProfileEditor', () => {
 			'Maharashtra'
 		);
 		await userEvent.selectOptions(screen.getByLabelText('Gender'), 'Female');
-		await userEvent.type(
-			screen.getByLabelText('Date of birth'),
-			'1961-05-01'
-		);
-		await userEvent.click(
-			screen.getByRole('checkbox', { name: 'EPS member' })
-		);
+		await userEvent.type(screen.getByLabelText('Date of birth'), '1961-05-01');
+		await userEvent.click(screen.getByRole('checkbox', { name: 'EPS member' }));
 
 		await userEvent.click(
 			screen.getByRole('button', { name: 'Review correction' })
@@ -1873,7 +1866,7 @@ describe('SalaryProfileEditor', () => {
 						overtime_rate: null,
 						legacy: true,
 						complete: false,
-						missing_fields: ['pay_basis', 'overtime_rate'],
+						missing_fields: ['pay_basis'],
 						conflicting_fields: [],
 					},
 					settings: {
@@ -1889,12 +1882,13 @@ describe('SalaryProfileEditor', () => {
 
 		expect(await screen.findByText(/Missing: Pay Basis/)).toBeInTheDocument();
 		expect(
-			screen.getByText(/Choose Monthly earnings or Hourly wage in the agreement terms/)
+			screen.getByText(
+				/Choose Monthly earnings or Hourly wage in the agreement terms/
+			)
 		).toBeInTheDocument();
-		expect(screen.getByText(/Enter the full overtime rate/)).toBeInTheDocument();
 	});
 
-	it('saves an hourly Pay Basis with its wage and overtime rate, whichever the Salary Type', async () => {
+	it('saves an hourly Pay Basis with its wage, whichever the Salary Type', async () => {
 		await beginCorrection();
 
 		fireEvent.change(screen.getByLabelText('Pay Basis'), {
@@ -1903,9 +1897,6 @@ describe('SalaryProfileEditor', () => {
 		expect(screen.queryByLabelText('Monthly earnings')).not.toBeInTheDocument();
 		fireEvent.change(screen.getByLabelText('Hourly wage'), {
 			target: { value: '200' },
-		});
-		fireEvent.change(screen.getByLabelText('Overtime rate'), {
-			target: { value: '350' },
 		});
 
 		await userEvent.click(
@@ -1920,11 +1911,15 @@ describe('SalaryProfileEditor', () => {
 			if (row === null) throw new Error(`Review row for ${label} not found`);
 			return within(row);
 		};
-		expect(reviewRowFor('Hourly wage').getByText('Not recorded')).toBeInTheDocument();
-		expect(reviewRowFor('Hourly wage').getByText(/₹200\.00/)).toBeInTheDocument();
-		expect(reviewRowFor('Overtime rate').getByText(/₹300\.00/)).toBeInTheDocument();
-		expect(reviewRowFor('Overtime rate').getByText(/₹350\.00/)).toBeInTheDocument();
-		expect(reviewRowFor('Pay Basis').getByText('Hourly wage')).toBeInTheDocument();
+		expect(
+			reviewRowFor('Hourly wage').getByText('Not recorded')
+		).toBeInTheDocument();
+		expect(
+			reviewRowFor('Hourly wage').getByText(/₹200\.00/)
+		).toBeInTheDocument();
+		expect(
+			reviewRowFor('Pay Basis').getByText('Hourly wage')
+		).toBeInTheDocument();
 
 		await userEvent.click(
 			screen.getByRole('button', { name: 'Save correction' })
@@ -1934,7 +1929,6 @@ describe('SalaryProfileEditor', () => {
 		expect(body.operation).toBe('correct');
 		expect(body.pay_basis).toBe('hourly');
 		expect(body.hourly_wage).toBe('200');
-		expect(body.overtime_rate).toBe('350');
 		expect(body.monthly_earnings).toBeNull();
 	});
 

@@ -491,7 +491,7 @@ describe('salary profile batch and resolve projection', () => {
 			pay_basis: 'hourly',
 			monthly_earnings: null,
 			hourly_wage: 200,
-			overtime_rate: 300,
+			overtime_rate: null,
 			legacy: false,
 			complete: true,
 			missing_fields: [],
@@ -501,7 +501,7 @@ describe('salary profile batch and resolve projection', () => {
 			pay_basis: null,
 			legacy: true,
 			complete: false,
-			missing_fields: ['pay_basis', 'overtime_rate'],
+			missing_fields: ['pay_basis'],
 		});
 
 		const batch = buildSalaryProfileBatch({
@@ -516,7 +516,7 @@ describe('salary profile batch and resolve projection', () => {
 		expect(batch.data['1'].pay_terms).toMatchObject({
 			pay_basis: null,
 			complete: false,
-			missing_fields: ['pay_basis', 'overtime_rate'],
+			missing_fields: ['pay_basis'],
 		});
 	});
 

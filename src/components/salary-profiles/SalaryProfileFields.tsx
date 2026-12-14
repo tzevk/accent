@@ -254,31 +254,6 @@ export function SalaryProfileFields({
 					</FieldShell>
 
 					<FieldShell
-						id="salary-ot-multiplier"
-						label="OT multiplier"
-						error={errors.ot_multiplier}
-					>
-						<input
-							id="salary-ot-multiplier"
-							type="number"
-							min="0.01"
-							max="99.99"
-							step="0.01"
-							value={draft.ot_multiplier}
-							disabled={disabled}
-							onChange={(event) =>
-								onChange({ ot_multiplier: event.target.value })
-							}
-							aria-invalid={Boolean(errors.ot_multiplier)}
-							aria-describedby={describedBy(
-								'salary-ot-multiplier',
-								errors.ot_multiplier
-							)}
-							className={INPUT_CLASS}
-						/>
-					</FieldShell>
-
-					<FieldShell
 						id="salary-da-year"
 						label="DA year"
 						error={errors.da_year}
@@ -448,33 +423,6 @@ export function SalaryProfileFields({
 							/>
 						</FieldShell>
 					)}
-
-					<FieldShell
-						id="salary-overtime-rate"
-						label="Overtime rate"
-						error={errors.overtime_rate}
-						help="Full rate for each overtime hour. Enter it directly; it is not calculated from the hourly wage."
-					>
-						<input
-							id="salary-overtime-rate"
-							type="number"
-							min="0"
-							step="0.01"
-							inputMode="decimal"
-							value={draft.overtime_rate}
-							disabled={disabled}
-							onChange={(event) =>
-								onChange({ overtime_rate: event.target.value })
-							}
-							aria-invalid={Boolean(errors.overtime_rate)}
-							aria-describedby={describedBy(
-								'salary-overtime-rate',
-								errors.overtime_rate,
-								'Full rate for each overtime hour. Enter it directly; it is not calculated from the hourly wage.'
-							)}
-							className={INPUT_CLASS}
-						/>
-					</FieldShell>
 				</div>
 				{draft.pay_basis === '' && (
 					<p className="mt-3 text-xs text-muted-foreground">
@@ -545,10 +493,9 @@ export function SalaryProfileFields({
 					Statutory evidence (India)
 				</legend>
 				<p className="mb-3 text-xs text-muted-foreground">
-					Recorded here so payroll prices PF, ESIC, Professional
-					Tax and Labour Welfare from evidence instead of
-					guessing. Missing evidence blocks only that
-					employee&apos;s draft.
+					Recorded here so payroll prices PF, ESIC, Professional Tax and Labour
+					Welfare from evidence instead of guessing. Missing evidence blocks
+					only that employee&apos;s draft.
 				</p>
 				<div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
 					<FieldShell
@@ -680,9 +627,7 @@ export function SalaryProfileFields({
 								name={key}
 								checked={draft[key]}
 								disabled={disabled}
-								onChange={(event) =>
-									onChange({ [key]: event.target.checked })
-								}
+								onChange={(event) => onChange({ [key]: event.target.checked })}
 								className={CHECK_CLASS}
 							/>
 							{label}

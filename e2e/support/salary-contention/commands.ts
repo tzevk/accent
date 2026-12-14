@@ -163,7 +163,6 @@ export interface StoredAgreement extends RowDataPacket {
 	pay_basis: string | null;
 	monthly_earnings: number | string | null;
 	hourly_wage: number | string | null;
-	overtime_rate: number | string | null;
 	tds_percentage: number | string | null;
 }
 
@@ -254,7 +253,7 @@ export async function readAgreement(
 		`SELECT id, employee_id, effective_from, effective_to, is_active,
             cancelled_at, cancelled_reason, employer_cost,
             std_hours_per_day, salary_type, pay_basis, monthly_earnings,
-            hourly_wage, overtime_rate, tds_percentage
+            hourly_wage, tds_percentage
        FROM employee_salary_profile
       WHERE id = ?
       LIMIT 1`,
@@ -271,7 +270,7 @@ export async function readAgreements(
 		`SELECT id, employee_id, effective_from, effective_to, is_active,
             cancelled_at, cancelled_reason, employer_cost,
             std_hours_per_day, salary_type, pay_basis, monthly_earnings,
-            hourly_wage, overtime_rate, tds_percentage
+            hourly_wage, tds_percentage
        FROM employee_salary_profile
       WHERE employee_id = ?
       ORDER BY effective_from, id`,
