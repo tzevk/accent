@@ -142,67 +142,58 @@ export function PayrollOvertimePreview({
 	return (
 		<section
 			aria-labelledby="payroll-overtime-preview-heading"
-			className="mb-6 rounded-xl border border-gray-200 bg-white p-4"
+			className="border-t border-border py-5"
 		>
 			<h3
 				id="payroll-overtime-preview-heading"
-				className="text-sm font-semibold text-gray-900"
+				className="text-sm font-semibold text-foreground"
 			>
 				Daily overtime preview{monthLabel ? ` — ${monthLabel}` : ''}
 			</h3>
-			<p className="mt-1 text-sm text-gray-600">
-				The first 8 hours of each day are regular time. Every minute
-				after 8 hours is overtime at the full Overtime rate — no
-				two-hour gate, and a short day never cancels overtime
-				from another day.
+			<p className="mt-1 text-sm text-muted-foreground">
+				Overtime starts after eight hours each day.
 			</p>
 
 			{members.length === 0 ? (
-				<p className="mt-3 text-sm text-gray-600">
-					No employees are expected in this month, so there is no
-					overtime to preview.
+				<p className="mt-3 text-sm text-muted-foreground">
+					No overtime to preview.
 				</p>
 			) : (
 				<>
 					<div className="mt-3">
 						<label
 							htmlFor="payroll-overtime-preview-employee"
-							className="text-sm text-gray-600"
+							className="text-sm text-muted-foreground"
 						>
 							Employee
 						</label>
 						<select
 							id="payroll-overtime-preview-employee"
 							aria-label="Employee for overtime preview"
-							className="mt-1 block rounded-md border border-gray-300 px-2 py-1.5 text-sm text-gray-900"
+							className="mt-1 block max-w-full rounded-md border border-input px-2 py-1.5 text-sm text-foreground"
 							value={employeeId ?? ''}
 							onChange={(event) =>
 								setEmployeeId(Number(event.target.value) || null)
 							}
 						>
 							{members.map((member) => (
-								<option
-									key={member.employee_id}
-									value={member.employee_id}
-								>
+								<option key={member.employee_id} value={member.employee_id}>
 									{member.name}
-									{member.employee_code
-										? ` (${member.employee_code})`
-										: ''}
+									{member.employee_code ? ` (${member.employee_code})` : ''}
 								</option>
 							))}
 						</select>
 					</div>
 
 					{loading && (
-						<p role="status" className="mt-3 text-sm text-gray-600">
+						<p role="status" className="mt-3 text-sm text-muted-foreground">
 							Loading overtime preview…
 						</p>
 					)}
 					{error && (
 						<p
 							role="alert"
-							className="mt-3 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-900"
+							className="mt-3 rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-900"
 						>
 							{error}
 						</p>
@@ -210,7 +201,7 @@ export function PayrollOvertimePreview({
 
 					{!loading && !error && preview && (
 						<>
-							<p className="mt-3 text-sm text-gray-700">
+							<p className="mt-3 text-sm text-foreground">
 								<strong>{preview.employee?.name}</strong> —{' '}
 								{payBasisLabel(preview)}.{' '}
 								{preview.pay_basis === 'hourly' &&
@@ -224,52 +215,42 @@ export function PayrollOvertimePreview({
 
 							<dl className="mt-3 flex flex-wrap gap-x-6 gap-y-3 text-sm">
 								<div>
-									<dt className="text-gray-600">Regular time</dt>
-									<dd className="font-semibold text-gray-900">
+									<dt className="text-muted-foreground">Regular time</dt>
+									<dd className="font-semibold text-foreground">
 										{formatMinutes(preview.totals.regular_minutes)}
 									</dd>
 								</div>
 								<div>
-									<dt className="text-gray-600">Overtime time</dt>
-									<dd className="font-semibold text-gray-900">
+									<dt className="text-muted-foreground">Overtime time</dt>
+									<dd className="font-semibold text-foreground">
 										{formatMinutes(preview.totals.overtime_minutes)}
 									</dd>
 								</div>
 								{preview.pay_basis === 'hourly' && (
 									<div>
-										<dt className="text-gray-600">Regular pay</dt>
-										<dd className="font-semibold text-gray-900">
+										<dt className="text-muted-foreground">Regular pay</dt>
+										<dd className="font-semibold text-foreground">
 											{preview.totals.regular_amount !== null
-												? formatCurrency(
-														preview.totals.regular_amount
-													)
+												? formatCurrency(preview.totals.regular_amount)
 												: 'Not priced'}
 										</dd>
 									</div>
 								)}
 								<div>
-									<dt className="text-gray-600">Overtime pay</dt>
-									<dd className="font-semibold text-gray-900">
+									<dt className="text-muted-foreground">Overtime pay</dt>
+									<dd className="font-semibold text-foreground">
 										{preview.totals.overtime_amount !== null
-											? formatCurrency(
-													preview.totals.overtime_amount
-												)
+											? formatCurrency(preview.totals.overtime_amount)
 											: 'Not priced'}
 									</dd>
 								</div>
 								{preview.pay_basis === 'hourly' && (
 									<div>
-										<dt className="text-gray-600">
-											Total hourly pay
-										</dt>
-										<dd className="font-semibold text-gray-900">
-											{preview.totals.total_amount !==
-											null &&
-											preview.totals.total_amount !==
-												undefined
-												? formatCurrency(
-														preview.totals.total_amount
-													)
+										<dt className="text-muted-foreground">Total hourly pay</dt>
+										<dd className="font-semibold text-foreground">
+											{preview.totals.total_amount !== null &&
+											preview.totals.total_amount !== undefined
+												? formatCurrency(preview.totals.total_amount)
 												: 'Not priced'}
 										</dd>
 									</div>
@@ -277,7 +258,7 @@ export function PayrollOvertimePreview({
 							</dl>
 
 							{preview.blockers.length > 0 && (
-								<div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-3">
+								<div className="mt-4 rounded-md border border-amber-200 bg-amber-50 p-3">
 									<h4 className="text-sm font-semibold text-amber-900">
 										Overtime preview blockers
 									</h4>
@@ -287,9 +268,7 @@ export function PayrollOvertimePreview({
 												key={`${blocker.code}-${blocker.date ?? 'month'}-${index}`}
 											>
 												{blocker.message}
-												{blocker.action && (
-													<> Action: {blocker.action}</>
-												)}
+												{blocker.action && <> Action: {blocker.action}</>}
 											</li>
 										))}
 									</ul>
@@ -299,27 +278,16 @@ export function PayrollOvertimePreview({
 							{preview.days.length > 0 && (
 								<div className="mt-3 overflow-x-auto">
 									<table className="w-full text-sm">
-										<thead className="border-b border-gray-200 text-left text-gray-600">
+										<thead className="border-b border-border text-left text-muted-foreground">
 											<tr>
 												<th className="px-2 py-2 font-medium">Date</th>
-												<th className="px-2 py-2 font-medium">
-													Time source
-												</th>
-												<th className="px-2 py-2 font-medium">
-													Regular time
-												</th>
-												<th className="px-2 py-2 font-medium">
-													Overtime time
-												</th>
-												{preview.pay_basis ===
-													'hourly' && (
-													<th className="px-2 py-2 font-medium">
-														Regular pay
-													</th>
+												<th className="px-2 py-2 font-medium">Time source</th>
+												<th className="px-2 py-2 font-medium">Regular time</th>
+												<th className="px-2 py-2 font-medium">Overtime time</th>
+												{preview.pay_basis === 'hourly' && (
+													<th className="px-2 py-2 font-medium">Regular pay</th>
 												)}
-												<th className="px-2 py-2 font-medium">
-													Overtime pay
-												</th>
+												<th className="px-2 py-2 font-medium">Overtime pay</th>
 											</tr>
 										</thead>
 										<tbody>
@@ -340,8 +308,7 @@ export function PayrollOvertimePreview({
 																day.candidate_regular_minutes
 														)}
 														{day.needs_review &&
-															day.candidate_regular_minutes !==
-																null && (
+															day.candidate_regular_minutes !== null && (
 																<span className="block text-xs text-amber-800">
 																	Needs review
 																</span>
@@ -353,38 +320,26 @@ export function PayrollOvertimePreview({
 																day.candidate_overtime_minutes
 														)}
 													</td>
-													{preview.pay_basis ===
-														'hourly' && (
+													{preview.pay_basis === 'hourly' && (
 														<td className="px-2 py-2 text-gray-800">
-															{day.regular_amount !==
-															null &&
-															day.regular_amount !==
-																undefined
-																? formatCurrency(
-																		day.regular_amount
-																	)
-																: day.candidate_regular_amount !=
-																		null
+															{day.regular_amount !== null &&
+															day.regular_amount !== undefined
+																? formatCurrency(day.regular_amount)
+																: day.candidate_regular_amount != null
 																	? `${formatCurrency(day.candidate_regular_amount)} (unreviewed)`
-																	: day.regular_minutes !==
-																			null &&
-																			day.regular_minutes >
-																				0
+																	: day.regular_minutes !== null &&
+																		  day.regular_minutes > 0
 																		? 'Not priced'
 																		: '—'}
 														</td>
 													)}
 													<td className="px-2 py-2 text-gray-800">
 														{day.overtime_amount !== null
-															? formatCurrency(
-																	day.overtime_amount
-																)
-															: day.candidate_overtime_amount !==
-																	null
+															? formatCurrency(day.overtime_amount)
+															: day.candidate_overtime_amount !== null
 																? `${formatCurrency(day.candidate_overtime_amount)} (unreviewed)`
-																: day.overtime_minutes !==
-																		null &&
-																		day.overtime_minutes > 0
+																: day.overtime_minutes !== null &&
+																	  day.overtime_minutes > 0
 																	? 'Not priced'
 																	: '—'}
 													</td>

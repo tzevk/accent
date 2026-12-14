@@ -52,6 +52,7 @@ export interface PayrollCompanySheetGridRow {
 }
 
 interface PayrollCompanySheetGridProps {
+	readonly period?: string;
 	readonly rows: readonly PayrollCompanySheetGridRow[];
 }
 
@@ -167,7 +168,7 @@ function totalFor(
 
 function headerCellClass(column: CompanySheetColumn): string {
 	return cn(
-		'sticky top-0 z-30 whitespace-normal break-words border-b border-r border-gray-300 bg-gray-50 px-2 py-2 text-xs font-semibold leading-snug text-gray-700',
+		'sticky top-0 z-30 whitespace-normal break-words border-b border-r border-input bg-muted px-2 py-2 text-xs font-semibold leading-snug text-foreground',
 		column.kind === 'text' ? 'text-left' : 'text-right',
 		column.id === 'employee_code' && 'left-0 z-40',
 		column.id === 'full_name' && 'left-[var(--sheet-code-w)] z-40'
@@ -177,9 +178,9 @@ function headerCellClass(column: CompanySheetColumn): string {
 function bodyCellClass(column: CompanySheetColumn, expanded: boolean): string {
 	const frozenBackground = expanded
 		? 'bg-[#faf7fb]'
-		: 'bg-white group-hover:bg-gray-50';
+		: 'bg-card group-hover:bg-muted';
 	return cn(
-		'border-b border-r border-gray-200 px-2 py-1.5 align-middle text-[13px] text-gray-800',
+		'border-b border-r border-border px-2 py-1.5 align-middle text-[13px] text-gray-800',
 		column.kind === 'text' ? 'text-left' : 'text-right tabular-nums',
 		column.id === 'employee_code' && `sticky left-0 z-20 ${frozenBackground}`,
 		column.id === 'full_name' &&
@@ -189,11 +190,11 @@ function bodyCellClass(column: CompanySheetColumn, expanded: boolean): string {
 
 function footerCellClass(column: CompanySheetColumn): string {
 	return cn(
-		'border-b border-r border-gray-200 bg-gray-50 px-2 py-2 text-xs font-semibold text-gray-800',
+		'border-b border-r border-border bg-muted px-2 py-2 text-xs font-semibold text-gray-800',
 		column.kind === 'text' ? 'text-left' : 'text-right tabular-nums',
-		column.id === 'employee_code' && 'sticky left-0 z-20 bg-gray-50',
+		column.id === 'employee_code' && 'sticky left-0 z-20 bg-muted',
 		column.id === 'full_name' &&
-			'sticky left-[var(--sheet-code-w)] z-20 bg-gray-50'
+			'sticky left-[var(--sheet-code-w)] z-20 bg-muted'
 	);
 }
 
@@ -225,7 +226,7 @@ function CellValue({
 	}
 	return (
 		<span
-			className="block whitespace-nowrap text-gray-500"
+			className="block whitespace-nowrap text-muted-foreground"
 			title={UNAVAILABLE_REASON[cell.reason]}
 		>
 			Not available
@@ -237,8 +238,8 @@ function CellValue({
 function Stat({ label, value }: { label: string; value: number }) {
 	return (
 		<div>
-			<dt className="text-xs text-gray-600">{label}</dt>
-			<dd className="font-semibold tabular-nums text-gray-900">
+			<dt className="text-xs text-muted-foreground">{label}</dt>
+			<dd className="font-semibold tabular-nums text-foreground">
 				{formatNumber(value)}
 			</dd>
 		</div>
@@ -251,7 +252,7 @@ function AttendanceCategoryText({
 	buckets: CompanySheetAttendanceBuckets;
 }) {
 	return (
-		<p className="mt-2 text-xs leading-relaxed text-gray-600">
+		<p className="mt-2 text-xs leading-relaxed text-muted-foreground">
 			Absent {formatNumber(buckets.absent)} · Half days{' '}
 			{formatNumber(buckets.half_days)} · Paid leave{' '}
 			{formatNumber(buckets.paid_leave)} (PL{' '}
@@ -287,7 +288,7 @@ function AttendanceSection({
 	if (attendance.state === 'unavailable') {
 		return (
 			<section aria-labelledby={headingId} className="mt-3">
-				<h4 id={headingId} className="text-xs font-semibold text-gray-900">
+				<h4 id={headingId} className="text-xs font-semibold text-foreground">
 					Monthly attendance categories
 				</h4>
 				<p className="mt-1 text-sm text-amber-800">
@@ -300,7 +301,7 @@ function AttendanceSection({
 	const buckets = attendance.buckets;
 	return (
 		<section aria-labelledby={headingId} className="mt-3">
-			<h4 id={headingId} className="text-xs font-semibold text-gray-900">
+			<h4 id={headingId} className="text-xs font-semibold text-foreground">
 				Monthly attendance categories
 			</h4>
 			<dl className="mt-2 grid grid-cols-2 gap-x-6 gap-y-2 sm:grid-cols-4">
@@ -333,14 +334,14 @@ function AttendanceSection({
 					)}
 				</div>
 			)}
-			<p className="mt-3 text-xs leading-relaxed text-gray-700">
+			<p className="mt-3 text-xs leading-relaxed text-foreground">
 				Company Days Paid = Days Present + Leave + Paid Holiday + WeekOff ={' '}
 				{formatNumber(buckets.days_paid)}. It is an attendance credit; it is not
 				the salary Payable Day. Payable Day counts Present-equivalent working
 				days: P = 1, HD = 0.5 and paid leave = 1; Holidays, Weekly Off, absence
 				and unpaid leave count 0.
 			</p>
-			<p className="mt-1 text-xs leading-relaxed text-gray-700">
+			<p className="mt-1 text-xs leading-relaxed text-foreground">
 				OT Hours use the existing payable-overtime gate and are not Logged
 				Hours. They never add days or change pay.
 			</p>
@@ -358,15 +359,15 @@ function DeductionDetailsList({
 	const recorded = details.filter((detail) => detail.state === 'recorded');
 	return (
 		<section aria-labelledby={headingId}>
-			<h4 id={headingId} className="text-xs font-semibold text-gray-900">
+			<h4 id={headingId} className="text-xs font-semibold text-foreground">
 				Recorded deductions
 			</h4>
-			<p className="mt-1 text-xs text-gray-600">
+			<p className="mt-1 text-xs text-muted-foreground">
 				Extra recorded deductions that the company columns do not show appear
 				here. They are already part of the stored TOTAL DED.
 			</p>
 			{recorded.length === 0 ? (
-				<p className="mt-2 text-xs text-gray-600">
+				<p className="mt-2 text-xs text-muted-foreground">
 					No recorded deductions for this Payroll Slip.
 				</p>
 			) : (
@@ -374,20 +375,22 @@ function DeductionDetailsList({
 					{recorded.map((detail) => (
 						<div key={detail.id}>
 							<div className="flex items-baseline justify-between gap-3">
-								<dt className="text-xs text-gray-700">{detail.label}</dt>
-								<dd className="whitespace-nowrap text-xs font-semibold tabular-nums text-gray-900">
+								<dt className="text-xs text-foreground">{detail.label}</dt>
+								<dd className="whitespace-nowrap text-xs font-semibold tabular-nums text-foreground">
 									{detail.amount === null
 										? 'Not recorded'
 										: formatCurrency(detail.amount)}
 								</dd>
 							</div>
 							{!detail.in_company_columns && (
-								<p className="text-[11px] text-gray-500">
+								<p className="text-[11px] text-muted-foreground">
 									Not a company column
 								</p>
 							)}
 							{detail.note && (
-								<p className="text-[11px] text-gray-500">{detail.note}</p>
+								<p className="text-[11px] text-muted-foreground">
+									{detail.note}
+								</p>
 							)}
 						</div>
 					))}
@@ -411,7 +414,7 @@ const ISSUE_STYLE = {
 	info: {
 		Icon: InformationCircleIcon,
 		label: 'Note',
-		className: 'text-gray-600',
+		className: 'text-muted-foreground',
 	},
 } as const;
 
@@ -425,7 +428,7 @@ function IssueList({
 	if (issues.length === 0) return null;
 	return (
 		<section aria-labelledby={headingId} className="mt-4">
-			<h4 id={headingId} className="text-xs font-semibold text-gray-900">
+			<h4 id={headingId} className="text-xs font-semibold text-foreground">
 				Source and review warnings
 			</h4>
 			<ul className="mt-2 space-y-1.5">
@@ -479,15 +482,15 @@ function ExpandedDetails({
 				<div>
 					<h3
 						id={headingId}
-						className="flex items-center gap-1.5 text-base font-semibold text-gray-900"
+						className="flex items-center gap-1.5 text-base font-semibold text-foreground"
 					>
 						<InformationCircleIcon
-							className="h-5 w-5 shrink-0 text-[#64126D]"
+							className="h-5 w-5 shrink-0 text-primary"
 							aria-hidden="true"
 						/>
 						Current attendance — generated payroll amounts are unchanged
 					</h3>
-					<p className="mt-1 max-w-3xl text-xs leading-relaxed text-gray-600">
+					<p className="mt-1 max-w-3xl text-xs leading-relaxed text-muted-foreground">
 						Attendance counts come from the month&apos;s current Attendance
 						Records. They can change after the Payroll Slip was generated. The
 						amounts in this sheet are the recorded Payroll Slip snapshot and do
@@ -497,7 +500,7 @@ function ExpandedDetails({
 				<button
 					type="button"
 					onClick={onCollapse}
-					className="rounded px-2 py-1 text-xs font-medium text-gray-700 hover:bg-white hover:text-gray-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#64126D]"
+					className="rounded px-2 py-1 text-xs font-medium text-foreground hover:bg-card hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#64126D]"
 					aria-label={`Collapse details for ${name}`}
 				>
 					Collapse details
@@ -517,11 +520,11 @@ function ExpandedDetails({
 				<section aria-labelledby={`${headingId}-payment`}>
 					<h4
 						id={`${headingId}-payment`}
-						className="text-xs font-semibold text-gray-900"
+						className="text-xs font-semibold text-foreground"
 					>
 						Payment state
 					</h4>
-					<div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-gray-700">
+					<div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-foreground">
 						<span
 							className={cn(
 								'inline-flex rounded-full px-2 py-0.5 font-medium',
@@ -536,7 +539,7 @@ function ExpandedDetails({
 							<span>No payment date recorded.</span>
 						)}
 					</div>
-					<p className="mt-2 text-xs text-gray-600">
+					<p className="mt-2 text-xs text-muted-foreground">
 						Payment state is recorded on the Payroll Slip and does not change
 						the amounts in this sheet.
 					</p>
@@ -550,6 +553,7 @@ function ExpandedDetails({
 
 export function PayrollCompanySheetGrid({
 	rows,
+	period,
 }: PayrollCompanySheetGridProps) {
 	const [expanded, setExpanded] = useState<ExpandedState>({});
 
@@ -578,7 +582,7 @@ export function PayrollCompanySheetGrid({
 										isExpanded ? detailsId(sheet.slip_id) : undefined
 									}
 									aria-label={`${isExpanded ? 'Collapse' : 'Expand'} attendance and deduction details for ${name}`}
-									className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-gray-600 hover:bg-gray-100 hover:text-gray-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#64126D]"
+									className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#64126D]"
 								>
 									{isExpanded ? (
 										<ChevronDownIcon className="h-4 w-4" aria-hidden="true" />
@@ -594,13 +598,14 @@ export function PayrollCompanySheetGrid({
 					}
 
 					if (column.id === 'full_name') {
+						const href = `/admin/payroll/slips/${sheet.slip_id}${period ? `?from=run&${period}` : ''}`;
 						const status = paymentStatusBadge(info.row.original.payment_status);
 						return (
 							<div className="min-w-0">
 								<Link
-									href={`/admin/payroll/slips/${sheet.slip_id}`}
+									href={href}
 									title={cell.state === 'text' ? cell.value : undefined}
-									className="block truncate font-medium text-gray-900 hover:text-[#64126D] hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#64126D]"
+									className="block truncate font-medium text-foreground hover:text-primary hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#64126D]"
 								>
 									{cell.state === 'text' ? cell.value : 'Not available'}
 								</Link>
@@ -612,6 +617,13 @@ export function PayrollCompanySheetGrid({
 								>
 									{status.label}
 								</span>
+								<Link
+									href={href}
+									className="ml-2 inline-flex text-xs font-medium text-primary underline underline-offset-2 focus-visible:ring-2 focus-visible:ring-ring"
+								>
+									View slip
+									<span className="sr-only"> for {employeeName(sheet)}</span>
+								</Link>
 							</div>
 						);
 					}
@@ -619,7 +631,7 @@ export function PayrollCompanySheetGrid({
 					return <CellValue cell={cell} column={column} />;
 				},
 			})),
-		[]
+		[period]
 	);
 
 	const table = useReactTable({
@@ -637,13 +649,13 @@ export function PayrollCompanySheetGrid({
 
 	return (
 		<div className="relative rounded-b-xl" style={SHEET_WIDTH_STYLE}>
-			<div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 bg-gray-50 px-3 py-2">
-				<p className="flex items-center gap-1.5 text-xs text-gray-600">
+			<div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted px-3 py-2">
+				<p className="flex items-center gap-1.5 text-xs text-muted-foreground">
 					<ArrowRightIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
 					Scroll horizontally for all 51 company columns. Employee Code and Full
 					Name stay frozen.
 				</p>
-				<p className="text-xs text-gray-500">
+				<p className="text-xs text-muted-foreground">
 					Attendance is current evidence; amounts are the generated Payroll
 					Slip.
 				</p>
@@ -718,7 +730,7 @@ export function PayrollCompanySheetGrid({
 									<tr
 										className={cn(
 											'group',
-											isExpanded ? 'bg-[#faf7fb]' : 'bg-white hover:bg-gray-50'
+											isExpanded ? 'bg-[#faf7fb]' : 'bg-card hover:bg-muted'
 										)}
 									>
 										{row.getVisibleCells().map((cell) => {
@@ -741,7 +753,7 @@ export function PayrollCompanySheetGrid({
 										<tr className="bg-[#faf7fb]">
 											<td
 												colSpan={COMPANY_SHEET_COLUMNS.length}
-												className="border-b border-gray-200 p-0"
+												className="border-b border-border p-0"
 											>
 												<div className="sticky left-0 w-[100cqw] min-w-0">
 													<ExpandedDetails
@@ -770,7 +782,9 @@ export function PayrollCompanySheetGrid({
 											'TOTALS'
 										) : TOTAL_COLUMNS[column.id] === true ? (
 											total === null ? (
-												<span className="text-gray-500">Not available</span>
+												<span className="text-muted-foreground">
+													Not available
+												</span>
 											) : (
 												formatCurrency(toNumber(total))
 											)

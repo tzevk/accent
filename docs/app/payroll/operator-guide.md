@@ -332,10 +332,13 @@ as a signed Payroll Adjustment (#515), never as a rewrite of the paid slip
 
 ## Entry points
 
+To find a generated slip, open **HR → Payroll Slips**. Choose the month and pay stream, then search by employee name or code. Select **View slip** to print or download the PDF. Returning to the list keeps the same filters. You can also open a slip directly from **HR → Payroll Run**.
+
 | Screen                                         | Route                                             | Who                        | What they do                                                                                                      |
 | ---------------------------------------------- | ------------------------------------------------- | -------------------------- | ----------------------------------------------------------------------------------------------------------------- |
 | Payroll Run (dashboard)                        | `/admin/payroll`                                  | admin, super-admin         | month picker, Payroll\|Contract toggle, Generate, Finalize, Reopen, Mark month paid, exports, per-employee review |
-| Payroll Slip                                   | `/admin/payroll/slips/[id]`                       | admin, super-admin         | the printable slip document (Print, Download PDF)                                                                 |
+| Payroll Slips                                  | `/admin/payroll/slips`                            | `payroll:read`             | find generated slips by month, stream, employee name or code                                                      |
+| Payroll Slip                                   | `/admin/payroll/slips/[id]`                       | `payroll:read`             | the printable slip document (Print, Download PDF)                                                                 |
 | Component Rates / DA Rates                     | `/admin/payroll/rates`, `/admin/payroll/rates/da` | admin, super-admin         | effective-dated component rates: allowances, PF/ESIC/PT/MLWF, insurance, bonus, incentive, TDS                    |
 | Salary Profiles (workspace)                    | `/admin/payroll/salary-profiles`                  | `payroll:read`             | search Employees, filter Payroll/Contract/Missing, open the editor                                                |
 | Salary Profile editor                          | `/admin/payroll/salary-profiles/[employeeId]`     | `payroll:read`             | dated agreements, monthly CTC, settings, overrides, history and permitted actions                                 |
@@ -355,7 +358,7 @@ as a signed Payroll Adjustment (#515), never as a rewrite of the paid slip
 every payroll API additionally checks `RESOURCES.PAYROLL` (generate needs
 `CREATE`, listings `READ`), and only a super-admin may reopen. Old payroll URLs
 (`/admin/salary-sheet`, `/admin/salary-slip`, `/admin/payroll-schedules`,
-`/admin/da-schedule`, `/admin/payroll/slips`) permanently redirect.
+`/admin/da-schedule`) permanently redirect.
 
 ## Before the run — prerequisites
 

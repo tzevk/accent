@@ -72,21 +72,19 @@ export function PayrollAdjustmentForm({
 	targetMonth,
 }: PayrollAdjustmentFormProps) {
 	const [paidSlips, setPaidSlips] = useState<PaidSlipOption[]>([]);
-	const [adjustments, setAdjustments] = useState<
-		RecordedPayrollAdjustment[]
-	>([]);
+	const [adjustments, setAdjustments] = useState<RecordedPayrollAdjustment[]>(
+		[]
+	);
 	const [originalSlipId, setOriginalSlipId] = useState('');
 	const [amount, setAmount] = useState('');
 	const [reason, setReason] = useState('');
-	const [monthInput, setMonthInput] = useState(() =>
-		monthInputOf(targetMonth)
-	);
+	const [monthInput, setMonthInput] = useState(() => monthInputOf(targetMonth));
 	const [submitting, setSubmitting] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [success, setSuccess] = useState<string | null>(null);
-	const [destinationWarning, setDestinationWarning] = useState<
-		string | null
-	>(null);
+	const [destinationWarning, setDestinationWarning] = useState<string | null>(
+		null
+	);
 	const idempotencyKeyRef = useRef<string>('');
 	if (!idempotencyKeyRef.current) {
 		idempotencyKeyRef.current = newIdempotencyKey();
@@ -187,23 +185,21 @@ export function PayrollAdjustmentForm({
 	};
 
 	const inputClass =
-		'px-3 py-1.5 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-[#64126D] focus:border-[#64126D]';
+		'px-3 py-1.5 border border-input rounded-md text-sm focus:ring-2 focus:ring-ring focus:border-ring';
 
 	return (
 		<section
 			aria-labelledby="payroll-adjustment-heading"
-			className="mb-6 rounded-xl border border-gray-200 bg-white p-4"
+			className="border-t border-border py-5"
 		>
 			<h3
 				id="payroll-adjustment-heading"
-				className="text-sm font-semibold text-gray-900"
+				className="text-sm font-semibold text-foreground"
 			>
 				Payroll adjustments
 			</h3>
-			<p className="mt-1 text-sm text-gray-600">
-				Record a signed correction from an existing paid Payroll Slip into a
-				later open month. The original slip is never rewritten; the adjustment
-				is priced once into the target month&apos;s slip.
+			<p className="mt-1 text-sm text-muted-foreground">
+				Apply a correction to a later open month without changing the paid slip.
 			</p>
 
 			<form
@@ -213,7 +209,7 @@ export function PayrollAdjustmentForm({
 				<div>
 					<label
 						htmlFor="payroll-adjustment-original-slip"
-						className="block text-sm font-medium text-gray-700"
+						className="block text-sm font-medium text-foreground"
 					>
 						Original paid Payroll Slip
 					</label>
@@ -239,7 +235,7 @@ export function PayrollAdjustmentForm({
 				<div>
 					<label
 						htmlFor="payroll-adjustment-target-month"
-						className="block text-sm font-medium text-gray-700"
+						className="block text-sm font-medium text-foreground"
 					>
 						Target month
 					</label>
@@ -254,7 +250,7 @@ export function PayrollAdjustmentForm({
 				<div>
 					<label
 						htmlFor="payroll-adjustment-amount"
-						className="block text-sm font-medium text-gray-700"
+						className="block text-sm font-medium text-foreground"
 					>
 						Adjustment amount
 					</label>
@@ -271,7 +267,7 @@ export function PayrollAdjustmentForm({
 				<div>
 					<label
 						htmlFor="payroll-adjustment-reason"
-						className="block text-sm font-medium text-gray-700"
+						className="block text-sm font-medium text-foreground"
 					>
 						Reason
 					</label>
@@ -287,7 +283,7 @@ export function PayrollAdjustmentForm({
 				<button
 					type="submit"
 					disabled={!canSubmit}
-					className="px-4 py-2 bg-[#64126D] text-white rounded-lg hover:bg-[#52105a] disabled:opacity-50 transition-colors text-sm font-medium"
+					className="px-4 py-2 bg-[#64126D] text-white rounded-md hover:bg-[#52105a] disabled:opacity-50 transition-colors text-sm font-medium"
 				>
 					Record payroll adjustment
 				</button>
@@ -310,11 +306,11 @@ export function PayrollAdjustmentForm({
 			)}
 
 			{adjustments.length > 0 && (
-				<ul className="mt-4 space-y-1 text-sm text-gray-700">
+				<ul className="mt-4 space-y-1 text-sm text-foreground">
 					{adjustments.map((item) => (
 						<li key={item.id}>
-							<span className="font-medium">{item.amount}</span>{' '}
-							{item.reason} — {item.employee_name}
+							<span className="font-medium">{item.amount}</span> {item.reason} —{' '}
+							{item.employee_name}
 							{item.employee_code ? ` (${item.employee_code})` : ''}
 							{item.target_month
 								? ` · Target ${formatMonth(item.target_month)}`

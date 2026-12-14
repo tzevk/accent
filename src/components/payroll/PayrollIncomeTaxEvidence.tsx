@@ -71,7 +71,7 @@ interface TaxEvidenceData {
 }
 
 const inputClassName =
-	'w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
+	'w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
 
 function amountText(value: number | null): string {
 	return value === null ? '' : String(value);
@@ -179,7 +179,7 @@ export function PayrollIncomeTaxEvidence({
 	return (
 		<section
 			aria-labelledby="payroll-income-tax-evidence-heading"
-			className="mb-6 rounded-xl border border-border bg-card p-4 shadow-sm sm:p-5"
+			className="border-t border-border py-5"
 		>
 			<div className="flex flex-wrap items-end justify-between gap-3">
 				<div>
@@ -190,14 +190,11 @@ export function PayrollIncomeTaxEvidence({
 						Income tax evidence
 					</h2>
 					<p className="mt-1 max-w-2xl text-sm text-muted-foreground">
-						Opening taxable earnings and tax deducted for the tax period, before
-						recorded Payroll Slips. Leave a figure blank only when it is
-						genuinely unknown — the affected draft stays blocked by name. Enter
-						0 when the figure is known to be zero.
+						Enter zero for a known zero; leave unknown amounts blank.
 					</p>
 				</div>
 				{members.length > 0 ? (
-					<div className="min-w-52">
+					<div className="min-w-0 max-w-full sm:min-w-52">
 						<label
 							htmlFor="income-tax-evidence-employee"
 							className="mb-1 block text-xs font-medium text-muted-foreground"
@@ -408,7 +405,7 @@ export function PayrollIncomeTaxEvidence({
 							<button
 								type="submit"
 								disabled={saveMutation.isPending}
-								className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50"
+								className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50"
 							>
 								{saveMutation.isPending
 									? 'Saving…'

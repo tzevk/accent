@@ -126,30 +126,28 @@ export function PayrollRunRoster({
 	return (
 		<section
 			aria-labelledby="payroll-run-roster-heading"
-			className="mb-6 rounded-xl border border-gray-200 bg-white p-4"
+			className="border-t border-border py-5"
 		>
 			<h3
 				id="payroll-run-roster-heading"
-				className="text-sm font-semibold text-gray-900"
+				className="text-sm font-semibold text-foreground"
 			>
 				Payroll Run Roster{monthLabel ? ` — ${monthLabel}` : ''}
 			</h3>
 
 			{basis === 'legacy' ? (
-				<p className="mt-2 text-sm text-gray-700">
-					This historical run has no saved employee roster. Existing slips
-					and payments remain recorded, but employee coverage cannot be
-					verified for this month.
+				<p className="mt-2 text-sm text-foreground">
+					This historical run has no saved employee roster. Existing slips and
+					payments remain recorded, but employee coverage cannot be verified for
+					this month.
 				</p>
 			) : (
 				<>
-					<p className="mt-1 text-sm text-gray-600">
+					<p className="mt-1 text-sm text-muted-foreground">
 						{rosterNote(basis, roster)}
 					</p>
-					<p className="mt-1 text-sm text-gray-600">
-						Every expected employee is shown for the whole month in both pay
-						streams — the Payroll/Contract filter on the slips below scopes
-						those rows only and never hides roster blockers.
+					<p className="mt-1 text-sm text-muted-foreground">
+						Roster includes both pay streams.
 					</p>
 
 					<dl className="mt-3 flex flex-wrap gap-x-6 gap-y-3 text-sm">
@@ -165,7 +163,7 @@ export function PayrollRunRoster({
 					</dl>
 
 					{blockers.length > 0 && (
-						<div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-3">
+						<div className="mt-4 rounded-md border border-amber-200 bg-amber-50 p-3">
 							<h4 className="text-sm font-semibold text-amber-900">
 								Needs attention before this month can finalize
 							</h4>
@@ -183,19 +181,17 @@ export function PayrollRunRoster({
 					)}
 
 					{members.length === 0 ? (
-						<p className="mt-3 text-sm text-gray-600">
+						<p className="mt-3 text-sm text-muted-foreground">
 							No employees are expected in this month.
 						</p>
 					) : (
 						<div className="mt-3 overflow-x-auto">
 							<table className="w-full text-sm">
-								<thead className="border-b border-gray-200 text-left text-gray-600">
+								<thead className="border-b border-border text-left text-muted-foreground">
 									<tr>
 										<th className="px-2 py-2 font-medium">Employee</th>
 										<th className="px-2 py-2 font-medium">Stream</th>
-										<th className="px-2 py-2 font-medium">
-											Employment dates
-										</th>
+										<th className="px-2 py-2 font-medium">Employment dates</th>
 										<th className="px-2 py-2 font-medium">Agreement</th>
 										<th className="px-2 py-2 font-medium">Payroll Slip</th>
 									</tr>
@@ -209,10 +205,10 @@ export function PayrollRunRoster({
 												className="border-b border-gray-100 align-top"
 											>
 												<td className="px-2 py-2">
-													<span className="font-medium text-gray-900">
+													<span className="font-medium text-foreground">
 														{member.name}
 													</span>{' '}
-													<span className="text-gray-500">
+													<span className="text-muted-foreground">
 														({member.employee_code})
 													</span>
 													{partial && (
@@ -254,8 +250,8 @@ export function PayrollRunRoster({
 					)}
 
 					{(roster?.excluded.length ?? 0) > 0 && roster?.excluded && (
-						<div className="mt-3 text-sm text-gray-600">
-							<p className="font-medium text-gray-700">
+						<div className="mt-3 text-sm text-muted-foreground">
+							<p className="font-medium text-foreground">
 								Excluded from this month
 							</p>
 							<ul className="mt-1 list-disc space-y-1 pl-5">
@@ -297,8 +293,8 @@ interface StreamCountProps {
 function StreamCount({ label, count }: StreamCountProps) {
 	return (
 		<div>
-			<dt className="text-gray-600">{label}</dt>
-			<dd className="font-semibold text-gray-900">{count}</dd>
+			<dt className="text-muted-foreground">{label}</dt>
+			<dd className="font-semibold text-foreground">{count}</dd>
 		</div>
 	);
 }

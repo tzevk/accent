@@ -263,7 +263,11 @@ export async function expectSlipDocument(
 	fixture: PayrollReviewFixture
 ): Promise<void> {
 	await expect(page).toHaveURL(
-		new RegExp(`/admin/payroll/slips/${fixture.employee.slip.id}$`)
+		(url) =>
+			url.pathname === `/admin/payroll/slips/${fixture.employee.slip.id}` &&
+			url.searchParams.get('from') === 'run' &&
+			url.searchParams.get('month') === fixture.month.slice(0, 7) &&
+			url.searchParams.get('stream') === 'payroll'
 	);
 	await expect(
 		page.getByRole('heading', { name: 'Payroll Slip', exact: true })

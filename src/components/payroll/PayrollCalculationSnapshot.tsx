@@ -30,7 +30,9 @@ function parseSnapshot(snapshot: unknown): SnapshotRecord | null {
 		if (!text) return null;
 		try {
 			const parsed: unknown = JSON.parse(text);
-			return parsed != null && typeof parsed === 'object' && !Array.isArray(parsed)
+			return parsed != null &&
+				typeof parsed === 'object' &&
+				!Array.isArray(parsed)
 				? (parsed as SnapshotRecord)
 				: null;
 		} catch {
@@ -54,7 +56,11 @@ function payBasisOf(snapshot: SnapshotRecord): string | null {
 	if (typeof snapshot.pay_basis === 'string' && snapshot.pay_basis)
 		return snapshot.pay_basis;
 	const payTerms = snapshot.pay_terms;
-	if (payTerms != null && typeof payTerms === 'object' && !Array.isArray(payTerms)) {
+	if (
+		payTerms != null &&
+		typeof payTerms === 'object' &&
+		!Array.isArray(payTerms)
+	) {
 		const fromTerms = (payTerms as SnapshotRecord).pay_basis;
 		if (typeof fromTerms === 'string' && fromTerms) return fromTerms;
 	}
@@ -91,7 +97,10 @@ function SectionRows({ record }: { record: SnapshotRecord }) {
 	return (
 		<dl className="mt-2 grid grid-cols-1 gap-x-6 gap-y-1 text-sm sm:grid-cols-2">
 			{rows.map(([key, value]) => (
-				<div key={key} className="flex gap-2">
+				<div
+					key={key}
+					className="flex min-w-0 flex-wrap gap-2 [overflow-wrap:anywhere]"
+				>
 					<dt className="text-gray-600">{key}</dt>
 					<dd className="font-medium text-gray-900">{scalarText(value)}</dd>
 				</div>
@@ -142,11 +151,13 @@ export function PayrollCalculationSnapshot({
 		<div className="rounded-lg border border-gray-200 bg-white p-3">
 			<h4 className="text-sm font-semibold text-gray-900">{heading}</h4>
 			<p className="mt-1 text-sm text-gray-600">
-				Recorded calculation snapshot version {CURRENT_CALCULATION_SNAPSHOT_VERSION}
+				Recorded calculation snapshot version{' '}
+				{CURRENT_CALCULATION_SNAPSHOT_VERSION}
 				{payBasis ? (
 					<>
 						{' '}
-						· Pay basis: <span className="font-medium text-gray-900">{payBasis}</span>
+						· Pay basis:{' '}
+						<span className="font-medium text-gray-900">{payBasis}</span>
 					</>
 				) : null}
 			</p>
@@ -188,27 +199,25 @@ export function PayrollCalculationSnapshot({
 						Payroll adjustments
 					</h5>
 					<ul className="mt-2 space-y-1 text-sm text-gray-700">
-						{(parsed.adjustments as SnapshotRecord[]).map(
-							(item, index) => {
-								const originalSlipId = item.original_slip_id;
-								const reason = item.reason;
-								const createdBy = item.created_by;
-								return (
-									<li key={index}>
-										<span className="font-medium">
-											{scalarText(item.label)} {scalarText(item.amount)}
-										</span>
-										{originalSlipId != null && (
-											<> · Original slip #{scalarText(originalSlipId)}</>
-										)}
-										{reason != null && <> · {scalarText(reason)}</>}
-										{createdBy != null && (
-											<> · Recorded by #{scalarText(createdBy)}</>
-										)}
-									</li>
-								);
-							}
-						)}
+						{(parsed.adjustments as SnapshotRecord[]).map((item, index) => {
+							const originalSlipId = item.original_slip_id;
+							const reason = item.reason;
+							const createdBy = item.created_by;
+							return (
+								<li key={index}>
+									<span className="font-medium">
+										{scalarText(item.label)} {scalarText(item.amount)}
+									</span>
+									{originalSlipId != null && (
+										<> · Original slip #{scalarText(originalSlipId)}</>
+									)}
+									{reason != null && <> · {scalarText(reason)}</>}
+									{createdBy != null && (
+										<> · Recorded by #{scalarText(createdBy)}</>
+									)}
+								</li>
+							);
+						})}
 					</ul>
 				</div>
 			)}

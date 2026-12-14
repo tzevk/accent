@@ -305,6 +305,12 @@ const hrMenuGroups = [
 				icon: ClipboardDocumentCheckIcon,
 			},
 			{
+				name: 'Payroll Slips',
+				href: '/admin/payroll/slips',
+				icon: DocumentTextIcon,
+				resource: 'payroll',
+			},
+			{
 				name: 'Component Rates',
 				href: '/admin/payroll/rates',
 				icon: BanknotesIcon,

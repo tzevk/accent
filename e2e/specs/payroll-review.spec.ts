@@ -171,6 +171,66 @@ test('payroll review separates current attendance from recorded money', async ({
 	await nameLink.click();
 	await expectSlipDocument(page, review);
 
+	// Actor: the same reviewer. Action: step back from the Slip to the Payroll
+	// Run, open the Slip directory, search for the Employee, open their Slip,
+	// and return. Proof: the directory keeps the month and the search text.
+	await page.getByRole('link', { name: 'Back to Payroll Run' }).click();
+	await expect(page).toHaveURL(
+		(url) =>
+			url.pathname === '/admin/payroll' &&
+			url.searchParams.get('month') === review.monthSlug &&
+			url.searchParams.get('stream') === 'payroll'
+	);
+	await page.getByRole('link', { name: 'Payroll Slips', exact: true }).click();
+	await expect(page).toHaveURL(
+		(url) =>
+			url.pathname === '/admin/payroll/slips' &&
+			url.searchParams.get('month') === review.monthSlug &&
+			url.searchParams.get('stream') === 'payroll'
+	);
+	const directorySearch = page.getByRole('searchbox', {
+		name: 'Search employees',
+	});
+	await directorySearch.fill(review.employee.fullName);
+	await expect(directorySearch).toHaveValue(review.employee.fullName);
+	await expect(page).toHaveURL(
+		(url) => url.searchParams.get('q') === review.employee.fullName
+	);
+	const employeeSlipRow = page
+		.getByRole('row')
+		.filter({ hasText: review.employee.fullName });
+	await employeeSlipRow
+		.getByRole('link', {
+			name: `View slip for ${review.employee.fullName}`,
+		})
+		.click();
+	await expect(page).toHaveURL(
+		(url) =>
+			url.pathname === `/admin/payroll/slips/${review.employee.slip.id}` &&
+			url.searchParams.get('from') === 'slips' &&
+			url.searchParams.get('month') === review.monthSlug &&
+			url.searchParams.get('stream') === 'payroll' &&
+			url.searchParams.get('q') === review.employee.fullName
+	);
+	await page.getByRole('link', { name: 'Back to Payroll Slips' }).click();
+	await expect(page).toHaveURL(
+		(url) =>
+			url.pathname === '/admin/payroll/slips' &&
+			url.searchParams.get('month') === review.monthSlug &&
+			url.searchParams.get('stream') === 'payroll' &&
+			url.searchParams.get('q') === review.employee.fullName
+	);
+	await expect(page.getByLabel('Month:', { exact: true })).toHaveValue(
+		review.monthSlug
+	);
+	await expect(
+		page
+			.getByRole('group', { name: 'Pay stream' })
+			.getByRole('button', { name: 'Payroll', exact: true })
+	).toHaveAttribute('aria-pressed', 'true');
+	await expect(directorySearch).toHaveValue(review.employee.fullName);
+	await expect(employeeSlipRow).toBeVisible();
+
 	const after = await readPayrollReviewState(db, review);
 	expect(after).toEqual(before);
 	expect(payrollWrites.violations).toEqual([]);

@@ -117,15 +117,13 @@ export function PayrollIndividualPayment({
 	return (
 		<section
 			aria-label="Individual payment"
-			className="rounded-xl border border-border bg-card p-4 mb-6"
+			className="border-t border-border py-5"
 		>
 			<h2 className="text-base font-semibold text-foreground mb-1">
 				Individual payment
 			</h2>
 			<p className="text-sm text-muted-foreground mb-4">
-				Record a dated payment for one employee in a finalized month. The
-				rest of the month stays unpaid until it is paid individually or in
-				bulk.
+				Record payment for one employee.
 			</p>
 			{slips.length === 0 ? (
 				<p className="text-sm text-muted-foreground">
@@ -147,7 +145,7 @@ export function PayrollIndividualPayment({
 							id="payroll-individual-payment-slip"
 							value={slipId}
 							onChange={(event) => setSlipId(event.target.value)}
-							className="px-3 py-2 border border-border rounded-lg text-sm bg-background text-foreground"
+							className="px-3 py-2 border border-border rounded-md text-sm bg-background text-foreground"
 						>
 							{slips.map((slip) => (
 								<option key={slip.id} value={slip.id}>
@@ -168,13 +166,13 @@ export function PayrollIndividualPayment({
 							type="date"
 							value={paymentDate}
 							onChange={(event) => setPaymentDate(event.target.value)}
-							className="px-3 py-2 border border-border rounded-lg text-sm bg-background text-foreground"
+							className="px-3 py-2 border border-border rounded-md text-sm bg-background text-foreground"
 						/>
 					</div>
 					<button
 						type="submit"
 						disabled={!canSubmit}
-						className="inline-flex items-center px-4 py-2 bg-[#7F2487] text-white rounded-lg hover:bg-[#86288F] disabled:opacity-50 transition-colors text-sm font-medium"
+						className="inline-flex items-center px-4 py-2 bg-[#7F2487] text-white rounded-md hover:bg-[#86288F] disabled:opacity-50 transition-colors text-sm font-medium"
 					>
 						{submitting ? 'Recording…' : 'Record individual payment'}
 					</button>

@@ -193,6 +193,9 @@ describe('Navbar HR menu', () => {
 		).toBeVisible();
 		expect(within(popup).getByRole('link', { name: 'DA Rates' })).toBeVisible();
 		expect(
+			within(popup).queryByRole('link', { name: 'Payroll Slips' })
+		).not.toBeInTheDocument();
+		expect(
 			within(popup).queryByRole('link', { name: 'Salary Profiles' })
 		).not.toBeInTheDocument();
 		expect(
@@ -221,6 +224,7 @@ describe('Navbar HR menu', () => {
 		).not.toBeInTheDocument();
 
 		const popup = await clickDesktopMenu('HR', 'Payroll Run');
+		expectSingleLink(popup, 'Payroll Slips', '/admin/payroll/slips');
 
 		expect(within(popup).getByText('Payroll', { exact: true })).toBeVisible();
 		expect(
@@ -413,6 +417,7 @@ describe('Navbar HR menu on mobile', () => {
 		const sheet = await openMobileSheet();
 
 		await expandMobileHr(sheet, 'Payroll Run');
+		expectSingleLink(sheet, 'Payroll Slips', '/admin/payroll/slips');
 
 		expect(
 			within(sheet).getByRole('link', { name: 'Salary Profiles' })

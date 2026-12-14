@@ -1,6 +1,6 @@
 # src/app/admin/payroll
 
-**Scope:** the monthly Payroll Run dashboard, component and DA rate maintenance, the Salary Profiles workspace, and single Payroll Slip detail.
+**Scope:** the monthly Payroll Run dashboard, component and DA rate maintenance, the Salary Profiles workspace, and Payroll Slip directory and detail.
 
 Payroll money is a snapshot. The slip figures stored for the month are the payroll document's own numbers; the run page reads them through `src/lib/payroll` rather than re-deriving a second reading.
 
@@ -14,10 +14,13 @@ Payroll money is a snapshot. The slip figures stored for the month are the payro
 | [salary-profiles/page.tsx](../../../../../../src/app/admin/payroll/salary-profiles/page.tsx)                                       | Salary Profiles directory; URL holds date, stream, and inactive opt-in.                                        |
 | [salary-profiles/[employeeId]/page.tsx](../../../../../../src/app/admin/payroll/salary-profiles/%5BemployeeId%5D/page.tsx)         | Employee profile editor; digit-only id validation and remount key.                                             |
 | [salary-profiles/layout.tsx](../../../../../../src/app/admin/payroll/salary-profiles/layout.tsx)                                   | Shared `Navbar` + `SalaryProfileAccess` gate for list and editor.                                              |
+| [slips/page.tsx](../../../../../../src/app/admin/payroll/slips/page.tsx) | Payroll Slips directory. Filters by month, stream, employee name and code; detail links retain the search. |
 | [slips/[id]/page.jsx](../../../../../../src/app/admin/payroll/slips/%5Bid%5D/page.jsx)                                             | Single slip inspect/print/download via `PayrollSlipDocument`.                                                  |
 | [salary-profiles/admin-shell-access.test.tsx](../../../../../../src/app/admin/payroll/salary-profiles/admin-shell-access.test.tsx) | Proves the admin shell admits `payroll:read` and still denies employee-only access.                            |
 
 ## Payroll Run
+
+HR → Payroll Slips requires `payroll:read`. The directory and run both link to the same recorded slip. The detail page returns to the originating view with its month and stream.
 
 Queries: `GET /api/payroll/runs?month=` returns run, summary, and readiness (including the whole-month roster review, rendered unfiltered by `PayrollRunRoster`); `GET /api/payroll/slips?month=&salary_type=` returns rows. The Payroll stream requests `include=company-sheet`; Contract does not. Below the roster, `PayrollOvertimePreview` (#507) previews one employee's daily overtime split for the selected month from the roster members; it fetches its own endpoint and never changes a slip.
 
