@@ -4498,6 +4498,7 @@ export default function EditProjectForm() {
 									employees={employeesWithRates}
 									employeesLoading={employeesLoading}
 									canEdit={canEditSection('project_manhours')}
+									canReadPayroll={canReadPayroll}
 								/>
 							)}
 
