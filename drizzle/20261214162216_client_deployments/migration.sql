@@ -35,7 +35,7 @@ CREATE TABLE `client_deployments` (
   CONSTRAINT `client_deployments_range_chk`
     CHECK (`end_month` IS NULL OR `end_month` >= `start_month`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
+--> statement-breakpoint
 CREATE TABLE `client_deployment_reports` (
   `id` int(11) NOT NULL AUTO_INCREMENT,
   `deployment_id` int(11) NOT NULL,
