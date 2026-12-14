@@ -12,6 +12,12 @@
  *   in the month — never by payable attendance, and never with automatic
  *   overtime. Hourly Contract and non-Contract monthly drafts keep the
  *   rules above unchanged;
+ * - deputation pay (#520): an active Client Deployment prices
+ *   Client-Confirmed Hours × the Salary Profile hourly wage only —
+ *   attendance, classified time and overtime decide nothing, internal
+ *   hours are never added, and a missing report, unconfirmed hours or a
+ *   missing hourly wage block by name (an explicit confirmed zero is
+ *   valid and prices zero);
  * - hourly Pay Basis: the overtime preview's regular + overtime totals
  *   (#509), with no payment-days proration and no second absence deduction;
  * - explicit profile allowances (bonus, incentive, other allowances),
@@ -43,6 +49,7 @@ import {
 	add,
 	div,
 	flagEnabled,
+	mul,
 	moneyOrNull,
 	moneyOrZero,
 	pctOf,
@@ -50,6 +57,11 @@ import {
 	sub,
 	toNumber,
 } from '@/lib/money';
+import {
+	deputationOfSnapshot,
+	hasDeputationStamp,
+	type PayrollDeputationStamp,
+} from '@/lib/payroll-deputation';
 import { payTermsOf, type SalaryPayTerms } from '@/lib/salary-pay-terms';
 import {
 	calculateMonthlyPreview,
@@ -181,6 +193,28 @@ export interface PayrollIncomeTaxEvidence {
 	priorSlipMonths?: string[];
 }
 
+/**
+ * Client Deployment evidence for one employee/month (#520, ADR 0041), as
+ * the loader resolves it through `readClientDeploymentForMonth` on the
+ * caller's executor. The deployment's presence selects deputation pricing
+ * before any time-based branch: `confirmed` prices `hours` (an explicit
+ * zero stays 0 and is valid), `missing`/`unconfirmed`/`unavailable` block
+ * by name, and no client rate is ever read here. `unavailable` is the
+ * stale check's fail-closed evidence when the read itself could not
+ * complete; it matches no recorded stamp.
+ */
+export interface PayrollDeputationEvidence {
+	deployment_id: number;
+	project_id: number;
+	state: 'missing' | 'unconfirmed' | 'confirmed' | 'unavailable';
+	/** Recorded client hours; null only when the report is missing. */
+	hours: number | null;
+	report_id: number | null;
+	report_fingerprint: string | null;
+	/** Work month, `YYYY-MM-01`. */
+	work_month: string;
+}
+
 export interface PayrollCalculationSnapshot {
 	version: 1;
 	month: string;
@@ -224,6 +258,13 @@ export interface PayrollCalculationSnapshot {
 	statutory_evidence: PayrollStatutoryEvidenceSnapshot;
 	income_tax: PayrollDraftIncomeTax;
 	adjustments: PayrollDraftAdjustmentItem[];
+	/**
+	 * Deputation provenance frozen at generation (#520); absent on every
+	 * regular slip. Readers classify payability by this stamp alone —
+	 * never by a live deployment — so a later client-side change cannot
+	 * reclassify a recorded slip.
+	 */
+	deputation?: PayrollDeputationStamp;
 	earnings: {
 		monthly_earnings_prorated: number | null;
 		hourly_regular_amount: number | null;
@@ -377,6 +418,13 @@ export interface PayrollDraftInput {
 	incomeTaxEvidence?: PayrollIncomeTaxEvidence | null;
 	/** #515 seam: signed adjustments priced once into this draft. */
 	adjustments?: PayrollDraftAdjustmentItem[];
+	/**
+	 * #520: active Client Deployment evidence for this employee/month.
+	 * When supplied (including missing/unconfirmed states) the draft
+	 * prices deputation from confirmed client hours only and bypasses
+	 * attendance, classified time and overtime entirely.
+	 */
+	deputation?: PayrollDeputationEvidence | null;
 }
 
 export interface PayrollDraftResult {
@@ -1162,6 +1210,117 @@ function calculateSlabIncomeTax(
 	};
 }
 
+/** True when confirmed deputation evidence cannot price as recorded. */
+function deputationEvidenceInvalid(
+	evidence: PayrollDeputationEvidence,
+	month: string
+): boolean {
+	const positive = (value: number | null): boolean =>
+		value !== null && Number.isInteger(value) && value > 0;
+	return (
+		!positive(evidence.deployment_id) ||
+		!positive(evidence.project_id) ||
+		!positive(evidence.report_id) ||
+		typeof evidence.report_fingerprint !== 'string' ||
+		evidence.report_fingerprint.trim() === '' ||
+		evidence.hours === null ||
+		!Number.isFinite(evidence.hours) ||
+		evidence.hours < 0 ||
+		`${monthKeyOf(evidence.work_month)}-01` !== month
+	);
+}
+
+/**
+ * The named blockers deputation evidence itself raises (#520): a missing
+ * or unconfirmed report never falls back to internal time, a confirmed
+ * report with unusable evidence blocks as invalid, and the Salary Profile
+ * supplies the hourly wage only — when it records none (Monthly earnings
+ * or a legacy agreement, where a wage is not applicable) the draft fails
+ * explicitly instead of deriving a wage from Monthly earnings or CTC.
+ * No client billing rate exists on this path, so one can never block.
+ */
+function deputationBlockersOf(input: {
+	evidence: PayrollDeputationEvidence;
+	wage: number | null;
+	month: string;
+}): PayrollDraftBlocker[] {
+	const { evidence, wage, month } = input;
+	if (evidence.state === 'missing') {
+		return [
+			{
+				code: 'client_deployment_report_missing',
+				message:
+					'No client hours report is recorded for this deployment month, so Deputation Pay cannot be priced from internal time',
+				action:
+					'Record the client hours for this month on the Client Deployment, then have HR confirm them before generating this draft.',
+			},
+		];
+	}
+	if (evidence.state === 'unconfirmed') {
+		return [
+			{
+				code: 'client_deployment_report_unconfirmed',
+				message:
+					'The client hours for this deployment month are recorded but not HR-confirmed, so Deputation Pay cannot be priced yet',
+				action:
+					'Have HR confirm the recorded client hours for this month before generating this draft.',
+			},
+		];
+	}
+	if (evidence.state === 'unavailable') {
+		return [
+			{
+				code: 'client_deployment_unavailable',
+				message:
+					'The client deployment for this month could not be loaded, so Deputation Pay cannot be priced',
+				action:
+					'Reload the preview; if it persists, report the unavailable client deployment.',
+			},
+		];
+	}
+	if (deputationEvidenceInvalid(evidence, month)) {
+		return [
+			{
+				code: 'client_deployment_report_invalid',
+				message:
+					'The confirmed client hours report for this deployment month is incomplete, so Deputation Pay cannot be priced from it',
+				action:
+					'Reload the client deployment report; if it persists, report the incomplete confirmed report.',
+			},
+		];
+	}
+	if (wage === null) {
+		return [
+			{
+				code: 'hourly_wage_missing',
+				message:
+					'The dated Salary Profile records no Hourly wage for this deputation month, so Deputation Pay cannot be priced; Monthly earnings and CTC are never substituted for the wage',
+				action:
+					'Record the agreed Hourly wage on the Salary Profile effective in this work month.',
+			},
+		];
+	}
+	return [];
+}
+
+/** Whether current deployment evidence still matches a frozen stamp. */
+function deputationEvidenceMatchesStamp(
+	evidence: PayrollDeputationEvidence,
+	stamp: PayrollDeputationStamp
+): boolean {
+	if (evidence.hours === null || !Number.isFinite(evidence.hours)) {
+		return false;
+	}
+	return (
+		evidence.deployment_id === stamp.deployment_id &&
+		evidence.project_id === stamp.project_id &&
+		evidence.report_id === stamp.report_id &&
+		evidence.report_fingerprint === stamp.report_fingerprint &&
+		round2(evidence.hours) === round2(stamp.confirmed_hours) &&
+		`${monthKeyOf(evidence.work_month)}-01` === stamp.work_month
+	);
+}
+
 /**
  * Combine the previews, allowances, recoveries, statutory amounts and tax
  * into one draft slip (or the named blockers that prevent it). Pure: the
@@ -1174,6 +1333,38 @@ export function calculatePayrollDraft(
 	const month = `${monthKeyOf(input.month)}-01`;
 	const payTerms = payTermsOf(profile);
 	const blockers: PayrollDraftBlocker[] = [];
+
+	// Deputation pay (#520) resolves before every time-based branch: an
+	// active deployment prices confirmed client hours × the recorded
+	// hourly wage only. Attendance, classified time, overtime and the
+	// Pay Basis amounts decide nothing here; statutory, income-tax,
+	// allowances, recoveries and signed adjustments keep their rules.
+	const deputation = input.deputation ?? null;
+	const isDeputation = deputation !== null;
+	const deputationWage = payTerms.hourly_wage;
+	const deputationValid =
+		deputation !== null &&
+		deputation.state === 'confirmed' &&
+		!deputationEvidenceInvalid(deputation, month);
+	const deputationPricedHours =
+		deputationValid &&
+		deputation !== null &&
+		deputationWage !== null &&
+		deputation.hours !== null
+			? round2(deputation.hours)
+			: null;
+	const deputationAmount =
+		deputationPricedHours !== null && deputationWage !== null
+			? round2(toNumber(mul(deputationWage, deputationPricedHours)))
+			: null;
+	const deputationBlockers: PayrollDraftBlocker[] =
+		deputation !== null
+			? deputationBlockersOf({
+					evidence: deputation,
+					wage: deputationWage,
+					month,
+				})
+			: [];
 
 	const fingerprint = payrollTimeFingerprint(
 		input.days as unknown as Record<string, unknown>[],
@@ -1213,10 +1404,15 @@ export function calculatePayrollDraft(
 	// fabricated — the slip attendance below says so when no days came in.
 	const salaryType =
 		salaryTypeText(input.salary_type) ?? salaryTypeText(profile.salary_type);
-	const isOfficeContract = isOfficeContractPay({
-		salaryType,
-		payBasis: payTerms.pay_basis,
-	});
+	// Deputation wins over office Contract pay (#520): a deployed
+	// contract-type employee is priced from confirmed client hours, never
+	// from calendar coverage.
+	const isOfficeContract =
+		!isDeputation &&
+		isOfficeContractPay({
+			salaryType,
+			payBasis: payTerms.pay_basis,
+		});
 	const calendarOnly = isOfficeContract && input.days.length === 0;
 	const officeBlockers: PayrollDraftBlocker[] = [];
 	let officeCoverage: OfficeCalendarCoverage | null = null;
@@ -1277,7 +1473,7 @@ export function calculatePayrollDraft(
 	// Canonical term/time blockers per basis. The monthly preview owns the
 	// monthly term codes; the overtime preview owns hourly term codes and
 	// the per-day time-review codes for both bases.
-	if (payTerms.pay_basis === null) {
+	if (!isDeputation && payTerms.pay_basis === null) {
 		blockers.push({
 			code:
 				payTerms.conflicting_fields.length > 0
@@ -1290,7 +1486,7 @@ export function calculatePayrollDraft(
 			action:
 				'Record Monthly earnings or Hourly wage on the Salary Profile; payroll never infers pay from CTC.',
 		});
-	} else if (payTerms.conflicting_fields.length > 0) {
+	} else if (!isDeputation && payTerms.conflicting_fields.length > 0) {
 		blockers.push({
 			code: 'pay_basis_conflicting',
 			message: `The dated Salary Profile records conflicting pay terms (${payTerms.conflicting_fields.join(', ')})`,
@@ -1299,7 +1495,11 @@ export function calculatePayrollDraft(
 		});
 	}
 
-	if (payTerms.pay_basis === 'monthly') {
+	if (isDeputation) {
+		for (const blocker of deputationBlockers) {
+			blockers.push(blocker);
+		}
+	} else if (payTerms.pay_basis === 'monthly') {
 		for (const blocker of effectiveMonthlyPreview.blockers) {
 			blockers.push({
 				code: blocker.code,
@@ -1333,7 +1533,11 @@ export function calculatePayrollDraft(
 		}
 	}
 
-	if (input.employmentInvalid === true && payTerms.pay_basis === 'hourly') {
+	if (
+		!isDeputation &&
+		input.employmentInvalid === true &&
+		payTerms.pay_basis === 'hourly'
+	) {
 		blockers.push({
 			code: 'employment_dates_invalid',
 			message:
@@ -1346,6 +1550,8 @@ export function calculatePayrollDraft(
 	// Component columns from the prorated monthly components (zero unless
 	// the preview priced them).
 	const componentAmount = (code: string): number => {
+		// Deputation never prices monthly components (#520).
+		if (isDeputation) return 0;
 		const component = effectiveMonthlyPreview.components.find(
 			(candidate) => candidate.code === code
 		);
@@ -1359,9 +1565,11 @@ export function calculatePayrollDraft(
 	const componentOtherAllowances = componentAmount('other_allowances');
 	const basicPlusDa = round2(toNumber(add(basic, da)));
 	const componentFullAmount = (code: string): number =>
-		effectiveMonthlyPreview.components.find(
-			(candidate) => candidate.code === code
-		)?.full_amount ?? 0;
+		isDeputation
+			? 0
+			: (effectiveMonthlyPreview.components.find(
+					(candidate) => candidate.code === code
+				)?.full_amount ?? 0);
 	const basicPlusDaFull = round2(
 		toNumber(add(componentFullAmount('basic'), componentFullAmount('da')))
 	);
@@ -1388,9 +1596,11 @@ export function calculatePayrollDraft(
 			amount: incentiveAmount,
 		});
 	}
-	const hasOtherComponent = effectiveMonthlyPreview.components.some(
-		(component) => component.code === 'other_allowances'
-	);
+	const hasOtherComponent =
+		!isDeputation &&
+		effectiveMonthlyPreview.components.some(
+			(component) => component.code === 'other_allowances'
+		);
 	const otherAllowanceAmount = hasOtherComponent
 		? 0
 		: moneyOrZero(profile.other_allowances);
@@ -1453,32 +1663,41 @@ export function calculatePayrollDraft(
 		toNumber(adjustments.reduce((sum, item) => add(sum, item.amount), R(0)))
 	);
 
-	const monthlyEarnings =
-		payTerms.pay_basis === 'monthly'
+	// Deputation earnings are the confirmed-hours amount alone (#520):
+	// it takes the hourly regular slot so statutory/tax bases treat it
+	// exactly like hourly regular pay, with no overtime ever added.
+	const monthlyEarnings = isDeputation
+		? null
+		: payTerms.pay_basis === 'monthly'
 			? (effectiveMonthlyPreview.monthly_earnings_prorated ?? 0)
 			: null;
-	const hourlyRegular =
-		payTerms.pay_basis === 'hourly'
+	const hourlyRegular = isDeputation
+		? deputationAmount
+		: payTerms.pay_basis === 'hourly'
 			? overtimePreview.totals.regular_amount
 			: null;
-	const hourlyOvertime =
-		payTerms.pay_basis === 'hourly'
+	const hourlyOvertime = isDeputation
+		? 0
+		: payTerms.pay_basis === 'hourly'
 			? overtimePreview.totals.overtime_amount
 			: null;
-	const hourlyTotal =
-		payTerms.pay_basis === 'hourly'
+	const hourlyTotal = isDeputation
+		? deputationAmount
+		: payTerms.pay_basis === 'hourly'
 			? overtimePreview.totals.total_amount
 			: null;
 	// Office Contract pay is fixed: overtime worked is never added (#518).
-	const overtimeAmount =
-		payTerms.pay_basis === 'monthly'
+	const overtimeAmount = isDeputation
+		? 0
+		: payTerms.pay_basis === 'monthly'
 			? isOfficeContract
 				? 0
 				: (overtimePreview.totals.overtime_amount ?? 0)
 			: hourlyOvertime;
 
-	const previewEarnings =
-		payTerms.pay_basis === 'monthly'
+	const previewEarnings = isDeputation
+		? (deputationAmount ?? 0)
+		: payTerms.pay_basis === 'monthly'
 			? (effectiveMonthlyPreview.monthly_earnings_prorated ?? 0)
 			: payTerms.pay_basis === 'hourly'
 				? (hourlyTotal ?? 0)
@@ -1507,14 +1726,16 @@ export function calculatePayrollDraft(
 	// receives `basic` alone (prorated recorded Basic, ₹0 when no Basic
 	// component was priced), so hourly regular pay never invents a
 	// Basic for the gratuity provision.
-	const pfWagePaidBase =
-		payTerms.pay_basis === 'hourly'
+	const pfWagePaidBase = isDeputation
+		? (deputationAmount ?? 0)
+		: payTerms.pay_basis === 'hourly'
 			? (hourlyRegular ?? 0)
 			: basicPlusDa > 0
 				? basicPlusDa
 				: (effectiveMonthlyPreview.monthly_earnings_prorated ?? 0);
-	const pfWageFullBase =
-		payTerms.pay_basis === 'hourly'
+	const pfWageFullBase = isDeputation
+		? (deputationAmount ?? 0)
+		: payTerms.pay_basis === 'hourly'
 			? (hourlyRegular ?? 0)
 			: basicPlusDaFull > 0
 				? basicPlusDaFull
@@ -1567,8 +1788,9 @@ export function calculatePayrollDraft(
 	// the current basis is total earnings on the payment-days basis and
 	// the full-cycle basis swaps the prorated monthly earnings for the
 	// full month. Hourly drafts project from the current month itself.
-	const fullCycleTaxableEarnings =
-		payTerms.pay_basis === 'monthly'
+	const fullCycleTaxableEarnings = isDeputation
+		? totalEarnings
+		: payTerms.pay_basis === 'monthly'
 			? round2(
 					toNumber(
 						add(
@@ -1584,8 +1806,9 @@ export function calculatePayrollDraft(
 			: totalEarnings;
 	// Office Contract tax spreading follows the same calendar coverage as
 	// its pay (#518); other monthly drafts keep the payment-days share.
-	const paymentDaysShare =
-		isOfficeContract && officeCoverage !== null
+	const paymentDaysShare = isDeputation
+		? null
+		: isOfficeContract && officeCoverage !== null
 			? div(
 					R(officeCoverage.coveredDays),
 					R(officeCoverage.daysInMonth)
@@ -1666,11 +1889,33 @@ export function calculatePayrollDraft(
 		toNumber(add(componentOtherAllowances, otherAllowanceAmount))
 	);
 
+	// The frozen provenance (#520): exactly the shared stamp shape, from
+	// the confirmed evidence this slip priced — immutable once recorded.
+	const deputationStamp: PayrollDeputationStamp | null =
+		isDeputation &&
+		deputation !== null &&
+		deputationPricedHours !== null &&
+		deputation.report_id !== null &&
+		typeof deputation.report_fingerprint === 'string'
+			? {
+					deployment_id: deputation.deployment_id,
+					project_id: deputation.project_id,
+					report_id: deputation.report_id,
+					report_fingerprint: deputation.report_fingerprint,
+					confirmed_hours: deputationPricedHours,
+					work_month: month,
+				}
+			: null;
+
 	const snapshot: PayrollCalculationSnapshot = {
 		version: 1,
 		month,
 		employee_id: input.employee_id,
-		pay_basis: payTerms.pay_basis as 'monthly' | 'hourly',
+		// Deputation prices per hour, so its recorded basis is hourly even
+		// when the agreement's own Pay Basis reads monthly (#520).
+		pay_basis: (isDeputation ? 'hourly' : payTerms.pay_basis) as
+			| 'monthly'
+			| 'hourly',
 		salary_profile: {
 			id: input.profile_id ?? null,
 			source: input.profile_source ?? null,
@@ -1686,8 +1931,10 @@ export function calculatePayrollDraft(
 			clip_end: effectiveMonthlyPreview.employment.clip_end,
 		},
 		monthly_preview:
-			payTerms.pay_basis === 'monthly' ? effectiveMonthlyPreview : null,
-		overtime_preview: overtimePreview,
+			!isDeputation && payTerms.pay_basis === 'monthly'
+				? effectiveMonthlyPreview
+				: null,
+		overtime_preview: isDeputation ? null : overtimePreview,
 		time_evidence: timeEvidenceOf(input.days, fingerprint),
 		allowances,
 		recoveries,
@@ -1695,6 +1942,7 @@ export function calculatePayrollDraft(
 		statutory_evidence: statutoryOutcome.evidence,
 		income_tax: incomeTax,
 		adjustments,
+		...(deputationStamp ? { deputation: deputationStamp } : {}),
 		earnings: {
 			monthly_earnings_prorated: monthlyEarnings,
 			hourly_regular_amount: hourlyRegular,
@@ -1742,21 +1990,27 @@ export function calculatePayrollDraft(
 	const plTotal = integerOr(profile.pl_total, 21);
 	const plUsed = integerOr(profile.pl_used, 0);
 	// Office Contract pay carries no overtime rate: none is ever added.
-	const hourlyRate = isOfficeContract
-		? 0
-		: round2(normalHourlyRate(payTerms, scheduledDays) ?? 0);
+	// Deputation slips record the agreed hourly wage itself (#520).
+	const hourlyRate = isDeputation
+		? round2(deputationWage ?? 0)
+		: isOfficeContract
+			? 0
+			: round2(normalHourlyRate(payTerms, scheduledDays) ?? 0);
 	const slip: PayrollDraftSlip = {
 		month,
 		employee_id: input.employee_id,
 		gross: totalEarnings,
 		ctc_used: 0,
-		basis_hours:
-			payTerms.pay_basis === 'hourly'
+		basis_hours: isDeputation
+			? (deputationPricedHours ?? 0)
+			: payTerms.pay_basis === 'hourly'
 				? (overtimePreview.totals.payable_hours ?? 0)
 				: 0,
-		hourly_rate: payTerms.pay_basis === 'hourly' ? hourlyRate : 0,
-		logged_hours:
-			payTerms.pay_basis === 'hourly'
+		hourly_rate:
+			isDeputation || payTerms.pay_basis === 'hourly' ? hourlyRate : 0,
+		logged_hours: isDeputation
+			? (deputationPricedHours ?? 0)
+			: payTerms.pay_basis === 'hourly'
 				? round2(overtimePreview.totals.known_minutes / 60)
 				: round2(effectiveMonthlyPreview.project_minutes_known / 60),
 		da_used: da,
@@ -1795,16 +2049,19 @@ export function calculatePayrollDraft(
 		total_employer_contributions: totalEmployerContributions,
 		employer_cost: employerCost,
 		attendance: {
-			standard_working_days: effectiveMonthlyPreview.total_working_days,
+			standard_working_days: isDeputation
+				? 0
+				: effectiveMonthlyPreview.total_working_days,
 			// Calendar-only office drafts came in with no classified days:
 			// covered calendar days are payable, but they were never
 			// recorded as present, so no attendance total is invented.
-			days_present: calendarOnly
-				? 0
-				: round2(
-						(effectiveMonthlyPreview.payable_days ?? 0) -
-							effectiveMonthlyPreview.paid_leave_days
-					),
+			days_present:
+				calendarOnly || isDeputation
+					? 0
+					: round2(
+							(effectiveMonthlyPreview.payable_days ?? 0) -
+								effectiveMonthlyPreview.paid_leave_days
+						),
 			days_absent:
 				effectiveMonthlyPreview.absent_days +
 				effectiveMonthlyPreview.unpaid_leave_days,
@@ -1812,16 +2069,18 @@ export function calculatePayrollDraft(
 			weekly_off: 0,
 			holidays: 0,
 			half_days: effectiveMonthlyPreview.half_days,
-			payable_days: effectiveMonthlyPreview.payable_days ?? 0,
+			payable_days: isDeputation
+				? 0
+				: (effectiveMonthlyPreview.payable_days ?? 0),
 			lop_days:
 				effectiveMonthlyPreview.absent_days +
 				effectiveMonthlyPreview.unpaid_leave_days,
 			overtime_hours: overtimePreview.totals.overtime_hours ?? 0,
-			has_attendance_data: !calendarOnly,
+			has_attendance_data: !calendarOnly && !isDeputation,
 		},
 		full_month: {
 			gross:
-				payTerms.pay_basis === 'monthly'
+				payTerms.pay_basis === 'monthly' && !isDeputation
 					? round2(
 							toNumber(
 								add(
@@ -1860,6 +2119,7 @@ export type PayrollStaleReason =
 	| 'statutory_changed'
 	| 'income_tax_changed'
 	| 'adjustments_changed'
+	| 'deputation_changed'
 	| 'time_changed';
 
 export interface PayrollStaleEmployee {
@@ -1901,6 +2161,18 @@ export interface PayrollStaleSlip {
  * The stale loader uses this to skip the classified-time load entirely;
  * the comparator uses it to ignore any time fingerprint.
  */
+/**
+ * Whether a saved slip was priced as deputation pay (#520), by the same
+ * fail-closed stamp presence the payment guards use
+ * (`hasDeputationStamp` in `@/lib/payroll-deputation`): any plain-object
+ * `deputation` stamp counts, whatever its fields. The stale loader uses
+ * this (with the current deployment evidence) to skip the classified-time
+ * load entirely for deputation slips.
+ */
+export function isDeputationSnapshot(slip: PayrollStaleSlip): boolean {
+	return hasDeputationStamp(slip.calculation_snapshot);
+}
+
 export function isOfficeContractSnapshot(slip: PayrollStaleSlip): boolean {
 	const snapshot = parseSnapshot(slip.calculation_snapshot);
 	if (!snapshot) return false;
@@ -1957,7 +2229,8 @@ function termsEqual(
  * when it is current. Reasons are checked in a fixed priority order:
  * missing snapshot, unsupported version, changed agreement, changed
  * terms, changed statutory evidence, changed income-tax evidence,
- * changed adjustments, changed time. A snapshot without statutory
+ * changed adjustments, changed deputation evidence, changed time. A
+ * snapshot without statutory
  * evidence (pre-#511) counts as changed evidence. The tax-evidence,
  * adjustment and time checks run only when their current evidence is
  * supplied (the async loader computes them); without it the pure check
@@ -1971,6 +2244,17 @@ export function staleReasonForSlip(input: {
 	currentTimeFingerprint?: string | null;
 	currentIncomeTaxFingerprint?: string | null;
 	pendingAdjustmentIds?: readonly number[];
+	/**
+	 * Current Client Deployment evidence for this employee/month (#520),
+	 * when the loader resolved it. `undefined` means not supplied: only a
+	 * stamped slip then fails closed, while an unstamped slip keeps the
+	 * prior time/office rules. `null` is an explicit successful read that
+	 * no deployment covers the month, so an unstamped slip likewise stays
+	 * regular; a stamped slip is stale because its deployment is gone.
+	 * Any supplied evidence object — confirmed, missing, unconfirmed or
+	 * unavailable (a failed read) — stales an unstamped slip.
+	 */
+	currentDeputation?: PayrollDeputationEvidence | null;
 }): PayrollStaleReason | null {
 	const snapshot = parseSnapshot(input.slip.calculation_snapshot);
 	if (!snapshot || snapshot.version === undefined) {
@@ -2057,12 +2341,44 @@ export function staleReasonForSlip(input: {
 		}
 	}
 
+	// Deputation provenance (#520): `null` current evidence is an explicit
+	// successful read that no deployment covers the month, so an unstamped
+	// (regular/office) slip simply stays on its regular rules below —
+	// classified time and the employment window decide it exactly as
+	// before deputation evidence existed, and omitted context
+	// (`undefined`) keeps that prior behaviour too. Any supplied evidence
+	// object means a deployment is present now (`confirmed`, `missing`
+	// or `unconfirmed`) or the read itself failed (`unavailable`): an
+	// unstamped slip was not priced for it and fails closed. A stamped
+	// slip is current only while the deployment covering the month still
+	// confirms the exact report it froze — same deployment, project,
+	// report, fingerprint and hours; missing context, no deployment, a
+	// missing/unconfirmed report, an unavailable read or a moved report
+	// all fail closed, and classified time decides nothing for it.
+	const slipDeputation = isDeputationSnapshot(input.slip);
+	let deputationCurrent = false;
+	if (slipDeputation) {
+		const stamp = deputationOfSnapshot(input.slip.calculation_snapshot);
+		const current = input.currentDeputation ?? null;
+		if (
+			!stamp ||
+			!current ||
+			current.state !== 'confirmed' ||
+			!deputationEvidenceMatchesStamp(current, stamp)
+		) {
+			return 'deputation_changed';
+		}
+		deputationCurrent = true;
+	} else if (input.currentDeputation) {
+		return 'deputation_changed';
+	}
+
 	// Office Contract snapshots (#518) are priced from calendar coverage,
 	// not classified time: a moved time fingerprint alone never stales
 	// them. Their employment window does decide coverage, so a moved
 	// window (when the caller supplies it) still reads `time_changed`.
 	// Snapshots without a recorded Salary Type keep the prior rule.
-	if (isOfficeContractSnapshot(input.slip)) {
+	if (!deputationCurrent && isOfficeContractSnapshot(input.slip)) {
 		if (member) {
 			const employment = (snapshot.employment ?? {}) as Record<string, unknown>;
 			const startMoved =
@@ -2078,6 +2394,7 @@ export function staleReasonForSlip(input: {
 			}
 		}
 	} else if (
+		!deputationCurrent &&
 		input.currentTimeFingerprint !== undefined &&
 		input.currentTimeFingerprint !== null
 	) {
@@ -2104,6 +2421,14 @@ export function findStalePayrollEmployees(input: {
 		| Map<number, readonly number[]>
 		| Record<number, readonly number[]>
 		| null;
+	/**
+	 * Current deputation evidence keyed by employee id (#520). Presence
+	 * of the key (even with a null value) means the evidence was resolved
+	 * for that employee; absence means it was not supplied.
+	 */
+	deputationByEmployee?:
+		| Map<number, PayrollDeputationEvidence | null>
+		| Record<number, PayrollDeputationEvidence | null>;
 }): PayrollStaleEmployee[] {
 	const memberById = new Map(
 		input.members.map((member) => [Number(member.employee_id), member])
@@ -2121,6 +2446,20 @@ export function findStalePayrollEmployees(input: {
 			return fingerprints.get(employeeId) ?? null;
 		}
 		return fingerprints[employeeId] ?? null;
+	};
+	const deputationFor = (
+		employeeId: number
+	): PayrollDeputationEvidence | null | undefined => {
+		const byEmployee = input.deputationByEmployee;
+		if (!byEmployee) return undefined;
+		if (byEmployee instanceof Map) {
+			return byEmployee.has(employeeId)
+				? (byEmployee.get(employeeId) ?? null)
+				: undefined;
+		}
+		return employeeId in byEmployee
+			? (byEmployee[employeeId] ?? null)
+			: undefined;
 	};
 	const pendingIdsFor = (employeeId: number): readonly number[] => {
 		const pending = input.pendingAdjustmentIdsByEmployee;
@@ -2147,6 +2486,7 @@ export function findStalePayrollEmployees(input: {
 				employeeId
 			),
 			pendingAdjustmentIds: pendingIdsFor(employeeId),
+			currentDeputation: deputationFor(employeeId),
 		});
 		if (reason) {
 			stale.push({

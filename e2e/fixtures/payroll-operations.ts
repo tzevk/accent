@@ -25,7 +25,7 @@
  * salary-use evidence, audits and rate rows, and is safe after a partial seed.
  * Ephemeral passwords are never logged or persisted.
  */
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type {
 	Connection,
 	ResultSetHeader,
@@ -46,7 +46,12 @@ import {
 } from '@/server/payroll-drafts/statutory';
 import { fitIdentifier } from '../../scripts/e2e/contracts.ts';
 import { createJourneyUser, type JourneyUser } from './journey-user.ts';
-import { seedPayrollTimeEvidence } from './payroll-generation.ts';
+import {
+	GENERATION_STATUTORY_EVIDENCE,
+	fixtureWorkingDays,
+	seedPayrollTimeEvidence,
+	seedTaxOpening,
+} from './payroll-generation.ts';
 
 /** Distinct from the ranges the payroll-review and salary-profile fixtures use. */
 const FIXTURE_YEARS = [2036, 2037, 2038, 2039, 2040, 2041] as const;
@@ -854,6 +859,172 @@ export async function setExplicitMonthlyTerms(
       WHERE id = ?`,
 		[monthlyEarnings, profileId]
 	);
+}
+
+/** One generation-ready hourly Employee bounded to a single fixture month. */
+export interface DeputationEmployeeFixture {
+	id: number;
+	code: string;
+	name: string;
+	profileId: number;
+	/** Delete every owned row, deployment evidence included. Idempotent. */
+	dispose(): Promise<void>;
+}
+
+/**
+ * Seed the fourth mixed-roster Employee for the deputation journey (#520):
+ * an hourly-basis Employee bounded to `monthDate` whose Salary Profile
+ * carries the generation fixture's explicit statutory evidence and TDS 0%,
+ * plus valid internal time evidence for every working day (ten hours on the
+ * first, so internal time alone would price far above the client hours).
+ * The profile also records an unrelated employer cost: deputation pricing
+ * must ignore it and price confirmed client hours at the hourly wage.
+ * Cleanup deletes by employee id, deployment/report rows first, and is
+ * safe after a partial seed.
+ */
+export async function seedDeputationEmployeeFixture(
+	connection: Connection,
+	namespace: string,
+	input: { monthDate: string; timeUserId: number; hourlyWage: number }
+): Promise<DeputationEmployeeFixture> {
+	const key = randomUUID().replaceAll('-', '').slice(0, 10);
+	const code = fitIdentifier(`E2E520-${key}`, 20);
+	const lastName = `Deputed-${key.slice(0, 6)}`;
+	const name = `E2E520 ${lastName}`;
+	const email =
+		`${fitIdentifier(`${namespace}-dep520-${key}`, 80).toLowerCase()}` +
+		'@e2e.invalid';
+	const [year, monthNumber] = input.monthDate
+		.slice(0, 7)
+		.split('-')
+		.map(Number);
+	const lastDay = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
+	const monthEnd = `${input.monthDate.slice(0, 7)}-${String(lastDay).padStart(2, '0')}`;
+	// Deliberately unrelated CTC: never a deputation pay source (#520).
+	const unrelatedEmployerCost = 876_543;
+
+	let employeeId: number | null = null;
+	try {
+		const [employeeResult] = await connection.execute<ResultSetHeader>(
+			`INSERT INTO employees (
+        employee_id, first_name, last_name, email, position, department,
+        hire_date, joining_date, exit_date, status, employee_type, grade,
+        designation, company_name, isDelete
+      ) VALUES (?, 'E2E520', ?, ?, 'Deputation Fixture', 'Payroll QA',
+                ?, ?, ?, 'active', 'Payroll', 'E2E', 'Deputation Fixture',
+                'Accent Techno Solutions Pvt Ltd', 0)`,
+			[code, lastName, email, input.monthDate, input.monthDate, monthEnd]
+		);
+		employeeId = Number(employeeResult.insertId);
+
+		const [profileResult] = await connection.execute<ResultSetHeader>(
+			`INSERT INTO employee_salary_profile (
+        employee_id, employer_cost, gross, gross_salary,
+        std_hours_per_day, std_working_days, da_year,
+        effective_from, effective_to, is_active, salary_type, pl_total,
+        pay_basis, monthly_earnings, hourly_wage,
+        pf_applicable, esic_applicable, pt_applicable, mlwf_applicable,
+        retention_applicable, insurance_applicable, bonus_applicable,
+        incentive_applicable, tds_percentage, is_manual_override,
+        employment_state, employee_gender, date_of_birth, eps_member,
+        contribute_on_actual_pf_wage, is_person_with_disability,
+        lwf_exempted, pt_exempted,
+        cancelled_at, cancelled_by, cancelled_reason
+      ) VALUES (?, ?, ?, ?, 8.0, 26, ?, ?, ?, 1, 'hourly', 21, 'hourly', NULL, ?, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL)`,
+			[
+				employeeId,
+				unrelatedEmployerCost,
+				unrelatedEmployerCost,
+				unrelatedEmployerCost,
+				year,
+				input.monthDate,
+				monthEnd,
+				input.hourlyWage,
+				GENERATION_STATUTORY_EVIDENCE.employment_state,
+				GENERATION_STATUTORY_EVIDENCE.employee_gender,
+				GENERATION_STATUTORY_EVIDENCE.date_of_birth,
+				GENERATION_STATUTORY_EVIDENCE.eps_member,
+				GENERATION_STATUTORY_EVIDENCE.contribute_on_actual_pf_wage,
+				GENERATION_STATUTORY_EVIDENCE.is_person_with_disability,
+				GENERATION_STATUTORY_EVIDENCE.lwf_exempted,
+				GENERATION_STATUTORY_EVIDENCE.pt_exempted,
+			]
+		);
+		const profileId = Number(profileResult.insertId);
+
+		const firstWorkingDay = fixtureWorkingDays(input.monthDate)[0];
+		const workingDays = await seedPayrollTimeEvidence(connection, {
+			employeeId,
+			userId: input.timeUserId,
+			monthDate: input.monthDate,
+			minutesByDate: firstWorkingDay
+				? new Map([[firstWorkingDay, 600]])
+				: undefined,
+		});
+		if (workingDays.length === 0) {
+			throw new Error(
+				'[payroll-operations] deputation employee has no working days.'
+			);
+		}
+		await seedTaxOpening(connection, {
+			employeeId,
+			userId: input.timeUserId,
+			monthDate: input.monthDate,
+		});
+
+		const ownedEmployeeId = employeeId;
+		let disposed = false;
+		return {
+			id: ownedEmployeeId,
+			code,
+			name,
+			profileId,
+			async dispose(): Promise<void> {
+				if (disposed) return;
+				await disposeDeputationEmployee(connection, ownedEmployeeId);
+				disposed = true;
+			},
+		};
+	} catch (error) {
+		if (employeeId !== null) {
+			await disposeDeputationEmployee(connection, employeeId).catch(
+				() => undefined
+			);
+		}
+		throw error;
+	}
+}
+
+async function disposeDeputationEmployee(
+	connection: Connection,
+	employeeId: number
+): Promise<void> {
+	await connection.beginTransaction();
+	try {
+		for (const table of [
+			'client_deployment_reports',
+			'client_deployments',
+			'payroll_audit_logs',
+			'payroll_adjustments',
+			'payroll_tax_openings',
+			'employee_salary_payroll_use',
+			'payroll_slips',
+			'payroll_time_reviews',
+			'user_activity_assignments',
+			'employee_attendance',
+			'employee_salary_profile',
+			'employee_salary_timelines',
+			'employees',
+		]) {
+			await connection.execute(`DELETE FROM ${table} WHERE employee_id = ?`, [
+				employeeId,
+			]);
+		}
+		await connection.commit();
+	} catch (error) {
+		await connection.rollback().catch(() => undefined);
+		throw error;
+	}
 }
 
 /**

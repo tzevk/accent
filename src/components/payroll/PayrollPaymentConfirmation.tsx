@@ -5,8 +5,24 @@ import Modal from '@/components/ui/modal';
 import { Button } from '@/components/ui/button';
 import { formatCurrency, formatDateNumeric } from '@/lib/format';
 
+export interface PayrollRegularPaymentSummary {
+	headcount: number;
+	paid_slips: number;
+	unpaid_net_pay: number;
+	outstanding: {
+		id: number;
+		name: string | null;
+		employee_code: string | null;
+	}[];
+}
+
 interface Props {
-	summary: { headcount: number; paid_slips: number; unpaid_net_pay: number };
+	summary: {
+		headcount: number;
+		paid_slips: number;
+		unpaid_net_pay: number;
+		regular_payment: PayrollRegularPaymentSummary;
+	};
 	month: string;
 	paymentDate: string;
 	busy: boolean;
@@ -23,7 +39,14 @@ export function PayrollPaymentConfirmation({
 	onConfirm,
 }: Props) {
 	const [acknowledged, setAcknowledged] = useState(false);
-	const remaining = summary.headcount - summary.paid_slips;
+	// The batch pays regular slips only (#520): amounts and names come from
+	// `regular_payment`, never the whole-run figures. Deputation slips still
+	// unpaid are counted only so the dialog can say they are not in this
+	// batch — their names and amounts belong to the separate payout (#522).
+	const regular = summary.regular_payment;
+	const remaining = regular.headcount - regular.paid_slips;
+	const deputationRemaining =
+		summary.headcount - summary.paid_slips - remaining;
 	return (
 		<Modal
 			open
@@ -57,13 +80,29 @@ export function PayrollPaymentConfirmation({
 						{month} · {remaining} unpaid {remaining === 1 ? 'slip' : 'slips'}
 					</p>
 					<p className="text-xl font-semibold tabular-nums">
-						{formatCurrency(summary.unpaid_net_pay)}
+						{formatCurrency(regular.unpaid_net_pay)}
 					</p>
+					{regular.outstanding.length > 0 && (
+						<ul className="mt-2 space-y-1 text-muted-foreground">
+							{regular.outstanding.map((slip) => (
+								<li key={slip.id}>
+									{slip.name ?? `Slip #${slip.id}`}
+									{slip.employee_code ? ` (${slip.employee_code})` : ''}
+								</li>
+							))}
+						</ul>
+					)}
 				</div>
 				<p>Accent records payments only. It does not transfer money.</p>
-				{summary.paid_slips > 0 && (
+				{deputationRemaining > 0 && (
 					<p className="text-muted-foreground">
-						Already paid: {summary.paid_slips}. Payment dates and references
+						Unpaid deputation slips are paid separately after client receipt and
+						are not included in this batch.
+					</p>
+				)}
+				{regular.paid_slips > 0 && (
+					<p className="text-muted-foreground">
+						Already paid: {regular.paid_slips}. Payment dates and references
 						stay unchanged.
 					</p>
 				)}
@@ -76,7 +115,7 @@ export function PayrollPaymentConfirmation({
 						onChange={(event) => setAcknowledged(event.target.checked)}
 					/>
 					<span>
-						I confirm payment across Payroll and Contract on{' '}
+						I confirm regular payment across Payroll and Contract on{' '}
 						{formatDateNumeric(paymentDate)} for{' '}
 						{remaining === 1
 							? 'the remaining slip'

@@ -11,13 +11,18 @@
  * "Mark month paid" action; this recorder exists for paying one employee
  * ahead of the rest of the month.
  *
- * The picker lists the whole month (both pay streams), never the dashboard's
- * stream-filtered table, and offers only slips that are not already paid.
+ * The picker lists the whole month's regular slips (both pay streams), never
+ * the dashboard's stream-filtered table, and offers only slips that are not
+ * already paid. Deputation slips are excluded (#520): regular payment never
+ * pays them, here or through the API — their payout is a separate action
+ * after client receipt (#522). The slips listing already carries each slip's
+ * `calculation_snapshot`, so the stamp is read from that fetched row.
  */
 
 import { useEffect, useState, type FormEvent } from 'react';
 import { apiGet, apiPut } from '@/lib/api-client';
 import { formatDateInput } from '@/lib/format';
+import { hasDeputationStamp } from '@/lib/payroll-deputation';
 
 export interface PayrollIndividualPaymentSlip {
 	id: number;
@@ -27,6 +32,7 @@ export interface PayrollIndividualPaymentSlip {
 	month?: string | null;
 	payment_status?: string | null;
 	payment_date?: string | null;
+	calculation_snapshot?: unknown;
 }
 
 export interface PayrollIndividualPaymentProps {
@@ -53,6 +59,9 @@ export function PayrollIndividualPayment({
 	const [submitting, setSubmitting] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [success, setSuccess] = useState<string | null>(null);
+	// Unpaid deputation slips were fetched but are not payable here, so the
+	// empty state can say they await separate payment instead of "all paid".
+	const [hasUnpaidDeputation, setHasUnpaidDeputation] = useState(false);
 
 	useEffect(() => {
 		let cancelled = false;
@@ -64,7 +73,16 @@ export function PayrollIndividualPayment({
 				};
 				if (cancelled || !res.success) return;
 				const unpaid = (res.data ?? []).filter(
-					(slip) => slip.payment_status !== 'paid'
+					(slip) =>
+						slip.payment_status !== 'paid' &&
+						!hasDeputationStamp(slip.calculation_snapshot)
+				);
+				setHasUnpaidDeputation(
+					(res.data ?? []).some(
+						(slip) =>
+							slip.payment_status !== 'paid' &&
+							hasDeputationStamp(slip.calculation_snapshot)
+					)
 				);
 				setSlips(unpaid);
 				setSlipId(unpaid[0] ? String(unpaid[0].id) : '');
@@ -122,7 +140,9 @@ export function PayrollIndividualPayment({
 			</h2>
 			{slips.length === 0 ? (
 				<p className="text-sm text-muted-foreground">
-					All Payroll Slips for this month are paid.
+					{hasUnpaidDeputation
+						? 'No regular Payroll Slips await payment. Unpaid deputation slips are paid separately after client receipt.'
+						: 'All Payroll Slips for this month are paid.'}
 				</p>
 			) : (
 				<form

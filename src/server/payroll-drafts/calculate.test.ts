@@ -5,6 +5,7 @@ import {
 	incomeTaxEvidenceFingerprint,
 	payrollTimeFingerprint,
 	staleReasonForSlip,
+	type PayrollDeputationEvidence,
 	type PayrollDraftInput,
 	type PayrollIncomeTaxEvidence,
 } from './calculate';
@@ -2779,6 +2780,496 @@ describe('stale draft detection', () => {
 				slip: {
 					calculation_snapshot: JSON.stringify(draft.calculation_snapshot),
 				},
+			})
+		).toBeNull();
+	});
+});
+
+describe('calculatePayrollDraft — deputation pay (#520)', () => {
+	const deputationProfile = {
+		pay_basis: 'hourly',
+		hourly_wage: 250,
+		pf_applicable: 0,
+		esic_applicable: 0,
+		pt_applicable: 0,
+		mlwf_applicable: 0,
+		retention_applicable: 0,
+		bonus_applicable: 0,
+		incentive_applicable: 0,
+		insurance_applicable: 0,
+		tds_percentage: 0,
+	};
+
+	function deputationEvidence(
+		overrides: Partial<PayrollDeputationEvidence> = {}
+	): PayrollDeputationEvidence {
+		return {
+			deployment_id: 5,
+			project_id: 9,
+			state: 'confirmed',
+			hours: 160,
+			report_id: 21,
+			report_fingerprint: 'fp-report-21',
+			work_month: '2026-02-01',
+			...overrides,
+		};
+	}
+
+	// Internal time that must decide nothing: an unconfirmed fallback day,
+	// an absence, and a 600-minute overtime day.
+	function garbageDays() {
+		return monthDays('2026-02', {
+			'2026-02-02': classifiedDay('2026-02-02', {
+				source: 'attendance_fallback',
+				minutes: null,
+				candidate_minutes: 480,
+				regular_minutes: null,
+				overtime_minutes: null,
+				blocker: {
+					code: 'fallback_unconfirmed',
+					message: 'Fallback minutes need HR confirmation',
+				},
+			}),
+			'2026-02-03': classifiedDay('2026-02-03', {
+				attendance_status: 'A',
+				minutes: 0,
+				regular_minutes: 0,
+				evidence: {
+					attendance: null,
+					employment_start: null,
+					employment_end: null,
+					projects: [],
+				},
+			}),
+			'2026-02-04': classifiedDay('2026-02-04', {
+				minutes: 600,
+				regular_minutes: 480,
+				overtime_minutes: 120,
+				evidence: {
+					attendance: null,
+					employment_start: null,
+					employment_end: null,
+					projects: [
+						{
+							project_code: 'P1',
+							project_name: 'Project',
+							activity_name: 'Work',
+							minutes: 600,
+						},
+					],
+				},
+			}),
+		});
+	}
+
+	it('prices confirmed hours × hourly wage and ignores all internal time', () => {
+		const draft = calculatePayrollDraft(
+			baseInput({
+				profile: deputationProfile,
+				monthlyComponents: [],
+				days: garbageDays(),
+				deputation: deputationEvidence(),
+			})
+		);
+		const emptyDays = calculatePayrollDraft(
+			baseInput({
+				profile: deputationProfile,
+				monthlyComponents: [],
+				days: [],
+				deputation: deputationEvidence(),
+			})
+		);
+
+		expect(draft.status).toBe('ready');
+		expect(draft.blockers).toEqual([]);
+		// 160 confirmed hours × ₹250; the fallback day, absence and the
+		// internal overtime day add and block exactly nothing.
+		expect(draft.slip).toMatchObject({
+			total_earnings: 40000,
+			net_pay: 40000,
+			hourly_rate: 250,
+			ot_rate: 250,
+			logged_hours: 160,
+			basis_hours: 160,
+		});
+		expect(emptyDays.slip?.total_earnings).toBe(40000);
+		const snapshot = draft.calculation_snapshot;
+		expect(snapshot?.deputation).toEqual({
+			deployment_id: 5,
+			project_id: 9,
+			report_id: 21,
+			report_fingerprint: 'fp-report-21',
+			confirmed_hours: 160,
+			work_month: '2026-02-01',
+		});
+		expect(snapshot).toMatchObject({
+			pay_basis: 'hourly',
+			monthly_preview: null,
+			overtime_preview: null,
+			earnings: {
+				monthly_earnings_prorated: null,
+				hourly_regular_amount: 40000,
+				hourly_overtime_amount: 0,
+				hourly_total_amount: 40000,
+				overtime_amount: 0,
+			},
+		});
+		expect(draft.slip?.attendance.has_attendance_data).toBe(false);
+	});
+
+	it('prices deputation for a contract-type employee instead of office calendar pay', () => {
+		const draft = calculatePayrollDraft(
+			baseInput({
+				salary_type: 'contract',
+				profile: deputationProfile,
+				monthlyComponents: [],
+				days: [],
+				deputation: deputationEvidence(),
+			})
+		);
+
+		expect(draft.status).toBe('ready');
+		expect(draft.slip?.total_earnings).toBe(40000);
+		expect(draft.calculation_snapshot?.deputation).toMatchObject({
+			confirmed_hours: 160,
+		});
+		expect(draft.calculation_snapshot?.pay_basis).toBe('hourly');
+	});
+
+	it('treats an explicit confirmed zero as a valid zero-value slip', () => {
+		const draft = calculatePayrollDraft(
+			baseInput({
+				profile: deputationProfile,
+				monthlyComponents: [],
+				days: garbageDays(),
+				deputation: deputationEvidence({ hours: 0 }),
+			})
+		);
+
+		expect(draft.status).toBe('ready');
+		expect(draft.slip).toMatchObject({
+			total_earnings: 0,
+			net_pay: 0,
+			logged_hours: 0,
+		});
+		// The stamp is present at zero hours: presence, not hours, is what
+		// classifies the slip as deputation.
+		expect(draft.calculation_snapshot?.deputation).toMatchObject({
+			report_id: 21,
+			confirmed_hours: 0,
+		});
+	});
+
+	it('blocks a missing report by name instead of pricing internal time', () => {
+		const draft = calculatePayrollDraft(
+			baseInput({
+				profile: deputationProfile,
+				monthlyComponents: [],
+				days: garbageDays(),
+				deputation: deputationEvidence({
+					state: 'missing',
+					hours: null,
+					report_id: null,
+					report_fingerprint: null,
+				}),
+			})
+		);
+
+		expect(draft.status).toBe('blocked');
+		expect(draft.slip).toBeNull();
+		expect(draft.blockers).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					code: 'client_deployment_report_missing',
+				}),
+			])
+		);
+	});
+
+	it('blocks recorded-but-unconfirmed hours instead of pricing them', () => {
+		const draft = calculatePayrollDraft(
+			baseInput({
+				profile: deputationProfile,
+				monthlyComponents: [],
+				days: [],
+				deputation: deputationEvidence({ state: 'unconfirmed' }),
+			})
+		);
+
+		expect(draft.status).toBe('blocked');
+		expect(draft.slip).toBeNull();
+		expect(draft.blockers).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					code: 'client_deployment_report_unconfirmed',
+				}),
+			])
+		);
+	});
+
+	it('fails explicitly when the Salary Profile records no hourly wage', () => {
+		const draft = calculatePayrollDraft(
+			baseInput({
+				profile: {
+					pay_basis: 'monthly',
+					monthly_earnings: 31500,
+					employer_cost: 999999,
+					tds_percentage: 0,
+				},
+				days: [],
+				deputation: deputationEvidence(),
+			})
+		);
+
+		expect(draft.status).toBe('blocked');
+		expect(draft.slip).toBeNull();
+		// No wage is derived from Monthly earnings or CTC.
+		expect(draft.blockers).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ code: 'hourly_wage_missing' }),
+			])
+		);
+	});
+
+	it('keeps traced adjustments priced once on top of deputation pay', () => {
+		const draft = calculatePayrollDraft(
+			baseInput({
+				profile: deputationProfile,
+				monthlyComponents: [],
+				days: [],
+				deputation: deputationEvidence({ hours: 100 }),
+				adjustments: [
+					{
+						code: 'payroll_adjustment',
+						label: 'Payroll adjustment',
+						amount: 1000,
+						adjustment_id: 41,
+						original_slip_id: 99,
+						target_month: '2026-02-01',
+						reason: 'January overtime missed',
+						created_by: 5,
+					},
+				],
+			})
+		);
+
+		expect(draft.status).toBe('ready');
+		// 100 × ₹250 + ₹1,000 adjustment, priced once.
+		expect(draft.slip).toMatchObject({
+			total_earnings: 26000,
+			adjustment_amount: 1000,
+			net_pay: 26000,
+		});
+	});
+
+	it('prices statutory deductions from the deputation amount as regular pay', () => {
+		const draft = calculatePayrollDraft(
+			baseInput({
+				profile: {
+					...deputationProfile,
+					pf_applicable: 1,
+					eps_member: 0,
+					contribute_on_actual_pf_wage: 0,
+				},
+				monthlyComponents: [],
+				days: [],
+				deputation: deputationEvidence({ hours: 40 }),
+			})
+		);
+
+		expect(draft.status).toBe('ready');
+		// 40 × ₹250 = ₹10,000 wage base; PF 12% = ₹1,200 each side.
+		expect(draft.slip).toMatchObject({
+			total_earnings: 10000,
+			pf_employee: 1200,
+			pf_employer: 1200,
+			net_pay: 8800,
+		});
+		expect(draft.calculation_snapshot?.statutory_evidence.pf).toMatchObject({
+			wage_base_paid: 10000,
+		});
+	});
+
+	it('stales a deputation draft when the confirmed report moves, and only then', () => {
+		const draft = calculatePayrollDraft(
+			baseInput({
+				profile: deputationProfile,
+				monthlyComponents: [],
+				days: [],
+				deputation: deputationEvidence(),
+			})
+		);
+		expect(draft.status).toBe('ready');
+		const member = {
+			employee_id: 7,
+			name: 'Asha Rao',
+			profile_id: 3,
+			profile_source: 'employee_salary_profile',
+			salary_profile: deputationProfile,
+		};
+		const slip = { calculation_snapshot: draft.calculation_snapshot };
+
+		// Same evidence stays current even when classified time moves.
+		expect(
+			staleReasonForSlip({
+				member,
+				slip,
+				currentTimeFingerprint: 'attendance-moved',
+				currentDeputation: deputationEvidence(),
+			})
+		).toBeNull();
+		expect(
+			staleReasonForSlip({
+				member,
+				slip,
+				currentDeputation: deputationEvidence({
+					report_fingerprint: 'fp-report-21-revised',
+					hours: 161,
+				}),
+			})
+		).toBe('deputation_changed');
+		expect(
+			staleReasonForSlip({
+				member,
+				slip,
+				currentDeputation: deputationEvidence({ state: 'unconfirmed' }),
+			})
+		).toBe('deputation_changed');
+		expect(staleReasonForSlip({ member, slip, currentDeputation: null })).toBe(
+			'deputation_changed'
+		);
+		// Missing deployment context entirely cannot prove a stamped slip
+		// current either: it fails closed instead of falling back to time.
+		expect(staleReasonForSlip({ member, slip })).toBe('deputation_changed');
+		expect(
+			staleReasonForSlip({ member, slip, currentDeputation: undefined })
+		).toBe('deputation_changed');
+		expect(
+			findStalePayrollEmployees({
+				members: [member],
+				slips: [{ employee_id: 7, name: 'Asha Rao', ...slip }],
+				deputationByEmployee: new Map([
+					[
+						7,
+						deputationEvidence({
+							report_fingerprint: 'fp-report-21-revised',
+							hours: 161,
+						}),
+					],
+				]),
+			})
+		).toEqual([
+			{
+				employee_id: 7,
+				employee_name: 'Asha Rao',
+				reason: 'deputation_changed',
+			},
+		]);
+	});
+
+	it('stales a regular draft when a deployment newly covers its month', () => {
+		const profile = {
+			pay_basis: 'monthly',
+			monthly_earnings: 31500,
+			overtime_rate: 300,
+			is_manual_override: 0,
+			pf_applicable: 0,
+			esic_applicable: 0,
+			pt_applicable: 0,
+			mlwf_applicable: 0,
+			retention_applicable: 0,
+			bonus_applicable: 0,
+			monthly_bonus: 0,
+			incentive_applicable: 0,
+			insurance_applicable: 0,
+			effective_from: '2026-01-01',
+			effective_to: null,
+			tds_percentage: 0,
+		};
+		const regular = calculatePayrollDraft(baseInput({ profile }));
+		expect(regular.status).toBe('ready');
+		const member = {
+			employee_id: 7,
+			name: 'Asha Rao',
+			profile_id: 3,
+			profile_source: 'employee_salary_profile',
+			salary_profile: profile,
+		};
+		const slip = { calculation_snapshot: regular.calculation_snapshot };
+		const fingerprint = payrollTimeFingerprint(
+			regular.calculation_snapshot?.time_evidence.days ?? [],
+			{
+				month: '2026-02-01',
+				employmentStart: '2026-01-01',
+				employmentEnd: null,
+			}
+		);
+
+		// No deployment covering the month: the regular rules still apply.
+		expect(
+			staleReasonForSlip({
+				member,
+				slip,
+				currentTimeFingerprint: fingerprint,
+				currentDeputation: null,
+			})
+		).toBeNull();
+		// A newly covering deployment makes the regular-priced draft stale.
+		expect(
+			staleReasonForSlip({
+				member,
+				slip,
+				currentTimeFingerprint: fingerprint,
+				currentDeputation: deputationEvidence(),
+			})
+		).toBe('deputation_changed');
+		// Any other supplied deployment evidence stales it too: an active
+		// deployment whose report is missing or unconfirmed, and an
+		// unavailable (failed) read — failed evidence is never masked as
+		// the explicit no-deployment `null` above.
+		expect(
+			staleReasonForSlip({
+				member,
+				slip,
+				currentTimeFingerprint: fingerprint,
+				currentDeputation: deputationEvidence({
+					state: 'missing',
+					hours: null,
+					report_id: null,
+					report_fingerprint: null,
+				}),
+			})
+		).toBe('deputation_changed');
+		expect(
+			staleReasonForSlip({
+				member,
+				slip,
+				currentTimeFingerprint: fingerprint,
+				currentDeputation: deputationEvidence({ state: 'unconfirmed' }),
+			})
+		).toBe('deputation_changed');
+		expect(
+			staleReasonForSlip({
+				member,
+				slip,
+				currentTimeFingerprint: fingerprint,
+				currentDeputation: deputationEvidence({
+					deployment_id: 0,
+					project_id: 0,
+					state: 'unavailable',
+					hours: null,
+					report_id: null,
+					report_fingerprint: null,
+				}),
+			})
+		).toBe('deputation_changed');
+		// Omitted context keeps the prior behaviour: with no deployment
+		// evidence supplied at all, the regular time rules still decide.
+		expect(
+			staleReasonForSlip({
+				member,
+				slip,
+				currentTimeFingerprint: fingerprint,
 			})
 		).toBeNull();
 	});

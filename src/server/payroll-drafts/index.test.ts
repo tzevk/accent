@@ -2,10 +2,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
 	loadPayrollTime: vi.fn(),
+	readClientDeploymentForMonth: vi.fn(),
 }));
 
 vi.mock('@/server/payroll-time', () => ({
 	loadPayrollTime: mocks.loadPayrollTime,
+}));
+
+vi.mock('@/server/client-deployments', () => ({
+	readClientDeploymentForMonth: mocks.readClientDeploymentForMonth,
 }));
 
 const { loadPayrollDraftCalculation, loadStalePayrollEmployees } =
@@ -95,12 +100,51 @@ const officeContractMember = {
 	},
 };
 
+const deployedMember = {
+	...monthlyMember,
+	salary_type: 'hourly',
+	salary_profile: {
+		pay_basis: 'hourly',
+		hourly_wage: '250.00',
+		tds_percentage: '0.00',
+	},
+};
+
+/** One #519 contract-read month view for employee 7 in February 2026. */
+function deploymentMonth(overrides: Record<string, unknown> = {}) {
+	return {
+		employee_id: 7,
+		project_id: 9,
+		deployment_id: 5,
+		start_month: '2026-01-01',
+		end_month: null,
+		work_year: 2026,
+		work_month: 2,
+		month_key: '2026-02',
+		state: 'confirmed',
+		hours: 160,
+		explicit_zero: false,
+		report_id: 21,
+		revision: 1,
+		version: 1,
+		fingerprint: 'fp-report-21',
+		entered_by: 3,
+		entered_at: '2026-03-01 10:00:00',
+		confirmed_by: 2,
+		confirmed_at: '2026-03-02 10:00:00',
+		updated_at: '2026-03-02 10:00:00',
+		...overrides,
+	};
+}
+
 const executor = { query: vi.fn(async () => [[], undefined]) };
 
 describe('loadPayrollDraftCalculation', () => {
 	beforeEach(() => {
 		vi.resetAllMocks();
 		mocks.loadPayrollTime.mockResolvedValue(februaryTime());
+		// No deployment by default: existing regular drafts price unchanged.
+		mocks.readClientDeploymentForMonth.mockResolvedValue(null);
 	});
 
 	it('loads classified time on the caller executor and prices a monthly draft', async () => {
@@ -402,6 +446,156 @@ describe('loadPayrollDraftCalculation', () => {
 		});
 	});
 
+	it('prices a confirmed deployment month without loading classified time (#520)', async () => {
+		mocks.readClientDeploymentForMonth.mockResolvedValue(deploymentMonth());
+		// The classified-time source is down: deputation must neither fail
+		// nor consult it.
+		mocks.loadPayrollTime.mockRejectedValue(new Error('timesheet down'));
+
+		const draft = await loadPayrollDraftCalculation(
+			executor as never,
+			deployedMember,
+			'2026-02-01'
+		);
+
+		expect(mocks.readClientDeploymentForMonth).toHaveBeenCalledWith(
+			executor,
+			7,
+			'2026-02'
+		);
+		expect(mocks.loadPayrollTime).not.toHaveBeenCalled();
+		expect(draft.status).toBe('ready');
+		// 160 confirmed hours × ₹250 hourly wage.
+		expect(draft.slip).toMatchObject({
+			total_earnings: 40000,
+			net_pay: 40000,
+			hourly_rate: 250,
+			ot_rate: 250,
+			logged_hours: 160,
+		});
+		expect(draft.calculation_snapshot?.deputation).toEqual({
+			deployment_id: 5,
+			project_id: 9,
+			report_id: 21,
+			report_fingerprint: 'fp-report-21',
+			confirmed_hours: 160,
+			work_month: '2026-02-01',
+		});
+	});
+
+	it('blocks a deployed month with no client report instead of pricing time (#520)', async () => {
+		mocks.readClientDeploymentForMonth.mockResolvedValue(
+			deploymentMonth({
+				state: 'missing',
+				hours: null,
+				report_id: null,
+				revision: null,
+				version: null,
+				fingerprint: null,
+				entered_by: null,
+				entered_at: null,
+				confirmed_by: null,
+				confirmed_at: null,
+			})
+		);
+
+		const draft = await loadPayrollDraftCalculation(
+			executor as never,
+			deployedMember,
+			'2026-02-01'
+		);
+
+		expect(mocks.loadPayrollTime).not.toHaveBeenCalled();
+		expect(draft.status).toBe('blocked');
+		expect(draft.slip).toBeNull();
+		expect(draft.blockers).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					code: 'client_deployment_report_missing',
+				}),
+			])
+		);
+	});
+
+	it('blocks a deployed month whose client hours are unconfirmed (#520)', async () => {
+		mocks.readClientDeploymentForMonth.mockResolvedValue(
+			deploymentMonth({ state: 'unconfirmed', confirmed_at: null })
+		);
+
+		const draft = await loadPayrollDraftCalculation(
+			executor as never,
+			deployedMember,
+			'2026-02-01'
+		);
+
+		expect(mocks.loadPayrollTime).not.toHaveBeenCalled();
+		expect(draft.status).toBe('blocked');
+		expect(draft.blockers).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					code: 'client_deployment_report_unconfirmed',
+				}),
+			])
+		);
+	});
+
+	it('prices an explicit confirmed zero as a deputation slip (#520)', async () => {
+		mocks.readClientDeploymentForMonth.mockResolvedValue(
+			deploymentMonth({ hours: 0, explicit_zero: true })
+		);
+
+		const draft = await loadPayrollDraftCalculation(
+			executor as never,
+			deployedMember,
+			'2026-02-01'
+		);
+
+		expect(draft.status).toBe('ready');
+		expect(draft.slip).toMatchObject({ total_earnings: 0, net_pay: 0 });
+		expect(draft.calculation_snapshot?.deputation).toMatchObject({
+			report_id: 21,
+			confirmed_hours: 0,
+		});
+	});
+
+	it('blocks a deployed monthly agreement with no hourly wage by name (#520)', async () => {
+		mocks.readClientDeploymentForMonth.mockResolvedValue(deploymentMonth());
+
+		const draft = await loadPayrollDraftCalculation(
+			executor as never,
+			monthlyMember,
+			'2026-02-01'
+		);
+
+		expect(mocks.loadPayrollTime).not.toHaveBeenCalled();
+		expect(draft.status).toBe('blocked');
+		expect(draft.slip).toBeNull();
+		expect(draft.blockers).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ code: 'hourly_wage_missing' }),
+			])
+		);
+	});
+
+	it('blocks by name when the deployment read itself fails (#520)', async () => {
+		mocks.readClientDeploymentForMonth.mockRejectedValue(
+			new Error('deployments down')
+		);
+
+		const draft = await loadPayrollDraftCalculation(
+			executor as never,
+			deployedMember,
+			'2026-02-01'
+		);
+
+		expect(mocks.loadPayrollTime).not.toHaveBeenCalled();
+		expect(draft.status).toBe('blocked');
+		expect(draft.slip).toBeNull();
+		expect(draft.blockers).toEqual([
+			expect.objectContaining({ code: 'client_deployment_unavailable' }),
+		]);
+	});
+
 	it('still blocks an hourly Contract draft when classified time is unavailable (#518/#520)', async () => {
 		mocks.loadPayrollTime.mockRejectedValue(new Error('timesheet down'));
 
@@ -430,6 +624,7 @@ describe('loadStalePayrollEmployees', () => {
 	beforeEach(() => {
 		vi.resetAllMocks();
 		mocks.loadPayrollTime.mockResolvedValue(februaryTime());
+		mocks.readClientDeploymentForMonth.mockResolvedValue(null);
 	});
 
 	it('flags a legacy slip without a snapshot and leaves a current slip alone', async () => {
@@ -839,6 +1034,186 @@ describe('loadStalePayrollEmployees', () => {
 				employee_id: 7,
 				employee_name: 'Asha Rao',
 				reason: 'adjustments_changed',
+			},
+		]);
+	});
+
+	it('stales a regular draft when a deployment newly covers the month (#520)', async () => {
+		const current = await loadPayrollDraftCalculation(
+			executor as never,
+			monthlyMember,
+			'2026-02-01'
+		);
+		expect(current.status).toBe('ready');
+
+		// A deployment now covers the month: the regular-priced draft is
+		// stale, and classified time is not consulted to decide it.
+		mocks.readClientDeploymentForMonth.mockResolvedValue(deploymentMonth());
+		mocks.loadPayrollTime.mockRejectedValue(new Error('time unavailable'));
+		mocks.loadPayrollTime.mockClear();
+
+		const stale = await loadStalePayrollEmployees(
+			executor as never,
+			'2026-02-01',
+			[monthlyMember],
+			[
+				{
+					employee_id: 7,
+					name: 'Asha Rao',
+					calculation_snapshot: current.calculation_snapshot,
+				},
+			]
+		);
+
+		expect(mocks.loadPayrollTime).not.toHaveBeenCalled();
+		expect(stale).toEqual([
+			{
+				employee_id: 7,
+				employee_name: 'Asha Rao',
+				reason: 'deputation_changed',
+			},
+		]);
+	});
+
+	it('keeps a deputation draft current while the confirmed report is unchanged (#520)', async () => {
+		mocks.readClientDeploymentForMonth.mockResolvedValue(deploymentMonth());
+		const current = await loadPayrollDraftCalculation(
+			executor as never,
+			deployedMember,
+			'2026-02-01'
+		);
+		expect(current.status).toBe('ready');
+
+		// Same confirmed report: current, and no classified time is loaded
+		// even though the time source is now failing.
+		mocks.loadPayrollTime.mockRejectedValue(new Error('time unavailable'));
+		mocks.loadPayrollTime.mockClear();
+
+		const stale = await loadStalePayrollEmployees(
+			executor as never,
+			'2026-02-01',
+			[deployedMember],
+			[
+				{
+					employee_id: 7,
+					name: 'Asha Rao',
+					calculation_snapshot: current.calculation_snapshot,
+				},
+			]
+		);
+
+		expect(mocks.loadPayrollTime).not.toHaveBeenCalled();
+		expect(stale).toEqual([]);
+	});
+
+	it('stales a deputation draft when the confirmed report changes (#520)', async () => {
+		mocks.readClientDeploymentForMonth.mockResolvedValue(deploymentMonth());
+		const current = await loadPayrollDraftCalculation(
+			executor as never,
+			deployedMember,
+			'2026-02-01'
+		);
+		expect(current.status).toBe('ready');
+
+		// The report was edited and reconfirmed: new fingerprint, new hours.
+		mocks.readClientDeploymentForMonth.mockResolvedValue(
+			deploymentMonth({
+				hours: 161,
+				revision: 2,
+				version: 2,
+				fingerprint: 'fp-report-21-revised',
+			})
+		);
+
+		const stale = await loadStalePayrollEmployees(
+			executor as never,
+			'2026-02-01',
+			[deployedMember],
+			[
+				{
+					employee_id: 7,
+					name: 'Asha Rao',
+					calculation_snapshot: current.calculation_snapshot,
+				},
+			]
+		);
+
+		expect(stale).toEqual([
+			{
+				employee_id: 7,
+				employee_name: 'Asha Rao',
+				reason: 'deputation_changed',
+			},
+		]);
+	});
+
+	it('stales a deputation draft fail-closed when the deployment read fails (#520)', async () => {
+		mocks.readClientDeploymentForMonth.mockResolvedValue(deploymentMonth());
+		const current = await loadPayrollDraftCalculation(
+			executor as never,
+			deployedMember,
+			'2026-02-01'
+		);
+		expect(current.status).toBe('ready');
+
+		mocks.readClientDeploymentForMonth.mockRejectedValue(
+			new Error('deployments down')
+		);
+
+		const stale = await loadStalePayrollEmployees(
+			executor as never,
+			'2026-02-01',
+			[deployedMember],
+			[
+				{
+					employee_id: 7,
+					name: 'Asha Rao',
+					calculation_snapshot: current.calculation_snapshot,
+				},
+			]
+		);
+
+		expect(stale).toEqual([
+			{
+				employee_id: 7,
+				employee_name: 'Asha Rao',
+				reason: 'deputation_changed',
+			},
+		]);
+	});
+
+	it('stales a regular draft fail-closed when the deployment read fails (#520)', async () => {
+		const current = await loadPayrollDraftCalculation(
+			executor as never,
+			monthlyMember,
+			'2026-02-01'
+		);
+		expect(current.status).toBe('ready');
+
+		// A failed deployment read is unavailable evidence, never the
+		// explicit no-deployment `null` that keeps a regular draft current.
+		mocks.readClientDeploymentForMonth.mockRejectedValue(
+			new Error('deployments down')
+		);
+
+		const stale = await loadStalePayrollEmployees(
+			executor as never,
+			'2026-02-01',
+			[monthlyMember],
+			[
+				{
+					employee_id: 7,
+					name: 'Asha Rao',
+					calculation_snapshot: current.calculation_snapshot,
+				},
+			]
+		);
+
+		expect(stale).toEqual([
+			{
+				employee_id: 7,
+				employee_name: 'Asha Rao',
+				reason: 'deputation_changed',
 			},
 		]);
 	});

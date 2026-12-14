@@ -9,6 +9,7 @@
  */
 
 import { R, add, toNumber } from '@/lib/money';
+import { hasDeputationStamp } from '@/lib/payroll-deputation';
 import { slipFigures } from '@/lib/payroll';
 import { withTransaction } from '@/utils/database';
 import { SALARY_WRITE_ISOLATION } from '@/lib/salary-write-isolation';
@@ -337,11 +338,28 @@ export async function findMonthSlips(db, month) {
  * stored on the run, so the run header cannot disagree with per-slip truth — if
  * one slip leaves `paid`, this returns to false. A month with no slips is not
  * paid.
+ *
+ * `regular_payment` splits out the slips the regular batch and individual
+ * payment actions may pay (#520): every slip whose calculation snapshot
+ * carries no deputation stamp at all (`hasDeputationStamp` in
+ * `src/lib/payroll-deputation.ts` — the same fail-closed presence classifier
+ * the payment guards use, so this payable set is exactly theirs). Absence of
+ * the stamp is the legacy regular shape, so pre-deputation months read
+ * entirely as regular. The whole-run figures above stay whole-run;
+ * `regular_payment.unpaid_net_pay` and `outstanding` (id, name,
+ * employee_code) cover only regular slips still unpaid, so the confirmation
+ * can name exactly what its batch pays.
  */
 export function summarizeSlipRows(slips, month) {
-	const sum = (pick) =>
-		toNumber(slips.reduce((total, slip) => add(total, pick(slip)), R(0)));
+	const sum = (pick, rows = slips) =>
+		toNumber(rows.reduce((total, slip) => add(total, pick(slip)), R(0)));
 	const paidSlips = slips.filter(
+		(slip) => slip.payment_status === 'paid'
+	).length;
+	const regularSlips = slips.filter(
+		(slip) => !hasDeputationStamp(slip.calculation_snapshot)
+	);
+	const regularPaidSlips = regularSlips.filter(
 		(slip) => slip.payment_status === 'paid'
 	).length;
 
@@ -371,6 +389,21 @@ export function summarizeSlipRows(slips, month) {
 		),
 		paid_slips: paidSlips,
 		is_paid: slips.length > 0 && paidSlips === slips.length,
+		regular_payment: {
+			headcount: regularSlips.length,
+			paid_slips: regularPaidSlips,
+			unpaid_net_pay: sum(
+				(slip) => (slip.payment_status === 'paid' ? 0 : slipFigures(slip).net),
+				regularSlips
+			),
+			outstanding: regularSlips
+				.filter((slip) => slip.payment_status !== 'paid')
+				.map((slip) => ({
+					id: slip.id,
+					name: slip.name ?? null,
+					employee_code: slip.employee_code ?? null,
+				})),
+		},
 	};
 }
 

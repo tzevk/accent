@@ -103,6 +103,17 @@ const monthSlips = (employeeIds: number[] = [11, 12]) =>
 		total_employer_contributions: '0.00',
 	}));
 
+// A valid deputation stamp (#520): presence in the calculation snapshot marks
+// the slip deputation whatever the confirmed hours — zero still counts.
+const DEPUTATION_STAMP = {
+	deployment_id: 5,
+	project_id: 9,
+	report_id: 21,
+	report_fingerprint: 'abc123',
+	confirmed_hours: 0,
+	work_month: '2026-08-01',
+};
+
 const roster = (
 	members: readonly unknown[] = ELIGIBLE_MEMBERS,
 	excluded: readonly unknown[] = []
@@ -197,6 +208,12 @@ describe('payroll runs API — month status, totals and derived paid indicator (
 			total_employer_contribution: 0,
 			paid_slips: 0,
 			is_paid: false,
+			regular_payment: {
+				headcount: 0,
+				paid_slips: 0,
+				unpaid_net_pay: 0,
+				outstanding: [],
+			},
 		});
 		expect(body.data.readiness).toMatchObject({
 			basis: 'live',
@@ -249,6 +266,77 @@ describe('payroll runs API — month status, totals and derived paid indicator (
 		expect(body.data.summary.paid_slips).toBe(2);
 		expect(body.data.summary.unpaid_net_pay).toBe(0);
 		expect(body.data.summary.is_paid).toBe(true);
+	});
+
+	it('splits regular payment from deputation slips while whole-run figures stay whole-run (#520)', async () => {
+		grant('payroll:read');
+		state = {
+			run: { ...DRAFT_RUN, status: 'finalized' },
+			slips: [
+				{ ...monthSlips([11])[0], id: 1, payment_status: 'pending' },
+				{ ...monthSlips([12])[0], id: 2, payment_status: 'paid' },
+				{
+					...monthSlips([13])[0],
+					id: 3,
+					payment_status: 'pending',
+					calculation_snapshot: { deputation: DEPUTATION_STAMP },
+				},
+				{
+					// A malformed stamp is still a stamp: classification is
+					// fail-closed presence (the payment guards' classifier), so
+					// this slip stays out of regular payment too.
+					...monthSlips([14])[0],
+					id: 4,
+					payment_status: 'paid',
+					calculation_snapshot: { deputation: { deployment_id: 5 } },
+				},
+			],
+		};
+
+		const res = await GET(runRequest('2026-08-01'));
+
+		const body = await res.json();
+		// The whole-run numbers are untouched: both streams, deputation included.
+		expect(body.data.summary.headcount).toBe(4);
+		expect(body.data.summary.paid_slips).toBe(2);
+		expect(body.data.summary.unpaid_net_pay).toBe(200);
+		expect(body.data.summary.is_paid).toBe(false);
+		// regular_payment covers only the unstamped slips, names included; the
+		// zero-hour deputation slip is deputation like any other.
+		expect(body.data.summary.regular_payment).toEqual({
+			headcount: 2,
+			paid_slips: 1,
+			unpaid_net_pay: 100,
+			outstanding: [{ id: 1, name: 'Employee 11', employee_code: 'EMP011' }],
+		});
+	});
+
+	it('reports no regular outstanding when only deputation slips remain unpaid (#520)', async () => {
+		grant('payroll:read');
+		state = {
+			run: { ...DRAFT_RUN, status: 'finalized' },
+			slips: [
+				{ ...monthSlips([11])[0], id: 1, payment_status: 'paid' },
+				{
+					...monthSlips([13])[0],
+					id: 3,
+					payment_status: 'pending',
+					calculation_snapshot: { deputation: DEPUTATION_STAMP },
+				},
+			],
+		};
+
+		const res = await GET(runRequest('2026-08-01'));
+
+		const body = await res.json();
+		expect(body.data.summary.unpaid_net_pay).toBe(100);
+		expect(body.data.summary.is_paid).toBe(false);
+		expect(body.data.summary.regular_payment).toEqual({
+			headcount: 1,
+			paid_slips: 1,
+			unpaid_net_pay: 0,
+			outstanding: [],
+		});
 	});
 
 	it("returns the month's run status with money-library totals", async () => {

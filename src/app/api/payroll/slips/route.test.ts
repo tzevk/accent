@@ -689,9 +689,7 @@ describe('payroll slips API — payment changes are audited (issue #243)', () =>
 			payment_date: '2026-09-05',
 		};
 
-		const unpay = await PUT(
-			putRequest({ id: 42, payment_status: 'pending' })
-		);
+		const unpay = await PUT(putRequest({ id: 42, payment_status: 'pending' }));
 		expect(unpay.status).toBe(409);
 		expect((await unpay.json()).code).toBe('payroll_slip_paid');
 		expect(
@@ -724,6 +722,183 @@ describe('payroll slips API — payment changes are audited (issue #243)', () =>
 		expect(badDate.status).toBe(400);
 		expect((await badDate.json()).code).toBe('invalid_payment_date');
 		expect(statements()).toHaveLength(0);
+	});
+
+	/** The stamp #520 freezes into a deputation slip's snapshot. */
+	const DEPUTATION_SNAPSHOT = {
+		deputation: {
+			deployment_id: 3,
+			project_id: 9,
+			report_id: 501,
+			report_fingerprint: 'fp-2026-08',
+			confirmed_hours: 160,
+			work_month: '2026-08-01',
+		},
+	};
+
+	it('refuses the regular paid status on a deputation slip (#520)', async () => {
+		grant('payroll:update');
+		signedInAs(12);
+		putState.slip = {
+			...PENDING_SLIP,
+			calculation_snapshot: DEPUTATION_SNAPSHOT,
+		};
+
+		const res = await PUT(
+			putRequest({
+				id: 42,
+				payment_status: 'paid',
+				payment_date: '2026-09-05',
+				payment_reference: 'NEFT/9911',
+			})
+		);
+
+		expect(res.status).toBe(409);
+		const body = await res.json();
+		expect(body.code).toBe('payroll_deputation_slip');
+		expect(body.error).toMatch(/deputation/i);
+		expect(
+			statements().some((sql) => sql.includes('UPDATE payroll_slips'))
+		).toBe(false);
+		expect(auditRows()).toHaveLength(0);
+	});
+
+	it('refuses the regular paid status on a zero-hour deputation slip (#520)', async () => {
+		grant('payroll:update');
+		signedInAs(12);
+		putState.slip = {
+			...PENDING_SLIP,
+			calculation_snapshot: {
+				deputation: {
+					...DEPUTATION_SNAPSHOT.deputation,
+					confirmed_hours: 0,
+				},
+			},
+		};
+
+		const res = await PUT(
+			putRequest({ id: 42, payment_status: 'paid', payment_date: '2026-09-05' })
+		);
+
+		expect(res.status).toBe(409);
+		expect((await res.json()).code).toBe('payroll_deputation_slip');
+		expect(
+			statements().some((sql) => sql.includes('UPDATE payroll_slips'))
+		).toBe(false);
+	});
+
+	it('reads deputation provenance from the locked row, not the first read (#520)', async () => {
+		grant('payroll:update');
+		signedInAs(12);
+		const stamped = {
+			...PENDING_SLIP,
+			calculation_snapshot: DEPUTATION_SNAPSHOT,
+		};
+		// The unlocked first read still shows an unstamped slip; the stamp is
+		// on the row the run-then-slip locks actually serialise the write on.
+		mocks.mockExecute.mockImplementation(async (sql: string) => {
+			const text = String(sql);
+			if (text.includes('INSERT INTO payroll_audit_logs'))
+				return [{ insertId: 1 }, undefined];
+			if (text.includes('UPDATE payroll_slips')) return affected(1);
+			if (text.includes('FROM payroll_runs')) {
+				return [
+					[{ id: 7, month: 8, year: 2026, run_number: 1, status: 'finalized' }],
+					undefined,
+				];
+			}
+			if (text.includes('FOR UPDATE')) return [[stamped], undefined];
+			if (text.includes('FROM payroll_slips'))
+				return [[PENDING_SLIP], undefined];
+			return [[], undefined];
+		});
+
+		const res = await PUT(
+			putRequest({ id: 42, payment_status: 'paid', payment_date: '2026-09-05' })
+		);
+
+		expect(res.status).toBe(409);
+		expect((await res.json()).code).toBe('payroll_deputation_slip');
+		expect(
+			statements().some((sql) => sql.includes('UPDATE payroll_slips'))
+		).toBe(false);
+		expect(auditRows()).toHaveLength(0);
+	});
+
+	it('still allows non-paid edits on an unpaid deputation slip (#520)', async () => {
+		grant('payroll:update');
+		signedInAs(12);
+		putState.slip = {
+			...PENDING_SLIP,
+			calculation_snapshot: DEPUTATION_SNAPSHOT,
+		};
+
+		const res = await PUT(
+			putRequest({
+				id: 42,
+				payment_status: 'hold',
+				remarks: 'awaiting client payment',
+			})
+		);
+
+		expect(res.status).toBe(200);
+		expect(
+			statements().some((sql) => sql.includes('UPDATE payroll_slips'))
+		).toBe(true);
+	});
+
+	it('refuses changes to a paid deputation slip’s payment metadata (#520)', async () => {
+		grant('payroll:update');
+		signedInAs(12);
+		putState.slip = {
+			...PENDING_SLIP,
+			payment_status: 'paid',
+			payment_date: '2026-09-10',
+			payment_reference: 'DEP-PAYOUT-7',
+			remarks: 'deputation payout',
+			calculation_snapshot: DEPUTATION_SNAPSHOT,
+		};
+
+		for (const body of [
+			{ id: 42, payment_reference: 'NEFT/OTHER' },
+			{ id: 42, payment_date: '2026-09-11' },
+			{ id: 42, remarks: 'rewritten' },
+			{ id: 42, payment_status: 'paid', payment_date: '2026-09-11' },
+			{ id: 42, payment_status: 'pending' },
+		]) {
+			const res = await PUT(putRequest(body));
+			expect(res.status, JSON.stringify(body)).toBe(409);
+			expect((await res.json()).code).toBe('payroll_deputation_slip');
+		}
+		expect(
+			statements().some((sql) => sql.includes('UPDATE payroll_slips'))
+		).toBe(false);
+		expect(auditRows()).toHaveLength(0);
+	});
+
+	it('accepts an identical re-supply on a paid deputation slip as a no-op (#520)', async () => {
+		grant('payroll:update');
+		signedInAs(12);
+		putState.slip = {
+			...PENDING_SLIP,
+			payment_status: 'paid',
+			payment_date: '2026-09-10',
+			payment_reference: 'DEP-PAYOUT-7',
+			remarks: 'deputation payout',
+			calculation_snapshot: DEPUTATION_SNAPSHOT,
+		};
+
+		const res = await PUT(
+			putRequest({
+				id: 42,
+				payment_status: 'paid',
+				payment_date: '2026-09-10',
+				payment_reference: 'DEP-PAYOUT-7',
+				remarks: 'deputation payout',
+			})
+		);
+
+		expect(res.status).toBe(200);
 	});
 });
 

@@ -34,6 +34,7 @@ import {
 	companySheetCurrentDate,
 	loadCompanySheetProjection,
 } from '@/app/api/payroll/_lib/company-sheet-projection';
+import { hasDeputationStamp } from '@/lib/payroll-deputation';
 
 /**
  * GET - Fetch payroll slips
@@ -272,7 +273,15 @@ function dateOnly(value) {
  *    bulk batch (409 `payroll_run_not_finalized`);
  *  - a paid slip cannot return to an unpaid status (409 `payroll_slip_paid`):
  *    once money is recorded as paid, the month stays locked and corrections
- *    flow as traced adjustments (#515), never by un-paying history.
+ *    flow as traced adjustments (#515), never by un-paying history;
+ *  - a slip whose locked calculation snapshot carries a deputation stamp
+ *    (#520, ADR 0041) refuses the regular paid status (409
+ *    `payroll_deputation_slip`): deputation money moves only through the
+ *    separate payout gated on client receipt (#522). Once such a slip is
+ *    paid, this endpoint refuses changes to its payment metadata too —
+ *    what the payout recorded stands. Non-paid edits to an unpaid
+ *    deputation slip, and every edit to a regular slip, keep the behaviour
+ *    above.
  * A payment with no supplied or recorded date is dated with the action date,
  * so every paid slip carries a real payment date.
  */
@@ -322,7 +331,8 @@ export async function PUT(request) {
 				{
 					success: false,
 					code: 'invalid_payment_date',
-					error: 'A payment date must be a real calendar date (format: YYYY-MM-DD).',
+					error:
+						'A payment date must be a real calendar date (format: YYYY-MM-DD).',
 				},
 				{ status: 400 }
 			);
@@ -333,7 +343,7 @@ export async function PUT(request) {
 			// state this change displaced, not what the caller claims it was.
 			const [priorRows] = await db.execute(
 				`SELECT id, employee_id, month, payment_status, payment_date,
-              payment_reference, remarks
+              payment_reference, remarks, calculation_snapshot
          FROM payroll_slips
         WHERE id = ?
         LIMIT 1`,
@@ -360,13 +370,54 @@ export async function PUT(request) {
 				: null;
 			const [lockedRows] = await db.execute(
 				`SELECT id, employee_id, month, payment_status, payment_date,
-              payment_reference, remarks
+              payment_reference, remarks, calculation_snapshot
          FROM payroll_slips
         WHERE id = ?
         LIMIT 1 FOR UPDATE`,
 				[id]
 			);
 			const current = lockedRows[0] || slip;
+
+			// Deputation provenance is read from the locked row, never the
+			// unlocked first read: the stamp that decides which payment path
+			// owns this slip is the one recorded when the lock was taken
+			// (#520). Absence of the stamp — every legacy slip — is regular.
+			if (hasDeputationStamp(current.calculation_snapshot)) {
+				const alreadyPaid = current.payment_status === 'paid';
+				// A change is a supplied value that differs from what the
+				// locked row holds; re-supplying the recorded value (or
+				// supplying nothing) changes nothing and stays a no-op.
+				const metadataChanged =
+					(hasStatus && payment_status !== current.payment_status) ||
+					(hasDate && requestedDate !== dateOnly(current.payment_date)) ||
+					(payment_reference != null &&
+						String(payment_reference) !==
+							String(current.payment_reference ?? '')) ||
+					(remarks != null &&
+						String(remarks) !== String(current.remarks ?? ''));
+				if (alreadyPaid && metadataChanged) {
+					return {
+						status: 409,
+						body: {
+							success: false,
+							code: 'payroll_deputation_slip',
+							error:
+								'A paid deputation Payroll Slip cannot be changed through regular payroll payment — its payment was recorded through the separate deputation payout.',
+						},
+					};
+				}
+				if (!alreadyPaid && hasStatus && payment_status === 'paid') {
+					return {
+						status: 409,
+						body: {
+							success: false,
+							code: 'payroll_deputation_slip',
+							error:
+								'Cannot mark a deputation Payroll Slip paid through regular payroll payment — deputation payout is recorded separately once the client payment is confirmed.',
+						},
+					};
+				}
+			}
 
 			if (
 				current.payment_status === 'paid' &&
@@ -378,14 +429,13 @@ export async function PUT(request) {
 					body: {
 						success: false,
 						code: 'payroll_slip_paid',
-						error: 'A paid Payroll Slip cannot return to unpaid — corrections to a paid slip are recorded as adjustments in a later month.',
+						error:
+							'A paid Payroll Slip cannot return to unpaid — corrections to a paid slip are recorded as adjustments in a later month.',
 					},
 				};
 			}
 
-			const nextStatus = hasStatus
-				? payment_status
-				: current.payment_status;
+			const nextStatus = hasStatus ? payment_status : current.payment_status;
 			// The date binding stays null (COALESCE keeps the recorded date)
 			// unless the caller supplied one, or this payment needs one (#514).
 			let dateBinding = requestedDate;
@@ -445,7 +495,12 @@ export async function PUT(request) {
 					month: period ? period.monthNumber : null,
 					year: period ? period.year : null,
 					performedBy: authResult.user?.id,
-					oldValues: auditSnapshot(current),
+					// The calculation snapshot decided payability above; it is
+					// not payment state, so it stays out of the audit trail.
+					oldValues: auditSnapshot({
+						...current,
+						calculation_snapshot: undefined,
+					}),
 					newValues: auditSnapshot({
 						payment_status: hasStatus ? payment_status : undefined,
 						payment_date: dateBinding ?? undefined,

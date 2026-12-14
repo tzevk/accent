@@ -9,7 +9,13 @@
  * blocker instead of aborting sibling employees in the same run. Office
  * Contract monthly pay (#518) is the calendar-only exception: the shared
  * `isOfficeContractPay` predicate skips the time load entirely and prices
- * from calendar coverage with no day evidence.
+ * from calendar coverage with no day evidence. Deputation (#520) resolves
+ * before both: `readClientDeploymentForMonth` on the caller's executor
+ * decides whether the month is a Client Deployment month, and an active
+ * deployment prices confirmed client hours with no classified time load
+ * at all (statutory, income-tax and traced-adjustment resolution are
+ * unchanged). A deployment read that fails blocks by name — never priced
+ * as a regular month.
  *
  * `loadStalePayrollEmployees` is the readiness/finalize seam (#514): it
  * recomputes each saved slip employee's current time and income-tax
@@ -26,6 +32,10 @@ import {
 	type PayrollTimeExecutor,
 	type PayrollTimeReview,
 } from '@/server/payroll-time';
+import {
+	readClientDeploymentForMonth,
+	type ClientDeploymentMonth,
+} from '@/server/client-deployments';
 import { monthlyEarningComponentsOf } from '@/server/payroll-monthly';
 import { payTermsOf } from '@/lib/salary-pay-terms';
 import { drizzle } from 'drizzle-orm/mysql2';
@@ -37,11 +47,13 @@ import {
 	calculatePayrollDraft,
 	findStalePayrollEmployees,
 	incomeTaxEvidenceFingerprint,
+	isDeputationSnapshot,
 	isOfficeContractPay,
 	isOfficeContractSnapshot,
 	payrollTimeFingerprint,
 	taxPeriodStartOf,
 	type ExplicitTaxAmount,
+	type PayrollDeputationEvidence,
 	type PayrollDraftAdjustmentItem,
 	type PayrollDraftInput,
 	type PayrollDraftResult,
@@ -68,6 +80,42 @@ export interface PayrollDraftMember {
 
 function monthKeyOf(month: string): string {
 	return month.slice(0, 7);
+}
+
+/**
+ * The #519 contract read mapped onto the calculator's deputation evidence
+ * (#520): deployment identity plus report state, normalized hours (null
+ * only when missing; an explicit zero stays 0) and the report fingerprint
+ * the slip freezes. No client rate crosses this seam.
+ */
+function deputationEvidenceOf(
+	deployment: ClientDeploymentMonth,
+	monthKey: string
+): PayrollDeputationEvidence {
+	return {
+		deployment_id: deployment.deployment_id,
+		project_id: deployment.project_id,
+		state: deployment.state,
+		hours: deployment.hours,
+		report_id: deployment.report_id,
+		report_fingerprint: deployment.fingerprint,
+		work_month: `${monthKey}-01`,
+	};
+}
+
+/** Fail-closed stale evidence for a deployment read that could not complete. */
+function unavailableDeputationEvidence(
+	monthKey: string
+): PayrollDeputationEvidence {
+	return {
+		deployment_id: 0,
+		project_id: 0,
+		state: 'unavailable',
+		hours: null,
+		report_id: null,
+		report_fingerprint: null,
+		work_month: `${monthKey}-01`,
+	};
 }
 
 type DbRow = Record<string, unknown>;
@@ -516,6 +564,47 @@ export async function loadPayrollDraftCalculation(
 ): Promise<PayrollDraftResult> {
 	const monthKey = monthKeyOf(month);
 
+	// Deputation resolves before every time-based branch (#520): on the
+	// caller's executor (the generation transaction holds the run and
+	// employee locks, so the #519 lock order keeps this read from racing
+	// an hours entry or confirmation), an active deployment prices the
+	// confirmed report alone. No executor means no read is possible and
+	// the draft prices as a regular month, exactly as a standalone read.
+	let deployment: ClientDeploymentMonth | null = null;
+	if (executor) {
+		try {
+			deployment = await readClientDeploymentForMonth(
+				executor,
+				member.employee_id,
+				monthKey
+			);
+		} catch (error) {
+			const message =
+				error instanceof Error
+					? error.message
+					: 'Client deployment could not be loaded';
+			const payTerms = payTermsOf(member.salary_profile);
+			return {
+				status: 'blocked',
+				blockers: [
+					{
+						code: 'client_deployment_unavailable',
+						message: `The client deployment for this employee could not be loaded: ${message}`,
+						action:
+							'Reload the preview; if it persists, report the unavailable client deployment.',
+					},
+				],
+				pay_terms: payTerms,
+				pay_basis: payTerms.pay_basis,
+				slip: null,
+				calculation_snapshot: null,
+			};
+		}
+	}
+	const deputation: PayrollDeputationEvidence | null = deployment
+		? deputationEvidenceOf(deployment, monthKey)
+		: null;
+
 	// #515 seam: a supplied adjustment list (including an explicit empty
 	// one) is priced untouched; otherwise the traced pending rows for this
 	// employee/month resolve on the caller's executor, independently of the
@@ -564,11 +653,16 @@ export async function loadPayrollDraftCalculation(
 	// terms, agreement-date, statutory and income-tax blockers still
 	// surface through the calculator below. Every other basis keeps the
 	// named `payroll_time_unavailable` blocker on a failed load.
-	const calendarOnly = isOfficeContractPay({
-		salaryType: member.salary_type,
-		profile: member.salary_profile ?? null,
-		payBasis: payTermsOf(member.salary_profile).pay_basis,
-	});
+	// Deputation (#520) skips the time load the same way: the confirmed
+	// report already decided before this branch, and no internal time is
+	// ever read for a deployed month.
+	const calendarOnly =
+		deputation !== null ||
+		isOfficeContractPay({
+			salaryType: member.salary_type,
+			profile: member.salary_profile ?? null,
+			payBasis: payTermsOf(member.salary_profile).pay_basis,
+		});
 	let time: PayrollTimeReview | null = null;
 	if (!calendarOnly) {
 		try {
@@ -646,6 +740,7 @@ export async function loadPayrollDraftCalculation(
 		incomeTax: suppliedIncomeTax ?? null,
 		incomeTaxEvidence,
 		adjustments,
+		deputation,
 	});
 }
 
@@ -667,6 +762,52 @@ export async function loadStalePayrollEmployees(
 	const timeFingerprints = new Map<number, string>();
 	const incomeTaxFingerprints = new Map<number, string>();
 
+	// Current deputation evidence (#520): resolved per slip employee on
+	// the caller's executor — for Finalize that is inside the transaction
+	// already holding the Payroll Run lock and the sorted Employee locks,
+	// so the #519 lock order (run -> employee -> deployments -> reports)
+	// guards the pending race: an hours entry, confirmation or new
+	// deployment blocks on those locks first (and creation refuses a
+	// locked run), so the evidence compared here cannot move between the
+	// check and the close. Only slip employees are read, so other staff
+	// and historical/finalized months are untouched. A failed read is
+	// fail-closed unavailable evidence, never a silent pass. A successful
+	// read with no covering deployment stores an explicit `null`, which
+	// keeps an unstamped slip on its regular rules; with no executor the
+	// map stays empty, so only stamped slips fail closed for that missing
+	// context.
+	const deputationByEmployee = new Map<
+		number,
+		PayrollDeputationEvidence | null
+	>();
+	if (executor) {
+		const employeeIds = [
+			...new Set(
+				slips
+					.map((slip) => Number(slip.employee_id))
+					.filter((id) => Number.isInteger(id) && id > 0)
+			),
+		];
+		for (const employeeId of employeeIds) {
+			try {
+				const deployment = await readClientDeploymentForMonth(
+					executor,
+					employeeId,
+					monthKey
+				);
+				deputationByEmployee.set(
+					employeeId,
+					deployment ? deputationEvidenceOf(deployment, monthKey) : null
+				);
+			} catch {
+				deputationByEmployee.set(
+					employeeId,
+					unavailableDeputationEvidence(monthKey)
+				);
+			}
+		}
+	}
+
 	for (const slip of slips) {
 		const employeeId = Number(slip.employee_id);
 		if (!Number.isInteger(employeeId) || timeFingerprints.has(employeeId)) {
@@ -678,7 +819,15 @@ export async function loadStalePayrollEmployees(
 		// stale nor skip them. The pure comparison still applies the
 		// agreement, terms, statutory, income-tax and adjustment checks
 		// and the moved-employment-window `time_changed` rule.
-		if (isOfficeContractSnapshot(slip)) {
+		// Deputation slips (#520) and slips whose employee is currently
+		// deployed load no classified time either: their current evidence
+		// is the deployment read above, and a time fingerprint could only
+		// stale them for a change that prices nothing.
+		if (
+			isOfficeContractSnapshot(slip) ||
+			isDeputationSnapshot(slip) ||
+			deputationByEmployee.get(employeeId)
+		) {
 			continue;
 		}
 		try {
@@ -797,5 +946,6 @@ export async function loadStalePayrollEmployees(
 		timeFingerprints,
 		incomeTaxFingerprints,
 		pendingAdjustmentIdsByEmployee,
+		deputationByEmployee,
 	});
 }

@@ -20,6 +20,9 @@ vi.mock('@/lib/salary-profile-store', () => ({
 vi.mock('@/server/payroll-time', () => ({
 	loadPayrollTime: vi.fn(),
 }));
+vi.mock('@/server/client-deployments', () => ({
+	readClientDeploymentForMonth: vi.fn(),
+}));
 
 // Static imports after mock
 import { dbConnect, withTransaction } from '@/utils/database';
@@ -29,6 +32,7 @@ import {
 	recordSalaryAgreementUse,
 } from '@/lib/salary-profile-store';
 import { loadPayrollTime } from '@/server/payroll-time';
+import { readClientDeploymentForMonth } from '@/server/client-deployments';
 import {
 	PayrollGenerationError,
 	calculateEmployeePayroll,
@@ -105,6 +109,10 @@ beforeEach(() => {
 	vi.mocked(loadPayrollTime).mockImplementation(
 		async (_employeeId: unknown, month: string) => syntheticPayrollTime(month)
 	);
+	// No Client Deployment by default (#520): regular generation tests price
+	// as regular months, and the read never reaches the db doubles below,
+	// whose `query` spy would otherwise record it as a slip insert.
+	vi.mocked(readClientDeploymentForMonth).mockResolvedValue(null);
 });
 
 /**

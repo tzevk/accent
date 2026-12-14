@@ -6,16 +6,16 @@ The run row is the month's mutex. Slips carry no foreign key to it; every action
 
 ## Entry points
 
-| File                                                                                             | Contract                                                                                                                  |
-| ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
+| File                                                                                             | Contract                                                                                                                                                              |
+| ------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [route.js](../../../../../../../src/app/api/payroll/runs/route.js)                               | `GET ?month=` returns `run`, `summary`, and `readiness` (with the whole-month roster review: `roster`, `blockers`, `stream_counts`; and `stale_employees` from #510). |
-| [finalize/route.js](../../../../../../../src/app/api/payroll/runs/finalize/route.js)             | `POST { month }` validates completeness, locks the month, saves the roster, freezes allocations, records use, and audits. |
-| [finalize/route.test.ts](../../../../../../../src/app/api/payroll/runs/finalize/route.test.ts)   | Names every refusal, verifies the write order and rollback on each failure, and pins audit fields.                        |
-| [mark-paid/route.js](../../../../../../../src/app/api/payroll/runs/mark-paid/route.js)           | `POST { month, payment_date, payment_reference? }` pays only outstanding slips of a finalized month. |
-| [mark-paid/route.test.ts](../../../../../../../src/app/api/payroll/runs/mark-paid/route.test.ts) | Date validation, finalized-only, per-slip audit, idempotent replay, and race refusal.                                     |
-| [reopen/route.js](../../../../../../../src/app/api/payroll/runs/reopen/route.js)                 | `POST { month }` returns a finalized/paid run to draft.                                                                   |
-| [reopen/route.test.ts](../../../../../../../src/app/api/payroll/runs/reopen/route.test.ts)       | Super-admin, paid-slip, legacy `paid`, race, and audit tests.                                                             |
-| [route.test.ts](../../../../../../../src/app/api/payroll/runs/route.test.ts)                     | Readiness bases, whole-month roster review (both streams, partial months, named blockers, frozen snapshots), derived paid state, totals, and February PT. |
+| [finalize/route.js](../../../../../../../src/app/api/payroll/runs/finalize/route.js)             | `POST { month }` validates completeness, locks the month, saves the roster, freezes allocations, records use, and audits.                                             |
+| [finalize/route.test.ts](../../../../../../../src/app/api/payroll/runs/finalize/route.test.ts)   | Names every refusal, verifies the write order and rollback on each failure, and pins audit fields.                                                                    |
+| [mark-paid/route.js](../../../../../../../src/app/api/payroll/runs/mark-paid/route.js)           | `POST { month, payment_date, payment_reference? }` pays only outstanding slips of a finalized month.                                                                  |
+| [mark-paid/route.test.ts](../../../../../../../src/app/api/payroll/runs/mark-paid/route.test.ts) | Date validation, finalized-only, per-slip audit, idempotent replay, and race refusal.                                                                                 |
+| [reopen/route.js](../../../../../../../src/app/api/payroll/runs/reopen/route.js)                 | `POST { month }` returns a finalized/paid run to draft.                                                                                                               |
+| [reopen/route.test.ts](../../../../../../../src/app/api/payroll/runs/reopen/route.test.ts)       | Super-admin, paid-slip, legacy `paid`, race, and audit tests.                                                                                                         |
+| [route.test.ts](../../../../../../../src/app/api/payroll/runs/route.test.ts)                     | Readiness bases, whole-month roster review (both streams, partial months, named blockers, frozen snapshots), derived paid state, totals, and February PT.             |
 
 ## Read (`GET /runs`)
 
@@ -23,6 +23,7 @@ The run row is the month's mutex. Slips carry no foreign key to it; every action
 - `run` is null for a month that was never generated.
 - `summary` always describes the slips currently on the month, across both streams.
 - `summary.is_paid` is derived from the slips on every read. It is never stored on the run.
+- `summary.regular_payment` (#520) is `{ headcount, paid_slips, unpaid_net_pay, outstanding: [{ id, name, employee_code }] }` over only the slips regular payment may pay: those whose `calculation_snapshot` carries no deputation stamp (`hasDeputationStamp`, `src/lib/payroll-deputation.ts` — the fail-closed presence classifier the payment guards use). The whole-run figures above stay whole-run, so a month whose only unpaid slips are deputation reads `regular_payment.outstanding: []` while `summary.unpaid_net_pay` still counts them.
 - `readiness.basis` is `live`, `frozen`, or `legacy`:
   - `live`: draft or no run; counts come from current employment dates and agreements.
   - `frozen`: locked run with a saved finalization roster.
@@ -63,7 +64,7 @@ Permission: `payroll:update`.
 
 - `payment_date` must be a real `YYYY-MM-DD`; `2026-02-31` is rejected.
 - The run must exist and be exactly `finalized`. A `paid` or draft run is refused.
-- The changed set is every slip that is not paid, has a different date, or (when a reference is supplied) a different reference.
+- The changed set is every regular slip (no deputation stamp, #520) that is not paid, has a different date, or (when a reference is supplied) a different reference. Deputation slips are never in the batch; their payout is the separate #522 action.
 - The batch runs in one transaction holding the run row `FOR UPDATE` (#514), serialising with Reopen and individual slip payments.
 - One `UPDATE` covers the whole month and includes `EXISTS (... status = 'finalized')`. A concurrent reopen cannot leave a draft month holding paid slips.
 - Each changed slip gets its own audit entry, so a batch is traceable slip by slip.

@@ -13,7 +13,7 @@ import Modal from '@/components/ui/modal';
 import { PayrollPaymentConfirmation } from '@/components/payroll/PayrollPaymentConfirmation';
 import Navbar from '@/components/Navbar';
 import { useSession } from '@/context/SessionContext';
-import { R, add, toNumber } from '@/lib/money';
+import { R, add, sub, toNumber } from '@/lib/money';
 import { formatCurrency, formatMonth, formatNumber } from '@/lib/format';
 import { normalizedSlipFigures, recordedSlipComponents } from '@/lib/payroll';
 import { PAYMENT_STATUS, paymentStatusBadge } from '@/lib/payment-status';
@@ -241,7 +241,16 @@ function PayrollRun() {
 	// Saved drafts priced from older terms/time, or with no calculation
 	// snapshot at all (#510). Readiness names them; Finalize refuses them.
 	const staleEmployees = readiness?.stale_employees ?? [];
-	const canMarkPaid = isFinalized && !isPaid;
+	// Regular batch payment (#520) pays only slips with no deputation stamp:
+	// when every regular slip is already paid, the bulk action has nothing to
+	// do, even while deputation slips await their separate payout. A summary
+	// without `regular_payment` (an older cached read) keeps the whole-run
+	// behaviour until the refetch lands.
+	const regularPayment = summary?.regular_payment ?? null;
+	const regularPendingCount = regularPayment
+		? regularPayment.headcount - regularPayment.paid_slips
+		: null;
+	const canMarkPaid = isFinalized && !isPaid && regularPendingCount !== 0;
 	const canReopen =
 		isFinalized && summary?.paid_slips === 0 && !!user?.is_super_admin;
 
@@ -564,6 +573,15 @@ function PayrollRun() {
 			}
 
 			if (!monthSummary.headcount || monthSummary.is_paid) return;
+			// Only deputation slips remain unpaid: the regular batch must not
+			// open (and the server refuses it too, #520).
+			if (
+				monthSummary.regular_payment &&
+				monthSummary.regular_payment.headcount -
+					monthSummary.regular_payment.paid_slips ===
+					0
+			)
+				return;
 			setPendingConfirm({
 				payment: {
 					summary: monthSummary,
@@ -798,6 +816,19 @@ function PayrollRun() {
 
 	// Payment covers both streams, even when the sheet shows just one.
 	const frozenPendingCount = summary && summary.headcount - summary.paid_slips;
+	// The deputation remainder of the whole-run pending count (#520): whole
+	// minus regular. Its amount is whole unpaid minus regular unpaid, through
+	// the money library like every other total on this page.
+	const deputationPendingCount =
+		regularPendingCount === null
+			? 0
+			: Math.max(0, frozenPendingCount - regularPendingCount);
+	const deputationUnpaidNetPay =
+		regularPendingCount === null
+			? 0
+			: toNumber(
+					sub(R(summary.unpaid_net_pay), R(regularPayment.unpaid_net_pay))
+				);
 	const refreshingPayments = isLocked && (runQuery.isFetching || loading);
 
 	const overviewPanel = (
@@ -904,11 +935,28 @@ function PayrollRun() {
 								Paid in full
 							</div>
 						) : (
-							<div className="mt-2 text-sm text-foreground">
-								{formatCurrency(summary.unpaid_net_pay)} unpaid ·{' '}
-								{frozenPendingCount} employee
-								{frozenPendingCount === 1 ? '' : 's'} pending
-							</div>
+							<>
+								<div className="mt-2 text-sm text-foreground">
+									{formatCurrency(summary.unpaid_net_pay)} unpaid ·{' '}
+									{frozenPendingCount} employee
+									{frozenPendingCount === 1 ? '' : 's'} pending
+								</div>
+								{regularPendingCount !== null && (
+									<p className="mt-1 text-sm text-muted-foreground">
+										{regularPendingCount > 0
+											? `${formatCurrency(regularPayment.unpaid_net_pay)} of regular payment unpaid · ${regularPendingCount} pending`
+											: 'Regular payment complete.'}
+									</p>
+								)}
+								{deputationPendingCount > 0 && (
+									<p className="mt-1 text-sm text-muted-foreground">
+										{formatCurrency(deputationUnpaidNetPay)} deputation pay
+										awaits separate payment after client receipt ·{' '}
+										{deputationPendingCount} slip
+										{deputationPendingCount === 1 ? '' : 's'}
+									</p>
+								)}
+							</>
 						)}
 						<div className="mt-3 flex flex-wrap gap-2">
 							{!summary?.is_paid && (

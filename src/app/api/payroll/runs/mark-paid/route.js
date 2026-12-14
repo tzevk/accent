@@ -11,6 +11,7 @@ import {
 	findPayrollRun,
 	findMonthSlips,
 } from '@/app/api/payroll/_lib/payroll-run';
+import { hasDeputationStamp } from '@/lib/payroll-deputation';
 import {
 	PAYROLL_AUDIT_ACTION,
 	PAYROLL_AUDIT_ENTITY,
@@ -25,6 +26,14 @@ import {
  *
  * Only outstanding slips receive the batch date, optional reference and an
  * audit entry. A later batch never revises an earlier payment.
+ *
+ * This batch is the *regular* payment path (#520, ADR 0041): a slip whose
+ * recorded calculation snapshot carries a deputation stamp is never paid
+ * here, whatever its status — deputation payout is a separate action gated
+ * on client receipt (#522). Classification reads only that immutable stamp
+ * on the rows read under the run lock; a live deployment, stream or hours
+ * total can never move a recorded slip between the two paths, and a legacy
+ * slip with no stamp stays regular.
  *
  * Refused unless the month's Payroll Run is finalized: payment belongs to a
  * locked month, and a draft month's slips can still be regenerated.
@@ -54,16 +63,27 @@ function paymentDate(value) {
 }
 
 /** The response message, which says what the batch actually did. */
-function markedMessage(total, updated, month, paidOn) {
+function markedMessage(total, updated, month, paidOn, deputationUnpaid) {
 	if (total === 0) {
 		return `No Payroll Slips exist for ${month} — nothing to mark paid.`;
 	}
+	const deputationNote =
+		deputationUnpaid > 0
+			? ` ${deputationUnpaid} deputation Payroll Slip${
+					deputationUnpaid === 1 ? '' : 's'
+				} await${deputationUnpaid === 1 ? 's' : ''} separate deputation payout.`
+			: '';
 	if (updated === 0) {
+		// No eligible regular slip: say so instead of claiming the month is
+		// paid when deputation slips are the ones still outstanding.
+		if (deputationUnpaid > 0) {
+			return `No regular Payroll Slips for ${month} are outstanding — nothing changed.${deputationNote}`;
+		}
 		return `Every Payroll Slip for ${month} was already paid — nothing changed.`;
 	}
 	return `${updated} Payroll Slip${
 		updated === 1 ? '' : 's'
-	} for ${month} marked paid on ${paidOn}.`;
+	} for ${month} marked paid on ${paidOn}.${deputationNote}`;
 }
 
 export async function POST(request) {
@@ -133,32 +153,50 @@ export async function POST(request) {
 				};
 			}
 
-			// The whole month, both Employee Type streams — one run pays both.
+			// The whole month, both Employee Type streams — one run pays both
+			// streams' regular slips. Deputation slips (recorded stamp, read
+			// here under the run lock) are excluded from the batch, its audits
+			// and its counts of what changed; they stay for the separate
+			// deputation payout. Already-paid slips of either kind are never
+			// revised by a later batch.
 			const slips = await findMonthSlips(db, period.month);
-
-			const changed = slips.filter((slip) => slip.payment_status !== 'paid');
+			const isDeputation = (slip) =>
+				hasDeputationStamp(slip.calculation_snapshot);
+			const paidBefore = slips.filter(
+				(slip) => slip.payment_status === 'paid'
+			).length;
+			const changed = slips.filter(
+				(slip) => slip.payment_status !== 'paid' && !isDeputation(slip)
+			);
+			const deputationUnpaid = slips.filter(
+				(slip) => slip.payment_status !== 'paid' && isDeputation(slip)
+			).length;
 
 			if (changed.length > 0) {
-				// One statement for the whole month, and it carries the run's state:
-				// slips may only be paid while their run is finalized, so a reopen
-				// that lands between the check above and this write cannot leave a
-				// draft month holding paid slips. The subquery read is also what makes
-				// the two statements conflict, instead of racing. The COALESCE mirrors
-				// the per-slip PUT contract: an omitted reference leaves each slip's
-				// own reference alone instead of wiping it.
+				// One statement for the eligible slips, and it carries the run's
+				// state: slips may only be paid while their run is finalized, so a
+				// reopen that lands between the check above and this write cannot
+				// leave a draft month holding paid slips. The subquery read is also
+				// what makes the two statements conflict, instead of racing. The
+				// COALESCE mirrors the per-slip PUT contract: an omitted reference
+				// leaves each slip's own reference alone instead of wiping it. The
+				// id list is the regular set classified from the locked reads
+				// above, so no deputation slip can enter the batch through a
+				// mutable deployment, stream or hours change.
 				const [result] = await db.execute(
 					`UPDATE payroll_slips ps
             SET ps.payment_status = 'paid',
                 ps.payment_date = ?,
                 ps.payment_reference = COALESCE(?, ps.payment_reference)
           WHERE ps.month = ?
+            AND ps.id IN (${changed.map(() => '?').join(', ')})
             AND (ps.payment_status IS NULL OR ps.payment_status <> 'paid')
             AND EXISTS (
               SELECT 1 FROM payroll_runs r
                WHERE r.month = MONTH(ps.month) AND r.year = YEAR(ps.month)
                  AND r.run_number = 1 AND r.status = 'finalized'
             )`,
-					[paidOn, reference, period.month]
+					[paidOn, reference, period.month, ...changed.map((slip) => slip.id)]
 				);
 
 				if (result.affectedRows === 0) {
@@ -207,13 +245,20 @@ export async function POST(request) {
 						slips.length,
 						changed.length,
 						formatMonth(period.month),
-						paidOn
+						paidOn,
+						deputationUnpaid
 					),
 					data: {
 						updated: changed.length,
-						already_paid: slips.length - changed.length,
+						already_paid: paidBefore,
 						total_slips: slips.length,
-						is_paid: slips.length > 0,
+						// Whole-run truth, as on the run read: every slip of the
+						// month paid, deputation slips included. Paying every
+						// regular slip therefore reports false while a
+						// deputation slip still awaits its separate payout.
+						is_paid:
+							slips.length > 0 && paidBefore + changed.length === slips.length,
+						deputation_skipped: deputationUnpaid,
 					},
 				},
 			};
