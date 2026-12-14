@@ -248,25 +248,23 @@ export const FULL_SUITE_GROUPS: readonly E2EGroupDefinition[] = [
 	},
 	{
 		name: 'payroll-time-review',
-		specs: [{ file: 'e2e/specs/payroll-time-review.spec.ts', plannedLogins: 3 }],
+		specs: [
+			{ file: 'e2e/specs/payroll-time-review.spec.ts', plannedLogins: 3 },
+		],
 	},
 	// Draft generation owns its bounded monthly/hourly/CTC-only roster in
 	// 2042-2044; keep it apart from the salary lifecycle groups whose
 	// fixtures share the Payroll population per month.
 	{
 		name: 'payroll-generation',
-		specs: [
-			{ file: 'e2e/specs/payroll-generation.spec.ts', plannedLogins: 3 },
-		],
+		specs: [{ file: 'e2e/specs/payroll-generation.spec.ts', plannedLogins: 3 }],
 	},
 	// The #514 operations proof runs the generation roster (2042-2044)
 	// through publication and payment; keep it apart from the other payroll
 	// groups whose fixtures share the Payroll population per month.
 	{
 		name: 'payroll-operations',
-		specs: [
-			{ file: 'e2e/specs/payroll-operations.spec.ts', plannedLogins: 2 },
-		],
+		specs: [{ file: 'e2e/specs/payroll-operations.spec.ts', plannedLogins: 3 }],
 	},
 	{
 		name: 'project-workspace',

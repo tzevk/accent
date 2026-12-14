@@ -62,6 +62,14 @@ const DEPUTATION_CONFIRMED_HOURS = 37.5;
 const DEPUTATION_NET_PAY = 9_375;
 const REPORT_MISSING_CODE = 'client_deployment_report_missing';
 const REPORT_UNCONFIRMED_CODE = 'client_deployment_report_unconfirmed';
+/** Monthly client billing in the #522 tail: an independent client rate. */
+const CLIENT_RATE = 400;
+/** Authored expected client amount: 37.5 confirmed hours × 400 client rate. */
+const CLIENT_AMOUNT = 15_000;
+/** Authored margin evidence: 15,000 client amount − 9,375 employee cost. */
+const CLIENT_MARGIN = 5_625;
+const RECEIPT_REFERENCE = 'E2E-DEP522-RECEIPT';
+const PAYOUT_REFERENCE = 'E2E-DEP522-PAYOUT';
 
 const currencyLabel = (value: number) =>
 	new Intl.NumberFormat('en-IN', {
@@ -198,6 +206,187 @@ async function getDeployments(
 	}, projectId);
 }
 
+interface SessionPayoutSlipView {
+	id: number;
+	name: string | null;
+	employee_code: string | null;
+	net_pay: number;
+}
+
+/** Broad parse of the billing/receipt/payout bodies this journey reads. */
+interface SessionApiBody {
+	success: boolean;
+	message?: string;
+	error?: string;
+	code?: string;
+	data?: {
+		operation?: string;
+		deployment_id?: number;
+		rate?: string | number;
+		month?: string;
+		rows?: Array<Record<string, unknown>>;
+		close?: {
+			closed?: boolean;
+			closed_by?: number | null;
+			closed_at?: string | null;
+			can_close?: boolean;
+			blockers?: unknown[];
+			total_hours?: number;
+			total_client_amount?: number | null;
+			row_count?: number;
+		};
+		permissions?: {
+			edit_rates?: boolean;
+			close?: boolean;
+			record?: boolean;
+		};
+		receipt_date?: string | null;
+		reference?: string | null;
+		project_id?: number;
+		recorded_by?: number | null;
+		recorded_at?: string | null;
+		close_id?: number | null;
+		eligible?: SessionPayoutSlipView[];
+		awaiting_receipt?: SessionPayoutSlipView[];
+		paid_count?: number;
+		updated?: number;
+		already_paid?: number;
+		is_paid?: boolean;
+		slip_ids?: number[];
+	};
+}
+
+/** One authenticated request through the signed-in browser session. */
+async function requestThroughSession(
+	page: Page,
+	path: string,
+	init?: { method?: string; body?: Record<string, unknown> }
+): Promise<{ status: number; body: SessionApiBody }> {
+	return page.evaluate(
+		async (input: {
+			path: string;
+			method: string;
+			body: Record<string, unknown> | null;
+		}) => {
+			const response = await fetch(input.path, {
+				method: input.method,
+				headers:
+					input.body === null
+						? undefined
+						: { 'Content-Type': 'application/json' },
+				body: input.body === null ? undefined : JSON.stringify(input.body),
+			});
+			const text = await response.text();
+			let parsed: SessionApiBody;
+			try {
+				parsed =
+					text.trim() === ''
+						? { success: false, error: 'Empty response body' }
+						: (JSON.parse(text) as SessionApiBody);
+			} catch {
+				parsed = { success: false, error: text.slice(0, 500) };
+			}
+			return { status: response.status, body: parsed };
+		},
+		{ path, method: init?.method ?? 'GET', body: init?.body ?? null }
+	);
+}
+
+/** GET one project's dated client billing statement for a work month. */
+async function getBilling(
+	page: Page,
+	projectId: number,
+	monthSlug: string
+): Promise<{ status: number; body: SessionApiBody }> {
+	return requestThroughSession(
+		page,
+		`/api/projects/${projectId}/deputation-billing?month=${monthSlug}`
+	);
+}
+
+/** POST one deputation billing operation (`set_rate` or `close`). */
+async function postBillingOperation(
+	page: Page,
+	projectId: number,
+	body: Record<string, unknown>
+): Promise<{ status: number; body: SessionApiBody }> {
+	return requestThroughSession(
+		page,
+		`/api/projects/${projectId}/deputation-billing`,
+		{ method: 'POST', body }
+	);
+}
+
+/** GET the client payment receipt state for one project/work month. */
+async function getReceipt(
+	page: Page,
+	projectId: number,
+	monthSlug: string
+): Promise<{ status: number; body: SessionApiBody }> {
+	return requestThroughSession(
+		page,
+		`/api/projects/${projectId}/deputation-receipt?month=${monthSlug}`
+	);
+}
+
+/** POST the full client payment receipt for one project/work month. */
+async function postReceipt(
+	page: Page,
+	projectId: number,
+	body: { month: string; receipt_date: string; reference: string }
+): Promise<{ status: number; body: SessionApiBody }> {
+	return requestThroughSession(
+		page,
+		`/api/projects/${projectId}/deputation-receipt`,
+		{ method: 'POST', body }
+	);
+}
+
+/** GET the deputation payout lists for one full work-month date. */
+async function getDeputationPayout(
+	page: Page,
+	month: string
+): Promise<{ status: number; body: SessionApiBody }> {
+	return requestThroughSession(
+		page,
+		`/api/payroll/runs/deputation-payout?month=${month}`
+	);
+}
+
+/** POST the acknowledged deputation payout for one full work-month date. */
+async function postDeputationPayout(
+	page: Page,
+	body: Record<string, unknown>
+): Promise<{ status: number; body: SessionApiBody }> {
+	return requestThroughSession(page, '/api/payroll/runs/deputation-payout', {
+		method: 'POST',
+		body,
+	});
+}
+
+/** The one billing statement row for a deployment, or a named failure. */
+function billingRowOf(
+	body: SessionApiBody,
+	deploymentId: number
+): Record<string, unknown> {
+	const row = body.data?.rows?.find(
+		(candidate) => candidate.deployment_id === deploymentId
+	);
+	if (!row) {
+		throw new Error(`No billing row for deployment ${deploymentId}.`);
+	}
+	return row;
+}
+
+/** A `YYYY-MM` work-month slug shifted by whole months (receipt dates). */
+function shiftMonthSlug(monthSlug: string, delta: number): string {
+	const [year, monthNumber] = monthSlug.split('-').map(Number);
+	const shifted = new Date(
+		Date.UTC(year as number, (monthNumber as number) - 1 + delta, 1)
+	);
+	return `${shifted.getUTCFullYear()}-${String(shifted.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
 function deploymentMonthOf(
 	body: DeploymentApiBody,
 	deploymentId: number,
@@ -217,16 +406,17 @@ function deploymentMonthOf(
 	return view;
 }
 
-/** Grant one identity the all-projects update scope the deployment route reads. */
-async function grantProjectUpdateScope(
+/** Grant one identity an all-projects scope the project routes read. */
+async function grantProjectScope(
 	connection: Connection,
-	userId: number
+	userId: number,
+	action: 'read' | 'update' = 'update'
 ): Promise<void> {
 	await connection.execute(
 		`UPDATE users SET field_permissions = ? WHERE id = ?`,
 		[
 			JSON.stringify({
-				projectScopes: { projects: { update: 'all' } },
+				projectScopes: { projects: { [action]: 'all' } },
 			}),
 			userId,
 		]
@@ -243,10 +433,12 @@ function storedSlipOf(
 }
 
 /**
- * Best-effort deputation-suite cleanup: deployment evidence first, then the
- * deputation Employee, the synthetic project and the confirmer identity.
- * Each step is independent, so one failure cannot strand the others; the
- * harness drops the disposable database after the run regardless.
+ * Best-effort deputation-suite cleanup: receipt and billing evidence
+ * first (it references the project, deployment and Employee), then
+ * deployment evidence, the deputation Employee, the synthetic project
+ * and the confirmer/Finance identities. Each step is independent, so
+ * one failure cannot strand the others; the harness drops the disposable
+ * database after the run regardless.
  */
 async function cleanupDeputationSuite(input: {
 	connection: Connection;
@@ -255,6 +447,7 @@ async function cleanupDeputationSuite(input: {
 	project: ProjectEditorFixture | null;
 	deputationEmployee: DeputationEmployeeFixture | null;
 	confirmer: JourneyUser | null;
+	finance: JourneyUser | null;
 }): Promise<void> {
 	const step = async (run: () => Promise<unknown>): Promise<void> => {
 		try {
@@ -263,6 +456,39 @@ async function cleanupDeputationSuite(input: {
 			// Independent cleanup step failed; the remaining steps still run.
 		}
 	};
+	// Receipt and billing rows (#521/#522) reference the close, project,
+	// deployment and Employee, so they are deleted before all three.
+	if (input.projectId !== null) {
+		await step(async () => {
+			await input.connection.execute(
+				`DELETE FROM client_payment_receipts WHERE project_id = ?`,
+				[input.projectId]
+			);
+			await input.connection.execute(
+				`DELETE FROM client_billing_close_lines WHERE project_id = ?`,
+				[input.projectId]
+			);
+			await input.connection.execute(
+				`DELETE FROM client_billing_closes WHERE project_id = ?`,
+				[input.projectId]
+			);
+			await input.connection.execute(
+				`DELETE FROM client_billing_rates WHERE project_id = ?`,
+				[input.projectId]
+			);
+		});
+	} else if (input.deploymentId !== null) {
+		await step(async () => {
+			await input.connection.execute(
+				`DELETE FROM client_billing_close_lines WHERE deployment_id = ?`,
+				[input.deploymentId]
+			);
+			await input.connection.execute(
+				`DELETE FROM client_billing_rates WHERE deployment_id = ?`,
+				[input.deploymentId]
+			);
+		});
+	}
 	if (input.deploymentId !== null) {
 		await step(async () => {
 			await input.connection.execute(
@@ -289,6 +515,7 @@ async function cleanupDeputationSuite(input: {
 	await step(() => input.deputationEmployee?.dispose() ?? Promise.resolve());
 	await step(() => input.project?.dispose() ?? Promise.resolve());
 	await step(() => input.confirmer?.dispose() ?? Promise.resolve());
+	await step(() => input.finance?.dispose() ?? Promise.resolve());
 }
 
 /**
@@ -369,7 +596,10 @@ async function arrangePartialOfficeContract(
 // Actor: Payroll operator with payroll read/create/update (never super-admin),
 // plus a read-only payroll actor and, for deputation (#520), a project-staff
 // actor (Project Lead, no payroll permission) and an HR confirmer
-// (payroll:update over the same project scope) in separate browser contexts.
+// (payroll:update over the same project scope) in separate browser contexts;
+// for the #522 tail, a Finance actor (projects:read scope all,
+// invoices:update, payroll:read) in its own context closes billing and
+// records the client receipt.
 // Starting state: One draft month holding a monthly-basis, an hourly-basis
 // and a CTC-only Employee (#510 generation fixture: explicit terms and
 // statutory/tax evidence recorded, valid time for every working day), plus
@@ -387,7 +617,11 @@ async function arrangePartialOfficeContract(
 // priced at confirmed hours × hourly wage; publish with two concurrent
 // finalizes; export each stream in its own view; pay the hourly slip
 // individually, prove regular payment refuses the deputation slip, then
-// pay the regular remainder in bulk; retry writes after payment.
+// pay the regular remainder in bulk; retry writes after payment; project
+// staff set the dated client rate, Finance closes the monthly billing
+// and records the full client receipt (a wrong-month receipt is refused
+// and releases nothing), and HR acknowledges and records the deputation
+// payout through Accounting & Payment.
 // Proof: Exactly one finalize publishes one frozen 4-member roster with
 // allocations and exactly one recorded generation use per Employee — the
 // use table's employee/month/agreement key makes the finalization
@@ -404,11 +638,17 @@ async function arrangePartialOfficeContract(
 // recorded earnings lines and nets; the partial payment sticks through
 // the bulk payment (reference preserved, one audit per regular slip);
 // regular individual and bulk payment never pay the deputation slip,
-// which stays pending for its separate payout (#522); every later
+// which stays pending for its separate payout; monthly billing freezes
+// at the independent client rate (37.5 × 400 = 15,000 against the 9,375
+// employee cost at the 250 wage, margin retained), no wrong-month
+// receipt exists or releases anything, the full receipt releases
+// exactly that slip for payout while the slip stays pending and regular
+// paths still refuse it, and the acknowledged payout records its date
+// and reference with one audit (a repeat changes nothing); every later
 // generate/finalize/reopen/payment attempt is refused without changing
 // the recorded slips or their snapshots, even after agreement terms are
 // edited afterwards (ADR-0008/0009 historical snapshots).
-test('mixed roster publishes once, pays individually and in bulk, and stays locked (#514); deputation slip awaits separate payout (#520)', async ({
+test('mixed roster publishes once, pays individually and in bulk, and stays locked (#514); deputation payout follows client receipt (#522)', async ({
 	page,
 	browser,
 	db,
@@ -423,6 +663,7 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 	let deputationEmployee: DeputationEmployeeFixture | null = null;
 	let projectFixture: ProjectEditorFixture | null = null;
 	let confirmer: JourneyUser | null = null;
+	let finance: JourneyUser | null = null;
 	let deploymentId: number | null = null;
 	let deputationSlipId: number | null = null;
 	try {
@@ -450,7 +691,16 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 			'projects:update',
 			'payroll:update',
 		]);
-		await grantProjectUpdateScope(db, confirmer.userId);
+		await grantProjectScope(db, confirmer.userId);
+		// Finance actor for the #522 tail: invoice authority closes billing
+		// and records the client receipt; payroll:read lets the same session
+		// verify the frozen wage/cost/margin evidence (never the reverse).
+		finance = await createJourneyUser(db, `${namespace}-dep522-finance`, [
+			'projects:read',
+			'invoices:update',
+			'payroll:read',
+		]);
+		await grantProjectScope(db, finance.userId, 'read');
 		const staffContext = await browser.newContext();
 		try {
 			const staffPage = await staffContext.newPage();
@@ -842,6 +1092,34 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 				state: 'unconfirmed',
 				hours: DEPUTATION_CONFIRMED_HOURS,
 				report_id: reportId,
+			});
+			// Project staff maintain the dated client rate (#521): stored
+			// for this work month at an independent 400/hr. The staff
+			// statement carries the client amount but no wage evidence.
+			const clientRate = await postBillingOperation(recordPage, depProjectId, {
+				operation: 'set_rate',
+				deployment_id: depDeploymentId,
+				effective_month: fixture.monthSlug,
+				rate: CLIENT_RATE,
+			});
+			expect(clientRate.status).toBe(200);
+			expect(Number(clientRate.body.data?.rate)).toBe(CLIENT_RATE);
+			const staffBilling = await getBilling(
+				recordPage,
+				depProjectId,
+				fixture.monthSlug
+			);
+			expect(staffBilling.status).toBe(200);
+			const staffRow = billingRowOf(staffBilling.body, depDeploymentId);
+			expect(staffRow).toMatchObject({
+				deployment_id: depDeploymentId,
+				employee_id: deputationEmployeeId,
+				client_rate: CLIENT_RATE,
+			});
+			expect('wage_rate' in staffRow).toBe(false);
+			expect(staffBilling.body.data?.permissions).toMatchObject({
+				edit_rates: true,
+				close: false,
 			});
 			const staffConfirm = await postDeploymentOperation(
 				recordPage,
@@ -1512,6 +1790,507 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 		expect(reopenPaid.status).toBe(403);
 		expect(reopenPaid.body.error).toContain('super-admin');
 
+		// #522 tail: monthly client billing closes at the independent
+		// client rate, Finance records the full receipt, and only then
+		// does HR's acknowledged payout pay the deputation slip. This
+		// runs before the agreement-edit section below reprices inputs.
+		if (finance === null || deputationSlipId === null) {
+			throw new Error('Deputation payout setup did not finish.');
+		}
+		const depFinance: JourneyUser = finance;
+		const workYear = Number(fixture.monthSlug.slice(0, 4));
+		const workMonth = Number(fixture.monthSlug.slice(5, 7));
+		const wrongMonthSlug = shiftMonthSlug(fixture.monthSlug, -1);
+		const receiptDate = `${shiftMonthSlug(fixture.monthSlug, 1)}-10`;
+		const payoutDate = `${shiftMonthSlug(fixture.monthSlug, 1)}-15`;
+		const financeContext = await browser.newContext();
+		try {
+			const financePage = await financeContext.newPage();
+			await signInThroughUi(financePage, depFinance);
+
+			// Finance reads the close-ready statement: 37.5 confirmed
+			// hours at the staff-set 400 client rate, against the 250
+			// wage — client amount and margin independent of pay.
+			const billingBefore = await getBilling(
+				financePage,
+				depProjectId,
+				fixture.monthSlug
+			);
+			expect(billingBefore.status).toBe(200);
+			expect(billingRowOf(billingBefore.body, depDeploymentId)).toMatchObject({
+				deployment_id: depDeploymentId,
+				employee_id: deputationEmployeeId,
+				hours: DEPUTATION_CONFIRMED_HOURS,
+				state: 'confirmed',
+				report_id: reportId,
+				client_rate: CLIENT_RATE,
+				client_amount: CLIENT_AMOUNT,
+				rate_effective_month: fixture.monthSlug,
+				wage_rate: DEPUTATION_HOURLY_WAGE,
+				employee_cost: DEPUTATION_NET_PAY,
+				margin: CLIENT_MARGIN,
+			});
+			expect(billingBefore.body.data?.close).toMatchObject({
+				closed: false,
+				can_close: true,
+				blockers: [],
+				total_hours: DEPUTATION_CONFIRMED_HOURS,
+				total_client_amount: CLIENT_AMOUNT,
+				row_count: 1,
+			});
+			expect(billingBefore.body.data?.permissions).toMatchObject({
+				edit_rates: true,
+				close: true,
+			});
+
+			// Finance closes the month; the close freezes the figures.
+			const closedBilling = await postBillingOperation(
+				financePage,
+				depProjectId,
+				{
+					operation: 'close',
+					month: fixture.monthSlug,
+				}
+			);
+			expect(closedBilling.status).toBe(200);
+			expect(closedBilling.body.data?.close).toMatchObject({
+				closed: true,
+				closed_by: depFinance.userId,
+				total_hours: DEPUTATION_CONFIRMED_HOURS,
+				total_client_amount: CLIENT_AMOUNT,
+				row_count: 1,
+			});
+			expect(closedBilling.body.data?.close?.closed_at).toBeTruthy();
+			expect(billingRowOf(closedBilling.body, depDeploymentId)).toMatchObject({
+				client_rate: CLIENT_RATE,
+				client_amount: CLIENT_AMOUNT,
+				wage_rate: DEPUTATION_HOURLY_WAGE,
+				employee_cost: DEPUTATION_NET_PAY,
+				margin: CLIENT_MARGIN,
+			});
+
+			// Independent DB evidence: one frozen close line priced from
+			// the confirmed report at the independent client rate.
+			const [closeRows] = await db.execute<RowDataPacket[]>(
+				`SELECT id, closed_by FROM client_billing_closes
+          WHERE project_id = ? AND work_year = ? AND work_month = ?`,
+				[depProjectId, workYear, workMonth]
+			);
+			expect(closeRows).toHaveLength(1);
+			expect(Number(closeRows[0]?.closed_by)).toBe(depFinance.userId);
+			const billingCloseId = Number(closeRows[0]?.id);
+			expect(billingCloseId).toBeGreaterThan(0);
+			const [closeLineRows] = await db.execute<RowDataPacket[]>(
+				`SELECT hours, client_rate, client_amount, wage_rate,
+            employee_cost, margin, report_id, report_revision,
+            report_fingerprint
+          FROM client_billing_close_lines
+          WHERE close_id = ? AND deployment_id = ?`,
+				[billingCloseId, depDeploymentId]
+			);
+			expect(closeLineRows).toHaveLength(1);
+			expect(closeLineRows[0]).toMatchObject({
+				report_id: reportId,
+				report_revision: 1,
+				report_fingerprint: confirmedFingerprint,
+			});
+			expect(Number(closeLineRows[0]?.hours)).toBe(DEPUTATION_CONFIRMED_HOURS);
+			expect(Number(closeLineRows[0]?.client_rate)).toBe(CLIENT_RATE);
+			expect(Number(closeLineRows[0]?.client_amount)).toBe(CLIENT_AMOUNT);
+			expect(Number(closeLineRows[0]?.wage_rate)).toBe(DEPUTATION_HOURLY_WAGE);
+			expect(Number(closeLineRows[0]?.employee_cost)).toBe(DEPUTATION_NET_PAY);
+			expect(Number(closeLineRows[0]?.margin)).toBe(CLIENT_MARGIN);
+
+			// Wrong month: no receipt exists, none can be recorded (that
+			// month never closed), and no payout releases or records.
+			const wrongReceipt = await getReceipt(
+				financePage,
+				depProjectId,
+				wrongMonthSlug
+			);
+			expect(wrongReceipt.status).toBe(200);
+			expect(wrongReceipt.body.data).toMatchObject({
+				month: wrongMonthSlug,
+				receipt_date: null,
+				reference: null,
+				recorded_by: null,
+				recorded_at: null,
+				close_id: null,
+			});
+			const wrongReceiptPost = await postReceipt(financePage, depProjectId, {
+				month: wrongMonthSlug,
+				receipt_date: receiptDate,
+				reference: RECEIPT_REFERENCE,
+			});
+			expect(wrongReceiptPost.status).toBe(409);
+			expect(wrongReceiptPost.body.code).toBe('billing_not_closed');
+			const wrongPayoutView = await getDeputationPayout(
+				page,
+				`${wrongMonthSlug}-01`
+			);
+			expect(wrongPayoutView.status).toBe(200);
+			expect(wrongPayoutView.body.data).toMatchObject({
+				eligible: [],
+				awaiting_receipt: [],
+				paid_count: 0,
+			});
+			const wrongPayout = await postDeputationPayout(page, {
+				month: `${wrongMonthSlug}-01`,
+				payment_date: payoutDate,
+				payment_reference: PAYOUT_REFERENCE,
+				acknowledged: true,
+				slip_ids: [depSlipId],
+			});
+			expect(wrongPayout.status).toBe(404);
+			expect(wrongPayout.body.code).toBe('payroll_run_not_found');
+
+			// Correct month, still no receipt: the slip awaits receipt,
+			// payout is refused as stale, and regular payment unchanged
+			// still pays nothing deputation. Nothing is marked paid.
+			const noReceipt = await getReceipt(
+				financePage,
+				depProjectId,
+				fixture.monthSlug
+			);
+			expect(noReceipt.body.data).toMatchObject({
+				month: fixture.monthSlug,
+				receipt_date: null,
+				reference: null,
+				close_id: null,
+			});
+			const awaitingView = await getDeputationPayout(page, month);
+			expect(awaitingView.status).toBe(200);
+			expect(awaitingView.body.data?.eligible).toEqual([]);
+			expect(awaitingView.body.data?.awaiting_receipt).toEqual([
+				expect.objectContaining({
+					id: depSlipId,
+					name: deputationName,
+					employee_code: deputationEmployee.code,
+					net_pay: DEPUTATION_NET_PAY,
+				}),
+			]);
+			expect(awaitingView.body.data?.paid_count).toBe(0);
+			const earlyPayout = await postDeputationPayout(page, {
+				month,
+				payment_date: payoutDate,
+				payment_reference: PAYOUT_REFERENCE,
+				acknowledged: true,
+				slip_ids: [depSlipId],
+			});
+			expect(earlyPayout.status).toBe(409);
+			expect(earlyPayout.body.code).toBe('deputation_payout_stale');
+			const regularAgain = await postMarkPaid(page, {
+				month,
+				payment_date: monthEnd,
+			});
+			expect(regularAgain.status).toBe(200);
+			expect(regularAgain.body.data).toMatchObject({
+				updated: 0,
+				already_paid: 3,
+				is_paid: false,
+				deputation_skipped: 1,
+			});
+			monthState = await readPayrollMonthState(db, {
+				runId: fixture.runId,
+				employeeIds,
+				month,
+			});
+			expect(
+				storedSlipOf(monthState.slips, deputationEmployeeId)
+			).toMatchObject({
+				paymentStatus: 'pending',
+				paymentDate: null,
+				paymentReference: null,
+			});
+			expect(
+				monthState.audits.filter(
+					(audit) =>
+						audit.entityType === 'payroll_slip' &&
+						audit.entityId === depSlipId &&
+						audit.action === 'update'
+				)
+			).toHaveLength(0);
+
+			// Finance records the full receipt; an exact retry returns
+			// the original recording. The receipt never pays the slip.
+			const receipt = await postReceipt(financePage, depProjectId, {
+				month: fixture.monthSlug,
+				receipt_date: receiptDate,
+				reference: RECEIPT_REFERENCE,
+			});
+			expect(receipt.status).toBe(200);
+			expect(receipt.body.data).toMatchObject({
+				month: fixture.monthSlug,
+				receipt_date: receiptDate,
+				reference: RECEIPT_REFERENCE,
+				project_id: depProjectId,
+				recorded_by: depFinance.userId,
+				close_id: billingCloseId,
+			});
+			expect(receipt.body.data?.recorded_at).toBeTruthy();
+			const receiptRetry = await postReceipt(financePage, depProjectId, {
+				month: fixture.monthSlug,
+				receipt_date: receiptDate,
+				reference: RECEIPT_REFERENCE,
+			});
+			expect(receiptRetry.status).toBe(200);
+			expect(receiptRetry.body.data?.recorded_by).toBe(depFinance.userId);
+			expect(receiptRetry.body.data?.recorded_at).toBe(
+				receipt.body.data?.recorded_at
+			);
+
+			// Independent DB evidence of the recorded receipt.
+			const [receiptRows] = await db.execute<RowDataPacket[]>(
+				`SELECT receipt_date, reference, recorded_by, recorded_at, close_id
+          FROM client_payment_receipts
+          WHERE project_id = ? AND work_year = ? AND work_month = ?
+            AND isDelete = 0`,
+				[depProjectId, workYear, workMonth]
+			);
+			expect(receiptRows).toHaveLength(1);
+			expect(String(receiptRows[0]?.receipt_date).slice(0, 10)).toBe(
+				receiptDate
+			);
+			expect(receiptRows[0]?.reference).toBe(RECEIPT_REFERENCE);
+			expect(Number(receiptRows[0]?.recorded_by)).toBe(depFinance.userId);
+			expect(Number(receiptRows[0]?.close_id)).toBe(billingCloseId);
+			expect(receiptRows[0]?.recorded_at).toBeTruthy();
+
+			// Receipt releases eligibility only: still pending, regular
+			// individual payment still refused, no payment audit yet.
+			monthState = await readPayrollMonthState(db, {
+				runId: fixture.runId,
+				employeeIds,
+				month,
+			});
+			expect(
+				storedSlipOf(monthState.slips, deputationEmployeeId)
+			).toMatchObject({
+				paymentStatus: 'pending',
+				paymentDate: null,
+				paymentReference: null,
+			});
+			expect(
+				monthState.audits.filter(
+					(audit) =>
+						audit.entityType === 'payroll_slip' &&
+						audit.entityId === depSlipId &&
+						audit.action === 'update'
+				)
+			).toHaveLength(0);
+			const depRegularAfterReceipt = await putSlipPayment(page, {
+				id: depSlipId,
+				payment_status: 'paid',
+				payment_date: payoutDate,
+				payment_reference: 'E2E-DEP522-REGULAR',
+			});
+			expect(depRegularAfterReceipt.status).toBe(409);
+			expect(depRegularAfterReceipt.body.code).toBe('payroll_deputation_slip');
+			const eligibleView = await getDeputationPayout(page, month);
+			expect(eligibleView.status).toBe(200);
+			expect(eligibleView.body.data?.eligible).toEqual([
+				expect.objectContaining({
+					id: depSlipId,
+					name: deputationName,
+					employee_code: deputationEmployee.code,
+					net_pay: DEPUTATION_NET_PAY,
+				}),
+			]);
+			expect(eligibleView.body.data?.awaiting_receipt).toEqual([]);
+			expect(eligibleView.body.data?.paid_count).toBe(0);
+
+			// The acknowledgement gate: eligible but unacknowledged is
+			// refused before anything is recorded.
+			const unacknowledged = await postDeputationPayout(page, {
+				month,
+				payment_date: payoutDate,
+				payment_reference: PAYOUT_REFERENCE,
+				acknowledged: false,
+				slip_ids: [depSlipId],
+			});
+			expect(unacknowledged.status).toBe(400);
+			expect(unacknowledged.body.code).toBe('acknowledgement_required');
+
+			// HR acknowledges and records through Accounting & Payment:
+			// the eligible list, the date/reference, the confirmation
+			// checkbox, then the record action — receipt alone posted
+			// nothing.
+			await page.goto('/admin/payroll');
+			const payoutSlipsRead = page.waitForResponse(
+				(response) =>
+					new URL(response.url()).pathname === '/api/payroll/slips' &&
+					new URL(response.url()).searchParams.get('month') === month
+			);
+			await page.getByLabel('Month:', { exact: true }).fill(fixture.monthSlug);
+			expect((await payoutSlipsRead).ok()).toBe(true);
+			await page
+				.getByRole('tab', { name: 'Accounting & Payment', exact: true })
+				.click();
+			const payoutSection = page.getByRole('region', {
+				name: 'Deputation payout',
+				exact: true,
+			});
+			await expect(
+				payoutSection.getByRole('heading', {
+					name: 'Deputation payout',
+					exact: true,
+				})
+			).toBeVisible();
+			await expect(
+				payoutSection.getByText('Eligible for payout', { exact: true })
+			).toBeVisible();
+			await expect(payoutSection).toContainText(deputationName);
+			await expect(payoutSection).toContainText(
+				currencyLabel(DEPUTATION_NET_PAY)
+			);
+			await expect(
+				payoutSection.getByText('Awaiting client receipt', { exact: true })
+			).toHaveCount(0);
+			await payoutSection
+				.getByRole('button', { name: 'Pay deputation payout', exact: true })
+				.click();
+			const payoutDialog = page.getByRole('dialog');
+			await expect(
+				payoutDialog.getByRole('heading', {
+					name: 'Deputation payout',
+					exact: true,
+				})
+			).toBeVisible();
+			await payoutDialog
+				.getByLabel('Payment date', { exact: true })
+				.fill(payoutDate);
+			await payoutDialog
+				.getByLabel('Payment reference (optional)', { exact: true })
+				.fill(PAYOUT_REFERENCE);
+			await payoutDialog.getByRole('checkbox').check();
+			await payoutDialog
+				.getByRole('button', { name: 'Record deputation payout', exact: true })
+				.click();
+			await expect(
+				page.getByText(/Recorded deputation payout for 1 slip/)
+			).toBeVisible();
+			await expect(
+				payoutSection.getByRole('button', {
+					name: 'Pay deputation payout',
+					exact: true,
+				})
+			).toHaveCount(0);
+
+			// Independent DB evidence: the recorded date and reference
+			// land on the deputation slip alone — regular slips keep
+			// their dates, references and single audits — with exactly
+			// one payout audit for the deputation slip.
+			monthState = await readPayrollMonthState(db, {
+				runId: fixture.runId,
+				employeeIds,
+				month,
+			});
+			for (const slip of monthState.slips) {
+				if (slip.id === depSlipId) {
+					expect(slip).toMatchObject({
+						paymentStatus: 'paid',
+						paymentDate: payoutDate,
+						paymentReference: PAYOUT_REFERENCE,
+					});
+				} else if (slip.id === hourlySlip.id) {
+					expect(slip).toMatchObject({
+						paymentStatus: 'paid',
+						paymentDate: individualDate,
+						paymentReference: PARTIAL_PAYMENT_REFERENCE,
+					});
+				} else {
+					expect(slip).toMatchObject({
+						paymentStatus: 'paid',
+						paymentDate: monthEnd,
+						paymentReference: null,
+					});
+				}
+			}
+			expect(
+				monthState.audits.filter(
+					(audit) =>
+						audit.entityType === 'payroll_slip' &&
+						audit.entityId === depSlipId &&
+						audit.action === 'update'
+				)
+			).toHaveLength(1);
+			for (const slipId of monthState.slips
+				.filter((slip) => slip.id !== depSlipId)
+				.map((slip) => slip.id)) {
+				expect(
+					monthState.audits.filter(
+						(audit) =>
+							audit.entityType === 'payroll_slip' &&
+							audit.entityId === slipId &&
+							audit.action === 'update'
+					)
+				).toHaveLength(1);
+			}
+
+			// A repeat submission is idempotent (preserved evidence, no
+			// new audit); a changed scope conflicts; the lists settle.
+			const repeatPayout = await postDeputationPayout(page, {
+				month,
+				payment_date: payoutDate,
+				payment_reference: PAYOUT_REFERENCE,
+				acknowledged: true,
+				slip_ids: [depSlipId],
+			});
+			expect(repeatPayout.status).toBe(200);
+			expect(repeatPayout.body.data).toMatchObject({
+				updated: 0,
+				already_paid: 1,
+				paid_count: 1,
+			});
+			const conflictPayout = await postDeputationPayout(page, {
+				month,
+				payment_date: payoutDate,
+				acknowledged: true,
+				slip_ids: [depSlipId, hourlySlip.id],
+			});
+			expect(conflictPayout.status).toBe(409);
+			expect(conflictPayout.body.code).toBe('deputation_payout_stale');
+			monthState = await readPayrollMonthState(db, {
+				runId: fixture.runId,
+				employeeIds,
+				month,
+			});
+			expect(
+				storedSlipOf(monthState.slips, deputationEmployeeId)
+			).toMatchObject({
+				paymentStatus: 'paid',
+				paymentDate: payoutDate,
+				paymentReference: PAYOUT_REFERENCE,
+			});
+			expect(
+				monthState.audits.filter(
+					(audit) =>
+						audit.entityType === 'payroll_slip' &&
+						audit.entityId === depSlipId &&
+						audit.action === 'update'
+				)
+			).toHaveLength(1);
+			const paidView = await getDeputationPayout(page, month);
+			expect(paidView.body.data).toMatchObject({
+				eligible: [],
+				awaiting_receipt: [],
+				paid_count: 1,
+			});
+
+			// The whole run now reads Paid.
+			await page.goto('/admin/payroll');
+			const finalSlipsRead = page.waitForResponse(
+				(response) =>
+					new URL(response.url()).pathname === '/api/payroll/slips' &&
+					new URL(response.url()).searchParams.get('month') === month
+			);
+			await page.getByLabel('Month:', { exact: true }).fill(fixture.monthSlug);
+			expect((await finalSlipsRead).ok()).toBe(true);
+			await expect(header.getByText('Paid', { exact: true })).toBeVisible();
+		} finally {
+			await financeContext.close();
+		}
+
 		// Historical snapshots survive later agreement edits (ADR-0009):
 		// repricing inputs change, recorded slips and roster do not.
 		await setMonthlyEarnings(db, fixture.monthly.profileId, 99_999);
@@ -1558,7 +2337,9 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 			deputationEmployeeId
 		);
 		expect(deputationAfterEdit).toMatchObject({
-			paymentStatus: 'pending',
+			paymentStatus: 'paid',
+			paymentDate: payoutDate,
+			paymentReference: PAYOUT_REFERENCE,
 			netPay: DEPUTATION_NET_PAY,
 		});
 		expect(deputationAfterEdit.calculationSnapshot).toEqual(
@@ -1572,6 +2353,7 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 			project: projectFixture,
 			deputationEmployee,
 			confirmer,
+			finance,
 		});
 		await fixture.dispose();
 	}

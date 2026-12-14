@@ -3,7 +3,12 @@
 import { useId, useMemo, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiGet, apiPost } from '@/lib/api-client';
-import { formatCurrency, formatDateTime, formatMonth } from '@/lib/format';
+import {
+	formatCurrency,
+	formatDate,
+	formatDateTime,
+	formatMonth,
+} from '@/lib/format';
 import { Button } from '@/components/ui/button';
 import Modal from '@/components/ui/modal';
 
@@ -24,6 +29,15 @@ import Modal from '@/components/ui/modal';
  * margin keys are absent from the payload unless the server authorized
  * `payroll:read`; they are rendered only when this client also holds that
  * read, so this panel is a safe client-only projection for project staff.
+ *
+ * The same panel also carries the client payment receipt (#522): once
+ * billing is closed, Finance records the full receipt date and reference
+ * from a separate endpoint. Recording a receipt makes finalized
+ * deputation slips eligible for HR's separate payout — it never pays the
+ * employee and never changes a billing amount, and there is deliberately
+ * no amount/part-payment field (full receipt only). Billing readers see
+ * the recorded status; only the server's `permissions.record` (Finance,
+ * like the billing close) sees the entry controls.
  */
 
 export type DeputationBillingState = 'missing' | 'unconfirmed' | 'confirmed';
@@ -82,6 +96,23 @@ interface DeputationBillingResponse {
 	data: DeputationBillingPayload;
 }
 
+/** Full client receipt for one month (#522); null fields = not recorded. */
+export interface DeputationReceiptPayload {
+	month: string;
+	receipt_date: string | null;
+	reference: string | null;
+	project_id: number;
+	recorded_by: number | null;
+	recorded_at: string | null;
+	close_id: number | null;
+	permissions: { record: boolean };
+}
+
+interface DeputationReceiptResponse {
+	success: boolean;
+	data: DeputationReceiptPayload;
+}
+
 interface DeputationBillingPanelProps {
 	projectId: string | number;
 	/** Defaults to the current work month; tests pin it for determinism. */
@@ -100,6 +131,8 @@ type PostBody =
 	| { operation: 'close'; month: string };
 
 const MONTH_PATTERN = /^\d{4}-\d{2}$/;
+
+const RECEIPT_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
 function currentMonth(): string {
 	const now = new Date();
@@ -167,6 +200,8 @@ export default function DeputationBillingPanel({
 			: currentMonth()
 	);
 	const [rateDrafts, setRateDrafts] = useState<Record<number, string>>({});
+	const [receiptDateDraft, setReceiptDateDraft] = useState('');
+	const [receiptReferenceDraft, setReceiptReferenceDraft] = useState('');
 	const [closeOpen, setCloseOpen] = useState(false);
 	const [notice, setNotice] = useState<string | null>(null);
 
@@ -179,6 +214,17 @@ export default function DeputationBillingPanel({
 		enabled: Boolean(projectId) && MONTH_PATTERN.test(month),
 	});
 
+	const receiptUrl = `/api/projects/${encodeURIComponent(String(projectId))}/deputation-receipt?month=${encodeURIComponent(month)}`;
+	const receiptPostUrl = `/api/projects/${encodeURIComponent(String(projectId))}/deputation-receipt`;
+
+	const receiptQuery = useQuery({
+		queryKey: ['deputation-receipt', String(projectId), month],
+		queryFn: () => apiGet(receiptUrl) as Promise<DeputationReceiptResponse>,
+		enabled: Boolean(projectId) && MONTH_PATTERN.test(month),
+	});
+	const receipt = receiptQuery.data?.data ?? null;
+	const receiptRecorded = Boolean(receipt?.receipt_date);
+
 	const payload = billingQuery.data?.data;
 	const rows = useMemo(() => payload?.rows ?? [], [payload]);
 	const close = payload?.close ?? null;
@@ -188,6 +234,18 @@ export default function DeputationBillingPanel({
 	};
 	const closed = close?.closed ?? false;
 	const blockers = close?.blockers ?? [];
+
+	// Entry needs the loaded receipt status (Finance record permission, no
+	// receipt yet) on a closed month; every other reader only sees status.
+	const canRecordReceipt =
+		closed &&
+		receipt !== null &&
+		!receiptRecorded &&
+		Boolean(receipt.permissions?.record);
+	const canSubmitReceipt =
+		canRecordReceipt &&
+		RECEIPT_DATE_PATTERN.test(receiptDateDraft) &&
+		receiptReferenceDraft.trim() !== '';
 
 	// Privileged figures render only when the session holds payroll read AND
 	// the server actually sent those keys. Either signal alone stays hidden.
@@ -243,12 +301,50 @@ export default function DeputationBillingPanel({
 				: null;
 	const busy = postMutation.isPending;
 
+	const receiptMutation = useMutation({
+		mutationFn: (body: {
+			month: string;
+			receipt_date: string;
+			reference: string;
+		}) => apiPost(receiptPostUrl, body),
+		onSuccess: async (_result, variables) => {
+			await queryClient.invalidateQueries({
+				queryKey: ['deputation-receipt', String(projectId)],
+			});
+			setReceiptDateDraft('');
+			setReceiptReferenceDraft('');
+			setNotice(
+				`Client receipt recorded for ${monthLabel(variables.month)} on ${formatDate(variables.receipt_date)} — reference ${variables.reference}. This receipt does not pay the employee.`
+			);
+		},
+	});
+
+	const receiptMutationError =
+		receiptMutation.error instanceof Error
+			? receiptMutation.error.message
+			: receiptMutation.isError
+				? 'The receipt could not be recorded. Try again.'
+				: null;
+	const receiptBusy = receiptMutation.isPending;
+
 	function changeMonth(nextMonth: string) {
 		if (!MONTH_PATTERN.test(nextMonth)) return;
 		setMonth(nextMonth);
 		// Rate drafts belong to the month they were typed for.
 		setRateDrafts({});
+		setReceiptDateDraft('');
+		setReceiptReferenceDraft('');
 		setNotice(null);
+	}
+
+	function submitReceipt(event: FormEvent<HTMLFormElement>) {
+		event.preventDefault();
+		if (!canSubmitReceipt) return;
+		receiptMutation.mutate({
+			month,
+			receipt_date: receiptDateDraft,
+			reference: receiptReferenceDraft.trim(),
+		});
 	}
 
 	function submitRate(
@@ -645,6 +741,134 @@ export default function DeputationBillingPanel({
 								</span>
 							)}
 						</span>
+					)}
+				</div>
+			)}
+
+			{payload && (
+				<div className="mt-4 border-t border-gray-200 pt-3">
+					<h4 className="text-xs font-bold text-gray-900">
+						Client payment receipt
+					</h4>
+					<p className="mt-1 text-xs text-gray-600">
+						Full client receipt for {monthLabel(month)}. Recording it makes
+						finalized deputation slips eligible for HR&apos;s separate payout —
+						recording the receipt does not pay the employee, and it does not
+						change any billing amount above.
+					</p>
+
+					{receiptQuery.isPending && (
+						<p role="status" className="mt-2 text-xs text-gray-600">
+							Loading client receipt…
+						</p>
+					)}
+					{receiptQuery.isError && (
+						<div
+							role="alert"
+							className="mt-3 rounded border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800"
+						>
+							<p>Client receipt could not be loaded.</p>
+							<Button
+								type="button"
+								size="sm"
+								className="mt-2"
+								onClick={() => void receiptQuery.refetch()}
+							>
+								Try again
+							</Button>
+						</div>
+					)}
+
+					{receipt && receiptRecorded && (
+						<p
+							role="status"
+							className="mt-3 rounded border border-green-200 bg-green-50 px-3 py-2 text-xs text-green-800"
+						>
+							Client receipt recorded for {monthLabel(receipt.month || month)}:{' '}
+							<time dateTime={receipt.receipt_date ?? undefined}>
+								{formatDate(receipt.receipt_date)}
+							</time>
+							{receipt.reference ? (
+								<>
+									{' '}
+									· Reference{' '}
+									<span className="font-semibold">{receipt.reference}</span>
+								</>
+							) : null}
+							{receipt.recorded_at
+								? ` · recorded ${formatDateTime(receipt.recorded_at)}`
+								: ''}
+						</p>
+					)}
+
+					{receipt && !receiptRecorded && (
+						<p className="mt-2 text-xs text-gray-700">
+							Client receipt not recorded yet for {monthLabel(month)}.
+							{!closed
+								? ' Finance can record the full receipt after billing closes for the month.'
+								: ''}
+						</p>
+					)}
+
+					{canRecordReceipt && (
+						<form
+							onSubmit={submitReceipt}
+							className="mt-3 flex flex-wrap items-end gap-3"
+						>
+							<div>
+								<label
+									htmlFor={`${uid}-receipt-date`}
+									className="mb-1 block text-xs font-medium text-gray-700"
+								>
+									Client receipt date
+								</label>
+								<input
+									id={`${uid}-receipt-date`}
+									name="receipt_date"
+									type="date"
+									autoComplete="off"
+									value={receiptDateDraft}
+									onChange={(event) => setReceiptDateDraft(event.target.value)}
+									className="rounded border border-gray-300 px-2 py-1.5 text-sm"
+								/>
+							</div>
+							<div>
+								<label
+									htmlFor={`${uid}-receipt-reference`}
+									className="mb-1 block text-xs font-medium text-gray-700"
+								>
+									Client receipt reference
+								</label>
+								<input
+									id={`${uid}-receipt-reference`}
+									name="reference"
+									type="text"
+									autoComplete="off"
+									placeholder="Cheque / NEFT / UTR reference"
+									value={receiptReferenceDraft}
+									onChange={(event) =>
+										setReceiptReferenceDraft(event.target.value)
+									}
+									className="rounded border border-gray-300 px-2 py-1.5 text-sm"
+								/>
+							</div>
+							<Button
+								type="submit"
+								size="sm"
+								disabled={receiptBusy || !canSubmitReceipt}
+							>
+								Record client receipt
+							</Button>
+						</form>
+					)}
+
+					{receiptMutationError && (
+						<p
+							role="alert"
+							className="mt-3 rounded border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800"
+						>
+							{receiptMutationError}
+						</p>
 					)}
 				</div>
 			)}

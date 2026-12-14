@@ -33,6 +33,7 @@ import { PayrollCalculationSnapshot } from '@/components/payroll/PayrollCalculat
 import { PayrollIncomeTaxEvidence } from '@/components/payroll/PayrollIncomeTaxEvidence';
 import { PayrollAdjustmentForm } from '@/components/payroll/PayrollAdjustmentForm';
 import { PayrollIndividualPayment } from '@/components/payroll/PayrollIndividualPayment';
+import { DeputationPayout } from '@/components/payroll/DeputationPayout';
 import { PayrollOvertimePreview } from '@/components/payroll/PayrollOvertimePreview';
 import { MonthlyPayrollPreview } from '@/components/payroll/MonthlyPayrollPreview';
 import {
@@ -1031,6 +1032,18 @@ function PayrollRun() {
 			{isLocked && !isPaid && (
 				<PayrollIndividualPayment
 					key={month}
+					month={month}
+					onRecorded={() => invalidateRunAndSlips(month)}
+				/>
+			)}
+			{/* Separate deputation payout (#522): regular payment above never
+			    pays deputation slips. The server releases each slip only on
+			    full client receipt (zero-hour slips need none), and the
+			    section re-reads its lists after recording, so the payout
+			    cannot be sent twice from here. */}
+			{isFinalized && (
+				<DeputationPayout
+					key={`deputation-payout-${month}`}
 					month={month}
 					onRecorded={() => invalidateRunAndSlips(month)}
 				/>

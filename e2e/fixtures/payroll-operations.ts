@@ -1002,6 +1002,8 @@ async function disposeDeputationEmployee(
 	await connection.beginTransaction();
 	try {
 		for (const table of [
+			'client_billing_close_lines',
+			'client_billing_rates',
 			'client_deployment_reports',
 			'client_deployments',
 			'payroll_audit_logs',

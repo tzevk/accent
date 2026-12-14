@@ -12,6 +12,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import DeputationBillingPanel, {
 	type DeputationBillingPayload,
 	type DeputationBillingRow,
+	type DeputationReceiptPayload,
 } from '@/app/projects/[id]/edit/tabs/DeputationBillingPanel';
 import { apiGet, apiPost } from '@/lib/api-client';
 
@@ -67,14 +68,57 @@ function statement(
 	};
 }
 
+function receiptPayload(
+	overrides: Partial<DeputationReceiptPayload> = {}
+): DeputationReceiptPayload {
+	return {
+		month: '2026-04',
+		receipt_date: null,
+		reference: null,
+		project_id: 42,
+		recorded_by: null,
+		recorded_at: null,
+		close_id: null,
+		permissions: { record: false },
+		...overrides,
+	};
+}
+
+function closedStatement(
+	overrides: Partial<DeputationBillingPayload> = {}
+): DeputationBillingPayload {
+	return statement('2026-04', {
+		close: {
+			closed: true,
+			month: '2026-04',
+			closed_by: 77,
+			closed_at: '2026-05-03T10:00:00',
+			can_close: false,
+			blockers: [],
+			total_hours: 120,
+			total_client_amount: 180000,
+			row_count: 1,
+		},
+		permissions: { edit_rates: true, close: true },
+		...overrides,
+	});
+}
+
 function renderPanel({
 	payload = statement(),
+	receipt = receiptPayload(),
 	canReadPayroll = false,
 }: {
 	payload?: DeputationBillingPayload;
+	receipt?: DeputationReceiptPayload;
 	canReadPayroll?: boolean;
 } = {}) {
-	apiGetMock.mockResolvedValue({ success: true, data: payload });
+	apiGetMock.mockImplementation((url: string) =>
+		Promise.resolve({
+			success: true,
+			data: String(url).includes('/deputation-receipt') ? receipt : payload,
+		})
+	);
 	const client = new QueryClient({
 		defaultOptions: {
 			queries: { retry: false, gcTime: 0 },
@@ -423,5 +467,128 @@ describe('DeputationBillingPanel', () => {
 				)
 			).toBe(true)
 		);
+	});
+
+	it('records the full client receipt as Finance on a closed month and does not pay the employee', async () => {
+		const user = userEvent.setup();
+		renderPanel({
+			payload: closedStatement(),
+			receipt: receiptPayload({ permissions: { record: true } }),
+		});
+
+		expect(
+			await screen.findByText(/Client receipt not recorded yet for April 2026/)
+		).toBeInTheDocument();
+		expect(
+			screen.getByText(/recording the receipt does not pay the employee/)
+		).toBeInTheDocument();
+		// Full receipt only: no amount or part-payment entry exists.
+		expect(
+			screen.queryByLabelText(/receipt amount|amount received|partial/i)
+		).not.toBeInTheDocument();
+
+		const dateInput = screen.getByLabelText(
+			'Client receipt date'
+		) as HTMLInputElement;
+		const referenceInput = screen.getByLabelText(
+			'Client receipt reference'
+		) as HTMLInputElement;
+		const record = screen.getByRole('button', {
+			name: 'Record client receipt',
+		});
+		expect(record).toBeDisabled();
+		expect(apiPostMock).not.toHaveBeenCalled();
+
+		await user.type(referenceInput, 'CHQ-123');
+		expect(record).toBeDisabled();
+		fireEvent.change(dateInput, { target: { value: '2026-05-12' } });
+		expect(record).toBeEnabled();
+
+		await user.click(record);
+		await waitFor(() => expect(apiPostMock).toHaveBeenCalledTimes(1));
+		expect(apiPostMock).toHaveBeenCalledWith(
+			'/api/projects/42/deputation-receipt',
+			{
+				month: '2026-04',
+				receipt_date: '2026-05-12',
+				reference: 'CHQ-123',
+			}
+		);
+
+		expect(
+			await screen.findByText(/This receipt does not pay the employee/)
+		).toBeInTheDocument();
+		// Recording the receipt changed no billing amount.
+		expect(screen.getAllByText('₹1,80,000.00').length).toBeGreaterThan(0);
+	});
+
+	it('shows the recorded receipt date and reference with no further record control', async () => {
+		renderPanel({
+			payload: closedStatement(),
+			receipt: receiptPayload({
+				receipt_date: '2026-05-10',
+				reference: 'NEFT-9',
+				recorded_by: 46,
+				recorded_at: '2026-05-10T09:00:00',
+				close_id: 50,
+				permissions: { record: true },
+			}),
+		});
+
+		const status = await screen.findByText(
+			/Client receipt recorded for April 2026/
+		);
+		expect(status).toBeInTheDocument();
+		const time = status.querySelector('time');
+		expect(time?.getAttribute('datetime')).toBe('2026-05-10');
+		expect(status).toHaveTextContent('NEFT-9');
+		expect(
+			screen.queryByLabelText('Client receipt date')
+		).not.toBeInTheDocument();
+		expect(
+			screen.queryByRole('button', { name: 'Record client receipt' })
+		).not.toBeInTheDocument();
+		expect(screen.getAllByText('₹1,80,000.00').length).toBeGreaterThan(0);
+	});
+
+	it('shows receipt status to non-Finance readers without any receipt-record control', async () => {
+		renderPanel({
+			payload: closedStatement(),
+			receipt: receiptPayload({ permissions: { record: false } }),
+		});
+
+		expect(
+			await screen.findByText(/Client receipt not recorded yet for April 2026/)
+		).toBeInTheDocument();
+		expect(
+			screen.queryByLabelText('Client receipt date')
+		).not.toBeInTheDocument();
+		expect(
+			screen.queryByLabelText('Client receipt reference')
+		).not.toBeInTheDocument();
+		expect(
+			screen.queryByRole('button', { name: 'Record client receipt' })
+		).not.toBeInTheDocument();
+		expect(apiPostMock).not.toHaveBeenCalled();
+	});
+
+	it('does not offer receipt entry before billing closes, even for Finance', async () => {
+		renderPanel({
+			payload: statement(),
+			receipt: receiptPayload({ permissions: { record: true } }),
+		});
+
+		expect(
+			await screen.findByText(/Client receipt not recorded yet for April 2026/)
+		).toBeInTheDocument();
+		expect(
+			screen.getByText(/after billing closes for the month/)
+		).toBeInTheDocument();
+		expect(
+			screen.queryByLabelText('Client receipt date')
+		).not.toBeInTheDocument();
+		expect(
+			screen.queryByRole('button', { name: 'Record client receipt' })
+		).not.toBeInTheDocument();
 	});
 });
