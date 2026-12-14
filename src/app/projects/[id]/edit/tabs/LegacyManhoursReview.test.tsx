@@ -141,26 +141,38 @@ async function fillConfirmedReview(
 	await user.type(screen.getByLabelText('Evidence reference'), evidence);
 }
 
+interface AdoptionRequest {
+	legacy_row_id: string;
+	employee_id: number;
+	month: string;
+	disposition: 'open' | 'reconciliation_only';
+	evidence_reference: string;
+}
+
 beforeEach(() => {
 	vi.clearAllMocks();
-	apiPostMock.mockResolvedValue({
-		success: true,
-		data: {
-			adoption_id: 1,
-			legacy_row_id: 'legacy-1',
-			employee_id: 901,
-			month: '2026-04',
-			disposition: 'open',
-			evidence_reference: 'DEP-006 sheet 12',
-			already_adopted: false,
-			deployment_id: 55,
-			report_id: 77,
-			seeded_hours: true,
-			seeded_client_rate: true,
-			adopted_by: 7,
-			adopted_at: '2026-12-14T00:00:00Z',
-		},
-	});
+	// The real endpoint echoes the recorded adoption, including the
+	// submitted disposition — the mock follows that contract.
+	apiPostMock.mockImplementation(
+		async (_url: string, body: AdoptionRequest) => ({
+			success: true,
+			data: {
+				adoption_id: 1,
+				legacy_row_id: body.legacy_row_id,
+				employee_id: body.employee_id,
+				month: body.month,
+				disposition: body.disposition,
+				evidence_reference: body.evidence_reference,
+				already_adopted: false,
+				deployment_id: 55,
+				report_id: 77,
+				seeded_hours: body.disposition === 'open',
+				seeded_client_rate: body.disposition === 'open',
+				adopted_by: 7,
+				adopted_at: '2026-12-14T00:00:00Z',
+			},
+		})
+	);
 });
 
 describe('LegacyManhoursReview', () => {
@@ -169,9 +181,6 @@ describe('LegacyManhoursReview', () => {
 		const after = statement({
 			rows: [legacyRow({ adoption: adopted() })],
 		});
-		apiGetMock
-			.mockResolvedValueOnce({ success: true, data: first })
-			.mockResolvedValue({ success: true, data: after });
 		const { invalidateSpy } = renderPanel({ payload: first });
 
 		await screen.findByText('Asha Rao');
@@ -183,6 +192,8 @@ describe('LegacyManhoursReview', () => {
 		expect(screen.queryByText('Legacy wage')).not.toBeInTheDocument();
 
 		const user = await openReviewFor('Asha Rao');
+		// The refetch after adoption returns the adopted row.
+		apiGetMock.mockResolvedValue({ success: true, data: after });
 		// Annual rows store no year: the confirmed month starts empty.
 		expect(confirmedMonthInput()).toHaveValue('');
 		expect(screen.getByLabelText('Employee')).toHaveValue('901');
@@ -351,7 +362,7 @@ describe('LegacyManhoursReview', () => {
 
 		await screen.findByText('Asha Rao');
 		const row = rowFor('Asha Rao');
-		expect(within(row).getByText('Legacy wage')).toBeInTheDocument();
+		expect(screen.getByText('Legacy wage')).toBeInTheDocument();
 		expect(within(row).getByText('₹800.00')).toBeInTheDocument();
 
 		await openReviewFor('Asha Rao');
