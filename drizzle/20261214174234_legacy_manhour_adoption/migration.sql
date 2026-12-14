@@ -57,7 +57,9 @@ CREATE TABLE `legacy_manhour_adoptions` (
   CONSTRAINT `legacy_manhour_adoptions_disposition_chk`
     CHECK (`disposition` IN ('open', 'reconciliation_only')),
   CONSTRAINT `legacy_manhour_adoptions_values_chk`
-    CHECK (`legacy_hours` IS NULL OR `legacy_hours` >= 0)
-    AND (`legacy_client_rate` IS NULL OR `legacy_client_rate` >= 0)
-    AND (`legacy_wage_rate` IS NULL OR `legacy_wage_rate` >= 0)
+    CHECK (
+      (`legacy_hours` IS NULL OR `legacy_hours` >= 0)
+      AND (`legacy_client_rate` IS NULL OR `legacy_client_rate` >= 0)
+      AND (`legacy_wage_rate` IS NULL OR `legacy_wage_rate` >= 0)
+    )
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
