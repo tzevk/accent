@@ -14,7 +14,8 @@ import { formatMonth } from '@/lib/format';
  * margin: project staff record hours here without pay access, and the
  * confirm action is rendered only when the server says the caller holds
  * `payroll:update`. The legacy manhours grid below this panel is untouched;
- * its rows stay exactly as they were.
+ * its rows stay exactly as they were. Dated client rates and the Finance
+ * billing close live in the deputation billing panel below this one (#521).
  */
 
 interface ExpectedClientMonth {
@@ -256,7 +257,9 @@ export default function ClientDeploymentsPanel({
 				month in a deployment needs a report — enter 0 for a genuine zero — and
 				HR confirms each report before it is used. Missing months stay listed
 				until a report is recorded, and hours for a finalized payroll month
-				cannot be changed. The legacy manhours rows below are unchanged.
+				cannot be changed. Client rates and the Finance billing close are
+				handled in the deputation billing panel below; the legacy manhours rows
+				further below are unchanged.
 			</p>
 
 			{notice && !mutationError && (

@@ -22,6 +22,8 @@ import {
 	hasProjectAction,
 	parseCommercialFieldRights,
 	parseExplicitSectionRights,
+	parseJsonArray,
+	parseJsonObject,
 	PROJECT_ACTIONS,
 	resolveProjectActionScope,
 	type PermissionCarrier,
@@ -70,6 +72,12 @@ export type ProjectRights = {
 	directScopes: Partial<Record<ProjectAction, ProjectScope>>;
 	financialAreas: FinancialAreas;
 	commercial: { view: string[]; edit: string[] };
+	/**
+	 * Canonical payroll RBAC for legacy manhours wages: `read` gates whether
+	 * stored employee rates are visible at all, `update` gates changing them.
+	 * The two are independent — neither implies the other.
+	 */
+	payroll: { read: boolean; update: boolean };
 };
 
 export type ProjectRightsUser = PermissionCarrier & {
@@ -98,12 +106,39 @@ function scopeCovers(
 	return relationships.isLead;
 }
 
+function asRecord(value: unknown): Record<string, unknown> | null {
+	if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+	return value as Record<string, unknown>;
+}
+
+/**
+ * Canonical payroll permission (`payroll:read` / `payroll:update`), parsed
+ * the same way project grants are: a merged, direct, or role permission
+ * string, or the enabled payroll module's `crud` flag.
+ */
+function hasPayrollPermission(
+	user: PermissionCarrier,
+	action: 'read' | 'update'
+): boolean {
+	if (!user) return false;
+	if (user.is_super_admin) return true;
+	const key = `payroll:${action}`;
+	for (const source of [
+		user.merged_permissions,
+		user.permissions,
+		user.role_permissions,
+	]) {
+		if (parseJsonArray(source).some((item) => item === key)) return true;
+	}
+	const modules = asRecord(parseJsonObject(user.field_permissions).modules);
+	const payrollModule = asRecord(modules?.payroll);
+	if (!payrollModule || payrollModule.enabled === false) return false;
+	return asRecord(payrollModule.crud)?.[action] === true;
+}
+
 function allSections(value: boolean): Record<SectionId, SectionRight> {
 	return Object.fromEntries(
-		WORK_SECTION_IDS.map((section) => [
-			section,
-			{ read: value, edit: value },
-		])
+		WORK_SECTION_IDS.map((section) => [section, { read: value, edit: value }])
 	) as Record<SectionId, SectionRight>;
 }
 
@@ -145,9 +180,14 @@ export function resolveProjectRights({
 		isSuperAdmin ||
 		isMember ||
 		isLead ||
-		[readScope, updateScope, assignScope, closeScope, reopenScope, deleteScope].some(
-			(scope) => scopeCovers(scope, relationships)
-		);
+		[
+			readScope,
+			updateScope,
+			assignScope,
+			closeScope,
+			reopenScope,
+			deleteScope,
+		].some((scope) => scopeCovers(scope, relationships));
 
 	const sections = allSections(false);
 
@@ -221,6 +261,11 @@ export function resolveProjectRights({
 			}
 		: parseCommercialFieldRights(user?.field_permissions);
 
+	const payroll = {
+		read: hasPayrollPermission(user, 'read'),
+		update: hasPayrollPermission(user, 'update'),
+	};
+
 	const financialAreas: FinancialAreas = isSuperAdmin
 		? { quotation: true, purchase_order: true, invoice: true }
 		: {
@@ -260,5 +305,6 @@ export function resolveProjectRights({
 		directScopes,
 		financialAreas,
 		commercial,
+		payroll,
 	};
 }

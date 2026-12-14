@@ -6,41 +6,44 @@ Most handlers resolve the target through one shared access helper, then enforce 
 
 ## Entry points
 
-| Route file                                                                                                      | Use                                                                          |
-| --------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| [`route.js`](../../../../../../src/app/api/projects/route.js)                                                   | `GET` all openable Projects; `POST` create; `DELETE ?id=` soft delete.       |
-| [`list/route.js`](../../../../../../src/app/api/projects/list/route.js)                                         | Filtered list page payload plus stats.                                       |
-| [`mom-upload/route.js`](../../../../../../src/app/api/projects/mom-upload/route.js)                             | Upload or inline-serve a Minutes-of-Meeting attachment.                      |
-| [`[id]/route.js`](../../../../../../src/app/api/projects/%5Bid%5D/route.js)                                     | Detail, one-section `PUT`, soft delete.                                      |
-| [`[id]/detail/route.js`](../../../../../../src/app/api/projects/%5Bid%5D/detail/route.js)                       | Edit-screen payload; `no-store`.                                             |
-| [`[id]/activities/route.js`](../../../../../../src/app/api/projects/%5Bid%5D/activities/route.js)               | Project activity CRUD, including optional master save.                       |
-| [`[id]/assign-activities/route.js`](../../../../../../src/app/api/projects/%5Bid%5D/assign-activities/route.js) | Bulk assignment read, create, reassign, delete.                              |
-| [`[id]/followups/route.js`](../../../../../../src/app/api/projects/%5Bid%5D/followups/route.js)                 | Project discussion rows.                                                     |
-| [`[id]/member-details/route.ts`](../../../../../../src/app/api/projects/%5Bid%5D/member-details/route.ts)       | Member assumptions, query log, lessons learnt, and discussion contributions. |
-| [`[id]/work-logs/route.js`](../../../../../../src/app/api/projects/%5Bid%5D/work-logs/route.js)                 | Day-wise effective logged work, grouped by user.                             |
-| [`[id]/team/route.ts`](../../../../../../src/app/api/projects/%5Bid%5D/team/route.ts)                           | Named team operation under a row lock.                                       |
-| [`[id]/client-deployments/route.ts`](../../../../../../src/app/api/projects/%5Bid%5D/client-deployments/route.ts) | Client Deployments and monthly Client-Confirmed Hours for one project (#519). |
-| [`[id]/status/route.js`](../../../../../../src/app/api/projects/%5Bid%5D/status/route.js)                       | Lifecycle or board-column status move.                                       |
-| [`[id]/invoice/route.js`](../../../../../../src/app/api/projects/%5Bid%5D/invoice/route.js)                     | Project invoices and ATS/I numbering.                                        |
-| [`[id]/quotation/route.js`](../../../../../../src/app/api/projects/%5Bid%5D/quotation/route.js)                 | Project quotation and ATSPL/Q numbering.                                     |
-| [`[id]/purchase-order/route.js`](../../../../../../src/app/api/projects/%5Bid%5D/purchase-order/route.js)       | Canonical Project orders through `src/lib/company-expenditure`.              |
-| [`[id]/init-data/route.js`](../../../../../../src/app/api/projects/%5Bid%5D/init-data/route.js)                 | Reference-master payload for the edit screen.                                |
+| Route file                                                                                                        | Use                                                                                                                                       |
+| ----------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| [`route.js`](../../../../../../src/app/api/projects/route.js)                                                     | `GET` all openable Projects; `POST` create; `DELETE ?id=` soft delete.                                                                    |
+| [`list/route.js`](../../../../../../src/app/api/projects/list/route.js)                                           | Filtered list page payload plus stats.                                                                                                    |
+| [`mom-upload/route.js`](../../../../../../src/app/api/projects/mom-upload/route.js)                               | Upload or inline-serve a Minutes-of-Meeting attachment.                                                                                   |
+| [`[id]/route.js`](../../../../../../src/app/api/projects/%5Bid%5D/route.js)                                       | Detail, one-section `PUT`, soft delete.                                                                                                   |
+| [`[id]/detail/route.js`](../../../../../../src/app/api/projects/%5Bid%5D/detail/route.js)                         | Edit-screen payload; `no-store`.                                                                                                          |
+| [`[id]/activities/route.js`](../../../../../../src/app/api/projects/%5Bid%5D/activities/route.js)                 | Project activity CRUD, including optional master save.                                                                                    |
+| [`[id]/assign-activities/route.js`](../../../../../../src/app/api/projects/%5Bid%5D/assign-activities/route.js)   | Bulk assignment read, create, reassign, delete.                                                                                           |
+| [`[id]/followups/route.js`](../../../../../../src/app/api/projects/%5Bid%5D/followups/route.js)                   | Project discussion rows.                                                                                                                  |
+| [`[id]/member-details/route.ts`](../../../../../../src/app/api/projects/%5Bid%5D/member-details/route.ts)         | Member assumptions, query log, lessons learnt, and discussion contributions.                                                              |
+| [`[id]/work-logs/route.js`](../../../../../../src/app/api/projects/%5Bid%5D/work-logs/route.js)                   | Day-wise effective logged work, grouped by user.                                                                                          |
+| [`[id]/team/route.ts`](../../../../../../src/app/api/projects/%5Bid%5D/team/route.ts)                             | Named team operation under a row lock.                                                                                                    |
+| [`[id]/client-deployments/route.ts`](../../../../../../src/app/api/projects/%5Bid%5D/client-deployments/route.ts) | Client Deployments and monthly Client-Confirmed Hours for one project (#519).                                                             |
+| [`[id]/deputation-billing/route.ts`](../../../../../../src/app/api/projects/%5Bid%5D/deputation-billing/route.ts) | Dated Client Billing Rates and the independent project/work-month billing close (#521); `payroll:read` alone gates wage/cost/margin keys. |
+| [`[id]/status/route.js`](../../../../../../src/app/api/projects/%5Bid%5D/status/route.js)                         | Lifecycle or board-column status move.                                                                                                    |
+| [`[id]/invoice/route.js`](../../../../../../src/app/api/projects/%5Bid%5D/invoice/route.js)                       | Project invoices and ATS/I numbering.                                                                                                     |
+| [`[id]/quotation/route.js`](../../../../../../src/app/api/projects/%5Bid%5D/quotation/route.js)                   | Project quotation and ATSPL/Q numbering.                                                                                                  |
+| [`[id]/purchase-order/route.js`](../../../../../../src/app/api/projects/%5Bid%5D/purchase-order/route.js)         | Canonical Project orders through `src/lib/company-expenditure`.                                                                           |
+| [`[id]/init-data/route.js`](../../../../../../src/app/api/projects/%5Bid%5D/init-data/route.js)                   | Reference-master payload for the edit screen.                                                                                             |
 
 ## Access boundary
 
 - `requireProjectAccess` in [`server.ts`](../../../../../../src/lib/project-rights/server.ts) resolves the session user, finds the project by `project_id`, `id`, or `project_code`, loads the stored Lead policy, and computes `ProjectRights`. Unknown, out-of-scope, and deleted targets all return the same 403 body so existence stays hidden. A missing session is 401.
 - The browser consumers live under `src/app/projects/` (list, detail, edit form), `src/components/ProjectActivityTab.jsx`, `src/components/ActivityAssignmentModal.jsx`, and `src/components/projects/ProjectMemberDetails.tsx`.
 - Project Team membership opens the workspace. Activity assignment alone does not. Explicit `projects:*` grants carry `led`, `assigned`, or `all` scopes.
-- The response carries `rights`; `filterProjectForRights` removes unreadable sections and all five protected commercial columns (`budget`, `project_value`, `cost_to_company`, `profitability_estimate`, `actual_profit_loss`) as absent keys.
+- The response carries `rights`; `filterProjectForRights` removes unreadable sections and all five protected commercial columns (`budget`, `project_value`, `cost_to_company`, `profitability_estimate`, `actual_profit_loss`) as absent keys. For readers without `payroll:read`, it also deep-strips legacy manhours wage keys (`rate_employee`, `rate_company`, `salary_type`, entry `rate`) from `project_manhours_list` while keeping client rates and hours.
 - `GET /api/projects` and `/api/projects/list` use `getCurrentUser`, then filter rows through `resolveProjectRights`. They do not require a global `projects:read`; a relationship or scoped grant is enough.
 - Financial document routes require both the document resource grant and the matching `rights.financialAreas` flag. A denied area and a denied project share the same 403.
 - Client deployments split authority deliberately: reads and hour entry use the `project_manhours` section rights, while HR confirmation additionally requires `payroll:update`. Neither surface carries wages, employee cost, client rates or margin. Writes are named operations (`create_deployment`, `record_hours`, `confirm_report`) validated before one READ COMMITTED transaction that locks the month's Payroll Run first (refusing finalized/paid months, including creation over any finalized month in its range), then employee, deployments, reports — the order payroll finalization (#520) and billing close (#521) reuse.
+- Deputation billing (`deputation-billing/route.ts`) splits authority further: reads use `project_manhours` read or the invoice financial area; rate entry (`set_rate`) uses `project_manhours` edit or Finance (`invoices:update` plus `financialAreas.invoice`); close (`close`) is Finance-only. Wage, employee cost and margin keys exist only for `payroll:read` actors — other readers receive rows without those keys at all. Writes lock run row, then project row (`lockDeputationBillingProjectRow`), employees ascending, deployments, reports, then rates/close; billing may proceed after payroll finalization, and rate revisions into closed periods are refused.
 
 ## Section saves and lifecycle
 
 - `PUT /api/projects/[id]` accepts `{ section, values }` only. `values` must be an object. The section must be a work section or `commercial`; fields are checked against that section's write map in [`section-save.ts`](../../../../../../src/lib/project-rights/section-save.ts).
 - Rich text (`description`, `additional_scope`, `scope_of_work`) is sanitized before validation, so only sanitized text is stored or echoed.
 - `status`, `project_team`, and protected commercial columns cannot be written through a work section. They return typed codes such as `UNKNOWN_FIELD`, `SECTION_NOT_WRITABLE`, or `PROTECTED_FIELD`.
+- A `project_manhours` save runs under a `SELECT ... FOR UPDATE` lock on the project row: stored wages of matched rows are restored into the sanitized payload, and a wage set or change without `payroll:update` rolls back with `PROTECTED_FIELD`. Section editors without payroll grants still save client rates and hours freely.
 - Status is a separate command: entering Completed needs `close`, leaving Completed needs `reopen`, and a non-completed board move needs project-details edit. A close grant cannot reopen and an update grant cannot close.
 - Team changes accept only `operation`, `member`, `memberId`, `role`, and `replacementLeadId`. The route locks the stored row, recomputes rights against the locked team, enforces role vocabulary, and refuses last-lead removal without a replacement.
 - Delete soft-deletes by the resolved row key. A zero-row update returns the generic 403, not a success.
@@ -75,7 +78,7 @@ Most handlers resolve the target through one shared access helper, then enforce 
 
 ## Test evidence
 
-Route tests sit beside each handler: collection, list, mom-upload, detail, activities, followups, work logs, assignments, invoice, quotation, purchase-order, item route, status, team, client-deployments, and member-details. They assert 401/403 bodies, absent commercial keys, typed conflicts, row-lock refusal, and unchanged data after denial. `init-data` has no route test in this folder.
+Route tests sit beside each handler: collection, list, mom-upload, detail, activities, followups, work-logs, assignments, invoice, quotation, purchase-order, item route, status, team, client-deployments, deputation-billing, and member-details. They assert 401/403 bodies, absent commercial keys, typed conflicts, row-lock refusal, and unchanged data after denial. `init-data` has no route test in this folder.
 
 ## Related context
 

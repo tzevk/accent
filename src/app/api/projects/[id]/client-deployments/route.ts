@@ -354,6 +354,7 @@ export async function POST(
 				const report = await recordClientDeploymentHours(executor, {
 					deploymentId: prepared.deploymentId,
 					expectedProjectId: key.value,
+					projectKeyColumn: key.column,
 					month: prepared.month,
 					hours: prepared.hours,
 					actorUserId,
@@ -363,6 +364,7 @@ export async function POST(
 				const report = await confirmClientDeploymentReport(executor, {
 					deploymentId: prepared.deploymentId,
 					expectedProjectId: key.value,
+					projectKeyColumn: key.column,
 					month: prepared.month,
 					actorUserId,
 					expectedRevision: prepared.expectedRevision,

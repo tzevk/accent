@@ -138,6 +138,8 @@ interface Scenario {
 	listDeployments: Record<string, unknown>[];
 	listReports: Record<string, unknown>[];
 	payrollRunsByMonth: Record<string, string>;
+	/** YYYY-MM months whose client billing is closed (#521). */
+	closedBillingMonths: string[];
 	nextDeploymentId: number;
 	nextReportId: number;
 }
@@ -156,6 +158,7 @@ function resetScenario() {
 		listDeployments: [],
 		listReports: [],
 		payrollRunsByMonth: {},
+		closedBillingMonths: [],
 		nextDeploymentId: 501,
 		nextReportId: 901,
 	};
@@ -217,6 +220,34 @@ function installQueryDouble() {
 					status
 						? [{ id: 55, month: monthNum, year, run_number: 1, status }]
 						: [],
+					[],
+				];
+			}
+			if (sqlText.includes('FROM client_billing_closes')) {
+				const binds = (params ?? []) as unknown[];
+				if (sqlText.includes('BETWEEN')) {
+					const [, startNum, endNum] = binds as [number, number, number];
+					const rows = scenario.closedBillingMonths
+						.filter((key) => {
+							const num = Number(key.replace('-', ''));
+							return num >= startNum && num <= endNum;
+						})
+						.sort()
+						.map((key) => {
+							const [y, m] = key.split('-');
+							return { work_year: Number(y), work_month: Number(m) };
+						});
+					return [rows, []];
+				}
+				const [projectId, workYear, workMonth] = binds as [
+					number,
+					number,
+					number,
+				];
+				void projectId;
+				const key = `${workYear}-${String(workMonth).padStart(2, '0')}`;
+				return [
+					scenario.closedBillingMonths.includes(key) ? [{ id: 1 }] : [],
 					[],
 				];
 			}
@@ -357,7 +388,10 @@ describe('/api/projects/[id]/client-deployments', () => {
 				hours: '160.00',
 				revision: 2,
 				confirmed_by: 44,
-				confirmed_at: new Date('2026-05-06T09:00:00.000Z'),
+				// MariaDB rendering (no ISO `T`/zone, no fractional seconds),
+				// unlike the ISO string the expectation below hashes with:
+				// neither rendering is fingerprint identity.
+				confirmed_at: '2026-05-06 09:00:00',
 			}),
 		];
 
@@ -466,12 +500,18 @@ describe('/api/projects/[id]/client-deployments', () => {
 		const runLockAt = stringSqlOrder.findIndex((sqlText) =>
 			sqlText.includes('FROM payroll_runs')
 		);
+		const projectLockAt = stringSqlOrder.findIndex(
+			(sqlText) =>
+				sqlText.includes('FROM projects') && sqlText.includes('FOR UPDATE')
+		);
 		const employeeLockAt = stringSqlOrder.findIndex(
 			(sqlText) =>
 				sqlText.includes('FROM employees') && sqlText.includes('FOR UPDATE')
 		);
 		expect(runLockAt).toBeGreaterThanOrEqual(0);
-		expect(employeeLockAt).toBeGreaterThan(runLockAt);
+		// Shared lock order: run -> project -> employee -> deployments.
+		expect(projectLockAt).toBeGreaterThan(runLockAt);
+		expect(employeeLockAt).toBeGreaterThan(projectLockAt);
 		const deploymentLockAt = stringSqlOrder.findIndex(
 			(sqlText) =>
 				sqlText.includes('FROM client_deployments') &&
@@ -479,6 +519,119 @@ describe('/api/projects/[id]/client-deployments', () => {
 		);
 		expect(employeeLockAt).toBeGreaterThanOrEqual(0);
 		expect(deploymentLockAt).toBeGreaterThan(employeeLockAt);
+	});
+
+	it('creates a deployment under the baseline project_id key layout', async () => {
+		// Baseline projects table has no `id` column: auth resolves the
+		// project identity from `project_id`, and the step-0b project lock
+		// must select that same schema-resolved column (`project_id AS id`)
+		// instead of an unconditional `id` that does not exist there.
+		mockExecute.mockImplementation(async (sqlText: string) =>
+			sqlText.includes('FROM projects p')
+				? [
+						[
+							{
+								project_id: 10,
+								project_code: 'CODE-10',
+								name: 'Alpha Project',
+								status: 'Ongoing',
+								project_team: '[]',
+							},
+						],
+						[],
+					]
+				: [[], []]
+		);
+		scenario.deploymentsByEmployee = [];
+
+		const response = await POST(
+			request({
+				operation: 'create_deployment',
+				employee_id: 77,
+				start_month: '2026-04',
+				end_month: '2026-09',
+			}),
+			params()
+		);
+		const body = await response.json();
+
+		expect(response.status).toBe(200);
+		expect(body.data.deployment).toMatchObject({
+			employee_id: 77,
+			project_id: 10,
+		});
+		expect(
+			stringSqlOrder.some((sqlText) =>
+				sqlText.includes(
+					'SELECT project_id AS id FROM projects WHERE project_id = ?'
+				)
+			)
+		).toBe(true);
+		expect(drizzleWrites[0]?.binds).toEqual([
+			77,
+			10,
+			'2026-04-01',
+			'2026-09-01',
+			42,
+		]);
+	});
+
+	it('records and confirms under the baseline project_id key layout', async () => {
+		// Same baseline auth identity as the creation case: record and
+		// confirm must pass the auth-resolved column to the project lock.
+		mockExecute.mockImplementation(async (sqlText: string) =>
+			sqlText.includes('FROM projects p')
+				? [
+						[
+							{
+								project_id: 10,
+								project_code: 'CODE-10',
+								name: 'Alpha Project',
+								status: 'Ongoing',
+								project_team: '[]',
+							},
+						],
+						[],
+					]
+				: [[], []]
+		);
+		scenario.reportForMonth = reportRow({ hours: '40.00', revision: 1 });
+
+		const recordResponse = await POST(
+			request({
+				operation: 'record_hours',
+				deployment_id: 501,
+				month: '2026-04',
+				hours: 40,
+			}),
+			params()
+		);
+		expect(recordResponse.status).toBe(200);
+
+		mockGetCurrentUser.mockResolvedValue(hrEditor);
+		const confirmResponse = await POST(
+			request({
+				operation: 'confirm_report',
+				deployment_id: 501,
+				month: '2026-04',
+				// The double returns the same revision-1 row for both calls.
+				expected_revision: 1,
+			}),
+			params()
+		);
+		expect(confirmResponse.status).toBe(200);
+
+		const projectLockSql = stringSqlOrder.filter((sqlText) =>
+			sqlText.includes('FROM projects')
+		);
+		expect(projectLockSql.length).toBeGreaterThanOrEqual(2);
+		expect(
+			projectLockSql.every((sqlText) =>
+				sqlText.includes(
+					'SELECT project_id AS id FROM projects WHERE project_id = ?'
+				)
+			)
+		).toBe(true);
 	});
 
 	it('refuses an overlapping deployment with 409 and writes nothing', async () => {
@@ -848,6 +1001,103 @@ describe('/api/projects/[id]/client-deployments', () => {
 		expect(mockCommit).toHaveBeenCalledTimes(1);
 	});
 
+	it('keeps one fingerprint across POST and GET timestamp renderings', async () => {
+		mockGetCurrentUser.mockResolvedValue(hrEditor);
+		scenario.reportForMonth = reportRow({ hours: '160.00', revision: 2 });
+
+		const unconfirmedFingerprint = clientDeploymentFingerprint({
+			deployment_id: 501,
+			employee_id: 77,
+			project_id: 10,
+			month_key: '2026-04',
+			hours: 160,
+			revision: 2,
+			confirmed_by: null,
+			confirmed_at: null,
+			entered_by: 42,
+		});
+
+		const confirmed = await POST(
+			request({
+				operation: 'confirm_report',
+				deployment_id: 501,
+				month: '2026-04',
+				expected_revision: 2,
+			}),
+			params()
+		);
+		const confirmedBody = await confirmed.json();
+
+		expect(confirmed.status).toBe(200);
+		expect(confirmedBody.data.report.state).toBe('confirmed');
+		// Confirming changes the evidence hash...
+		expect(confirmedBody.data.report.fingerprint).not.toBe(
+			unconfirmedFingerprint
+		);
+		// ...and the JS-stamped POST fingerprint is the same identity a
+		// MariaDB-rendered read produces (no ISO `T`/zone, second precision).
+		expect(confirmedBody.data.report.fingerprint).toBe(
+			clientDeploymentFingerprint({
+				deployment_id: 501,
+				employee_id: 77,
+				project_id: 10,
+				month_key: '2026-04',
+				hours: 160,
+				revision: 2,
+				confirmed_by: 44,
+				confirmed_at: '2026-04-06 09:12:34',
+				entered_by: 42,
+			})
+		);
+
+		scenario.listDeployments = [
+			{
+				...deploymentRow(),
+				employee_code: 'EMP077',
+				first_name: 'Asha',
+				last_name: 'Rao',
+				email: 'asha@example.com',
+			},
+		];
+		scenario.listReports = [
+			reportRow({
+				hours: '160.00',
+				revision: 2,
+				entered_at: '2026-04-05 10:00:00',
+				confirmed_by: 44,
+				confirmed_at: '2026-04-06 09:12:34',
+				updated_at: '2026-04-06 09:12:34',
+			}),
+		];
+		const listed = await GET(request(null, 'GET'), params());
+		const listedBody = await listed.json();
+		const [deployment] = listedBody.data.deployments;
+		const [april] = deployment.expected_months;
+		expect(april).toMatchObject({
+			month_key: '2026-04',
+			state: 'confirmed',
+			hours: 160,
+			revision: 2,
+			confirmed_by: 44,
+		});
+		expect(april.fingerprint).toBe(confirmedBody.data.report.fingerprint);
+
+		// A later hours edit is still stale evidence, not a rendering quirk.
+		expect(
+			clientDeploymentFingerprint({
+				deployment_id: 501,
+				employee_id: 77,
+				project_id: 10,
+				month_key: '2026-04',
+				hours: 120.5,
+				revision: 3,
+				confirmed_by: null,
+				confirmed_at: null,
+				entered_by: 42,
+			})
+		).not.toBe(april.fingerprint);
+	});
+
 	it('refuses confirmation of a stale revision', async () => {
 		mockGetCurrentUser.mockResolvedValue(hrEditor);
 		scenario.reportForMonth = reportRow({ revision: 3 });
@@ -907,6 +1157,132 @@ describe('/api/projects/[id]/client-deployments', () => {
 		expect(response.status).toBe(422);
 		expect(body.code).toBe('report_missing');
 		expect(mockRollback).toHaveBeenCalledTimes(1);
+		expect(drizzleWrites).toHaveLength(0);
+	});
+
+	it('refuses hour entry for a billing-closed month even when payroll is still open', async () => {
+		// Billing closed first (#521): payroll run is only a draft, so the
+		// billing close alone must freeze the shared hours.
+		scenario.closedBillingMonths = ['2026-04'];
+		scenario.payrollRunsByMonth = { '2026-04': 'draft' };
+		scenario.reportForMonth = reportRow({
+			hours: '160.00',
+			revision: 2,
+			confirmed_by: 44,
+			confirmed_at: new Date('2026-04-06T09:00:00.000Z'),
+		});
+
+		const response = await POST(
+			request({
+				operation: 'record_hours',
+				deployment_id: 501,
+				month: '2026-04',
+				hours: 10,
+			}),
+			params()
+		);
+		const body = await response.json();
+
+		expect(response.status).toBe(409);
+		expect(body.code).toBe('billing_closed');
+		expect(body.error).toContain('2026-04');
+		expect(mockRollback).toHaveBeenCalledTimes(1);
+		expect(mockCommit).not.toHaveBeenCalled();
+		expect(drizzleWrites).toHaveLength(0);
+	});
+
+	it('refuses confirmation for a billing-closed month even when payroll is still open', async () => {
+		mockGetCurrentUser.mockResolvedValue(hrEditor);
+		scenario.closedBillingMonths = ['2026-04'];
+		scenario.payrollRunsByMonth = { '2026-04': 'draft' };
+		scenario.reportForMonth = reportRow({ hours: '40.00', revision: 1 });
+
+		const response = await POST(
+			request({
+				operation: 'confirm_report',
+				deployment_id: 501,
+				month: '2026-04',
+			}),
+			params()
+		);
+		const body = await response.json();
+
+		expect(response.status).toBe(409);
+		expect(body.code).toBe('billing_closed');
+		expect(body.error).toContain('2026-04');
+		expect(mockRollback).toHaveBeenCalledTimes(1);
+		expect(mockCommit).not.toHaveBeenCalled();
+		expect(drizzleWrites).toHaveLength(0);
+	});
+
+	it('still records hours for an open month beside a billing-closed month', async () => {
+		// No false positive: April billing is closed, May is untouched by
+		// either close, so May hours record normally under the shared
+		// run -> project -> employee lock order.
+		scenario.closedBillingMonths = ['2026-04'];
+		scenario.payrollRunsByMonth = { '2026-05': 'draft' };
+		scenario.reportForMonth = null;
+
+		const response = await POST(
+			request({
+				operation: 'record_hours',
+				deployment_id: 501,
+				month: '2026-05',
+				hours: 88,
+			}),
+			params()
+		);
+		const body = await response.json();
+
+		expect(response.status).toBe(200);
+		expect(body.data.report).toMatchObject({
+			month_key: '2026-05',
+			hours: 88,
+			state: 'unconfirmed',
+			revision: 1,
+		});
+		expect(mockCommit).toHaveBeenCalledTimes(1);
+
+		const runLockAt = stringSqlOrder.findIndex((sqlText) =>
+			sqlText.includes('FROM payroll_runs')
+		);
+		const projectLockAt = stringSqlOrder.findIndex(
+			(sqlText) =>
+				sqlText.includes('FROM projects') && sqlText.includes('FOR UPDATE')
+		);
+		const employeeLockAt = stringSqlOrder.findIndex(
+			(sqlText) =>
+				sqlText.includes('FROM employees') && sqlText.includes('FOR UPDATE')
+		);
+		expect(runLockAt).toBeGreaterThanOrEqual(0);
+		expect(projectLockAt).toBeGreaterThan(runLockAt);
+		expect(employeeLockAt).toBeGreaterThan(projectLockAt);
+	});
+
+	it('refuses deployment creation spanning a billing-closed month', async () => {
+		scenario.closedBillingMonths = ['2026-06'];
+		scenario.payrollRunsByMonth = {
+			'2026-04': 'draft',
+			'2026-06': 'draft',
+		};
+		scenario.deploymentsByEmployee = [];
+
+		const response = await POST(
+			request({
+				operation: 'create_deployment',
+				employee_id: 77,
+				start_month: '2026-04',
+				end_month: '2026-09',
+			}),
+			params()
+		);
+		const body = await response.json();
+
+		expect(response.status).toBe(409);
+		expect(body.code).toBe('billing_closed');
+		expect(body.error).toContain('2026-06');
+		expect(mockRollback).toHaveBeenCalledTimes(1);
+		expect(mockCommit).not.toHaveBeenCalled();
 		expect(drizzleWrites).toHaveLength(0);
 	});
 });

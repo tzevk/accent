@@ -4,6 +4,9 @@ import type * as ProjectRightsModule from '@/lib/project-rights';
 
 const mockExecute = vi.fn();
 const mockRelease = vi.fn();
+const mockBeginTransaction = vi.fn();
+const mockCommit = vi.fn();
+const mockRollback = vi.fn();
 const mockDbConnect = vi.fn();
 const mockGetCurrentUser = vi.fn();
 const mockGetTableColumns = vi.fn();
@@ -13,6 +16,9 @@ const mockLoadLeadPolicy = vi.fn();
 const mockDb = {
 	execute: mockExecute,
 	release: mockRelease,
+	beginTransaction: mockBeginTransaction,
+	commit: mockCommit,
+	rollback: mockRollback,
 };
 
 vi.mock('@/utils/database', () => ({
@@ -154,6 +160,42 @@ describe('GET /api/projects/[id] project-rights sweep', () => {
 		expect(body.data).not.toHaveProperty('project_activities_list');
 	});
 
+	it('strips manhours wages from the direct API response without payroll:read', async () => {
+		mockGetCurrentUser.mockResolvedValue(lead);
+		mockExecute.mockResolvedValueOnce([[leadManhoursProject], []]);
+
+		const response = await GET(request(), params());
+		const body = await response.json();
+
+		expect(response.status).toBe(200);
+		const rows = body.data.project_manhours_list;
+		expect(rows).toHaveLength(3);
+		expect(Object.hasOwn(rows[0], 'rate_employee')).toBe(false);
+		expect(Object.hasOwn(rows[0], 'salary_type')).toBe(false);
+		expect(rows[0].rate_client).toBe('450');
+		expect(rows[0].monthly_hours).toEqual({ apr: 10 });
+		expect(Object.hasOwn(rows[1], 'rate_company')).toBe(false);
+		expect(rows[1].rate_accent).toBe('400');
+		expect(Object.hasOwn(rows[2].entries[0], 'rate')).toBe(false);
+		expect(rows[2].entries[0].hours).toBe(8);
+		expect(body.rights.payroll).toEqual({ read: false, update: false });
+	});
+
+	it('returns manhours wages to a payroll:read holder', async () => {
+		mockGetCurrentUser.mockResolvedValue(payrollReader);
+		mockExecute.mockResolvedValueOnce([[leadManhoursProject], []]);
+
+		const response = await GET(request(), params());
+		const body = await response.json();
+
+		expect(response.status).toBe(200);
+		const rows = body.data.project_manhours_list;
+		expect(rows[0].rate_employee).toBe('300');
+		expect(rows[1].rate_company).toBe('250');
+		expect(rows[2].entries[0].rate).toBe('200');
+		expect(body.rights.payroll).toEqual({ read: true, update: false });
+	});
+
 	it('removes read for a hidden section and edit for a view-only section', async () => {
 		mockGetCurrentUser.mockResolvedValue(lead);
 		mockLoadLeadPolicy.mockResolvedValue({
@@ -188,6 +230,52 @@ const leadProject = {
 	project_team: JSON.stringify([{ user_id: 7, role: 'Project Lead' }]),
 };
 
+const manhoursStored = [
+	{
+		id: 1,
+		employee_id: 'E1',
+		employee_name: 'Asha',
+		salary_type: 'monthly',
+		rate_employee: '300',
+		rate_client: '450',
+		monthly_hours: { apr: 10 },
+	},
+	{
+		id: 2,
+		employee_name: 'Bala',
+		rate_company: '250',
+		rate_accent: '400',
+		monthly_hours: { apr: 5 },
+	},
+	{
+		month: '2026-04',
+		entries: [
+			{
+				id: 3,
+				employee_name: 'Chet',
+				salary_type: 'hourly',
+				rate: '200',
+				hours: 8,
+			},
+		],
+	},
+];
+
+const leadManhoursProject = {
+	...leadProject,
+	project_manhours_list: JSON.stringify(manhoursStored),
+};
+
+const payrollReader = {
+	...lead,
+	merged_permissions: ['payroll:read'],
+};
+
+const payrollUpdater = {
+	...lead,
+	merged_permissions: ['payroll:update'],
+};
+
 const commercialEditor = {
 	...lead,
 	field_permissions: {
@@ -219,6 +307,9 @@ describe('PUT /api/projects/[id] section-scoped saves', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		mockDbConnect.mockResolvedValue(mockDb);
+		mockBeginTransaction.mockResolvedValue(undefined);
+		mockCommit.mockResolvedValue(undefined);
+		mockRollback.mockResolvedValue(undefined);
 		mockGetCurrentUser.mockResolvedValue(lead);
 		mockGetTableColumns.mockResolvedValue(
 			new Set(['project_id', 'id', 'project_code', 'project_team'])
@@ -543,6 +634,227 @@ describe('PUT /api/projects/[id] section-scoped saves', () => {
 
 		expect(response.status).toBe(403);
 		expect(mockExecute).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe('PUT /api/projects/[id] manhours wage preservation', () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+		// Flush any unconsumed `mockResolvedValueOnce` queue left by earlier
+		// suites: `clearAllMocks` keeps queued once-values, and a leftover
+		// result would be consumed as the project row by the next test.
+		mockExecute.mockReset();
+		mockDbConnect.mockResolvedValue(mockDb);
+		mockBeginTransaction.mockResolvedValue(undefined);
+		mockCommit.mockResolvedValue(undefined);
+		mockRollback.mockResolvedValue(undefined);
+		mockGetCurrentUser.mockResolvedValue(lead);
+		mockGetTableColumns.mockResolvedValue(
+			new Set(['project_id', 'id', 'project_code', 'project_team'])
+		);
+		mockLoadLeadPolicy.mockResolvedValue({ sections: {} });
+	});
+
+	// Queue exactly what the locked path consumes per outcome: the access
+	// read and the `FOR UPDATE` select are always consumed; the UPDATE
+	// result is queued only by success-path tests via `queueUpdateResult`.
+	// Queuing an unconsumed once-value would leak into the next suite.
+	function queueManhoursSave() {
+		mockExecute
+			.mockResolvedValueOnce([[leadManhoursProject], []])
+			.mockResolvedValueOnce([
+				[
+					{
+						project_manhours_list: JSON.stringify(manhoursStored),
+					},
+				],
+				[],
+			]);
+	}
+
+	function queueUpdateResult() {
+		mockExecute.mockResolvedValueOnce([{ affectedRows: 1 }, []]);
+	}
+
+	function updates() {
+		return mockExecute.mock.calls.filter(([sql]) =>
+			String(sql).startsWith('UPDATE projects')
+		);
+	}
+
+	it('preserves stored wages on a sanitized save and commits under lock', async () => {
+		queueManhoursSave();
+		queueUpdateResult();
+
+		const response = await PUT(
+			putRequest({
+				section: 'project_manhours',
+				values: {
+					project_manhours_list: [
+						{
+							id: 1,
+							employee_id: 'E1',
+							employee_name: 'Asha',
+							rate_client: '500',
+							monthly_hours: { apr: 12 },
+						},
+						{
+							id: 2,
+							employee_name: 'Bala',
+							rate_accent: '425',
+							monthly_hours: { apr: 6 },
+						},
+					],
+				},
+			}),
+			params()
+		);
+
+		expect(response.status).toBe(200);
+		expect(mockBeginTransaction).toHaveBeenCalledTimes(1);
+		expect(mockCommit).toHaveBeenCalledTimes(1);
+		expect(mockRollback).not.toHaveBeenCalled();
+		const [lockSql] = mockExecute.mock.calls[1];
+		expect(String(lockSql)).toContain('FOR UPDATE');
+		expect(updates()).toHaveLength(1);
+		const [sql, queryParams] = mockExecute.mock.calls[2];
+		expect(String(sql)).toMatch(
+			/^UPDATE projects SET project_manhours_list = \?/
+		);
+		const saved = JSON.parse(queryParams[0] as string);
+		// Staff edits land; wages they never saw survive untouched.
+		expect(saved[0].rate_client).toBe('500');
+		expect(saved[0].monthly_hours).toEqual({ apr: 12 });
+		expect(saved[0].rate_employee).toBe('300');
+		expect(saved[0].salary_type).toBe('monthly');
+		expect(saved[1].rate_company).toBe('250');
+		expect(saved[1].rate_accent).toBe('425');
+		expect(queryParams[1]).toBe(10);
+	});
+
+	it('rejects a hostile wage change and writes nothing', async () => {
+		queueManhoursSave();
+
+		const response = await PUT(
+			putRequest({
+				section: 'project_manhours',
+				values: {
+					project_manhours_list: [
+						{
+							id: 1,
+							employee_name: 'Asha',
+							rate_employee: '999',
+							rate_client: '450',
+							monthly_hours: { apr: 10 },
+						},
+					],
+				},
+			}),
+			params()
+		);
+		const body = await response.json();
+
+		expect(response.status).toBe(403);
+		expect(body.code).toBe('PROTECTED_FIELD');
+		expect(body.field).toBe('rate_employee');
+		expect(updates()).toHaveLength(0);
+		expect(mockRollback).toHaveBeenCalledTimes(1);
+		expect(mockCommit).not.toHaveBeenCalled();
+	});
+
+	it('rejects a wage set on a new row by project staff', async () => {
+		queueManhoursSave();
+
+		const response = await PUT(
+			putRequest({
+				section: 'project_manhours',
+				values: {
+					project_manhours_list: [
+						{
+							id: 99,
+							employee_name: 'New Person',
+							rate_employee: '100',
+							rate_client: '200',
+							monthly_hours: { apr: 1 },
+						},
+					],
+				},
+			}),
+			params()
+		);
+
+		expect(response.status).toBe(403);
+		expect(updates()).toHaveLength(0);
+		expect(mockRollback).toHaveBeenCalledTimes(1);
+	});
+
+	it('refuses a wage change from a payroll:read-only holder', async () => {
+		mockGetCurrentUser.mockResolvedValue(payrollReader);
+		queueManhoursSave();
+
+		const response = await PUT(
+			putRequest({
+				section: 'project_manhours',
+				values: {
+					project_manhours_list: [
+						{
+							id: 1,
+							employee_name: 'Asha',
+							rate_employee: '999',
+							rate_client: '450',
+							monthly_hours: { apr: 10 },
+						},
+					],
+				},
+			}),
+			params()
+		);
+
+		expect(response.status).toBe(403);
+		expect(updates()).toHaveLength(0);
+	});
+
+	it('lets a payroll:update holder change wages while preserving the rest', async () => {
+		mockGetCurrentUser.mockResolvedValue(payrollUpdater);
+		queueManhoursSave();
+		queueUpdateResult();
+
+		const response = await PUT(
+			putRequest({
+				section: 'project_manhours',
+				values: {
+					project_manhours_list: [
+						{
+							id: 1,
+							employee_name: 'Asha',
+							rate_employee: '350',
+							rate_client: '450',
+							monthly_hours: { apr: 10 },
+						},
+						{
+							id: 2,
+							employee_name: 'Bala',
+							rate_accent: '400',
+							monthly_hours: { apr: 5 },
+						},
+						{
+							month: '2026-04',
+							entries: [{ id: 3, employee_name: 'Chet', hours: 9 }],
+						},
+					],
+				},
+			}),
+			params()
+		);
+
+		expect(response.status).toBe(200);
+		expect(mockCommit).toHaveBeenCalledTimes(1);
+		const [, queryParams] = mockExecute.mock.calls[2];
+		const saved = JSON.parse(queryParams[0] as string);
+		expect(saved[0].rate_employee).toBe('350');
+		expect(saved[1].rate_company).toBe('250');
+		expect(saved[2].entries[0].rate).toBe('200');
+		expect(saved[2].entries[0].hours).toBe(9);
 	});
 });
 

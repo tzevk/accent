@@ -207,11 +207,12 @@ test('payroll review separates current attendance from recorded money', async ({
 		storedCountPattern(review.employee.slip.snapshot.daysPresent)
 	);
 
+	// Earnings & Deductions carries gross and total deductions; net pay is
+	// asserted in its own tab below, not here.
 	const earnings = await openSlipTab(page, 'Earnings & Deductions');
 	for (const amount of [
 		review.expected.money.gross,
 		review.expected.money.totalDeductions,
-		review.expected.money.netSal,
 	]) {
 		await expect(earnings).toContainText(storedMoneyPattern(amount));
 	}

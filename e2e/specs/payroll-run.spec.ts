@@ -161,7 +161,7 @@ test('finalizing an eligible draft month locks the saved employee roster', async
 	).toBeVisible();
 	await expect(
 		completeness.getByText(
-			`₹${currencyLabel(45_000)} unpaid · 1 employee pending`,
+			`${currencyLabel(45_000)} unpaid · 1 employee pending`,
 			{ exact: true }
 		)
 	).toBeVisible();

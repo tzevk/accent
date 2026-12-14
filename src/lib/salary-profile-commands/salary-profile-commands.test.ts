@@ -31,6 +31,8 @@ interface FakeState {
 	canonical: Row[];
 	legacy: Row[];
 	use: Row[];
+	/** Rows of the closed-billing join read: project_id/work_year/work_month/month. */
+	billingClosed: Row[];
 	attendance: Row[];
 	audit: Array<{
 		entityType: string;
@@ -92,6 +94,7 @@ function createState(overrides: Partial<FakeState> = {}): FakeState {
 		canonical: [unusedAgreement()],
 		legacy: [],
 		use: [],
+		billingClosed: [],
 		attendance: [],
 		audit: [],
 		updates: [],
@@ -236,6 +239,9 @@ function fakeDb(state: FakeState) {
 			}
 			if (text.includes('FROM salary_structures')) {
 				return [state.legacy, undefined];
+			}
+			if (text.includes('client_billing_closes')) {
+				return [state.billingClosed, undefined];
 			}
 			if (text.includes('FROM employee_salary_payroll_use')) {
 				return [state.use, undefined];
@@ -2016,5 +2022,153 @@ describe('salary Contract-to-Payroll conversion (#518)', () => {
 		expect(state.updates).toHaveLength(0);
 		expect(state.audit).toHaveLength(0);
 		expect(state.canonical[0].salary_type).toBe('contract');
+	});
+});
+
+describe('salary command core — billing-closed deputation periods (#521)', () => {
+	const closedMonth = (overrides: Row = {}): Row => ({
+		project_id: 10,
+		work_year: 2026,
+		work_month: 11,
+		month: '2026-11-01',
+		...overrides,
+	});
+
+	it('refuses an in-place wage correction covering a billing-closed deployed month', async () => {
+		// Billing closed first: no payroll use exists yet, but the November
+		// agreement is the one covering the closed deputation month, so
+		// correcting its wage would reprice the closed period.
+		const state = createState({ billingClosed: [closedMonth()] });
+
+		const outcome = await runSalaryCommand(
+			fakeDb(state),
+			{ ...correctionInput, pay_basis: 'hourly', hourly_wage: 950 },
+			{ actorId: 9, now: NOW }
+		);
+
+		expect(outcome.ok).toBe(false);
+		if (outcome.ok) throw new Error('expected billing-closed conflict');
+		expect(outcome.code).toBe('protected');
+		expect(outcome.details).toMatchObject({
+			reason: 'billing_closed',
+			month: '2026-11-01',
+			project_id: 10,
+		});
+		expect(state.updates).toHaveLength(0);
+		expect(state.inserts).toHaveLength(0);
+		expect(state.audit).toHaveLength(0);
+		expect(Number(state.canonical[0].employer_cost)).toBe(26000);
+	});
+
+	it('refuses a wage revision taking effect in a billing-closed month', async () => {
+		const state = createState({
+			billingClosed: [closedMonth({ work_month: 12, month: '2026-12-01' })],
+		});
+
+		const outcome = await runSalaryCommand(
+			fakeDb(state),
+			{
+				operation: 'revise',
+				employee_id: EMPLOYEE_ID,
+				agreement_id: AGREEMENT_ID,
+				expected_timeline_version: 4,
+				effective_from: '2026-12-01',
+				salary_type: 'monthly',
+				employer_cost: 30000,
+				std_hours_per_day: 8,
+				pay_basis: 'hourly',
+				hourly_wage: 1100,
+			},
+			{ actorId: 9, now: NOW }
+		);
+
+		expect(outcome.ok).toBe(false);
+		if (outcome.ok) throw new Error('expected billing-closed conflict');
+		expect(outcome.code).toBe('protected');
+		expect(outcome.details).toMatchObject({
+			reason: 'billing_closed',
+			month: '2026-12-01',
+		});
+		expect(state.inserts).toHaveLength(0);
+		expect(state.audit).toHaveLength(0);
+		expect(state.canonical).toHaveLength(1);
+	});
+
+	it('still corrects a later agreement when only an earlier deployed month is billing-closed', async () => {
+		// No false positive: November billing is closed, but the December
+		// scheduled agreement does not cover November, so correcting it
+		// cannot affect the closed period.
+		const state = createState({
+			canonical: [
+				unusedAgreement({
+					effective_from: '2026-11-01',
+					effective_to: '2026-11-30',
+				}),
+				unusedAgreement({
+					id: 72,
+					effective_from: '2026-12-01',
+					effective_to: null,
+					employer_cost: '30000.00',
+				}),
+			],
+			billingClosed: [closedMonth()],
+		});
+
+		const outcome = await runSalaryCommand(
+			fakeDb(state),
+			{
+				...correctionInput,
+				agreement_id: 72,
+				effective_from: '2026-12-01',
+				employer_cost: 32000,
+			},
+			{ actorId: 9, now: NOW }
+		);
+
+		expect(outcome.ok).toBe(true);
+		if (!outcome.ok) throw new Error(outcome.message);
+		expect(outcome.agreement_id).toBe(72);
+		const corrected = state.canonical.find((row) => Number(row.id) === 72);
+		const november = state.canonical.find(
+			(row) => Number(row.id) === AGREEMENT_ID
+		);
+		expect(Number(corrected?.employer_cost)).toBe(32000);
+		expect(Number(november?.employer_cost)).toBe(26000);
+		expect(november?.effective_to).toBe('2026-11-30');
+	});
+
+	it('still revises from the month after a billing-closed month', async () => {
+		// No false positive: the revision starts 2026-12-01, after the
+		// closed November month it must not reprice; November keeps the
+		// predecessor agreement and its recorded end.
+		const state = createState({ billingClosed: [closedMonth()] });
+
+		const outcome = await runSalaryCommand(
+			fakeDb(state),
+			{
+				operation: 'revise',
+				employee_id: EMPLOYEE_ID,
+				agreement_id: AGREEMENT_ID,
+				expected_timeline_version: 4,
+				effective_from: '2026-12-01',
+				salary_type: 'monthly',
+				employer_cost: 30000,
+				std_hours_per_day: 8,
+				pay_basis: 'hourly',
+				hourly_wage: 1100,
+			},
+			{ actorId: 9, now: NOW }
+		);
+
+		expect(outcome.ok).toBe(true);
+		if (!outcome.ok) throw new Error(outcome.message);
+		expect(outcome.agreement_id).toBe(101);
+		const predecessor = state.canonical.find(
+			(row) => Number(row.id) === AGREEMENT_ID
+		);
+		expect(predecessor?.effective_to).toBe('2026-11-30');
+		expect(Number(predecessor?.employer_cost)).toBe(26000);
+		const successor = state.canonical.find((row) => Number(row.id) === 101);
+		expect(Number(successor?.hourly_wage)).toBe(1100);
 	});
 });

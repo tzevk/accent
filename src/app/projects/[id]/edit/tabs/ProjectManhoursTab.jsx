@@ -26,6 +26,10 @@ export default function ProjectManhoursTab({
 	employeesWithRates,
 	projectTeamMembers,
 	fetchAttendanceHours,
+	// Payroll figures (employee rate, employee cost, P&L) render only with
+	// payroll read (`rights.payroll.read` in EditProjectForm). Fails closed:
+	// omitting the prop hides them.
+	canReadPayroll = false,
 }) {
 	const [editingRowId, setEditingRowId] = useState(null);
 
@@ -248,12 +252,14 @@ export default function ProjectManhoursTab({
 								>
 									Salary Type
 								</th>
-								<th
-									className="text-center py-2 px-2 font-semibold text-gray-700 border-b border-gray-200 bg-blue-50"
-									style={{ minWidth: '90px' }}
-								>
-									RT/HR (Employee)
-								</th>
+								{canReadPayroll && (
+									<th
+										className="text-center py-2 px-2 font-semibold text-gray-700 border-b border-gray-200 bg-blue-50"
+										style={{ minWidth: '90px' }}
+									>
+										RT/HR (Employee)
+									</th>
+								)}
 								<th
 									className="text-center py-2 px-2 font-semibold text-gray-700 border-b border-gray-200 bg-blue-50"
 									style={{ minWidth: '90px' }}
@@ -275,25 +281,29 @@ export default function ProjectManhoursTab({
 								>
 									Total Hrs
 								</th>
-								<th
-									className="text-center py-2 px-2 font-semibold text-gray-700 border-b border-gray-200 bg-green-100"
-									style={{ minWidth: '100px' }}
-								>
-									Employee Cost
-								</th>
+								{canReadPayroll && (
+									<th
+										className="text-center py-2 px-2 font-semibold text-gray-700 border-b border-gray-200 bg-green-100"
+										style={{ minWidth: '100px' }}
+									>
+										Employee Cost
+									</th>
+								)}
 								<th
 									className="text-center py-2 px-2 font-semibold text-gray-700 border-b border-gray-200 bg-blue-100"
 									style={{ minWidth: '100px' }}
 								>
 									Company Billing
 								</th>
-								<th
-									className="text-center py-2 px-2 font-semibold text-gray-700 border-b border-gray-200 bg-gray-100"
-									style={{ minWidth: '100px' }}
-									title="Profit & Loss (Company Billing − Employee Cost)"
-								>
-									P&L
-								</th>
+								{canReadPayroll && (
+									<th
+										className="text-center py-2 px-2 font-semibold text-gray-700 border-b border-gray-200 bg-gray-100"
+										style={{ minWidth: '100px' }}
+										title="Profit & Loss (Company Billing − Employee Cost)"
+									>
+										P&L
+									</th>
+								)}
 								<th
 									className="text-center py-2 px-2 font-semibold text-gray-700 border-b border-gray-200"
 									style={{ width: '60px' }}
@@ -377,7 +387,12 @@ export default function ProjectManhoursTab({
 																							? ''
 																							: selectedEmp.id,
 																					salary_type: salaryType,
-																					rate_employee: selectedEmp.rate ?? '',
+																					// Without payroll read the roster carries no salary
+																					// rate; keep any stored row rate untouched instead
+																					// of overwriting it with a blank on save.
+																					rate_employee: canReadPayroll
+																						? (selectedEmp.rate ?? '')
+																						: (m.rate_employee ?? ''),
 																					rate_client: m.rate_client || '',
 																					monthly_hours: monthlyHoursData,
 																				}
@@ -414,29 +429,31 @@ export default function ProjectManhoursTab({
 												{empData.salary_type || 'monthly'}
 											</span>
 										</td>
-										<td className="py-2 px-1 text-center bg-blue-50/30">
-											<input
-												type="number"
-												value={empData.rate_employee ?? ''}
-												onChange={(e) =>
-													setProjectManhours((prev) =>
-														prev.map((m) =>
-															m.id === empData.id
-																? {
-																		...m,
-																		rate_employee: e.target.value,
-																	}
-																: m
+										{canReadPayroll && (
+											<td className="py-2 px-1 text-center bg-blue-50/30">
+												<input
+													type="number"
+													value={empData.rate_employee ?? ''}
+													onChange={(e) =>
+														setProjectManhours((prev) =>
+															prev.map((m) =>
+																m.id === empData.id
+																	? {
+																			...m,
+																			rate_employee: e.target.value,
+																		}
+																	: m
+															)
 														)
-													)
-												}
-												className="w-full text-[10px] px-1 py-0.5 border border-gray-200 rounded text-center focus:ring-1 focus:ring-blue-400 disabled:bg-transparent disabled:border-transparent"
-												placeholder="—"
-												min="0"
-												step="0.01"
-												disabled={editingRowId !== empData.id}
-											/>
-										</td>
+													}
+													className="w-full text-[10px] px-1 py-0.5 border border-gray-200 rounded text-center focus:ring-1 focus:ring-blue-400 disabled:bg-transparent disabled:border-transparent"
+													placeholder="—"
+													min="0"
+													step="0.01"
+													disabled={editingRowId !== empData.id}
+												/>
+											</td>
+										)}
 										<td className="py-2 px-1 text-center bg-blue-50/30">
 											<input
 												type="number"
@@ -454,7 +471,7 @@ export default function ProjectManhoursTab({
 													)
 												}
 												className="w-full text-[10px] px-1 py-0.5 border border-gray-200 rounded text-center focus:ring-1 focus:ring-blue-400 disabled:bg-transparent disabled:border-transparent"
-												placeholder="0"
+												placeholder="—"
 												min="0"
 												step="0.01"
 												disabled={editingRowId !== empData.id}
@@ -500,34 +517,38 @@ export default function ProjectManhoursTab({
 										<td className="py-2 px-2 text-center font-semibold text-purple-700 bg-purple-50/50">
 											{totalHrs.toFixed(1)}
 										</td>
-										<td className="py-2 px-2 text-center font-semibold text-green-700 bg-green-50/50">
-											{employeeRateKnown ? (
-												`₹${inrFormat(employeeCost)}`
-											) : (
-												<span
-													className="text-amber-700"
-													title="No usable salary rate for the project date; employee cost is unavailable, not zero."
-												>
-													—
-												</span>
-											)}
-										</td>
+										{canReadPayroll && (
+											<td className="py-2 px-2 text-center font-semibold text-green-700 bg-green-50/50">
+												{employeeRateKnown ? (
+													`₹${inrFormat(employeeCost)}`
+												) : (
+													<span
+														className="text-amber-700"
+														title="No usable salary rate for the project date; employee cost is unavailable, not zero."
+													>
+														—
+													</span>
+												)}
+											</td>
+										)}
 										<td className="py-2 px-2 text-center font-semibold text-blue-700 bg-blue-50/50">
 											₹{inrFormat(clientBilling)}
 										</td>
-										<td className="py-2 px-2 text-center bg-gray-50/50">
-											<span
-												className={`font-semibold ${
-													pl.gt(0)
-														? 'text-green-700'
-														: pl.lt(0)
-															? 'text-red-600'
-															: 'text-gray-400'
-												}`}
-											>
-												₹{inrFormat(pl)}
-											</span>
-										</td>
+										{canReadPayroll && (
+											<td className="py-2 px-2 text-center bg-gray-50/50">
+												<span
+													className={`font-semibold ${
+														pl.gt(0)
+															? 'text-green-700'
+															: pl.lt(0)
+																? 'text-red-600'
+																: 'text-gray-400'
+													}`}
+												>
+													₹{inrFormat(pl)}
+												</span>
+											</td>
+										)}
 										<td className="py-2 px-1 text-center">
 											<div className="flex items-center justify-center gap-1">
 												{editingRowId === empData.id ? (
@@ -572,7 +593,9 @@ export default function ProjectManhoursTab({
 									Grand Total
 								</td>
 								<td className="py-2 px-2 bg-green-100/50"></td>
-								<td className="py-2 px-2 bg-blue-100/50"></td>
+								{canReadPayroll && (
+									<td className="py-2 px-2 bg-blue-100/50"></td>
+								)}
 								<td className="py-2 px-2 bg-blue-100/50"></td>
 								{fyMonthKeys.map((month) => {
 									const monthTotal = add(
@@ -590,37 +613,41 @@ export default function ProjectManhoursTab({
 								<td className="py-2 px-2 text-center text-purple-800 bg-purple-200/50">
 									{totals.hours.toFixed(1)}
 								</td>
-								<td className="py-2 px-2 text-center text-green-800 bg-green-200/50">
-									₹{inrFormat(totals.employee)}
-									{unknownEmployeeRateCount > 0 && (
-										<span className="block text-[10px] font-normal text-amber-700">
-											Partial
-										</span>
-									)}
-								</td>
+								{canReadPayroll && (
+									<td className="py-2 px-2 text-center text-green-800 bg-green-200/50">
+										₹{inrFormat(totals.employee)}
+										{unknownEmployeeRateCount > 0 && (
+											<span className="block text-[10px] font-normal text-amber-700">
+												Partial
+											</span>
+										)}
+									</td>
+								)}
 								<td className="py-2 px-2 text-center text-blue-800 bg-blue-200/50">
 									₹{inrFormat(totals.client)}
 								</td>
-								<td className="py-2 px-2 text-center bg-gray-100/50">
-									<span
-										className={`font-semibold ${
-											totalPl.gt(0)
-												? 'text-green-800'
-												: totalPl.lt(0)
-													? 'text-red-700'
-													: 'text-gray-500'
-										}`}
-									>
-										₹{inrFormat(totalPl)}
-									</span>
-								</td>
+								{canReadPayroll && (
+									<td className="py-2 px-2 text-center bg-gray-100/50">
+										<span
+											className={`font-semibold ${
+												totalPl.gt(0)
+													? 'text-green-800'
+													: totalPl.lt(0)
+														? 'text-red-700'
+														: 'text-gray-500'
+											}`}
+										>
+											₹{inrFormat(totalPl)}
+										</span>
+									</td>
+								)}
 								<td className="py-2 px-1"></td>
 							</tr>
 						</tbody>
 					</table>
 				</div>
 
-				{unknownEmployeeRateCount > 0 && (
+				{canReadPayroll && unknownEmployeeRateCount > 0 && (
 					<p
 						role="status"
 						className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-relaxed text-amber-900"

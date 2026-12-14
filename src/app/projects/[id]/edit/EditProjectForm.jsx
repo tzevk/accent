@@ -83,6 +83,7 @@ import DocumentsIssuedTab from './tabs/DocumentsIssuedTab';
 import MeetingTab from './tabs/MeetingTab';
 import ProjectManhoursTab from './tabs/ProjectManhoursTab';
 import ClientDeploymentsPanel from './tabs/ClientDeploymentsPanel';
+import DeputationBillingPanel from './tabs/DeputationBillingPanel';
 import SoftwareTab from './tabs/SoftwareTab';
 import QueryLogTab from './tabs/QueryLogTab';
 import AssumptionTab from './tabs/AssumptionTab';
@@ -450,9 +451,13 @@ export default function EditProjectForm() {
 	};
 	const canReadUsers = isSuperAdmin || can(RESOURCES.USERS, PERMISSIONS.READ);
 	// Salary reads stay payroll-authorized: project/employee access alone never
-	// fetches pay, and without this grant the manhours rate stays blank.
-	const canReadPayroll =
-		isSuperAdmin || can(RESOURCES.PAYROLL, PERMISSIONS.READ);
+	// fetches pay, and without this grant the manhours rate stays blank. The
+	// canonical flag is the server-resolved rights `payroll.read` (fail-closed
+	// while rights load); the session grant remains only as the fallback for
+	// payloads that predate the rights contract.
+	const canReadPayroll = projectRights
+		? projectRights.payroll?.read === true
+		: isSuperAdmin || can(RESOURCES.PAYROLL, PERMISSIONS.READ);
 
 	// Signature-authorisation toggles for the Documents Issued tab
 	// (field permissions on projects > documents_issued). Unset = 'edit'
@@ -4496,6 +4501,19 @@ export default function EditProjectForm() {
 								/>
 							)}
 
+							{/* Deputation billing (#521) — dated client rates and the
+							    Finance close also mutate outside project content, so
+							    this panel renders outside the disabled section
+							    fieldset too. The server's permissions decide rate
+							    entry and close; payroll figures render only with
+							    payroll read, otherwise the payload omits them. */}
+							{activeTab === 'project_manhours' && id && (
+								<DeputationBillingPanel
+									projectId={id}
+									canReadPayroll={canReadPayroll}
+								/>
+							)}
+
 							<fieldset
 								disabled={!activeSectionEditable}
 								className="m-0 min-w-0 border-0 p-0"
@@ -4590,6 +4608,7 @@ export default function EditProjectForm() {
 										employeesWithRates={employeesWithRates}
 										projectTeamMembers={projectTeamMembers}
 										fetchAttendanceHours={fetchAttendanceHours}
+										canReadPayroll={canReadPayroll}
 									/>
 								)}
 

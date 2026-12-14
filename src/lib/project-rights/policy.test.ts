@@ -50,10 +50,7 @@ function editorFieldPermissions(
 	scopes: Partial<Record<ProjectAction, ProjectScope>>,
 	sectionPermission: FieldPermissionLevel = 'hidden'
 ) {
-	const fieldState: Record<
-		string,
-		Record<string, FieldPermissionLevel>
-	> = {};
+	const fieldState: Record<string, Record<string, FieldPermissionLevel>> = {};
 	const enabledState: Record<string, boolean> = {};
 	for (const [sectionKey, section] of Object.entries(
 		PROJECT_PERMISSION_SECTIONS
@@ -93,10 +90,7 @@ function editorFieldPermissions(
 function editorSectionPermissions(
 	overrides: Record<string, Record<string, FieldPermissionLevel>>
 ) {
-	const fieldState: Record<
-		string,
-		Record<string, FieldPermissionLevel>
-	> = {};
+	const fieldState: Record<string, Record<string, FieldPermissionLevel>> = {};
 	const enabledState: Record<string, boolean> = {};
 	for (const [sectionKey, section] of Object.entries(
 		PROJECT_PERMISSION_SECTIONS
@@ -402,24 +396,28 @@ describe('resolveProjectRights scopes', () => {
 		['close', 'canPerform.close'],
 		['reopen', 'canPerform.reopen'],
 		['delete', 'canPerform.delete'],
-	] as const)('%s scope all enables only that lifecycle action', (action, path) => {
-		const rights = resolveProjectRights({
-			user: user({
-				merged_permissions: [`projects:${action}`],
-				field_permissions: withScopes({ [action]: 'all' }),
-			}),
-			project: { project_team: TEAM },
-		});
+	] as const)(
+		'%s scope all enables only that lifecycle action',
+		(action, path) => {
+			const rights = resolveProjectRights({
+				user: user({
+					merged_permissions: [`projects:${action}`],
+					field_permissions: withScopes({ [action]: 'all' }),
+				}),
+				project: { project_team: TEAM },
+			});
 
-		const value = path
-			.split('.')
-			.reduce<Record<string, unknown> | undefined>(
-				(current, key) => current?.[key] as Record<string, unknown> | undefined,
-				rights as unknown as Record<string, unknown>
-			);
-		expect(value).toBe(true);
-		expect(rights.canPerform.create).toBe(false);
-	});
+			const value = path
+				.split('.')
+				.reduce<Record<string, unknown> | undefined>(
+					(current, key) =>
+						current?.[key] as Record<string, unknown> | undefined,
+					rights as unknown as Record<string, unknown>
+				);
+			expect(value).toBe(true);
+			expect(rights.canPerform.create).toBe(false);
+		}
+	);
 });
 
 describe('resolveProjectRights contribution', () => {
@@ -563,7 +561,10 @@ describe('resolveProjectRights sections', () => {
 			},
 		});
 
-		expect(rights.sections.project_details).toEqual({ read: false, edit: false });
+		expect(rights.sections.project_details).toEqual({
+			read: false,
+			edit: false,
+		});
 		expect(rights.sections.scope).toEqual({ read: true, edit: false });
 		expect(rights.readableSections).not.toContain('project_details');
 		expect(rights.editableSections).not.toContain('scope');
@@ -707,6 +708,58 @@ describe('resolveProjectRights commercial and financial rights', () => {
 		});
 		expect(rights.commercial).toEqual({ view: [], edit: [] });
 		expect(rights.canOpen).toBe(true);
+	});
+});
+
+describe('resolveProjectRights payroll rights', () => {
+	it('grants no payroll access without a payroll permission', () => {
+		const rights = resolveProjectRights({
+			user: user(),
+			project: { project_team: TEAM },
+		});
+
+		expect(rights.payroll).toEqual({ read: false, update: false });
+	});
+
+	it('carries payroll:read and payroll:update independently', () => {
+		const reader = resolveProjectRights({
+			user: user({ merged_permissions: ['payroll:read'] }),
+			project: { project_team: TEAM },
+		});
+		const updater = resolveProjectRights({
+			user: user({ merged_permissions: ['payroll:update'] }),
+			project: { project_team: TEAM },
+		});
+
+		expect(reader.payroll).toEqual({ read: true, update: false });
+		expect(updater.payroll).toEqual({ read: false, update: true });
+	});
+
+	it('reads the enabled payroll module crud flags', () => {
+		const rights = resolveProjectRights({
+			user: user({
+				field_permissions: {
+					modules: {
+						payroll: {
+							enabled: true,
+							crud: { read: true, update: false },
+						},
+					},
+				},
+			}),
+			project: { project_team: TEAM },
+		});
+
+		expect(rights.payroll).toEqual({ read: true, update: false });
+	});
+
+	it('gives a super admin both payroll actions', () => {
+		const rights = resolveProjectRights({
+			user: user({ is_super_admin: true }),
+			project: { project_team: TEAM },
+		});
+
+		expect(rights.payroll).toEqual({ read: true, update: true });
 	});
 });
 

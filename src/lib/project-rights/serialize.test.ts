@@ -151,7 +151,11 @@ describe('filterProjectForRights', () => {
 	it('does not reveal commercial amounts for a financial-document grant alone', () => {
 		const rights = {
 			...memberRights,
-			financialAreas: { quotation: true, purchase_order: false, invoice: false },
+			financialAreas: {
+				quotation: true,
+				purchase_order: false,
+				invoice: false,
+			},
 			commercial: { view: [], edit: [] },
 		};
 
@@ -284,6 +288,135 @@ describe('filterProjectForRights allowlist', () => {
 		expect(filtered.currency).toBe('USD');
 		expect(filtered.documents_list).toBe('[]');
 		expect(filtered.project_value).toBe('5000');
+	});
+
+	describe('filterProjectForRights manhours wages', () => {
+		const manhoursRows = [
+			{
+				id: 1,
+				employee_id: 'E1',
+				employee_name: 'Asha',
+				salary_type: 'monthly',
+				rate_employee: '300',
+				rate_client: '450',
+				monthly_hours: { apr: 10 },
+			},
+			{
+				id: 2,
+				employee_name: 'Bala',
+				rate_company: '250',
+				rate_accent: '400',
+				monthly_hours: { apr: 5 },
+			},
+			{
+				month: '2026-04',
+				entries: [
+					{
+						id: 3,
+						employee_name: 'Chet',
+						salary_type: 'hourly',
+						rate: '200',
+						hours: 8,
+					},
+				],
+			},
+		];
+		const manhoursProject = {
+			...project,
+			project_manhours_list: manhoursRows,
+		};
+
+		function leadWith(extra: Record<string, unknown>) {
+			return resolveProjectRights({
+				user: { id: 43, email: 'lead@example.com', ...extra },
+				project: { project_team: [{ id: 43, role: 'Project Lead' }] },
+			});
+		}
+
+		it('strips every wage key for a lead without payroll:read, keeping client rates and hours', () => {
+			const filtered = filterProjectForRights(manhoursProject, leadRights);
+			const rows = filtered.project_manhours_list as Array<
+				Record<string, unknown>
+			>;
+
+			expect(rows).toHaveLength(3);
+			expect(Object.hasOwn(rows[0], 'rate_employee')).toBe(false);
+			expect(Object.hasOwn(rows[0], 'salary_type')).toBe(false);
+			expect(rows[0].rate_client).toBe('450');
+			expect(rows[0].monthly_hours).toEqual({ apr: 10 });
+			expect(Object.hasOwn(rows[1], 'rate_company')).toBe(false);
+			expect(rows[1].rate_accent).toBe('400');
+			const entries = rows[2].entries as Array<Record<string, unknown>>;
+			expect(Object.hasOwn(entries[0], 'rate')).toBe(false);
+			expect(Object.hasOwn(entries[0], 'salary_type')).toBe(false);
+			expect(entries[0].hours).toBe(8);
+			const serialized = JSON.stringify(rows);
+			expect(serialized).not.toContain('rate_employee');
+			expect(serialized).not.toContain('rate_company');
+			expect(serialized).not.toContain('"300"');
+			expect(serialized).not.toContain('"250"');
+			expect(serialized).not.toContain('"200"');
+			// The stored row is never mutated by projection.
+			expect(manhoursRows[0].rate_employee).toBe('300');
+			expect(manhoursRows[1].rate_company).toBe('250');
+		});
+
+		it('strips wages from the JSON-string shape list routes pass through', () => {
+			const filtered = filterProjectForRights(
+				{
+					...project,
+					project_manhours_list: JSON.stringify(manhoursRows),
+				},
+				leadRights
+			);
+
+			expect(typeof filtered.project_manhours_list).toBe('string');
+			const rows = JSON.parse(
+				filtered.project_manhours_list as string
+			) as Array<Record<string, unknown>>;
+			expect(Object.hasOwn(rows[0], 'rate_employee')).toBe(false);
+			expect(Object.hasOwn(rows[1], 'rate_company')).toBe(false);
+			expect(rows[0].rate_client).toBe('450');
+			expect(rows[1].rate_accent).toBe('400');
+		});
+
+		it('fails closed on an unparseable stored string', () => {
+			const filtered = filterProjectForRights(
+				{ ...project, project_manhours_list: 'not json 300' },
+				leadRights
+			);
+
+			expect(filtered.project_manhours_list).toBe('[]');
+		});
+
+		it('shows stored wages unchanged to a payroll:read holder', () => {
+			const rights = leadWith({ merged_permissions: ['payroll:read'] });
+			expect(rights.payroll).toEqual({ read: true, update: false });
+
+			const filtered = filterProjectForRights(manhoursProject, rights);
+			const rows = filtered.project_manhours_list as Array<
+				Record<string, unknown>
+			>;
+
+			expect(rows[0].rate_employee).toBe('300');
+			expect(rows[0].salary_type).toBe('monthly');
+			expect(rows[1].rate_company).toBe('250');
+			const entries = rows[2].entries as Array<Record<string, unknown>>;
+			expect(entries[0].rate).toBe('200');
+		});
+
+		it('does not treat payroll:update as a read grant', () => {
+			const rights = leadWith({ merged_permissions: ['payroll:update'] });
+			expect(rights.payroll).toEqual({ read: false, update: true });
+
+			const filtered = filterProjectForRights(manhoursProject, rights);
+			const rows = filtered.project_manhours_list as Array<
+				Record<string, unknown>
+			>;
+
+			expect(Object.hasOwn(rows[0], 'rate_employee')).toBe(false);
+			expect(rows[0].rate_client).toBe('450');
+		});
 	});
 
 	it('keeps an unmapped column absent even when the whole payload is edited in place', () => {

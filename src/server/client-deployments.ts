@@ -16,12 +16,16 @@
  * deployment identity plus the report state (`missing` | `unconfirmed` |
  * `confirmed`), normalized hours (`null` only when missing; an explicit zero
  * stays `0`), and revision evidence: `report_id`, `revision` (alias
- * `version`), and `fingerprint` — a SHA-256 over the report identity, hours,
- * revision and confirmation/entry evidence. `revision` increments on every
- * hours edit, and editing hours clears `confirmed_by`/`confirmed_at`. A
- * caller pricing or closing a month should snapshot `report_id`, `revision`,
- * `fingerprint` and `confirmed_at`; any later edit changes that evidence,
- * which is how stale drafts are detected (#520).
+ * `version`), and `fingerprint` — a SHA-256 over the durable report keys,
+ * hours, revision, entry actor and confirmation state/actor. The
+ * `confirmed_at` *value* never enters it: a write stamps that timestamp
+ * from JS while a read returns MariaDB's formatted rendering, and only the
+ * presence of confirmation (and who confirmed) is identity. `revision`
+ * increments on every hours edit, and editing hours clears
+ * `confirmed_by`/`confirmed_at`. A caller pricing or closing a month
+ * should snapshot `report_id`, `revision`, `fingerprint` and
+ * `confirmed_at`; any later edit changes that evidence, which is how
+ * stale drafts are detected (#520).
  *
  * ## Lock ordering (shared by entry, confirmation, payroll and billing)
  *
@@ -32,13 +36,30 @@
  * 0. the month's `payroll_runs` row (`SELECT ... FOR UPDATE`, when one
  *    exists; deployment creation locks every existing run in its range in
  *    ascending month order). A `finalized`/`paid` run refuses the write
- *    with 409 `payroll_run_locked` — the first close (payroll) freezes the
- *    shared hours, consistent with #520;
+ *    with 409 `payroll_run_locked`;
+ * 0b. the `projects` row for the deployment's canonical project key
+ *    (`SELECT ... FOR UPDATE` on the route-resolved key column, `id` by
+ *    default). Billing close (#521) takes this same project lock before
+ *    it writes its `client_billing_closes` row, so holding it serializes
+ *    a #519 write against a billing close for that project;
  * 1. the `employees` row for the employee (`SELECT ... FOR UPDATE`) — this
  *    serializes all overlapping deployment/report writes for one employee,
  *    including the first deployment when no deployment row exists yet;
  * 2. the `client_deployments` rows, ordered by `id`, `FOR UPDATE`;
  * 3. the `client_deployment_reports` rows, ordered by `id`, `FOR UPDATE`.
+ *    No writer may take the project lock after the employee lock: that
+ *    would invert billing close's run -> project -> employee order.
+ *
+ * The first close freezes the shared hours, whichever side closes first
+ * (ADR 0041): a finalized/paid run refuses with `payroll_run_locked`, and
+ * a `client_billing_closes` row for the project/month refuses with 409
+ * `billing_closed`. The billing-close check is a plain read of that table
+ * over this module's executor (same transaction), taken while holding the
+ * project and employee locks: billing close cannot commit while a writer
+ * holds the project lock, and a close committed before the locks were
+ * taken is visible to the plain read. No import of the billing module is
+ * needed, which also keeps the dependency one-way (billing imports the
+ * report-locking seam from here, not the reverse).
  *
  * After the employee lock, writers re-read the run status with a plain
  * (current) read and refuse again if it locked in between: Generate cannot
@@ -54,16 +75,17 @@
  * Entry, HR-confirmation and creation writes below follow this order.
  * `lockClientDeploymentForMonth` exports it for payroll finalization
  * (#520): calling it inside Finalize's transaction is re-entrant on the run
- * lock Finalize already holds. `lockClientDeploymentReportsForProjectMonth`
- * takes the run lock first (without refusing a finalized run — billing may
- * close after payroll) for billing close (#521) to extend with its own
- * billing-close refusal under the same locks. Because the locks are taken
- * before the checks, an hours edit cannot slip between a close check and
- * the close write.
+ * lock Finalize already holds, and it does not refuse a billing-closed
+ * month — payroll may finalize after billing, pricing the frozen hours.
+ * `lockClientDeploymentReportsForProjectMonth` takes the run lock first
+ * (without refusing a finalized run — billing may close after payroll),
+ * then the project lock, for billing close (#521). Because the locks are
+ * taken before the checks, an hours edit cannot slip between a close
+ * check and the close write.
  *
  * Deployment creation also refuses when any month it would cover already
- * has a finalized/paid run, so creation cannot retroactively change a
- * finalized month's pay arrangement.
+ * has a finalized/paid run or a closed billing month, so creation cannot
+ * retroactively change a closed month's pay arrangement or billing.
  *
  * This module never reads or returns pay data: no wages, employee cost,
  * client rates or margin exist here. Those stay with payroll (#520) and
@@ -242,7 +264,10 @@ export interface ClientDeploymentReport {
 	state: Exclude<ClientDeploymentReportState, 'missing'>;
 	revision: number;
 	version: number;
-	/** SHA-256 over report identity, hours, revision and confirmation evidence. */
+	/**
+	 * SHA-256 over the durable report keys, hours, revision, entry actor
+	 * and confirmation state/actor (never the `confirmed_at` value).
+	 */
 	fingerprint: string;
 	entered_by: number;
 	entered_at: string | null;
@@ -443,15 +468,28 @@ export interface ClientDeploymentFingerprintInput {
 	hours: number | string;
 	revision: number;
 	confirmed_by: number | null;
-	confirmed_at: string | null;
+	/**
+	 * Confirmation timestamp, if any. Only its presence enters the
+	 * fingerprint (as confirmation state); the value never does — see
+	 * `clientDeploymentFingerprint`. Optional so callers holding only the
+	 * durable state/actor need not invent a timestamp rendering.
+	 */
+	confirmed_at?: string | null;
 	entered_by: number;
 }
 
 /**
- * SHA-256 evidence fingerprint for #520 stale checks: identity, month,
- * normalized hours, revision and confirmation/entry evidence. Payroll
+ * SHA-256 evidence fingerprint for #520 stale checks: durable report keys,
+ * month, normalized hours, revision, entry actor and confirmation
+ * state/actor. The `confirmed_at` value is deliberately excluded: writes
+ * stamp it from JS (ISO-8601, millisecond precision) while reads return
+ * MariaDB's formatted, precision-normalized rendering, so hashing either
+ * string would fork the identity of the same persisted report between the
+ * POST response and an immediate GET — and between a write response and
+ * any snapshot (payroll's, billing's) derived from a read. Payroll
  * snapshots this (with report_id/revision/confirmed_at) on a draft; any
- * later hours edit changes it, and a confirmation changes it too.
+ * later hours edit changes it, and a confirmation (state or actor)
+ * changes it too.
  */
 export function clientDeploymentFingerprint(
 	input: ClientDeploymentFingerprintInput
@@ -460,6 +498,7 @@ export function clientDeploymentFingerprint(
 	const hours = Number.isFinite(hoursValue)
 		? hoursValue.toFixed(2)
 		: String(input.hours);
+	const confirmationState = input.confirmed_at ? 'confirmed' : 'unconfirmed';
 	const canonical = [
 		input.deployment_id,
 		input.employee_id,
@@ -468,7 +507,7 @@ export function clientDeploymentFingerprint(
 		hours,
 		input.revision,
 		input.confirmed_by ?? '',
-		input.confirmed_at ?? '',
+		confirmationState,
 		input.entered_by,
 	].join('|');
 	return createHash('sha256').update(canonical).digest('hex');
@@ -756,6 +795,120 @@ async function assertNoLockedPayrollRunsInRange(
 	);
 }
 
+function billingClosedError(monthKey: string): ClientDeploymentError {
+	return new ClientDeploymentError(
+		409,
+		'billing_closed',
+		`Client billing for ${monthKey} is already closed — this change cannot affect that month.`
+	);
+}
+
+/**
+ * Lock step 0b: the `projects` row for the canonical project key, locked
+ * `FOR UPDATE` on the route-resolved key column (`id` by default, matching
+ * the deployments route's `projectKey()` preference and billing close's
+ * project lock). Taken after the Payroll Run lock(s) and before the
+ * employee lock. A missing or deleted row is a 404, the same refusal the
+ * creation existence check made before this lock existed.
+ *
+ * The selected column is the schema-resolved key itself (`${column} AS
+ * id`): the baseline projects layout has `project_id` and no `id` column,
+ * so selecting `id` unconditionally would fail there even when the lock
+ * key is `project_id`.
+ */
+async function lockProjectRow(
+	executor: ClientDeploymentExecutor,
+	projectId: number,
+	keyColumn: 'id' | 'project_id' = 'id'
+): Promise<void> {
+	const column = keyColumn === 'project_id' ? 'project_id' : 'id';
+	const rows = await runRows(
+		executor,
+		`SELECT ${column} AS id FROM projects WHERE ${column} = ? AND isDelete = 0 FOR UPDATE`,
+		[projectId]
+	);
+	if (rows.length === 0) {
+		throw new ClientDeploymentError(
+			404,
+			'project_not_found',
+			'Project not found'
+		);
+	}
+}
+
+/**
+ * Whether billing already closed this project/month (#521). Plain read over
+ * the caller's executor — no import of the billing module, so no cycle:
+ * billing close imports locking seams from here, this module reads its
+ * close table directly. Callers hold the project lock (step 0b), under
+ * which a concurrent close cannot commit, so a plain read is decisive.
+ */
+async function hasBillingClose(
+	executor: ClientDeploymentExecutor,
+	projectId: number,
+	parsed: ParsedClientDeploymentMonth
+): Promise<boolean> {
+	const rows = await runRows(
+		executor,
+		`SELECT id FROM client_billing_closes
+		 WHERE project_id = ? AND work_year = ? AND work_month = ?
+		   AND isDelete = 0 LIMIT 1`,
+		[projectId, parsed.year, parsed.month]
+	);
+	return rows.length > 0;
+}
+
+/** Refuse a write into a billing-closed month; see module header. */
+async function assertBillingOpen(
+	executor: ClientDeploymentExecutor,
+	projectId: number,
+	parsed: ParsedClientDeploymentMonth
+): Promise<void> {
+	if (await hasBillingClose(executor, projectId, parsed)) {
+		throw billingClosedError(parsed.key);
+	}
+}
+
+/** First billing-closed month in a range, as a YYYY-MM key, or null. */
+async function firstClosedBillingMonthInRange(
+	executor: ClientDeploymentExecutor,
+	projectId: number,
+	start: ParsedClientDeploymentMonth,
+	end: ParsedClientDeploymentMonth | null
+): Promise<string | null> {
+	const [startNum, endNum] = payrollRunRangeParams(start, end);
+	const rows = await runRows(
+		executor,
+		`SELECT work_year, work_month FROM client_billing_closes
+		 WHERE project_id = ? AND isDelete = 0
+		   AND ((work_year * 100) + work_month) BETWEEN ? AND ?
+		 ORDER BY work_year ASC, work_month ASC LIMIT 1`,
+		[projectId, startNum, endNum]
+	);
+	if (!rows[0]) return null;
+	const year = rowNumber(rows[0], 'work_year');
+	const month = rowNumber(rows[0], 'work_month');
+	return `${year}-${String(month).padStart(2, '0')}`;
+}
+
+/** Refuse creation spanning an already billing-closed month. */
+async function assertNoClosedBillingInRange(
+	executor: ClientDeploymentExecutor,
+	projectId: number,
+	start: ParsedClientDeploymentMonth,
+	end: ParsedClientDeploymentMonth | null
+): Promise<void> {
+	const closedKey = await firstClosedBillingMonthInRange(
+		executor,
+		projectId,
+		start,
+		end
+	);
+	if (closedKey !== null) {
+		throw billingClosedError(closedKey);
+	}
+}
+
 function deploymentCoversMonth(
 	deployment: DeploymentRow,
 	parsed: ParsedClientDeploymentMonth
@@ -801,6 +954,8 @@ async function lockDeploymentForWrite(
 	input: {
 		deploymentId: number;
 		expectedProjectId?: number;
+		/** Auth-resolved projects key column for the project lock. */
+		projectKeyColumn?: 'id' | 'project_id';
 	}
 ): Promise<DeploymentRow> {
 	const deploymentId = requirePositiveId(input.deploymentId, 'deployment_id');
@@ -822,6 +977,16 @@ async function lockDeploymentForWrite(
 			'Client deployment not found'
 		);
 	}
+	// Lock step 0b: the project row, after the run lock the caller took and
+	// before the employee lock (billing close order). The discovery read
+	// above is lock-free; authoritative reads follow under the locks. The
+	// key column is the auth-resolved identity the caller holds; default
+	// `id` matches the route's preference when it does not pass one.
+	await lockProjectRow(
+		executor,
+		discovered.projectId,
+		input.projectKeyColumn ?? 'id'
+	);
 	await lockEmployee(executor, discovered.employeeId);
 	const deployment = await lockDeploymentById(executor, deploymentId);
 	if (!deployment || deployment.employeeId !== discovered.employeeId) {
@@ -924,17 +1089,21 @@ export async function lockClientDeploymentForMonth(
  * Lock every report for one project/month, in the shared lock order, for
  * billing close (#521). The month's Payroll Run row is locked first (when
  * one exists, without refusing a finalized run — billing may close after
- * payroll finalization; #521 extends this with its billing-close refusal
- * under the same locks), then employee rows (in employee id order), then
- * deployments (id order), then reports (id order), so a billing close and
- * a payroll finalization for the same hours contend on the same first
- * lock. Returns the locked report views (possibly empty).
+ * payroll finalization), then the project row (step 0b; re-entrant when
+ * the caller already holds billing close's project lock), then employee
+ * rows (in employee id order), then deployments (id order), then reports
+ * (id order), so a billing close and a payroll finalization for the same
+ * hours contend on the same first lock. Returns the locked report views
+ * (possibly empty). Employee discovery here is report-based; billing
+ * close additionally locks employees of covering deployments without a
+ * report row in its own module.
  */
 export async function lockClientDeploymentReportsForProjectMonth(
 	executor: ClientDeploymentExecutor,
 	projectId: number,
 	year: number,
-	monthNumber: number
+	monthNumber: number,
+	options?: { projectKeyColumn?: 'id' | 'project_id' }
 ): Promise<ClientDeploymentReport[]> {
 	const project = requirePositiveId(projectId, 'project_id');
 	if (
@@ -966,6 +1135,8 @@ export async function lockClientDeploymentReportsForProjectMonth(
 		// may close after payroll has finalized.
 		await readPayrollRunForMonth(executor, parsed, true);
 	}
+	// Step 0b: the project row, before any employee lock.
+	await lockProjectRow(executor, project, options?.projectKeyColumn ?? 'id');
 	for (const row of discovered) {
 		await lockEmployee(executor, rowNumber(row, 'employee_id'));
 	}
@@ -1004,13 +1175,17 @@ export interface CreateClientDeploymentInput {
 
 /**
  * Create a deployment under the shared lock order. Existing Payroll Runs
- * in the covered range are locked first (ascending) and any finalized/paid
- * month refuses creation, so a new deployment cannot retroactively change
- * a finalized month's pay arrangement; already finalized months must be
- * handled outside this flow. Overlapping deployments for the same
- * employee are refused, so an employee has at most one client project per
- * work month in either pay stream, and a deployed month can never also
- * price as office work. The caller owns the transaction.
+ * in the covered range are locked first (ascending), then the project row,
+ * and any finalized/paid month in the range refuses creation, so a new
+ * deployment cannot retroactively change a finalized month's pay
+ * arrangement; already finalized months must be handled outside this
+ * flow. The same applies to billing: creation spanning a month whose
+ * client billing already closed for this project refuses with 409
+ * `billing_closed` naming the first closed month. Overlapping deployments
+ * for the same employee are refused, so an employee has at most one
+ * client project per work month in either pay stream, and a deployed
+ * month can never also price as office work. The caller owns the
+ * transaction.
  */
 export async function createClientDeployment(
 	executor: ClientDeploymentExecutor,
@@ -1050,20 +1225,12 @@ export async function createClientDeployment(
 	const keyColumn = input.projectKeyColumn === 'id' ? 'id' : 'project_id';
 
 	await lockPayrollRunsInRange(executor, start, end);
+	// Step 0b: the project row (also the existence check, now locked), then
+	// the employee lock. Both close rechecks run under those locks.
+	await lockProjectRow(executor, projectId, keyColumn);
 	await lockEmployee(executor, employeeId);
 	await assertNoLockedPayrollRunsInRange(executor, start, end);
-	const projectRows = await runRows(
-		executor,
-		`SELECT ${keyColumn} FROM projects WHERE ${keyColumn} = ? AND isDelete = 0 LIMIT 1`,
-		[projectId]
-	);
-	if (projectRows.length === 0) {
-		throw new ClientDeploymentError(
-			404,
-			'project_not_found',
-			'Project not found'
-		);
-	}
+	await assertNoClosedBillingInRange(executor, projectId, start, end);
 	const existing = await lockDeploymentsForEmployee(executor, employeeId);
 	const overlapping = existing.find((candidate) =>
 		rangesOverlap(
@@ -1110,6 +1277,8 @@ export interface RecordClientDeploymentHoursInput {
 	deploymentId: number;
 	/** When set, the deployment must belong to this project (route check). */
 	expectedProjectId?: number;
+	/** Auth-resolved projects key column for the project lock. */
+	projectKeyColumn?: 'id' | 'project_id';
 	month: string;
 	/** Explicit hours, including 0; validated by `normalizeClientHours`. */
 	hours: unknown;
@@ -1120,9 +1289,11 @@ export interface RecordClientDeploymentHoursInput {
  * Record or edit the client hours for one deployment month (project entry).
  * A first record creates revision 1 unconfirmed; an edit increments the
  * revision and clears any HR confirmation, so open edits always need fresh
- * confirmation. The month's Payroll Run is locked first and a
- * finalized/paid run refuses the edit (409 `payroll_run_locked`). The
- * caller owns the transaction and its authorization.
+ * confirmation. The month's Payroll Run is locked first, then the project
+ * row, and a finalized/paid run (409 `payroll_run_locked`) or an already
+ * billing-closed project month (409 `billing_closed`) refuses the edit —
+ * the first close freezes the shared hours. The caller owns the
+ * transaction and its authorization.
  */
 export async function recordClientDeploymentHours(
 	executor: ClientDeploymentExecutor,
@@ -1142,6 +1313,7 @@ export async function recordClientDeploymentHours(
 	const deployment = await lockDeploymentForWrite(executor, {
 		deploymentId: input.deploymentId,
 		expectedProjectId: input.expectedProjectId,
+		projectKeyColumn: input.projectKeyColumn,
 	});
 	if (!deploymentCoversMonth(deployment, parsed)) {
 		throw new ClientDeploymentError(
@@ -1151,6 +1323,9 @@ export async function recordClientDeploymentHours(
 		);
 	}
 	await assertPayrollRunStillOpen(executor, parsed);
+	// First close freezes the hours: a billing-closed month refuses here
+	// exactly as a finalized/paid run did above, whichever closed first.
+	await assertBillingOpen(executor, deployment.projectId, parsed);
 	const existing = await lockReportForMonth(executor, deployment.id, parsed);
 	const db = drizzleDb(executor);
 	if (!existing) {
@@ -1247,6 +1422,8 @@ export async function recordClientDeploymentHours(
 export interface ConfirmClientDeploymentReportInput {
 	deploymentId: number;
 	expectedProjectId?: number;
+	/** Auth-resolved projects key column for the project lock. */
+	projectKeyColumn?: 'id' | 'project_id';
 	month: string;
 	actorUserId: number;
 	/**
@@ -1261,8 +1438,10 @@ export interface ConfirmClientDeploymentReportInput {
  * stamps the confirmer and time against the current revision; it does not
  * change hours or revision. A missing report cannot be confirmed — missing
  * stays missing until hours (including zero) are recorded. The month's
- * Payroll Run is locked first and a finalized/paid run refuses the
- * confirmation (409 `payroll_run_locked`). The caller owns the
+ * Payroll Run is locked first, then the project row, and a finalized/paid
+ * run (409 `payroll_run_locked`) or an already billing-closed project
+ * month (409 `billing_closed`) refuses the confirmation, which is part of
+ * the frozen confirmation evidence a close snapshots. The caller owns the
  * transaction and the separate payroll-update authorization.
  */
 export async function confirmClientDeploymentReport(
@@ -1275,6 +1454,7 @@ export async function confirmClientDeploymentReport(
 	const deployment = await lockDeploymentForWrite(executor, {
 		deploymentId: input.deploymentId,
 		expectedProjectId: input.expectedProjectId,
+		projectKeyColumn: input.projectKeyColumn,
 	});
 	if (!deploymentCoversMonth(deployment, parsed)) {
 		throw new ClientDeploymentError(
@@ -1284,6 +1464,9 @@ export async function confirmClientDeploymentReport(
 		);
 	}
 	await assertPayrollRunStillOpen(executor, parsed);
+	// First close freezes the hours: a billing-closed month refuses here
+	// exactly as a finalized/paid run did above, whichever closed first.
+	await assertBillingOpen(executor, deployment.projectId, parsed);
 	const existing = await lockReportForMonth(executor, deployment.id, parsed);
 	if (!existing) {
 		throw new ClientDeploymentError(
