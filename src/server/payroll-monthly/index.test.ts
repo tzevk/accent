@@ -131,6 +131,200 @@ describe('loadMonthlyPayrollPreview', () => {
 		expect(preview.monthly_earnings_prorated).toBe(30000);
 	});
 
+	it('keeps ordinary monthly pricing attendance-based with no coverage (#518 does not apply)', async () => {
+		mocks.loadPayrollTime.mockResolvedValue({
+			days: februaryDays().map((d) =>
+				d.date === '2026-02-03' ? { ...d, attendance_status: 'A' } : d
+			),
+			employment: { start: '2026-01-01', end: null, invalid: false },
+		});
+
+		const preview = await loadMonthlyPayrollPreview(11, '2026-02');
+
+		expect(preview.status).toBe('ready');
+		expect(preview.coverage).toBeNull();
+		// 31500 × 22 payable ÷ 23 working days: attendance still decides pay.
+		expect(preview.payable_days).toBe(22);
+		expect(preview.monthly_earnings_prorated).toBe(30130.43);
+	});
+
+	it('prices office Contract monthly by covered calendar days, not payable attendance (#518)', async () => {
+		mocks.loadPayrollRunRoster.mockResolvedValue({
+			month: '2026-02-01',
+			members: [
+				member({
+					employment_start: '2026-02-15',
+					salary_type: 'contract',
+					salary_profile: {
+						pay_basis: 'monthly',
+						monthly_earnings: '31500.00',
+						overtime_rate: '300.00',
+						is_manual_override: 0,
+						effective_from: '2026-02-15',
+					},
+				}),
+			],
+			excluded: [],
+		});
+		// Every working day authored absent: payment-days pricing would pay
+		// nothing, calendar coverage pays Feb 15–28 inclusive (14 of 28 days).
+		mocks.loadPayrollTime.mockResolvedValue({
+			days: februaryDays().map((d) =>
+				d.day_type === 'working' ? { ...d, attendance_status: 'A' } : d
+			),
+			employment: { start: '2026-02-15', end: null, invalid: false },
+		});
+
+		const preview = await loadMonthlyPayrollPreview(11, '2026-02');
+
+		expect(preview.status).toBe('ready');
+		expect(preview.blockers).toEqual([]);
+		expect(preview.coverage).toEqual({
+			basis: 'calendar_days',
+			covered_days: 14,
+			days_in_month: 28,
+			cover_start: '2026-02-15',
+			cover_end: '2026-02-28',
+		});
+		expect(preview.monthly_earnings_prorated).toBe(15750);
+		expect(preview.components).toEqual([
+			expect.objectContaining({
+				code: 'monthly_earnings',
+				prorated_amount: 15750,
+			}),
+		]);
+	});
+
+	it('does not block office Contract monthly on missing attendance and pays full calendar coverage (#518)', async () => {
+		mocks.loadPayrollRunRoster.mockResolvedValue({
+			month: '2026-02-01',
+			members: [
+				member({
+					salary_type: 'contract',
+					salary_profile: {
+						pay_basis: 'monthly',
+						monthly_earnings: '31500.00',
+						overtime_rate: '300.00',
+						is_manual_override: 0,
+					},
+				}),
+			],
+			excluded: [],
+		});
+		mocks.loadPayrollTime.mockResolvedValue({
+			days: februaryDays().map((d) =>
+				d.date === '2026-02-03' ? { ...d, attendance_status: null } : d
+			),
+			employment: { start: '2026-01-01', end: null, invalid: false },
+		});
+
+		const preview = await loadMonthlyPayrollPreview(11, '2026-02');
+
+		expect(preview.status).toBe('ready');
+		expect(preview.blockers.map((b) => b.code)).not.toContain(
+			'missing_attendance'
+		);
+		expect(preview.coverage).toEqual(
+			expect.objectContaining({ covered_days: 28, days_in_month: 28 })
+		);
+		expect(preview.monthly_earnings_prorated).toBe(31500);
+		// Canonical fallback: attendance evidence is untrusted, so the
+		// helper reports the covered calendar days in payable_days.
+		expect(preview.payable_days).toBe(28);
+	});
+
+	it('skips the payroll-time load entirely for office Contract monthly, so a broken time source cannot block it (#518)', async () => {
+		mocks.loadPayrollTime.mockRejectedValue(new Error('time unavailable'));
+		mocks.loadPayrollRunRoster.mockResolvedValue({
+			month: '2026-02-01',
+			members: [
+				member({
+					salary_type: 'contract',
+					salary_profile: {
+						pay_basis: 'monthly',
+						monthly_earnings: '31500.00',
+						overtime_rate: '300.00',
+						is_manual_override: 0,
+					},
+				}),
+			],
+			excluded: [],
+		});
+
+		const preview = await loadMonthlyPayrollPreview(11, '2026-02');
+
+		expect(mocks.loadPayrollTime).not.toHaveBeenCalled();
+		expect(preview.status).toBe('ready');
+		expect(preview.coverage).toEqual(
+			expect.objectContaining({ covered_days: 28, days_in_month: 28 })
+		);
+		expect(preview.monthly_earnings_prorated).toBe(31500);
+	});
+
+	it('blocks office Contract monthly on invalid agreement dates and prices nothing (#518)', async () => {
+		mocks.loadPayrollRunRoster.mockResolvedValue({
+			month: '2026-02-01',
+			members: [
+				member({
+					salary_type: 'contract',
+					salary_profile: {
+						pay_basis: 'monthly',
+						monthly_earnings: '31500.00',
+						overtime_rate: '300.00',
+						is_manual_override: 0,
+						effective_from: '2026-03-01',
+						effective_to: '2026-02-01',
+					},
+				}),
+			],
+			excluded: [],
+		});
+
+		const preview = await loadMonthlyPayrollPreview(11, '2026-02');
+
+		expect(preview.status).toBe('blocked');
+		expect(preview.blockers.map((b) => b.code)).toContain(
+			'agreement_dates_invalid'
+		);
+		expect(preview.monthly_earnings_prorated).toBeNull();
+		expect(preview.components.every((c) => c.prorated_amount === null)).toBe(
+			true
+		);
+		expect(preview.coverage).toEqual({
+			basis: 'calendar_days',
+			covered_days: 0,
+			days_in_month: 28,
+			cover_start: null,
+			cover_end: null,
+		});
+	});
+
+	it('keeps an hourly Contract agreement on the hourly rules, not office Contract monthly (#518)', async () => {
+		mocks.loadPayrollRunRoster.mockResolvedValue({
+			month: '2026-02-01',
+			members: [
+				member({
+					salary_type: 'contract',
+					salary_profile: {
+						pay_basis: 'hourly',
+						hourly_wage: '200.00',
+						overtime_rate: '300.00',
+					},
+				}),
+			],
+			excluded: [],
+		});
+
+		const preview = await loadMonthlyPayrollPreview(11, '2026-02');
+
+		expect(preview.status).toBe('blocked');
+		expect(preview.coverage).toBeNull();
+		expect(preview.blockers.map((b) => b.code)).toContain(
+			'pay_basis_not_monthly'
+		);
+		expect(preview.monthly_earnings_prorated).toBeNull();
+	});
+
 	it('blocks an hourly agreement instead of pricing monthly earnings', async () => {
 		mocks.loadPayrollRunRoster.mockResolvedValue({
 			month: '2026-02-01',

@@ -1,19 +1,18 @@
 import { readFile } from 'node:fs/promises';
+import type { Connection, RowDataPacket } from 'mysql2/promise';
 import { test, expect } from '../support/test.ts';
 import ExcelJS from 'exceljs';
 import { signInThroughUi } from '../support/auth.ts';
 import {
 	GENERATION_MONTHLY_EARNINGS,
+	fixtureWorkingDays,
 	readPayrollGenerationState,
 	seedPayrollGenerationFixture,
 	setMonthlyEarnings,
 	type PayrollGenerationFixture,
 	type PayrollGenerationSlipRow,
 } from '../fixtures/payroll-generation.ts';
-import {
-	readPayrollMonthState,
-	setExplicitMonthlyTerms,
-} from '../fixtures/payroll-operations.ts';
+import { readPayrollMonthState } from '../fixtures/payroll-operations.ts';
 import { createJourneyUser } from '../fixtures/journey-user.ts';
 import {
 	postGenerate,
@@ -34,7 +33,14 @@ import {
 // still waits for its observable result, this only bounds compilation time.
 test.setTimeout(300_000);
 
-const RESOLVED_MONTHLY_EARNINGS = 30_000;
+/**
+ * Office Contract cover in the mixed-roster journey (#518): the last ten
+ * calendar days of the fixture month at 1,000 per day, so the agreed
+ * monthly amount is the month day count × 1,000 and the recorded pay is
+ * exactly 10,000 whatever the month length.
+ */
+const OFFICE_COVERED_DAYS = 10;
+const OFFICE_COVERED_EARNINGS = 10_000;
 const PARTIAL_PAYMENT_REFERENCE = 'E2E-PARTIAL-514';
 
 const currencyLabel = (value: number) =>
@@ -63,6 +69,81 @@ function slipOf(
 	return slip;
 }
 
+/**
+ * Turn the CTC-only fixture Employee into a partial-month Office Contract
+ * monthly-basis Employee (#518): employment and agreement both start at
+ * `coverStart`, earlier fixture time evidence is removed so no work falls
+ * outside the employment window, `absentDates` inside the window are
+ * recorded Absent with no logged minutes, and `overtimeDate` logs ten
+ * hours. Every row touched is this fixture's own, so its disposable
+ * cleanup still removes them by employee id.
+ */
+async function arrangePartialOfficeContract(
+	connection: Connection,
+	input: {
+		employeeId: number;
+		profileId: number;
+		coverStart: string;
+		agreedMonthly: number;
+		absentDates: readonly string[];
+		overtimeDate: string;
+	}
+): Promise<void> {
+	await connection.execute(
+		`UPDATE employees SET hire_date = ?, joining_date = ? WHERE id = ?`,
+		[input.coverStart, input.coverStart, input.employeeId]
+	);
+	await connection.execute(
+		`UPDATE employee_salary_profile
+        SET salary_type = 'contract', pay_basis = 'monthly',
+            monthly_earnings = ?, hourly_wage = NULL, effective_from = ?
+      WHERE id = ?`,
+		[input.agreedMonthly, input.coverStart, input.profileId]
+	);
+	await connection.execute(
+		`DELETE FROM employee_attendance
+      WHERE employee_id = ? AND attendance_date < ?`,
+		[input.employeeId, input.coverStart]
+	);
+	const absentPlaceholders = input.absentDates.map(() => '?').join(', ');
+	await connection.execute(
+		`UPDATE employee_attendance SET status = 'A'
+      WHERE employee_id = ? AND attendance_date IN (${absentPlaceholders})`,
+		[input.employeeId, ...input.absentDates]
+	);
+	const [assignmentRows] = await connection.execute<
+		Array<RowDataPacket & { id: number; daily_entries: unknown }>
+	>(
+		`SELECT id, daily_entries FROM user_activity_assignments
+      WHERE employee_id = ?`,
+		[input.employeeId]
+	);
+	const absent = new Set(input.absentDates);
+	for (const row of assignmentRows) {
+		const parsed: unknown =
+			typeof row.daily_entries === 'string'
+				? JSON.parse(row.daily_entries)
+				: row.daily_entries;
+		const storedEntries = (Array.isArray(parsed) ? parsed : []) as Array<{
+			date: string;
+			hours: number;
+		}>;
+		const entries = storedEntries
+			.filter((entry) => entry.date >= input.coverStart)
+			.map((entry) =>
+				absent.has(entry.date)
+					? { ...entry, hours: 0 }
+					: entry.date === input.overtimeDate
+						? { ...entry, hours: 10 }
+						: entry
+			);
+		await connection.execute(
+			`UPDATE user_activity_assignments SET daily_entries = ? WHERE id = ?`,
+			[JSON.stringify(entries), row.id]
+		);
+	}
+}
+
 // Actor: Payroll operator with payroll read/create/update (never super-admin),
 // plus a read-only payroll actor in a separate browser context.
 // Starting state: One draft month holding a monthly-basis, an hourly-basis
@@ -70,14 +151,20 @@ function slipOf(
 // statutory/tax evidence recorded, valid time for every working day).
 // Action: Generate the whole month for real; prove readiness and finalize
 // name the CTC-only blocker (`pay_basis_missing`) with no side effects;
-// give that Employee explicit monthly terms and generate concurrently;
-// publish with two concurrent finalizes; export; pay the hourly slip
-// individually, then the month in bulk; retry writes after payment.
+// give that Employee explicit Office Contract monthly terms covering only
+// the last ten calendar days — two of its working days recorded Absent and
+// one logging overtime — and generate concurrently; publish with two
+// concurrent finalizes; export; pay the hourly slip individually, then
+// the month in bulk; retry writes after payment.
 // Proof: Exactly one finalize publishes one frozen 3-member roster with
 // allocations and exactly one recorded generation use per Employee — the
 // use table's employee/month/agreement key makes the finalization
 // recording a dedupe no-op, so loser/repeat/blocked attempts roll back
-// with no duplicate roster, allocation, use or audit rows; bulk PDF,
+// with no duplicate roster, allocation, use or audit rows; the Office
+// Contract member records exactly the agreed monthly amount prorated by
+// its ten covered calendar days despite its recorded absences and
+// overtime day, while the monthly and hourly members keep their
+// full-month and regular-plus-overtime amounts; bulk PDF,
 // Excel and every slip document carry the recorded regular/monthly
 // earnings lines and nets; the partial payment sticks through the
 // bulk payment (reference preserved, one audit per slip); every later
@@ -101,6 +188,11 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 
 		const month = fixture.month;
 		const monthEnd = monthEndOf(month);
+		const daysInMonth = Number(monthEnd.slice(8, 10));
+		const officeAgreedMonthly = daysInMonth * 1000;
+		const officeCoverStart = `${month.slice(0, 7)}-${String(
+			daysInMonth - OFFICE_COVERED_DAYS + 1
+		).padStart(2, '0')}`;
 		const employeeIds = [
 			fixture.monthly.id,
 			fixture.hourly.id,
@@ -109,7 +201,7 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 		const monthlyNet = GENERATION_MONTHLY_EARNINGS;
 		const hourlyNet =
 			fixture.hourly.regularAmount + fixture.hourly.overtimeAmount;
-		const totalNet = monthlyNet + hourlyNet + RESOLVED_MONTHLY_EARNINGS;
+		const totalNet = monthlyNet + hourlyNet + OFFICE_COVERED_EARNINGS;
 
 		// Real whole-month generation: two explicit-terms drafts priced,
 		// the CTC-only employee named and blocked (#510).
@@ -248,14 +340,39 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 			await readOnly.dispose();
 		}
 
-		// Resolve the blocker the HR way: record explicit terms, then
-		// generate that draft for real — concurrently, so exactly one
-		// request creates it and the retry is a duplicate refusal.
-		await setExplicitMonthlyTerms(
-			db,
-			fixture.ctcOnly.profileId,
-			RESOLVED_MONTHLY_EARNINGS
+		// Resolve the blocker the HR way for this Employee: explicit
+		// Office Contract monthly terms (#518) whose agreement and
+		// employment cover only the last ten calendar days of the month,
+		// with two covered working days recorded Absent and one logging
+		// ten hours. Generate that draft for real — concurrently, so
+		// exactly one request creates it and the retry is a duplicate
+		// refusal.
+		const coveredWorkingDays = fixtureWorkingDays(month).filter(
+			(date) => date >= officeCoverStart
 		);
+		const officeAbsentDates = coveredWorkingDays.slice(0, 2);
+		const officeOvertimeDate = coveredWorkingDays[2];
+		if (officeOvertimeDate === undefined) {
+			throw new Error(
+				'Office Contract fixture window has no third working day.'
+			);
+		}
+		await arrangePartialOfficeContract(db, {
+			employeeId: fixture.ctcOnly.id,
+			profileId: fixture.ctcOnly.profileId,
+			coverStart: officeCoverStart,
+			agreedMonthly: officeAgreedMonthly,
+			absentDates: officeAbsentDates,
+			overtimeDate: officeOvertimeDate,
+		});
+		// Independent readback: the absences really are recorded inside
+		// the covered window before generation prices anything (#518).
+		const [absenceRows] = await db.execute<RowDataPacket[]>(
+			`SELECT attendance_date FROM employee_attendance
+          WHERE employee_id = ? AND status = 'A' AND attendance_date >= ?`,
+			[fixture.ctcOnly.id, officeCoverStart]
+		);
+		expect(absenceRows).toHaveLength(2);
 		const concurrentGenerate = await postGenerateConcurrently(page, {
 			employee_id: fixture.ctcOnly.id,
 			month,
@@ -265,10 +382,33 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 		]);
 		state = await readPayrollGenerationState(db, fixture);
 		expect(state.slips).toHaveLength(3);
-		expect(slipOf(state.slips, fixture.ctcOnly.id).netPay).toBe(
-			RESOLVED_MONTHLY_EARNINGS
-		);
-		const resolvedSlip = slipOf(state.slips, fixture.ctcOnly.id);
+		const officeSlip = slipOf(state.slips, fixture.ctcOnly.id);
+		// Fixed Office Contract pay (#518): ten covered calendar days of
+		// the agreed month-length × 1,000 amount is exactly 10,000,
+		// unmoved by the two recorded absences or the overtime day.
+		expect(officeSlip).toMatchObject({
+			salaryType: 'contract',
+			totalEarnings: OFFICE_COVERED_EARNINGS,
+			netPay: OFFICE_COVERED_EARNINGS,
+		});
+		expect(officeSlip.calculationSnapshot?.salary_profile).toMatchObject({
+			salary_type: 'contract',
+		});
+		expect(officeSlip.calculationSnapshot?.monthly_preview).toMatchObject({
+			monthly_earnings_full: officeAgreedMonthly,
+			monthly_earnings_prorated: OFFICE_COVERED_EARNINGS,
+			employment: { clip_start: officeCoverStart, clip_end: monthEnd },
+		});
+		expect(officeSlip.calculationSnapshot?.earnings).toMatchObject({
+			monthly_earnings_prorated: OFFICE_COVERED_EARNINGS,
+			overtime_amount: 0,
+		});
+		expect(officeSlip.calculationSnapshot?.totals).toMatchObject({
+			total_earnings: OFFICE_COVERED_EARNINGS,
+			net_pay: OFFICE_COVERED_EARNINGS,
+		});
+		// The recorded snapshot is the history later steps must preserve.
+		const officeSnapshotAtGeneration = officeSlip.calculationSnapshot;
 		for (const employeeId of employeeIds) {
 			expect(state.useCountByEmployee.get(employeeId) ?? 0).toBe(1);
 		}
@@ -331,8 +471,10 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 		expect(membersById.get(fixture.ctcOnly.id)).toMatchObject({
 			employee_code: fixture.ctcOnly.code,
 			name: fixture.ctcOnly.name,
+			employment_start: officeCoverStart,
+			employment_end: monthEnd,
 			profile_id: fixture.ctcOnly.profileId,
-			salary_type: 'monthly',
+			salary_type: 'contract',
 		});
 		expect(monthState.allocations).toHaveLength(3);
 		for (const allocation of monthState.allocations) {
@@ -341,7 +483,8 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 			);
 			expect(allocation).toMatchObject({
 				version: 1,
-				payStream: 'payroll',
+				payStream:
+					slip?.employeeId === fixture.ctcOnly.id ? 'contract' : 'payroll',
 				recordedEmployerCost: slip?.employerCost,
 			});
 		}
@@ -397,7 +540,7 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 		for (const [employee, net] of [
 			[fixture.monthly, monthlyNet],
 			[fixture.hourly, hourlyNet],
-			[fixture.ctcOnly, RESOLVED_MONTHLY_EARNINGS],
+			[fixture.ctcOnly, OFFICE_COVERED_EARNINGS],
 		] as const) {
 			const recorded = monthState.slips.find(
 				(slip) => slip.employeeId === employee.id
@@ -430,7 +573,7 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 		for (const amount of [
 			monthlyNet,
 			hourlyNet,
-			RESOLVED_MONTHLY_EARNINGS,
+			OFFICE_COVERED_EARNINGS,
 			fixture.hourly.regularAmount,
 		]) {
 			expect(pdfText).toContain(groupedLabel(amount));
@@ -459,7 +602,7 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 		for (const amount of [
 			monthlyNet,
 			hourlyNet,
-			RESOLVED_MONTHLY_EARNINGS,
+			OFFICE_COVERED_EARNINGS,
 			fixture.hourly.regularAmount,
 			fixture.hourly.overtimeAmount,
 		]) {
@@ -472,7 +615,7 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 		for (const [slipId, label, amount] of [
 			[hourlySlip.id, 'HOURLY REGULAR PAY', fixture.hourly.regularAmount],
 			[monthlySlip.id, 'MONTHLY EARNINGS', monthlyNet],
-			[resolvedSlip.id, 'MONTHLY EARNINGS', RESOLVED_MONTHLY_EARNINGS],
+			[officeSlip.id, 'MONTHLY EARNINGS', OFFICE_COVERED_EARNINGS],
 		] as const) {
 			await page.goto(`/admin/payroll/slips/${slipId}`);
 			await expect(
@@ -622,6 +765,14 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 		expect(monthlyAfterEdit.netPay).toBe(monthlyNet);
 		expect(monthlyAfterEdit.calculationSnapshot).toEqual(
 			monthlySnapshotAtGeneration
+		);
+		const officeAfterEdit = slipOf(state.slips, fixture.ctcOnly.id);
+		expect(officeAfterEdit).toMatchObject({
+			salaryType: 'contract',
+			netPay: OFFICE_COVERED_EARNINGS,
+		});
+		expect(officeAfterEdit.calculationSnapshot).toEqual(
+			officeSnapshotAtGeneration
 		);
 		monthState = await readPayrollMonthState(db, {
 			runId: fixture.runId,

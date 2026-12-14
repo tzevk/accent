@@ -83,6 +83,18 @@ const monthlyMember = {
 	},
 };
 
+const officeContractMember = {
+	...monthlyMember,
+	salary_type: 'contract',
+	salary_profile: {
+		pay_basis: 'monthly',
+		monthly_earnings: '31500.00',
+		is_manual_override: 0,
+		// Explicit zero TDS decision (#512): missing evidence would block.
+		tds_percentage: '0.00',
+	},
+};
+
 const executor = { query: vi.fn(async () => [[], undefined]) };
 
 describe('loadPayrollDraftCalculation', () => {
@@ -358,6 +370,56 @@ describe('loadPayrollDraftCalculation', () => {
 
 		expect(draft.status).toBe('blocked');
 		expect(draft.slip).toBeNull();
+		expect(draft.blockers).toEqual([
+			expect.objectContaining({ code: 'payroll_time_unavailable' }),
+		]);
+	});
+
+	it('prices office Contract pay by calendar coverage without classified time (#518)', async () => {
+		// The time source is down: calendar-only office pay must neither
+		// fail nor skip, and must not invent attendance to price itself.
+		mocks.loadPayrollTime.mockRejectedValue(new Error('timesheet down'));
+
+		const draft = await loadPayrollDraftCalculation(
+			executor as never,
+			{ ...officeContractMember, employment_start: '2026-02-15' },
+			'2026-02-01'
+		);
+
+		expect(mocks.loadPayrollTime).not.toHaveBeenCalled();
+		expect(draft.status).toBe('ready');
+		// 14 of February's 28 calendar days covered: ₹31,500 × 14/28.
+		expect(draft.slip?.total_earnings).toBe(15750);
+		expect(draft.calculation_snapshot?.salary_profile).toMatchObject({
+			salary_type: 'contract',
+		});
+		expect(draft.calculation_snapshot?.time_evidence.days).toEqual([]);
+		// Covered days are payable, but no attendance was recorded.
+		expect(draft.slip?.attendance).toMatchObject({
+			days_present: 0,
+			payable_days: 14,
+			has_attendance_data: false,
+		});
+	});
+
+	it('still blocks an hourly Contract draft when classified time is unavailable (#518/#520)', async () => {
+		mocks.loadPayrollTime.mockRejectedValue(new Error('timesheet down'));
+
+		const draft = await loadPayrollDraftCalculation(
+			executor as never,
+			{
+				...officeContractMember,
+				salary_profile: {
+					pay_basis: 'hourly',
+					hourly_wage: '200.00',
+					tds_percentage: '0.00',
+				},
+			},
+			'2026-02-01'
+		);
+
+		expect(mocks.loadPayrollTime).toHaveBeenCalled();
+		expect(draft.status).toBe('blocked');
 		expect(draft.blockers).toEqual([
 			expect.objectContaining({ code: 'payroll_time_unavailable' }),
 		]);
@@ -697,6 +759,86 @@ describe('loadStalePayrollEmployees', () => {
 				employee_id: 7,
 				employee_name: 'Asha Rao',
 				reason: 'income_tax_changed',
+			},
+		]);
+	});
+
+	it('keeps an office Contract draft current when classified time is unavailable, but flags a moved employment window (#518)', async () => {
+		const current = await loadPayrollDraftCalculation(
+			executor as never,
+			officeContractMember,
+			'2026-02-01'
+		);
+		expect(current.status).toBe('ready');
+		const slip = {
+			employee_id: 7,
+			name: 'Asha Rao',
+			calculation_snapshot: current.calculation_snapshot,
+		};
+
+		// Time source down: readiness must not load it for this draft.
+		mocks.loadPayrollTime.mockRejectedValue(new Error('time unavailable'));
+		mocks.loadPayrollTime.mockClear();
+		expect(
+			await loadStalePayrollEmployees(
+				executor as never,
+				'2026-02-01',
+				[officeContractMember],
+				[slip]
+			)
+		).toEqual([]);
+		expect(mocks.loadPayrollTime).not.toHaveBeenCalled();
+
+		// The employment window still decides calendar coverage.
+		expect(
+			await loadStalePayrollEmployees(
+				executor as never,
+				'2026-02-01',
+				[{ ...officeContractMember, employment_start: '2026-02-15' }],
+				[slip]
+			)
+		).toEqual([
+			{ employee_id: 7, employee_name: 'Asha Rao', reason: 'time_changed' },
+		]);
+	});
+
+	it('still flags an office Contract draft when a traced adjustment lands afterwards (#518)', async () => {
+		const current = await loadPayrollDraftCalculation(
+			executor as never,
+			officeContractMember,
+			'2026-02-01',
+			{ adjustments: [] }
+		);
+		expect(current.status).toBe('ready');
+		mocks.loadPayrollTime.mockRejectedValue(new Error('time unavailable'));
+		const adjustmentExecutor = {
+			execute: vi.fn(async (sql: string) => {
+				if (String(sql).includes('FROM payroll_adjustments')) {
+					return [[{ id: 41 }], undefined];
+				}
+				return [[], undefined];
+			}),
+			query: vi.fn(async () => [[], undefined]),
+		};
+
+		const stale = await loadStalePayrollEmployees(
+			adjustmentExecutor as never,
+			'2026-02-01',
+			[officeContractMember],
+			[
+				{
+					employee_id: 7,
+					name: 'Asha Rao',
+					calculation_snapshot: current.calculation_snapshot,
+				},
+			]
+		);
+
+		expect(stale).toEqual([
+			{
+				employee_id: 7,
+				employee_name: 'Asha Rao',
+				reason: 'adjustments_changed',
 			},
 		]);
 	});

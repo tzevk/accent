@@ -58,6 +58,28 @@ const readyPreview = {
 	overtime: { minutes: 120, included_in_monthly_earnings: false },
 };
 
+const coveragePreview = {
+	...readyPreview,
+	coverage: {
+		basis: 'calendar_days',
+		covered_days: 14,
+		days_in_month: 28,
+		cover_start: '2026-02-15',
+		cover_end: '2026-02-28',
+	},
+	components: [
+		{
+			code: 'monthly_earnings',
+			label: 'Monthly earnings',
+			full_amount: 31500,
+			depends_on_payment_days: true,
+			prorated_amount: 15750,
+		},
+	],
+	monthly_earnings_prorated: 15750,
+	payable_days: 14,
+};
+
 const members = [
 	{ employee_id: 11, employee_code: 'EMP-1', name: 'Asha Rao' },
 	{ employee_id: 12, employee_code: 'EMP-2', name: 'Kabir Shah' },
@@ -108,6 +130,26 @@ describe('MonthlyPayrollPreview', () => {
 		const halfDays = screen.getByText('Half days').closest('div');
 		expect(halfDays).not.toBeNull();
 		expect(within(halfDays as HTMLElement).getByText('1')).toBeTruthy();
+	});
+
+	it('explains office Contract pay by calendar coverage, not payable days (#518)', async () => {
+		mocks.apiGet.mockResolvedValue({ success: true, data: coveragePreview });
+		renderPreview();
+
+		expect(await screen.findByText('Covered calendar days')).toBeTruthy();
+		expect(screen.getByText('Calendar days in month')).toBeTruthy();
+		expect(screen.getByText('2026-02-15 to 2026-02-28')).toBeTruthy();
+		expect(
+			screen.getByText(/Full amount × 14 calendar days ÷ 28 days in month/)
+		).toBeTruthy();
+		expect(screen.queryByText('Payable days')).toBeNull();
+		expect(screen.queryByText(/payable days ÷ 23 working days/)).toBeNull();
+		expect(
+			screen.getByText(/not included in office Contract monthly pay/i)
+		).toBeTruthy();
+		expect(
+			within(screen.getByText('Total').closest('tr')!).getByText(/15,750/)
+		).toBeTruthy();
 	});
 
 	it('fetches the preview for the employee picked in the selector', async () => {

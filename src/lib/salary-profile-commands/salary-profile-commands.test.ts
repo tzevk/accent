@@ -1912,3 +1912,109 @@ describe('salary statutory evidence — India rules (#511)', () => {
 		expect(revision?.pf_wage_ceiling).toBeUndefined();
 	});
 });
+
+describe('salary Contract-to-Payroll conversion (#518)', () => {
+	const contractAgreement = (overrides: Row = {}): Row =>
+		unusedAgreement({
+			salary_type: 'contract',
+			pay_basis: 'monthly',
+			monthly_earnings: '31500.00',
+			...overrides,
+		});
+
+	it('revises a Contract agreement to Payroll from the first of a month, preserving the predecessor', async () => {
+		const state = createState({
+			canonical: [contractAgreement()],
+			use: [salaryUseRow({ month: '2026-11-01' })],
+		});
+
+		const outcome = await runSalaryCommand(
+			fakeDb(state),
+			{
+				operation: 'revise',
+				employee_id: EMPLOYEE_ID,
+				agreement_id: AGREEMENT_ID,
+				expected_timeline_version: 4,
+				effective_from: '2026-12-01',
+				salary_type: 'monthly',
+				employer_cost: 31500,
+				std_hours_per_day: 8,
+			},
+			{ actorId: 9, now: NOW }
+		);
+
+		expect(outcome.ok).toBe(true);
+		if (!outcome.ok) throw new Error(outcome.message);
+		const predecessor = state.canonical.find(
+			(row) => Number(row.id) === AGREEMENT_ID
+		);
+		const successor = state.canonical.find(
+			(row) => row.effective_from === '2026-12-01'
+		);
+		// The November Contract agreement keeps its stream and terms; its
+		// recorded coverage ends the day before the conversion takes effect.
+		expect(predecessor?.salary_type).toBe('contract');
+		expect(predecessor?.effective_to).toBe('2026-11-30');
+		expect(String(predecessor?.monthly_earnings)).toBe('31500.00');
+		expect(successor?.salary_type).toBe('monthly');
+		expect(state.audit[0].action).toBe('revise');
+	});
+
+	it('rejects a mid-month Contract-to-Payroll revision without writing', async () => {
+		const state = createState({ canonical: [contractAgreement()] });
+
+		const outcome = await runSalaryCommand(
+			fakeDb(state),
+			{
+				operation: 'revise',
+				employee_id: EMPLOYEE_ID,
+				agreement_id: AGREEMENT_ID,
+				expected_timeline_version: 4,
+				effective_from: '2026-12-15',
+				salary_type: 'monthly',
+				employer_cost: 31500,
+				std_hours_per_day: 8,
+			},
+			{ actorId: 9, now: NOW }
+		);
+
+		expect(outcome.ok).toBe(false);
+		if (outcome.ok) throw new Error('expected mid-month conversion conflict');
+		expect(outcome.code).toBe('invalid_input');
+		expect(outcome.message).toContain('first day of a month');
+		expect(state.inserts).toHaveLength(0);
+		expect(state.audit).toHaveLength(0);
+		expect(state.canonical).toHaveLength(1);
+	});
+
+	it('rejects an in-place correction converting a mid-month Contract agreement to Payroll', async () => {
+		const state = createState({
+			canonical: [contractAgreement({ effective_from: '2026-11-15' })],
+		});
+
+		const outcome = await runSalaryCommand(
+			fakeDb(state),
+			{
+				operation: 'correct',
+				employee_id: EMPLOYEE_ID,
+				agreement_id: AGREEMENT_ID,
+				expected_timeline_version: 4,
+				effective_from: '2026-11-15',
+				salary_type: 'monthly',
+				employer_cost: 31500,
+				std_hours_per_day: 8,
+				pay_basis: 'monthly',
+				monthly_earnings: 31500,
+			},
+			{ actorId: 9, now: NOW }
+		);
+
+		expect(outcome.ok).toBe(false);
+		if (outcome.ok) throw new Error('expected mid-month conversion conflict');
+		expect(outcome.code).toBe('invalid_input');
+		expect(outcome.message).toContain('first day of a month');
+		expect(state.updates).toHaveLength(0);
+		expect(state.audit).toHaveLength(0);
+		expect(state.canonical[0].salary_type).toBe('contract');
+	});
+});

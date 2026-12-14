@@ -6,6 +6,12 @@
  *
  * - monthly Pay Basis: the prorated earnings from `calculateMonthlyPreview`
  *   (#508) plus the overtime amount from `buildOvertimePreview` (#507/#509);
+ * - office Contract monthly pay (#518): a `contract` Salary Type on the
+ *   monthly Pay Basis pays the agreed Monthly earnings prorated by the
+ *   inclusive calendar days covered by the employment and agreement bounds
+ *   in the month — never by payable attendance, and never with automatic
+ *   overtime. Hourly Contract and non-Contract monthly drafts keep the
+ *   rules above unchanged;
  * - hourly Pay Basis: the overtime preview's regular + overtime totals
  *   (#509), with no payment-days proration and no second absence deduction;
  * - explicit profile allowances (bonus, incentive, other allowances),
@@ -185,6 +191,11 @@ export interface PayrollCalculationSnapshot {
 		source: string | null;
 		effective_from: string | null;
 		effective_to: string | null;
+		/**
+		 * Roster Salary Type the draft was priced under (#518). Older
+		 * snapshots may omit it; stale detection then keeps prior rules.
+		 */
+		salary_type?: string | null;
 	};
 	pay_terms: SalaryPayTerms;
 	employment: {
@@ -344,7 +355,11 @@ export interface PayrollDraftInput {
 	profile: Record<string, unknown> | null;
 	/** Explicit earning components from `monthlyEarningComponentsOf`. */
 	monthlyComponents: MonthlyEarningComponentInput[];
-	/** Classified payroll-time days from `loadPayrollTime` (#505). */
+	/**
+	 * Classified payroll-time days from `loadPayrollTime` (#505). Office
+	 * Contract calendar-only drafts (#518) may pass `[]`: pay follows
+	 * calendar coverage and no attendance is fabricated for them.
+	 */
 	days: PayrollTimeDay[];
 	includeBonus?: boolean;
 	/** #511 seam: a complete statutory result replaces the built-in rules. */
@@ -388,6 +403,257 @@ function monthKeyOf(month: string): string {
 function integerOr(value: unknown, fallback: number): number {
 	const parsed = Number(value);
 	return Number.isInteger(parsed) && parsed >= 0 ? parsed : fallback;
+}
+
+/** Normalized Salary Type text (`contract`, `monthly`, …), when recorded. */
+function salaryTypeText(value: unknown): string | null {
+	if (typeof value !== 'string') return null;
+	const text = value.trim().toLowerCase();
+	return text === '' ? null : text;
+}
+
+/** True only for a real `YYYY-MM-DD` calendar date. */
+function isCalendarDateText(value: string | null): boolean {
+	if (value === null || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+	const [year, month, day] = value.split('-').map(Number);
+	const date = new Date(Date.UTC(year, month - 1, day));
+	return (
+		date.getUTCFullYear() === year &&
+		date.getUTCMonth() === month - 1 &&
+		date.getUTCDate() === day
+	);
+}
+
+/** Inclusive calendar-day count between two valid `YYYY-MM-DD` dates. */
+function inclusiveCalendarDays(start: string, end: string): number {
+	const [startYear, startMonth, startDay] = start.split('-').map(Number);
+	const [endYear, endMonth, endDay] = end.split('-').map(Number);
+	const diff =
+		Date.UTC(endYear, endMonth - 1, endDay) -
+		Date.UTC(startYear, startMonth - 1, startDay);
+	return Math.round(diff / 86_400_000) + 1;
+}
+
+/**
+ * Monthly-preview blockers office Contract pay does not use (#518):
+ * attendance decides nothing for a fixed monthly amount, so a missing or
+ * invalid attendance record, an incomplete working calendar and a month
+ * with no working days never block (or reduce) an office Contract draft.
+ * Employment-date and terms/component blockers still surface for review.
+ */
+const OFFICE_CONTRACT_IGNORED_BLOCKER_CODES: Record<string, true> = {
+	missing_attendance: true,
+	invalid_attendance_status: true,
+	incomplete_work_calendar: true,
+	duplicate_calendar_day: true,
+	calendar_no_working_days: true,
+};
+
+/**
+ * The one office Contract predicate (#518), shared by the draft
+ * calculator, the server loader (`./index`, which skips the classified
+ * time load for calendar-only pay) and the monthly preview loader: a
+ * `contract` Salary Type on the monthly Pay Basis. The roster Salary
+ * Type wins; the selected profile's recorded type is the fallback; an
+ * explicit `payBasis` (a saved snapshot's recorded basis) wins over
+ * deriving terms from `profile`. Hourly Contract pay is not office
+ * Contract pay and keeps the hourly rules until #520.
+ */
+export function isOfficeContractPay(input: {
+	salaryType?: unknown;
+	profile?: Record<string, unknown> | null;
+	payBasis?: unknown;
+}): boolean {
+	const salaryType =
+		salaryTypeText(input.salaryType) ??
+		salaryTypeText(input.profile?.salary_type);
+	const payBasis =
+		input.payBasis !== undefined
+			? input.payBasis
+			: payTermsOf(input.profile).pay_basis;
+	return salaryType === 'contract' && payBasis === 'monthly';
+}
+
+/** Inclusive calendar coverage of one month under employment/agreement bounds. */
+export interface OfficeCalendarCoverage {
+	coveredDays: number;
+	daysInMonth: number;
+	coverStart: string;
+	coverEnd: string;
+	agreementDatesInvalid: boolean;
+}
+
+/**
+ * Calendar coverage for office Contract pay (#518): the inclusive days
+ * of `month` covered by the employment and agreement bounds, over the
+ * month's calendar days. Pure and attendance-free — the shared
+ * calendar-only seam #520 builds on without pricing deployment hours.
+ * Invalid agreement dates are named (`agreementDatesInvalid`) and
+ * dropped from the bounds, exactly as the draft calculator has always
+ * treated them; invalid employment bounds are dropped the same way.
+ */
+export function officeCalendarCoverageOf(input: {
+	month: string;
+	employmentStart?: string | null;
+	employmentEnd?: string | null;
+	agreementStart?: string | null;
+	agreementEnd?: string | null;
+}): OfficeCalendarCoverage {
+	const monthKey = monthKeyOf(input.month);
+	const [yearText, monthText] = monthKey.split('-');
+	const daysInMonth = new Date(
+		Date.UTC(Number(yearText), Number(monthText), 0)
+	).getUTCDate();
+	const monthStart = `${monthKey}-01`;
+	const monthEnd = `${monthKey}-${String(daysInMonth).padStart(2, '0')}`;
+	const agreementStart = dateText(input.agreementStart ?? null);
+	const agreementEnd = dateText(input.agreementEnd ?? null);
+	const agreementDatesInvalid =
+		(agreementStart !== null && !isCalendarDateText(agreementStart)) ||
+		(agreementEnd !== null && !isCalendarDateText(agreementEnd)) ||
+		(agreementStart !== null &&
+			agreementEnd !== null &&
+			isCalendarDateText(agreementStart) &&
+			isCalendarDateText(agreementEnd) &&
+			agreementStart > agreementEnd);
+	const validBounds = (values: Array<string | null>): string[] =>
+		values.filter(
+			(value): value is string => value !== null && isCalendarDateText(value)
+		);
+	const coverStart = validBounds([
+		monthStart,
+		dateText(input.employmentStart ?? null),
+		agreementStart,
+	]).reduce((max, value) => (value > max ? value : max), monthStart);
+	const coverEnd = validBounds([
+		monthEnd,
+		dateText(input.employmentEnd ?? null),
+		agreementEnd,
+	]).reduce((min, value) => (value < min ? value : min), monthEnd);
+	const coveredDays =
+		coverStart <= coverEnd ? inclusiveCalendarDays(coverStart, coverEnd) : 0;
+	return {
+		coveredDays,
+		daysInMonth,
+		coverStart,
+		coverEnd,
+		agreementDatesInvalid,
+	};
+}
+
+export interface OfficeMonthlyPreviewOutcome {
+	/** The preview re-priced by calendar coverage (office blockers excluded). */
+	preview: MonthlyPayrollPreview;
+	/**
+	 * Office-specific blockers (`agreement_dates_invalid`,
+	 * `outside_agreement_month`). Both always carry a corrective action,
+	 * so the type narrows `PayrollDraftBlocker.action` to non-null — the
+	 * monthly preview shape requires an actionable message per blocker.
+	 */
+	blockers: Array<PayrollDraftBlocker & { action: string }>;
+	coverage: OfficeCalendarCoverage;
+	coveredDays: number;
+	daysInMonth: number;
+	agreementDatesInvalid: boolean;
+	coverStart: string;
+	coverEnd: string;
+}
+
+/**
+ * The finalized office Contract adjustment of a monthly preview (#518):
+ * attendance/calendar preview blockers are dropped, the agreed monthly
+ * earnings are re-prorated by inclusive calendar coverage, and office
+ * blockers are reported separately for the caller to surface. Pure —
+ * it reads no day evidence, so a preview computed from no classified
+ * days (`days: []`) prices identically and never invents attendance:
+ * `payable_days` falls back to the covered calendar days. Shared by
+ * draft generation here and the monthly preview loader.
+ */
+export function applyOfficeCalendarPreview(input: {
+	month: string;
+	preview: MonthlyPayrollPreview;
+	employmentStart?: string | null;
+	employmentEnd?: string | null;
+	agreementStart?: string | null;
+	agreementEnd?: string | null;
+}): OfficeMonthlyPreviewOutcome {
+	const monthlyPreview = input.preview;
+	const coverage = officeCalendarCoverageOf(input);
+	const { coveredDays, daysInMonth, agreementDatesInvalid } = coverage;
+	const blockers: Array<PayrollDraftBlocker & { action: string }> = [];
+	if (agreementDatesInvalid) {
+		blockers.push({
+			code: 'agreement_dates_invalid',
+			message:
+				'The Salary Profile agreement dates are invalid, so the calendar days covered in this month cannot be trusted',
+			action:
+				'Correct the agreement effective dates on the Salary Profile, then reload the preview.',
+		});
+	}
+	const filteredBlockers = monthlyPreview.blockers.filter(
+		(blocker) => OFFICE_CONTRACT_IGNORED_BLOCKER_CODES[blocker.code] !== true
+	);
+	if (
+		!agreementDatesInvalid &&
+		coveredDays === 0 &&
+		!filteredBlockers.some(
+			(blocker) =>
+				blocker.code === 'outside_employment_month' ||
+				blocker.code === 'employment_dates_invalid'
+		)
+	) {
+		blockers.push({
+			code: 'outside_agreement_month',
+			message: 'The agreement does not cover any calendar day in this month',
+			action:
+				'Choose the month inside the agreement window, or correct the agreement dates on the Salary Profile.',
+		});
+	}
+	const prorateByCalendar = (amount: number): number =>
+		round2(toNumber(R(amount).times(R(coveredDays)).div(R(daysInMonth))));
+	const fullMonthlyEarnings = monthlyPreview.monthly_earnings_full;
+	const components = monthlyPreview.components.map((component) => ({
+		...component,
+		prorated_amount:
+			fullMonthlyEarnings === null
+				? null
+				: prorateByCalendar(component.full_amount),
+	}));
+	const proratedTotal =
+		fullMonthlyEarnings === null
+			? null
+			: components.length > 0
+				? round2(
+						toNumber(
+							components.reduce(
+								(sum, component) => add(sum, component.prorated_amount ?? 0),
+								R(0)
+							)
+						)
+					)
+				: prorateByCalendar(fullMonthlyEarnings);
+	const preview: MonthlyPayrollPreview = {
+		...monthlyPreview,
+		status:
+			filteredBlockers.length === 0 && blockers.length === 0
+				? 'ready'
+				: 'blocked',
+		blockers: filteredBlockers,
+		components,
+		monthly_earnings_prorated: proratedTotal,
+		payable_days:
+			monthlyPreview.payable_days ?? (coveredDays > 0 ? coveredDays : null),
+	};
+	return {
+		preview,
+		blockers,
+		coverage,
+		coveredDays,
+		daysInMonth,
+		agreementDatesInvalid,
+		coverStart: coverage.coverStart,
+		coverEnd: coverage.coverEnd,
+	};
 }
 
 /**
@@ -938,6 +1204,37 @@ export function calculatePayrollDraft(
 		})),
 	});
 
+	// Office Contract monthly pay (#518): a `contract` Salary Type paid on
+	// the monthly basis, priced by the shared calendar-only seam. The
+	// roster Salary Type wins; the selected agreement's recorded type is
+	// the fallback. Hourly Contract drafts are not office Contract pay
+	// and keep their prior rules until #520. Classified days may be
+	// absent (`days: []`) here: attendance decides nothing, and none is
+	// fabricated — the slip attendance below says so when no days came in.
+	const salaryType =
+		salaryTypeText(input.salary_type) ?? salaryTypeText(profile.salary_type);
+	const isOfficeContract = isOfficeContractPay({
+		salaryType,
+		payBasis: payTerms.pay_basis,
+	});
+	const calendarOnly = isOfficeContract && input.days.length === 0;
+	const officeBlockers: PayrollDraftBlocker[] = [];
+	let officeCoverage: OfficeCalendarCoverage | null = null;
+	let effectiveMonthlyPreview = monthlyPreview;
+	if (isOfficeContract) {
+		const outcome = applyOfficeCalendarPreview({
+			month,
+			preview: monthlyPreview,
+			employmentStart: input.employment_start,
+			employmentEnd: input.employment_end,
+			agreementStart: dateText(profile.effective_from ?? null),
+			agreementEnd: dateText(profile.effective_to ?? null),
+		});
+		officeBlockers.push(...outcome.blockers);
+		officeCoverage = outcome.coverage;
+		effectiveMonthlyPreview = outcome.preview;
+	}
+
 	const scheduledDays = monthlyPreview.total_working_days;
 	const overtimePreview = buildOvertimePreview({
 		scheduledDays,
@@ -1003,22 +1300,27 @@ export function calculatePayrollDraft(
 	}
 
 	if (payTerms.pay_basis === 'monthly') {
-		for (const blocker of monthlyPreview.blockers) {
+		for (const blocker of effectiveMonthlyPreview.blockers) {
 			blockers.push({
 				code: blocker.code,
 				message: blocker.message,
 				action: blocker.action,
 			});
 		}
-		for (const blocker of overtimePreview.blockers) {
-			// Term blockers are already named by the monthly preview; keep the
-			// per-day time-review blockers. The calendar already checks working days.
-			if (blocker.date !== null) {
-				blockers.push({
-					code: blocker.code,
-					message: blocker.message,
-					action: blocker.action,
-				});
+		blockers.push(...officeBlockers);
+		// Office Contract pay never adds overtime and its per-day time
+		// review decides nothing, so those blockers do not apply (#518).
+		if (!isOfficeContract) {
+			for (const blocker of overtimePreview.blockers) {
+				// Term blockers are already named by the monthly preview; keep the
+				// per-day time-review blockers. The calendar already checks working days.
+				if (blocker.date !== null) {
+					blockers.push({
+						code: blocker.code,
+						message: blocker.message,
+						action: blocker.action,
+					});
+				}
 			}
 		}
 	} else if (payTerms.pay_basis === 'hourly') {
@@ -1044,7 +1346,7 @@ export function calculatePayrollDraft(
 	// Component columns from the prorated monthly components (zero unless
 	// the preview priced them).
 	const componentAmount = (code: string): number => {
-		const component = monthlyPreview.components.find(
+		const component = effectiveMonthlyPreview.components.find(
 			(candidate) => candidate.code === code
 		);
 		return component?.prorated_amount ?? 0;
@@ -1057,8 +1359,9 @@ export function calculatePayrollDraft(
 	const componentOtherAllowances = componentAmount('other_allowances');
 	const basicPlusDa = round2(toNumber(add(basic, da)));
 	const componentFullAmount = (code: string): number =>
-		monthlyPreview.components.find((candidate) => candidate.code === code)
-			?.full_amount ?? 0;
+		effectiveMonthlyPreview.components.find(
+			(candidate) => candidate.code === code
+		)?.full_amount ?? 0;
 	const basicPlusDaFull = round2(
 		toNumber(add(componentFullAmount('basic'), componentFullAmount('da')))
 	);
@@ -1085,7 +1388,7 @@ export function calculatePayrollDraft(
 			amount: incentiveAmount,
 		});
 	}
-	const hasOtherComponent = monthlyPreview.components.some(
+	const hasOtherComponent = effectiveMonthlyPreview.components.some(
 		(component) => component.code === 'other_allowances'
 	);
 	const otherAllowanceAmount = hasOtherComponent
@@ -1152,7 +1455,7 @@ export function calculatePayrollDraft(
 
 	const monthlyEarnings =
 		payTerms.pay_basis === 'monthly'
-			? (monthlyPreview.monthly_earnings_prorated ?? 0)
+			? (effectiveMonthlyPreview.monthly_earnings_prorated ?? 0)
 			: null;
 	const hourlyRegular =
 		payTerms.pay_basis === 'hourly'
@@ -1166,14 +1469,17 @@ export function calculatePayrollDraft(
 		payTerms.pay_basis === 'hourly'
 			? overtimePreview.totals.total_amount
 			: null;
+	// Office Contract pay is fixed: overtime worked is never added (#518).
 	const overtimeAmount =
 		payTerms.pay_basis === 'monthly'
-			? (overtimePreview.totals.overtime_amount ?? 0)
+			? isOfficeContract
+				? 0
+				: (overtimePreview.totals.overtime_amount ?? 0)
 			: hourlyOvertime;
 
 	const previewEarnings =
 		payTerms.pay_basis === 'monthly'
-			? (monthlyPreview.monthly_earnings_prorated ?? 0)
+			? (effectiveMonthlyPreview.monthly_earnings_prorated ?? 0)
 			: payTerms.pay_basis === 'hourly'
 				? (hourlyTotal ?? 0)
 				: 0;
@@ -1206,13 +1512,13 @@ export function calculatePayrollDraft(
 			? (hourlyRegular ?? 0)
 			: basicPlusDa > 0
 				? basicPlusDa
-				: (monthlyPreview.monthly_earnings_prorated ?? 0);
+				: (effectiveMonthlyPreview.monthly_earnings_prorated ?? 0);
 	const pfWageFullBase =
 		payTerms.pay_basis === 'hourly'
 			? (hourlyRegular ?? 0)
 			: basicPlusDaFull > 0
 				? basicPlusDaFull
-				: (monthlyPreview.monthly_earnings_full ?? 0);
+				: (effectiveMonthlyPreview.monthly_earnings_full ?? 0);
 
 	const statutoryOutcome: StatutoryOutcome = input.statutory
 		? {
@@ -1266,8 +1572,8 @@ export function calculatePayrollDraft(
 			? round2(
 					toNumber(
 						add(
-							monthlyPreview.monthly_earnings_full ??
-								monthlyPreview.monthly_earnings_prorated ??
+							effectiveMonthlyPreview.monthly_earnings_full ??
+								effectiveMonthlyPreview.monthly_earnings_prorated ??
 								0,
 							overtimeAmount ?? 0,
 							allowanceTotal,
@@ -1276,15 +1582,22 @@ export function calculatePayrollDraft(
 					)
 				)
 			: totalEarnings;
+	// Office Contract tax spreading follows the same calendar coverage as
+	// its pay (#518); other monthly drafts keep the payment-days share.
 	const paymentDaysShare =
-		payTerms.pay_basis === 'monthly' &&
-		monthlyPreview.total_working_days > 0 &&
-		monthlyPreview.payable_days !== null
+		isOfficeContract && officeCoverage !== null
 			? div(
-					R(monthlyPreview.payable_days),
-					R(monthlyPreview.total_working_days)
+					R(officeCoverage.coveredDays),
+					R(officeCoverage.daysInMonth)
 				).toString()
-			: null;
+			: payTerms.pay_basis === 'monthly' &&
+				  effectiveMonthlyPreview.total_working_days > 0 &&
+				  effectiveMonthlyPreview.payable_days !== null
+				? div(
+						R(effectiveMonthlyPreview.payable_days),
+						R(effectiveMonthlyPreview.total_working_days)
+					).toString()
+				: null;
 
 	const taxOutcome = calculateIncomeTax({
 		profile,
@@ -1363,15 +1676,17 @@ export function calculatePayrollDraft(
 			source: input.profile_source ?? null,
 			effective_from: dateText(profile.effective_from),
 			effective_to: dateText(profile.effective_to),
+			salary_type: salaryType,
 		},
 		pay_terms: payTerms,
 		employment: {
-			start: monthlyPreview.employment.start,
-			end: monthlyPreview.employment.end,
-			clip_start: monthlyPreview.employment.clip_start,
-			clip_end: monthlyPreview.employment.clip_end,
+			start: effectiveMonthlyPreview.employment.start,
+			end: effectiveMonthlyPreview.employment.end,
+			clip_start: effectiveMonthlyPreview.employment.clip_start,
+			clip_end: effectiveMonthlyPreview.employment.clip_end,
 		},
-		monthly_preview: payTerms.pay_basis === 'monthly' ? monthlyPreview : null,
+		monthly_preview:
+			payTerms.pay_basis === 'monthly' ? effectiveMonthlyPreview : null,
 		overtime_preview: overtimePreview,
 		time_evidence: timeEvidenceOf(input.days, fingerprint),
 		allowances,
@@ -1426,7 +1741,10 @@ export function calculatePayrollDraft(
 
 	const plTotal = integerOr(profile.pl_total, 21);
 	const plUsed = integerOr(profile.pl_used, 0);
-	const hourlyRate = round2(normalHourlyRate(payTerms, scheduledDays) ?? 0);
+	// Office Contract pay carries no overtime rate: none is ever added.
+	const hourlyRate = isOfficeContract
+		? 0
+		: round2(normalHourlyRate(payTerms, scheduledDays) ?? 0);
 	const slip: PayrollDraftSlip = {
 		month,
 		employee_id: input.employee_id,
@@ -1440,7 +1758,7 @@ export function calculatePayrollDraft(
 		logged_hours:
 			payTerms.pay_basis === 'hourly'
 				? round2(overtimePreview.totals.known_minutes / 60)
-				: round2(monthlyPreview.project_minutes_known / 60),
+				: round2(effectiveMonthlyPreview.project_minutes_known / 60),
 		da_used: da,
 		da,
 		basic,
@@ -1477,20 +1795,29 @@ export function calculatePayrollDraft(
 		total_employer_contributions: totalEmployerContributions,
 		employer_cost: employerCost,
 		attendance: {
-			standard_working_days: monthlyPreview.total_working_days,
-			days_present: round2(
-				(monthlyPreview.payable_days ?? 0) - monthlyPreview.paid_leave_days
-			),
+			standard_working_days: effectiveMonthlyPreview.total_working_days,
+			// Calendar-only office drafts came in with no classified days:
+			// covered calendar days are payable, but they were never
+			// recorded as present, so no attendance total is invented.
+			days_present: calendarOnly
+				? 0
+				: round2(
+						(effectiveMonthlyPreview.payable_days ?? 0) -
+							effectiveMonthlyPreview.paid_leave_days
+					),
 			days_absent:
-				monthlyPreview.absent_days + monthlyPreview.unpaid_leave_days,
-			days_leave: monthlyPreview.paid_leave_days,
+				effectiveMonthlyPreview.absent_days +
+				effectiveMonthlyPreview.unpaid_leave_days,
+			days_leave: effectiveMonthlyPreview.paid_leave_days,
 			weekly_off: 0,
 			holidays: 0,
-			half_days: monthlyPreview.half_days,
-			payable_days: monthlyPreview.payable_days ?? 0,
-			lop_days: monthlyPreview.absent_days + monthlyPreview.unpaid_leave_days,
+			half_days: effectiveMonthlyPreview.half_days,
+			payable_days: effectiveMonthlyPreview.payable_days ?? 0,
+			lop_days:
+				effectiveMonthlyPreview.absent_days +
+				effectiveMonthlyPreview.unpaid_leave_days,
 			overtime_hours: overtimePreview.totals.overtime_hours ?? 0,
-			has_attendance_data: true,
+			has_attendance_data: !calendarOnly,
 		},
 		full_month: {
 			gross:
@@ -1498,7 +1825,7 @@ export function calculatePayrollDraft(
 					? round2(
 							toNumber(
 								add(
-									monthlyPreview.monthly_earnings_full ?? 0,
+									effectiveMonthlyPreview.monthly_earnings_full ?? 0,
 									overtimeAmount ?? 0
 								)
 							)
@@ -1546,7 +1873,16 @@ export interface PayrollStaleMember {
 	name?: string | null;
 	profile_id?: number | null;
 	profile_source?: string | null;
+	/** Roster Salary Type, when the caller carries it (#518). */
+	salary_type?: string | null;
 	salary_profile?: Record<string, unknown> | null;
+	/**
+	 * Employment window for the roster member (#518). Office Contract
+	 * coverage is decided by these dates, so a moved window stales a
+	 * stored office draft even though attendance time does not.
+	 */
+	employment_start?: string | null;
+	employment_end?: string | null;
 }
 
 export interface PayrollStaleSlip {
@@ -1555,6 +1891,27 @@ export interface PayrollStaleSlip {
 	employee_name?: string | null;
 	calculation_snapshot?: unknown;
 	payment_status?: string | null;
+}
+
+/**
+ * Whether a saved slip was priced as office Contract pay (#518), by the
+ * same shared predicate generation uses — applied to the snapshot's own
+ * recorded Salary Type and Pay Basis. Snapshots without a recorded
+ * Salary Type are not office snapshots and keep the prior time rules.
+ * The stale loader uses this to skip the classified-time load entirely;
+ * the comparator uses it to ignore any time fingerprint.
+ */
+export function isOfficeContractSnapshot(slip: PayrollStaleSlip): boolean {
+	const snapshot = parseSnapshot(slip.calculation_snapshot);
+	if (!snapshot) return false;
+	const savedSalaryProfile = (snapshot.salary_profile ?? {}) as Record<
+		string,
+		unknown
+	>;
+	return isOfficeContractPay({
+		salaryType: savedSalaryProfile.salary_type,
+		payBasis: snapshot.pay_basis,
+	});
 }
 
 function parseSnapshot(value: unknown): Record<string, unknown> | null {
@@ -1639,6 +1996,20 @@ export function staleReasonForSlip(input: {
 		) {
 			return 'agreement_changed';
 		}
+		// A recorded Salary Type change (e.g. a Contract-to-Payroll
+		// conversion on the same agreement) changes the pricing rules
+		// even when the Pay Basis amounts happen to stay equal (#518).
+		// Snapshots and profiles that do not record a type keep prior
+		// behaviour: no comparison is invented for them.
+		const savedSalaryType = salaryTypeText(savedProfile.salary_type);
+		const currentSalaryType = salaryTypeText(profile.salary_type);
+		if (
+			savedSalaryType !== null &&
+			currentSalaryType !== null &&
+			savedSalaryType !== currentSalaryType
+		) {
+			return 'terms_changed';
+		}
 		const savedTerms = (snapshot.pay_terms ?? {}) as Record<string, unknown>;
 		if (!termsEqual(savedTerms, payTermsOf(profile))) {
 			return 'terms_changed';
@@ -1686,7 +2057,27 @@ export function staleReasonForSlip(input: {
 		}
 	}
 
-	if (
+	// Office Contract snapshots (#518) are priced from calendar coverage,
+	// not classified time: a moved time fingerprint alone never stales
+	// them. Their employment window does decide coverage, so a moved
+	// window (when the caller supplies it) still reads `time_changed`.
+	// Snapshots without a recorded Salary Type keep the prior rule.
+	if (isOfficeContractSnapshot(input.slip)) {
+		if (member) {
+			const employment = (snapshot.employment ?? {}) as Record<string, unknown>;
+			const startMoved =
+				member.employment_start !== undefined &&
+				dateText(member.employment_start ?? null) !==
+					dateText(employment.start ?? null);
+			const endMoved =
+				member.employment_end !== undefined &&
+				dateText(member.employment_end ?? null) !==
+					dateText(employment.end ?? null);
+			if (startMoved || endMoved) {
+				return 'time_changed';
+			}
+		}
+	} else if (
 		input.currentTimeFingerprint !== undefined &&
 		input.currentTimeFingerprint !== null
 	) {

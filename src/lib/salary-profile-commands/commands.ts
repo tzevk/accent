@@ -349,6 +349,45 @@ function positiveIntegerOrZero(value: unknown): number | null {
 	return null;
 }
 
+/** Normalized Salary Type of a stored agreement row, when recorded. */
+function storedSalaryType(row: SalaryProfileRow): string | null {
+	const value = row.salary_type;
+	if (typeof value !== 'string') return null;
+	const text = value.trim().toLowerCase();
+	return text === '' ? null : text;
+}
+
+/**
+ * A Contract-to-Payroll conversion is a dated revision of the pay stream:
+ * it may only take effect on the first day of a month (#518), whether it
+ * arrives as a new revision or as an in-place correction of an unused
+ * agreement. Other Salary Type corrections keep their existing rules.
+ */
+function isContractToPayrollConversion(
+	target: SalaryProfileRow,
+	salaryType: string | null
+): boolean {
+	return (
+		salaryType !== null &&
+		salaryType.trim().toLowerCase() !== 'contract' &&
+		storedSalaryType(target) === 'contract'
+	);
+}
+
+function contractConversionFailure(): SalaryCommandFailure {
+	return sqlFailure(
+		'invalid_input',
+		400,
+		'A Contract-to-Payroll conversion must take effect on the first day of a month'
+	);
+}
+
+/** True when a YYYY-MM-DD date falls after the first day of its month. */
+function isMidMonthDateText(value: string): boolean {
+	const match = /^(\d{4}-\d{2})-(\d{2})$/.exec(value.trim());
+	return match !== null && match[2] !== '01';
+}
+
 function staleFailure(expected: number, actual: number): SalaryCommandFailure {
 	return sqlFailure(
 		'stale_version',
@@ -1140,6 +1179,12 @@ async function correctUnused(
 			'effective_from cannot precede the employment start date'
 		);
 	}
+	if (
+		isContractToPayrollConversion(target, command.salaryType) &&
+		parsed.midMonth
+	) {
+		return contractConversionFailure();
+	}
 	if (parsed.midMonth && start !== targetStart) {
 		const earliest = eligibleRows(state.canonical)[0];
 		if (
@@ -1303,6 +1348,13 @@ async function createRevision(
 		now
 	);
 	if (overlapFailure !== null) return overlapFailure;
+	if (
+		isContractToPayrollConversion(target, command.salaryType) &&
+		command.effectiveFrom !== null &&
+		isMidMonthDateText(command.effectiveFrom)
+	) {
+		return contractConversionFailure();
+	}
 	const eligible = eligibleRows(state.canonical);
 	const parsed = parseEffectiveFrom(command.effectiveFrom, false);
 	if (parsed === null) {
