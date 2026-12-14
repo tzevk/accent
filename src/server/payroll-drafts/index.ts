@@ -6,7 +6,10 @@
  * HR-confirmation reads share the generation transaction held by the route —
  * then prices the draft through the pure core in `./calculate` from the
  * member's locked Salary Profile. A time-load failure becomes a named draft
- * blocker instead of aborting sibling employees in the same run.
+ * blocker instead of aborting sibling employees in the same run. Office
+ * Contract monthly pay (#518) is the calendar-only exception: the shared
+ * `isOfficeContractPay` predicate skips the time load entirely and prices
+ * from calendar coverage with no day evidence.
  *
  * `loadStalePayrollEmployees` is the readiness/finalize seam (#514): it
  * recomputes each saved slip employee's current time and income-tax
@@ -34,6 +37,8 @@ import {
 	calculatePayrollDraft,
 	findStalePayrollEmployees,
 	incomeTaxEvidenceFingerprint,
+	isOfficeContractPay,
+	isOfficeContractSnapshot,
 	payrollTimeFingerprint,
 	taxPeriodStartOf,
 	type ExplicitTaxAmount,
@@ -552,34 +557,48 @@ export async function loadPayrollDraftCalculation(
 		adjustments = [];
 	}
 
-	let time: PayrollTimeReview;
-	try {
-		time = await loadPayrollTime(
-			member.employee_id,
-			monthKey,
-			executor ?? undefined
-		);
-	} catch (error) {
-		const message =
-			error instanceof Error
-				? error.message
-				: 'Payroll time could not be loaded';
-		const payTerms = payTermsOf(member.salary_profile);
-		return {
-			status: 'blocked',
-			blockers: [
-				{
-					code: 'payroll_time_unavailable',
-					message: `Payroll time for this employee could not be loaded: ${message}`,
-					action:
-						'Reload the preview; if it persists, report the unavailable payroll time.',
-				},
-			],
-			pay_terms: payTerms,
-			pay_basis: payTerms.pay_basis,
-			slip: null,
-			calculation_snapshot: null,
-		};
+	// Office Contract monthly pay (#518) is calendar-only: the shared
+	// predicate decides, classified time is never loaded for it, and an
+	// empty day list prices coverage without inventing attendance. An
+	// unavailable time load therefore cannot fail or skip these drafts;
+	// terms, agreement-date, statutory and income-tax blockers still
+	// surface through the calculator below. Every other basis keeps the
+	// named `payroll_time_unavailable` blocker on a failed load.
+	const calendarOnly = isOfficeContractPay({
+		salaryType: member.salary_type,
+		profile: member.salary_profile ?? null,
+		payBasis: payTermsOf(member.salary_profile).pay_basis,
+	});
+	let time: PayrollTimeReview | null = null;
+	if (!calendarOnly) {
+		try {
+			time = await loadPayrollTime(
+				member.employee_id,
+				monthKey,
+				executor ?? undefined
+			);
+		} catch (error) {
+			const message =
+				error instanceof Error
+					? error.message
+					: 'Payroll time could not be loaded';
+			const payTerms = payTermsOf(member.salary_profile);
+			return {
+				status: 'blocked',
+				blockers: [
+					{
+						code: 'payroll_time_unavailable',
+						message: `Payroll time for this employee could not be loaded: ${message}`,
+						action:
+							'Reload the preview; if it persists, report the unavailable payroll time.',
+					},
+				],
+				pay_terms: payTerms,
+				pay_basis: payTerms.pay_basis,
+				slip: null,
+				calculation_snapshot: null,
+			};
+		}
 	}
 
 	// Income-tax evidence (#512), resolved independently through the
@@ -614,10 +633,14 @@ export async function loadPayrollDraftCalculation(
 		salary_type: member.salary_type ?? null,
 		employment_start: member.employment_start ?? null,
 		employment_end: member.employment_end ?? null,
-		employmentInvalid: time.employment.invalid === true,
+		employmentInvalid:
+			time !== null
+				? time.employment.invalid === true
+				: member.issue === 'employment_dates_invalid' ||
+					member.issue === 'employment_dates_missing',
 		profile: member.salary_profile ?? null,
 		monthlyComponents: monthlyEarningComponentsOf(member.salary_profile),
-		days: time.days,
+		days: time?.days ?? [],
 		includeBonus: options.includeBonus === true,
 		statutory: options.statutory ?? null,
 		incomeTax: suppliedIncomeTax ?? null,
@@ -647,6 +670,15 @@ export async function loadStalePayrollEmployees(
 	for (const slip of slips) {
 		const employeeId = Number(slip.employee_id);
 		if (!Number.isInteger(employeeId) || timeFingerprints.has(employeeId)) {
+			continue;
+		}
+		// Office Contract snapshots (#518) are priced from calendar
+		// coverage, never classified time: load none and supply no time
+		// fingerprint, so an unavailable/broken time source can neither
+		// stale nor skip them. The pure comparison still applies the
+		// agreement, terms, statutory, income-tax and adjustment checks
+		// and the moved-employment-window `time_changed` rule.
+		if (isOfficeContractSnapshot(slip)) {
 			continue;
 		}
 		try {

@@ -2101,6 +2101,389 @@ describe('calculatePayrollDraft — India statutory rules (#511 pinned)', () => 
 	});
 });
 
+describe('calculatePayrollDraft — office Contract monthly pay (#518)', () => {
+	// February 2026 has 28 calendar days and 24 working days. The fixture
+	// mixes an overtime day, an authored absence and a working day with no
+	// attendance record: none of those may move office Contract pay.
+	function officeDays() {
+		return monthDays('2026-02', {
+			'2026-02-02': classifiedDay('2026-02-02', {
+				minutes: 600,
+				regular_minutes: 480,
+				overtime_minutes: 120,
+				evidence: {
+					attendance: null,
+					employment_start: null,
+					employment_end: null,
+					projects: [
+						{
+							project_code: 'P1',
+							project_name: 'Project',
+							activity_name: 'Work',
+							minutes: 600,
+						},
+					],
+				},
+			}),
+			'2026-02-03': classifiedDay('2026-02-03', {
+				attendance_status: 'A',
+				minutes: 0,
+				regular_minutes: 0,
+				evidence: {
+					attendance: null,
+					employment_start: null,
+					employment_end: null,
+					projects: [],
+				},
+			}),
+			'2026-02-04': classifiedDay('2026-02-04', {
+				attendance_status: null,
+			}),
+		});
+	}
+
+	const officeProfile = {
+		pay_basis: 'monthly',
+		monthly_earnings: 31500,
+		effective_from: '2026-01-01',
+		effective_to: null,
+		employer_cost: 999999,
+		tds_percentage: 0,
+	};
+
+	it('pays the full agreed amount for a full month despite absence, overtime and missing attendance', () => {
+		const draft = calculatePayrollDraft(
+			baseInput({
+				salary_type: 'contract',
+				profile: officeProfile,
+				days: officeDays(),
+			})
+		);
+
+		expect(draft.status).toBe('ready');
+		expect(draft.blockers).toEqual([]);
+		expect(draft.slip).toMatchObject({
+			total_earnings: 31500,
+			net_pay: 31500,
+			ot_rate: 0,
+		});
+		const snapshot = draft.calculation_snapshot;
+		expect(snapshot?.salary_profile).toMatchObject({
+			salary_type: 'contract',
+		});
+		expect(snapshot?.monthly_preview?.monthly_earnings_prorated).toBe(31500);
+		expect(snapshot?.earnings.overtime_amount).toBe(0);
+		// Stored snapshot agrees with the recorded slip amounts.
+		expect(snapshot?.totals.total_earnings).toBe(draft.slip?.total_earnings);
+		expect(snapshot?.totals.net_pay).toBe(draft.slip?.net_pay);
+		const componentTotal = (snapshot?.monthly_preview?.components ?? []).reduce(
+			(sum, component) => sum + (component.prorated_amount ?? 0),
+			0
+		);
+		expect(componentTotal).toBe(31500);
+	});
+
+	it('prorates a partial month by inclusive calendar days covered by employment', () => {
+		// Employment starts 2026-02-15: 14 of February's 28 calendar days
+		// are covered, so ₹31,500 × 14/28 = ₹15,750 even though covered
+		// days include an absence and a day with no attendance record.
+		const days = monthDays('2026-02', {
+			'2026-02-16': classifiedDay('2026-02-16', {
+				attendance_status: 'A',
+				minutes: 0,
+				regular_minutes: 0,
+				evidence: {
+					attendance: null,
+					employment_start: null,
+					employment_end: null,
+					projects: [],
+				},
+			}),
+			'2026-02-17': classifiedDay('2026-02-17', {
+				attendance_status: null,
+			}),
+		});
+		const draft = calculatePayrollDraft(
+			baseInput({
+				salary_type: 'contract',
+				employment_start: '2026-02-15',
+				profile: officeProfile,
+				days,
+			})
+		);
+
+		expect(draft.status).toBe('ready');
+		expect(draft.slip?.total_earnings).toBe(15750);
+		expect(draft.calculation_snapshot?.monthly_preview).toMatchObject({
+			monthly_earnings_full: 31500,
+			monthly_earnings_prorated: 15750,
+			employment: { clip_start: '2026-02-15', clip_end: '2026-02-28' },
+		});
+	});
+
+	it('prorates by the agreement bounds when they are narrower than employment', () => {
+		const cases = [
+			{
+				name: 'agreement starts 2026-02-15',
+				employment_start: '2026-01-01',
+				employment_end: null,
+				profile: { ...officeProfile, effective_from: '2026-02-15' },
+			},
+			{
+				name: 'agreement ends 2026-02-14',
+				employment_start: '2026-01-01',
+				employment_end: null,
+				profile: {
+					...officeProfile,
+					effective_from: '2026-01-01',
+					effective_to: '2026-02-14',
+				},
+			},
+			{
+				name: 'employment ends 2026-02-14',
+				employment_start: '2026-01-01',
+				employment_end: '2026-02-14',
+				profile: officeProfile,
+			},
+		];
+		for (const testCase of cases) {
+			const draft = calculatePayrollDraft(
+				baseInput({
+					salary_type: 'contract',
+					employment_start: testCase.employment_start,
+					employment_end: testCase.employment_end,
+					profile: testCase.profile,
+					days: officeDays(),
+				})
+			);
+			expect(draft.status).toBe('ready');
+			expect(draft.slip?.total_earnings).toBe(15750);
+		}
+	});
+
+	it('keeps statutory pricing on the calendar-prorated wage for office Contract pay', () => {
+		const draft = calculatePayrollDraft(
+			baseInput({
+				salary_type: 'contract',
+				employment_start: '2026-02-15',
+				profile: {
+					pay_basis: 'monthly',
+					monthly_earnings: 28000,
+					pf_applicable: 1,
+					eps_member: 0,
+					contribute_on_actual_pf_wage: 0,
+					tds_percentage: 0,
+				},
+				monthlyComponents: [
+					{
+						code: 'basic',
+						label: 'Basic',
+						amount: 28000,
+						depends_on_payment_days: true,
+					},
+				],
+				days: monthDays('2026-02', {
+					'2026-02-16': classifiedDay('2026-02-16', {
+						attendance_status: 'A',
+						minutes: 0,
+						regular_minutes: 0,
+						evidence: {
+							attendance: null,
+							employment_start: null,
+							employment_end: null,
+							projects: [],
+						},
+					}),
+				}),
+			})
+		);
+
+		// 14 covered days: Basic ₹14,000 is the PF wage, 12% = ₹1,680.
+		expect(draft.status).toBe('ready');
+		expect(draft.slip).toMatchObject({
+			basic: 14000,
+			pf_employee: 1680,
+			pf_employer: 1680,
+			net_pay: 12320,
+		});
+		expect(draft.calculation_snapshot?.statutory_evidence.pf).toMatchObject({
+			wage_base_paid: 14000,
+		});
+	});
+
+	it('prices zero tax only for a reviewed exemption, as for other monthly pay', () => {
+		const draft = calculatePayrollDraft(
+			baseInput({
+				salary_type: 'contract',
+				employment_start: '2026-02-15',
+				profile: { ...officeProfile, tds_percentage: null },
+				days: officeDays(),
+				incomeTaxEvidence: {
+					openingTaxableEarnings: { state: 'missing' },
+					openingTaxDeducted: { state: 'missing' },
+					exempt: true,
+				},
+			})
+		);
+
+		expect(draft.status).toBe('ready');
+		expect(draft.slip).toMatchObject({ total_earnings: 15750, tds: 0 });
+		expect(draft.calculation_snapshot?.income_tax).toMatchObject({
+			method: 'exempt',
+			tds: 0,
+		});
+	});
+
+	it('blocks office Contract pay with no agreed monthly amount instead of inferring CTC', () => {
+		const draft = calculatePayrollDraft(
+			baseInput({
+				salary_type: 'contract',
+				profile: {
+					pay_basis: 'monthly',
+					monthly_earnings: null,
+					employer_cost: 999999,
+					contract_amount: 50000,
+					tds_percentage: 0,
+				},
+				monthlyComponents: [],
+				days: officeDays(),
+			})
+		);
+
+		expect(draft.status).toBe('blocked');
+		expect(draft.slip).toBeNull();
+		expect(draft.blockers).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ code: 'missing_monthly_earnings' }),
+			])
+		);
+	});
+
+	it('leaves non-Contract monthly and hourly Contract drafts on their prior rules', () => {
+		const monthly = calculatePayrollDraft(
+			baseInput({
+				salary_type: 'monthly',
+				profile: officeProfile,
+				days: officeDays(),
+			})
+		);
+		expect(monthly.status).toBe('blocked');
+		expect(monthly.slip).toBeNull();
+		expect(monthly.blockers).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ code: 'missing_attendance' }),
+			])
+		);
+
+		const hourly = calculatePayrollDraft(
+			baseInput({
+				salary_type: 'contract',
+				profile: { pay_basis: 'hourly', hourly_wage: 200 },
+				monthlyComponents: [],
+				days: monthDays('2026-02', {
+					'2026-02-02': classifiedDay('2026-02-02', {
+						source: 'attendance_fallback',
+						minutes: null,
+						candidate_minutes: 480,
+						regular_minutes: null,
+						overtime_minutes: null,
+						blocker: {
+							code: 'fallback_unconfirmed',
+							message: 'Fallback minutes need HR confirmation',
+						},
+					}),
+				}),
+			})
+		);
+		expect(hourly.status).toBe('blocked');
+		expect(hourly.slip).toBeNull();
+		expect(hourly.blockers).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ code: 'fallback_unconfirmed' }),
+			])
+		);
+	});
+
+	it('keeps a stored office Contract snapshot current when only attendance time moves', () => {
+		const draft = calculatePayrollDraft(
+			baseInput({
+				salary_type: 'contract',
+				profile: { ...officeProfile, salary_type: 'contract' },
+				days: officeDays(),
+			})
+		);
+		expect(draft.status).toBe('ready');
+		const member = {
+			employee_id: 7,
+			name: 'Asha Rao',
+			profile_id: 3,
+			profile_source: 'employee_salary_profile',
+			salary_profile: { ...officeProfile, salary_type: 'contract' },
+			employment_start: '2026-01-01',
+			employment_end: null,
+		};
+		expect(
+			staleReasonForSlip({
+				member,
+				slip: { calculation_snapshot: draft.calculation_snapshot },
+				currentTimeFingerprint: 'attendance-moved',
+			})
+		).toBeNull();
+		// Employment dates still drive the calendar coverage, so moving
+		// the employment start makes the stored draft stale.
+		expect(
+			staleReasonForSlip({
+				member: { ...member, employment_start: '2026-02-15' },
+				slip: { calculation_snapshot: draft.calculation_snapshot },
+				currentTimeFingerprint: 'attendance-moved',
+			})
+		).toBe('time_changed');
+	});
+
+	it('prices a converted March Payroll slip by attendance without altering the February office snapshot', () => {
+		const february = calculatePayrollDraft(
+			baseInput({
+				salary_type: 'contract',
+				profile: { ...officeProfile, salary_type: 'contract' },
+				days: officeDays(),
+			})
+		);
+		const march = calculatePayrollDraft(
+			baseInput({
+				month: '2026-03-01',
+				salary_type: 'monthly',
+				profile_id: 4,
+				profile: {
+					...officeProfile,
+					salary_type: 'monthly',
+					effective_from: '2026-03-01',
+					tds_percentage: 0,
+				},
+				days: monthDays('2026-03', {
+					'2026-03-02': classifiedDay('2026-03-02', {
+						attendance_status: 'A',
+						minutes: 0,
+						regular_minutes: 0,
+						evidence: {
+							attendance: null,
+							employment_start: null,
+							employment_end: null,
+							projects: [],
+						},
+					}),
+				}),
+			})
+		);
+
+		// March 2026 has 26 working days; one absence prices
+		// ₹31,500 × 25/26 on the general monthly rule.
+		expect(march.status).toBe('ready');
+		expect(march.slip?.total_earnings).toBe(30288.46);
+		expect(february.calculation_snapshot?.totals.total_earnings).toBe(31500);
+		expect(february.slip?.total_earnings).toBe(31500);
+	});
+});
+
 describe('stale draft detection', () => {
 	const member = {
 		employee_id: 7,

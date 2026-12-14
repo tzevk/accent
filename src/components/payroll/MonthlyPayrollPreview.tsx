@@ -10,6 +10,12 @@
  * component only lays those facts out — it never recalculates pay, prices
  * overtime (shown separately, #509), or writes a Payroll Slip.
  *
+ * Office Contract monthly (#518) is the calendar exception: when the
+ * payload carries `coverage.basis === 'calendar_days'`, amounts are
+ * explained by covered calendar days over days in the month instead of
+ * payable days over working days, and the attendance tiles are replaced
+ * by coverage tiles — office Contract attendance is not even loaded.
+ *
  * The employee picker lists the whole-month roster members the page
  * already loaded; picking one fetches that employee's preview, so the
  * slips table's stream toggle cannot hide another employee's blocker.
@@ -21,7 +27,7 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { apiGet } from '@/lib/api-client';
 import { formatCurrency } from '@/lib/format';
-import type { MonthlyPayrollPreview as MonthlyPreviewData } from '@/server/payroll-monthly/calculate';
+import type { MonthlyPayrollPreviewWithCoverage as MonthlyPreviewData } from '@/server/payroll-monthly';
 
 export interface MonthlyPreviewMemberOption {
 	employee_id: number;
@@ -73,6 +79,7 @@ export function MonthlyPayrollPreview({
 	});
 
 	const preview = previewQuery.data ?? null;
+	const coverage = preview?.coverage ?? null;
 
 	return (
 		<section
@@ -145,16 +152,31 @@ export function MonthlyPayrollPreview({
 					) : null}
 
 					<dl className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-						{[
-							['Working days', String(preview.total_working_days)],
-							['Employed working days', String(preview.employed_working_days)],
-							['Payable days', dayText(preview.payable_days)],
-							['Paid leave days', String(preview.paid_leave_days)],
-							['Unpaid leave days', String(preview.unpaid_leave_days)],
-							['Absent days', String(preview.absent_days)],
-							['Half days', String(preview.half_days)],
-							['Project time', hoursText(preview.project_minutes_known)],
-						].map(([label, value]) => (
+						{(coverage !== null
+							? [
+									['Calendar days in month', String(coverage.days_in_month)],
+									['Covered calendar days', String(coverage.covered_days)],
+									[
+										'Coverage window',
+										coverage.cover_start !== null && coverage.cover_end !== null
+											? `${coverage.cover_start} to ${coverage.cover_end}`
+											: 'Not covered',
+									],
+								]
+							: [
+									['Working days', String(preview.total_working_days)],
+									[
+										'Employed working days',
+										String(preview.employed_working_days),
+									],
+									['Payable days', dayText(preview.payable_days)],
+									['Paid leave days', String(preview.paid_leave_days)],
+									['Unpaid leave days', String(preview.unpaid_leave_days)],
+									['Absent days', String(preview.absent_days)],
+									['Half days', String(preview.half_days)],
+									['Project time', hoursText(preview.project_minutes_known)],
+								]
+						).map(([label, value]) => (
 							<div key={label} className="border-b border-border py-2">
 								<dt className="text-xs text-muted-foreground">{label}</dt>
 								<dd className="mt-1 text-lg font-bold text-foreground">
@@ -200,11 +222,15 @@ export function MonthlyPayrollPreview({
 												: formatCurrency(component.prorated_amount)}
 										</td>
 										<td className="py-2 text-muted-foreground">
-											{!component.depends_on_payment_days
-												? 'Fixed amount'
-												: component.prorated_amount === null
-													? 'Based on payable days'
-													: `Full amount × ${preview.payable_days} payable days ÷ ${preview.total_working_days} working days`}
+											{coverage !== null
+												? component.prorated_amount === null
+													? 'Not priced'
+													: `Full amount × ${coverage.covered_days} calendar days ÷ ${coverage.days_in_month} days in month`
+												: !component.depends_on_payment_days
+													? 'Fixed amount'
+													: component.prorated_amount === null
+														? 'Based on payable days'
+														: `Full amount × ${preview.payable_days} payable days ÷ ${preview.total_working_days} working days`}
 										</td>
 									</tr>
 								))}
@@ -231,13 +257,19 @@ export function MonthlyPayrollPreview({
 						</table>
 					</div>
 
-					<p className="mt-3 text-sm text-muted-foreground">
-						Overtime:{' '}
-						{preview.overtime.minutes === null
-							? 'minutes not available'
-							: `${preview.overtime.minutes} minutes`}{' '}
-						priced separately — not included in the monthly total above.
-					</p>
+					{coverage !== null ? (
+						<p className="mt-3 text-sm text-muted-foreground">
+							Overtime is not included in office Contract monthly pay.
+						</p>
+					) : (
+						<p className="mt-3 text-sm text-muted-foreground">
+							Overtime:{' '}
+							{preview.overtime.minutes === null
+								? 'minutes not available'
+								: `${preview.overtime.minutes} minutes`}{' '}
+							priced separately — not included in the monthly total above.
+						</p>
+					)}
 				</>
 			) : null}
 		</section>
