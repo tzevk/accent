@@ -85,7 +85,6 @@ const receiptRow = (overrides: Record<string, unknown> = {}) => ({
 	reference: 'CLIENT-RECEIPT-9',
 	recorded_by: 3,
 	recorded_at: '2026-09-05 10:00:00',
-	close_id: 44,
 	...overrides,
 });
 
@@ -190,7 +189,8 @@ describe('deputation payout API — separate payout gated on client receipt (#52
 	});
 
 	it('projects eligible, awaiting receipt and unpayable slips with paid count', async () => {
-		queueSlips(
+		queueMonth(
+			FINALIZED_RUN,
 			[
 				slip({
 					id: 1,
@@ -283,6 +283,96 @@ describe('deputation payout API — separate payout gated on client receipt (#52
 			5, 7,
 		]);
 		expect(body.data.paid_count).toBe(1);
+	});
+
+	it('never projects eligible slips for a draft run, receipt or zero hours notwithstanding', async () => {
+		queueMonth(
+			{ ...FINALIZED_RUN, status: 'draft' },
+			[
+				deputationSlip({
+					id: 2,
+					employee_id: 12,
+					name: 'Receipted Two',
+					employee_code: 'EMP012',
+				}),
+				deputationSlip(
+					{
+						id: 3,
+						employee_id: 13,
+						name: 'Awaiting Three',
+						employee_code: 'EMP013',
+					},
+					{ ...DEPUTATION, project_id: 10, deployment_id: 4 }
+				),
+				deputationSlip(
+					{
+						id: 4,
+						employee_id: 14,
+						name: 'Zero Four',
+						employee_code: 'EMP014',
+					},
+					{
+						...DEPUTATION,
+						project_id: 11,
+						deployment_id: 5,
+						confirmed_hours: 0,
+					}
+				),
+			],
+			// Project 9 has its receipt; project 10 has none.
+			[[receiptRow()], []]
+		);
+
+		const res = await GET(
+			new Request(
+				'http://localhost/api/payroll/runs/deputation-payout?month=2026-08-01'
+			)
+		);
+
+		expect(res.status).toBe(200);
+		const body = await res.json();
+		expect(body.data.eligible).toEqual([]);
+		expect(
+			body.data.awaiting_receipt.map((row: { id: number }) => row.id)
+		).toEqual([3]);
+		// Receipted and zero-hour slips are named as not payable while the
+		// run is a draft — the POST would refuse them the same way.
+		expect(body.data.unpayable.map((row: { id: number }) => row.id)).toEqual([
+			2, 4,
+		]);
+		expect(body.data.paid_count).toBe(0);
+	});
+
+	it('never projects eligible slips when no Payroll Run exists', async () => {
+		queueMonth(null, [
+			deputationSlip(
+				{
+					id: 4,
+					employee_id: 14,
+					name: 'Zero Four',
+					employee_code: 'EMP014',
+				},
+				{
+					...DEPUTATION,
+					project_id: 11,
+					deployment_id: 5,
+					confirmed_hours: 0,
+				}
+			),
+		]);
+
+		const res = await GET(
+			new Request(
+				'http://localhost/api/payroll/runs/deputation-payout?month=2026-08-01'
+			)
+		);
+
+		expect(res.status).toBe(200);
+		const body = await res.json();
+		expect(body.data.eligible).toEqual([]);
+		expect(body.data.unpayable.map((row: { id: number }) => row.id)).toEqual([
+			4,
+		]);
 	});
 
 	it('refuses a payout without explicit acknowledgement', async () => {

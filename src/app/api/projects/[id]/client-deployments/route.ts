@@ -49,6 +49,12 @@ import {
 	recordClientDeploymentHours,
 	type ClientDeploymentExecutor,
 } from '@/server/client-deployments';
+import {
+	badRequest,
+	failure,
+	positiveInteger,
+	projectKey,
+} from '../_lib/project-route';
 
 type RouteDb = ProjectAccessOk['db'] & {
 	beginTransaction?: () => Promise<void>;
@@ -69,39 +75,6 @@ const ALLOWED_FIELDS: Record<ClientDeploymentOperation, readonly string[]> = {
 	record_hours: ['operation', 'deployment_id', 'month', 'hours'],
 	confirm_report: ['operation', 'deployment_id', 'month', 'expected_revision'],
 };
-
-function failure(status: number, error: string, code?: string): Response {
-	return Response.json(
-		code ? { success: false, error, code } : { success: false, error },
-		{ status }
-	);
-}
-
-function badRequest(error: string, code = 'invalid_input'): Response {
-	return failure(400, error, code);
-}
-
-/** Canonical numeric projects row key, mirroring the team route's choice. */
-function projectKey(
-	project: Record<string, unknown>
-): { column: 'id' | 'project_id'; value: number } | null {
-	const column =
-		project.id !== undefined && project.id !== null ? 'id' : 'project_id';
-	const value = Number(project[column]);
-	if (!Number.isInteger(value) || value <= 0) return null;
-	return { column, value };
-}
-
-function positiveInteger(value: unknown): number | null {
-	if (typeof value === 'number') {
-		return Number.isInteger(value) && value > 0 ? value : null;
-	}
-	if (typeof value === 'string' && value.trim() !== '') {
-		const num = Number(value);
-		return Number.isInteger(num) && num > 0 ? num : null;
-	}
-	return null;
-}
 
 function canConfirmReports(user: ProjectAccessOk['user']): boolean {
 	return checkPermission(user, RESOURCES.PAYROLL, PERMISSIONS.UPDATE);

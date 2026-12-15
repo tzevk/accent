@@ -59,8 +59,16 @@ function statement(
 			closed_at: null,
 			can_close: true,
 			blockers: [],
-			total_hours: rows.reduce((sum, row) => sum + (row.hours ?? 0), 0),
-			total_client_amount: 180000,
+			total_hours:
+				rows.length > 0 &&
+				rows.every((row) => row.hours !== null && row.state === 'confirmed')
+					? rows.reduce((sum, row) => sum + (row.hours ?? 0), 0)
+					: rows.length === 0
+						? 0
+						: null,
+			total_client_amount: rows.every((row) => row.client_amount !== null)
+				? rows.reduce((sum, row) => sum + (row.client_amount ?? 0), 0)
+				: null,
 			row_count: rows.length,
 		},
 		permissions: { edit_rates: true, close: false },
@@ -78,7 +86,6 @@ function receiptPayload(
 		project_id: 42,
 		recorded_by: null,
 		recorded_at: null,
-		close_id: null,
 		permissions: { record: false },
 		...overrides,
 	};
@@ -224,7 +231,7 @@ describe('DeputationBillingPanel', () => {
 							code: 'missing_client_rate',
 						},
 					],
-					total_hours: 0,
+					total_hours: null,
 					total_client_amount: null,
 					row_count: 2,
 				},
@@ -256,10 +263,15 @@ describe('DeputationBillingPanel', () => {
 			})
 		).toBeDisabled();
 
-		const totalBlocked = document.querySelector(
+		const totalsBlocked = document.querySelectorAll(
 			'[title^="Unavailable while any hours"]'
 		);
-		expect(totalBlocked?.textContent).toBe('Unavailable');
+		// Both aggregates are unavailable — the missing row blocks the
+		// hours total as well as the amount total, never a partial sum.
+		expect(totalsBlocked).toHaveLength(2);
+		for (const total of totalsBlocked) {
+			expect(total.textContent).toBe('Unavailable');
+		}
 	});
 
 	it('saves a typed client rate including explicit zero and never submits an empty rate', async () => {
@@ -469,7 +481,7 @@ describe('DeputationBillingPanel', () => {
 		);
 	});
 
-	it('records the full client receipt as Finance on a closed month and does not pay the employee', async () => {
+	it('records the full client receipt as Finance and does not pay the employee', async () => {
 		const user = userEvent.setup();
 		renderPanel({
 			payload: closedStatement(),
@@ -530,7 +542,6 @@ describe('DeputationBillingPanel', () => {
 				reference: 'NEFT-9',
 				recorded_by: 46,
 				recorded_at: '2026-05-10T09:00:00',
-				close_id: 50,
 				permissions: { record: true },
 			}),
 		});
@@ -572,7 +583,7 @@ describe('DeputationBillingPanel', () => {
 		expect(apiPostMock).not.toHaveBeenCalled();
 	});
 
-	it('does not offer receipt entry before billing closes, even for Finance', async () => {
+	it('offers receipt entry before billing closes, even for Finance', async () => {
 		renderPanel({
 			payload: statement(),
 			receipt: receiptPayload({ permissions: { record: true } }),
@@ -581,14 +592,14 @@ describe('DeputationBillingPanel', () => {
 		expect(
 			await screen.findByText(/Client receipt not recorded yet for April 2026/)
 		).toBeInTheDocument();
+		// Receipt is a separate event from billing close: entry is offered
+		// on the open month with no instruction to wait for the close.
 		expect(
-			screen.getByText(/after billing closes for the month/)
+			screen.queryByText(/after billing closes for the month/)
+		).not.toBeInTheDocument();
+		expect(screen.getByLabelText('Client receipt date')).toBeInTheDocument();
+		expect(
+			screen.getByRole('button', { name: 'Record client receipt' })
 		).toBeInTheDocument();
-		expect(
-			screen.queryByLabelText('Client receipt date')
-		).not.toBeInTheDocument();
-		expect(
-			screen.queryByRole('button', { name: 'Record client receipt' })
-		).not.toBeInTheDocument();
 	});
 });

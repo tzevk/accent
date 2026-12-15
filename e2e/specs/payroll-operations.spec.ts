@@ -231,7 +231,7 @@ interface SessionApiBody {
 			closed_at?: string | null;
 			can_close?: boolean;
 			blockers?: unknown[];
-			total_hours?: number;
+			total_hours?: number | null;
 			total_client_amount?: number | null;
 			row_count?: number;
 		};
@@ -245,7 +245,6 @@ interface SessionApiBody {
 		project_id?: number;
 		recorded_by?: number | null;
 		recorded_at?: string | null;
-		close_id?: number | null;
 		eligible?: SessionPayoutSlipView[];
 		awaiting_receipt?: SessionPayoutSlipView[];
 		paid_count?: number;
@@ -1901,8 +1900,9 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 			expect(Number(closeLineRows[0]?.employee_cost)).toBe(DEPUTATION_NET_PAY);
 			expect(Number(closeLineRows[0]?.margin)).toBe(CLIENT_MARGIN);
 
-			// Wrong month: no receipt exists, none can be recorded (that
-			// month never closed), and no payout releases or records.
+			// Wrong month: Finance can record that month's receipt
+			// independently (receipt needs no billing close), but it
+			// releases nothing for the correct month's slip.
 			const wrongReceipt = await getReceipt(
 				financePage,
 				depProjectId,
@@ -1915,15 +1915,28 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 				reference: null,
 				recorded_by: null,
 				recorded_at: null,
-				close_id: null,
 			});
 			const wrongReceiptPost = await postReceipt(financePage, depProjectId, {
 				month: wrongMonthSlug,
 				receipt_date: receiptDate,
 				reference: RECEIPT_REFERENCE,
 			});
-			expect(wrongReceiptPost.status).toBe(409);
-			expect(wrongReceiptPost.body.code).toBe('billing_not_closed');
+			expect(wrongReceiptPost.status).toBe(200);
+			expect(wrongReceiptPost.body.data).toMatchObject({
+				month: wrongMonthSlug,
+				receipt_date: receiptDate,
+				reference: RECEIPT_REFERENCE,
+				project_id: depProjectId,
+				recorded_by: depFinance.userId,
+			});
+			// The wrong-month receipt does not release the correct month:
+			// its slip still awaits its own exact project/month receipt.
+			const wrongReceiptView = await getDeputationPayout(page, month);
+			expect(wrongReceiptView.status).toBe(200);
+			expect(wrongReceiptView.body.data?.eligible).toEqual([]);
+			expect(wrongReceiptView.body.data?.awaiting_receipt).toEqual([
+				expect.objectContaining({ id: depSlipId }),
+			]);
 			const wrongPayoutView = await getDeputationPayout(
 				page,
 				`${wrongMonthSlug}-01`
@@ -1956,7 +1969,6 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 				month: fixture.monthSlug,
 				receipt_date: null,
 				reference: null,
-				close_id: null,
 			});
 			const awaitingView = await getDeputationPayout(page, month);
 			expect(awaitingView.status).toBe(200);
@@ -2025,7 +2037,6 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 				reference: RECEIPT_REFERENCE,
 				project_id: depProjectId,
 				recorded_by: depFinance.userId,
-				close_id: billingCloseId,
 			});
 			expect(receipt.body.data?.recorded_at).toBeTruthy();
 			const receiptRetry = await postReceipt(financePage, depProjectId, {
@@ -2041,7 +2052,7 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 
 			// Independent DB evidence of the recorded receipt.
 			const [receiptRows] = await db.execute<RowDataPacket[]>(
-				`SELECT receipt_date, reference, recorded_by, recorded_at, close_id
+				`SELECT receipt_date, reference, recorded_by, recorded_at
           FROM client_payment_receipts
           WHERE project_id = ? AND work_year = ? AND work_month = ?
             AND isDelete = 0`,
@@ -2053,7 +2064,6 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 			);
 			expect(receiptRows[0]?.reference).toBe(RECEIPT_REFERENCE);
 			expect(Number(receiptRows[0]?.recorded_by)).toBe(depFinance.userId);
-			expect(Number(receiptRows[0]?.close_id)).toBe(billingCloseId);
 			expect(receiptRows[0]?.recorded_at).toBeTruthy();
 
 			// Receipt releases eligibility only: still pending, regular
@@ -2115,17 +2125,20 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 			// the eligible list, the date/reference, the confirmation
 			// checkbox, then the record action — receipt alone posted
 			// nothing.
-			await page.goto('/admin/payroll');
-			const payoutSlipsRead = page.waitForResponse(
+			// Deep-link straight to the month's Accounting & Payment view
+			// (`?month=YYYY-MM` is the period picker's URL shape) instead
+			// of filling the month after mount and racing the slips read.
+			const payoutListsRead = page.waitForResponse(
 				(response) =>
-					new URL(response.url()).pathname === '/api/payroll/slips' &&
-					new URL(response.url()).searchParams.get('month') === month
+					new URL(response.url()).pathname ===
+						'/api/payroll/runs/deputation-payout' &&
+					new URL(response.url()).searchParams.get('month') ===
+						`${fixture.monthSlug}-01`
 			);
-			await page.getByLabel('Month:', { exact: true }).fill(fixture.monthSlug);
-			expect((await payoutSlipsRead).ok()).toBe(true);
-			await page
-				.getByRole('tab', { name: 'Accounting & Payment', exact: true })
-				.click();
+			await page.goto(
+				`/admin/payroll?month=${fixture.monthSlug}&stream=payroll&view=accounting`
+			);
+			expect((await payoutListsRead).ok()).toBe(true);
 			const payoutSection = page.getByRole('region', {
 				name: 'Deputation payout',
 				exact: true,
@@ -2278,14 +2291,9 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 			});
 
 			// The whole run now reads Paid.
-			await page.goto('/admin/payroll');
-			const finalSlipsRead = page.waitForResponse(
-				(response) =>
-					new URL(response.url()).pathname === '/api/payroll/slips' &&
-					new URL(response.url()).searchParams.get('month') === month
+			await page.goto(
+				`/admin/payroll?month=${fixture.monthSlug}&stream=payroll&view=accounting`
 			);
-			await page.getByLabel('Month:', { exact: true }).fill(fixture.monthSlug);
-			expect((await finalSlipsRead).ok()).toBe(true);
 			await expect(header.getByText('Paid', { exact: true })).toBeVisible();
 		} finally {
 			await financeContext.close();

@@ -20,16 +20,15 @@
  *
  * - `GET ?month=YYYY-MM` returns
  *   `{ month, receipt_date, reference, project_id, recorded_by,
- *   recorded_at, close_id, permissions: { record } }`. With no receipt
+ *   recorded_at, permissions: { record } }`. With no receipt
  *   recorded yet the date/reference/recorded fields are `null` (missing is
- *   never shown as a fabricated value); a month that was never closed
- *   reads the same way.
+ *   never shown as a fabricated value).
  * - `POST { month, receipt_date, reference }` records the full receipt.
  *   `receipt_date` must be a full real `YYYY-MM-DD` calendar date and
  *   `reference` a non-empty string — both validated before any
- *   transaction begins. The settlement core additionally requires a
- *   closed billing statement for the exact project/month (409
- *   `billing_not_closed`). An exact retry (same date and reference)
+ *   transaction begins. Receipt is independent of billing close: no
+ *   closed statement is required, so Finance can record full payment
+ *   while billing is still open. An exact retry (same date and reference)
  *   returns the original record with its original `recorded_by` /
  *   `recorded_at`; a different date or reference is 409
  *   `receipt_conflict` and writes nothing.
@@ -60,6 +59,12 @@ import {
 	type ClientPaymentReceipt,
 	type DeputationSettlementExecutor,
 } from '@/server/deputation-settlement';
+import {
+	badRequest,
+	failure,
+	positiveInteger,
+	projectKey,
+} from '../_lib/project-route';
 
 type RouteDb = ProjectAccessOk['db'] & {
 	beginTransaction?: () => Promise<void>;
@@ -71,39 +76,6 @@ type RouteDb = ProjectAccessOk['db'] & {
 const ALLOWED_FIELDS = ['month', 'receipt_date', 'reference'] as const;
 
 const RECEIPT_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
-
-function failure(status: number, error: string, code?: string): Response {
-	return Response.json(
-		code ? { success: false, error, code } : { success: false, error },
-		{ status }
-	);
-}
-
-function badRequest(error: string, code = 'invalid_input'): Response {
-	return failure(400, error, code);
-}
-
-/** Canonical numeric projects row key, mirroring the billing route's choice. */
-function projectKey(
-	project: Record<string, unknown>
-): { column: 'id' | 'project_id'; value: number } | null {
-	const column =
-		project.id !== undefined && project.id !== null ? 'id' : 'project_id';
-	const value = Number(project[column]);
-	if (!Number.isInteger(value) || value <= 0) return null;
-	return { column, value };
-}
-
-function positiveInteger(value: unknown): number | null {
-	if (typeof value === 'number') {
-		return Number.isInteger(value) && value > 0 ? value : null;
-	}
-	if (typeof value === 'string' && value.trim() !== '') {
-		const num = Number(value);
-		return Number.isInteger(num) && num > 0 ? num : null;
-	}
-	return null;
-}
 
 type Rights = ProjectAccessOk['rights'];
 type Actor = ProjectAccessOk['user'];
@@ -164,7 +136,6 @@ function receiptData(
 		reference: null,
 		recorded_by: null,
 		recorded_at: null,
-		close_id: null,
 		permissions: { record },
 	};
 }

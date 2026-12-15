@@ -1,12 +1,14 @@
 -- Deputation Receipts (#522, ADR 0041): Finance records the full client
--- payment for one project and work month here, once billing for that month
--- is closed (`client_billing_closes`). The writing module
--- (`src/server/deputation-settlement.ts`) enforces that gate, appends each
--- receipt exactly once (unique per project/work month) and never edits or
--- deletes a recorded row: an exact retry returns the recorded receipt, a
--- different date or reference is refused. Recording a receipt makes the
--- matching finalized deputation slips eligible for the separate HR payout;
--- it never marks an employee payment paid. Partial receipts are out of
+-- payment for one project and work month here. Receipt is a separate
+-- event from billing close: it may be recorded before or after billing
+-- closes (including while a client rate is still missing), and there is
+-- deliberately no link to `client_billing_closes`. The writing module
+-- (`src/server/deputation-settlement.ts`) appends each receipt exactly
+-- once (unique per project/work month) and never edits or deletes a
+-- recorded row: an exact retry returns the recorded receipt, a different
+-- date or reference is refused. Recording a receipt makes the matching
+-- finalized deputation slips eligible for the separate HR payout; it
+-- never marks an employee payment paid. Partial receipts are out of
 -- scope, so there is deliberately no amount column.
 -- `project_id` deliberately has no foreign key (projects has two observed
 -- key layouts; the stored value is the canonical numeric project row key
@@ -17,7 +19,6 @@ CREATE TABLE `client_payment_receipts` (
   `work_year` int(11) NOT NULL,
   `work_month` int(11) NOT NULL,
   `month` date NOT NULL COMMENT 'Work month (YYYY-MM-01), same value as work_year/work_month',
-  `close_id` int(11) DEFAULT NULL COMMENT 'Billing close this receipt was gated on; NULL only for legacy rows',
   `receipt_date` date NOT NULL COMMENT 'Full client payment date recorded by Finance',
   `reference` varchar(255) NOT NULL COMMENT 'Client payment reference for the full receipt',
   `recorded_by` int(11) NOT NULL,
@@ -28,9 +29,6 @@ CREATE TABLE `client_payment_receipts` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_client_payment_receipt_project_month` (`project_id`, `work_year`, `work_month`, `isDelete`),
   KEY `idx_client_payment_receipts_project_month` (`project_id`, `month`, `isDelete`),
-  CONSTRAINT `client_payment_receipts_close_fk`
-    FOREIGN KEY (`close_id`) REFERENCES `client_billing_closes` (`id`)
-    ON DELETE CASCADE ON UPDATE CASCADE,
   CONSTRAINT `client_payment_receipts_recorded_by_fk`
     FOREIGN KEY (`recorded_by`) REFERENCES `users` (`id`)
     ON DELETE CASCADE ON UPDATE CASCADE,

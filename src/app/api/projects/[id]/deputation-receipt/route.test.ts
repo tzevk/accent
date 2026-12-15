@@ -101,7 +101,6 @@ interface ReceiptRow {
 	work_year: number;
 	work_month: number;
 	month: string;
-	close_id: number;
 	receipt_date: string;
 	reference: string;
 	recorded_by: number;
@@ -109,8 +108,6 @@ interface ReceiptRow {
 }
 
 interface Scenario {
-	closeRow: Record<string, unknown> | null;
-	snapshotLines: Record<string, unknown>[];
 	receipt: ReceiptRow | null;
 }
 
@@ -123,7 +120,6 @@ function recordedReceipt(overrides: Partial<ReceiptRow> = {}): ReceiptRow {
 		work_year: 2026,
 		work_month: 4,
 		month: '2026-04-01',
-		close_id: 50,
 		receipt_date: '2026-05-12',
 		reference: 'CHQ-123',
 		recorded_by: 46,
@@ -134,33 +130,6 @@ function recordedReceipt(overrides: Partial<ReceiptRow> = {}): ReceiptRow {
 
 function resetScenario() {
 	scenario = {
-		closeRow: {
-			id: 50,
-			project_id: 10,
-			closed_by: 46,
-			closed_at: new Date('2026-04-10T10:00:00.000Z'),
-		},
-		snapshotLines: [
-			{
-				deployment_id: 501,
-				employee_id: 77,
-				project_id: 10,
-				report_id: 901,
-				report_revision: 2,
-				report_fingerprint: 'fingerprint-901',
-				hours: '100.00',
-				client_rate: '1000.00',
-				client_amount: '100000.00',
-				rate_effective_month: '2026-01-01',
-				wage_rate: '300.00',
-				employee_cost: '30000.00',
-				margin: '70000.00',
-				employee_code: 'EMP-77',
-				first_name: 'Asha',
-				last_name: 'Rao',
-				email: 'asha@example.com',
-			},
-		],
 		receipt: null,
 	};
 	stringSqlOrder = [];
@@ -197,26 +166,15 @@ function installQueryDouble() {
 						workYear,
 						workMonth,
 						month,
-						closeId,
 						receiptDate,
 						reference,
 						recordedBy,
-					] = binds as [
-						number,
-						number,
-						number,
-						string,
-						number,
-						string,
-						string,
-						number,
-					];
+					] = binds as [number, number, number, string, string, string, number];
 					scenario.receipt = recordedReceipt({
 						project_id: projectId,
 						work_year: workYear,
 						work_month: workMonth,
 						month,
-						close_id: closeId,
 						receipt_date: receiptDate,
 						reference,
 						recorded_by: recordedBy,
@@ -236,12 +194,6 @@ function installQueryDouble() {
 						? scenario.receipt
 						: null;
 				return [hit ? [{ ...hit }] : [], []];
-			}
-			if (sqlText.includes('FROM client_billing_close_lines')) {
-				return [scenario.snapshotLines, []];
-			}
-			if (sqlText.includes('FROM client_billing_closes')) {
-				return [scenario.closeRow ? [scenario.closeRow] : [], []];
 			}
 			return [[], []];
 		}
@@ -336,7 +288,6 @@ describe('/api/projects/[id]/deputation-receipt', () => {
 			reference: null,
 			recorded_by: null,
 			recorded_at: null,
-			close_id: null,
 			permissions: { record: false },
 		});
 	});
@@ -353,7 +304,6 @@ describe('/api/projects/[id]/deputation-receipt', () => {
 			reference: 'CHQ-123',
 			recorded_by: 46,
 			recorded_at: '2026-05-12T10:00:00.000Z',
-			close_id: 50,
 			permissions: { record: true },
 		});
 
@@ -386,7 +336,7 @@ describe('/api/projects/[id]/deputation-receipt', () => {
 		expect(receiptInsertCount()).toBe(0);
 	});
 
-	it('records the full receipt for Finance against the closed statement', async () => {
+	it('records the full receipt for Finance without any billing close', async () => {
 		mockGetCurrentUser.mockResolvedValue(finance);
 
 		const response = await POST(
@@ -407,33 +357,17 @@ describe('/api/projects/[id]/deputation-receipt', () => {
 			reference: 'CHQ-123',
 			recorded_by: 46,
 			recorded_at: '2026-05-12T10:00:00.000Z',
-			close_id: 50,
 			permissions: { record: true },
 		});
 		expect(mockCommit).toHaveBeenCalledTimes(1);
 		expect(receiptInsertCount()).toBe(1);
 		expect(scenario.receipt?.recorded_by).toBe(46);
-	});
-
-	it('refuses a receipt for a month whose billing is not closed', async () => {
-		mockGetCurrentUser.mockResolvedValue(finance);
-		scenario.closeRow = null;
-
-		const response = await POST(
-			request({
-				month: '2026-04',
-				receipt_date: '2026-05-12',
-				reference: 'CHQ-123',
-			}),
-			params()
-		);
-		const body = await response.json();
-
-		expect(response.status).toBe(409);
-		expect(body.code).toBe('billing_not_closed');
-		expect(mockRollback).toHaveBeenCalledTimes(1);
-		expect(mockCommit).not.toHaveBeenCalled();
-		expect(receiptInsertCount()).toBe(0);
+		// No billing close was read or required on the way in.
+		expect(
+			stringSqlOrder.some((sqlText) =>
+				sqlText.includes('client_billing_closes')
+			)
+		).toBe(false);
 	});
 
 	it('returns the original record on an exact repeat without inserting again', async () => {

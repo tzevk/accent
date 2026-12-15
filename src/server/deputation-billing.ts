@@ -47,14 +47,17 @@
  * Because the project row is held before the close check, a plain re-read
  * of `client_billing_closes` under that lock is race-free: no close, rate
  * revision or hours write for the project can interleave. Rate revisions
- * into a closed period are refused (409 `billing_closed`) when any close
- * for the project exists at or after the rate's effective month, since a
- * dated rate applies forward until superseded.
+ * are refused (409 `billing_closed`) only when a close line for that same
+ * deployment falls in the interval the revised rate would govern —
+ * `[effective month, next dated rate)` — so unrelated assignments and
+ * superseded intervals never block a rate change.
  *
  * The first-close hours freeze itself is enforced by the #519/salary
  * writers reading `client_billing_closes` by `(project_id, work_year,
  * work_month)` under their own locks; this module owns the table and the
- * writes. This module never creates invoices or receipts (#522).
+ * writes. This module never creates invoices. Client payment receipts
+ * (#522) are recorded independently of billing close and never read the
+ * closes table.
  */
 
 import { eq } from 'drizzle-orm';
@@ -86,6 +89,16 @@ import {
 	type ClientDeploymentReportState,
 	type ParsedClientDeploymentMonth,
 } from '@/server/client-deployments';
+import {
+	createDeputationRunRows,
+	requireDeputationMonth,
+	requireDeputationPositiveId,
+	rowNumber,
+	rowText,
+	rowTimestamp,
+	type DeputationDbRow,
+	type DeputationDomainErrorFactory,
+} from './deputation-rows';
 
 export type DeputationBillingExecutor = ClientDeploymentExecutor;
 
@@ -101,7 +114,7 @@ export class DeputationBillingError extends Error {
 	}
 }
 
-type DbRow = Record<string, unknown>;
+type DbRow = DeputationDbRow;
 
 /**
  * Drizzle mappings for the three client-billing tables. Partial schema:
@@ -282,8 +295,13 @@ export interface DeputationBillingCloseSummary {
 	closed_at: string | null;
 	can_close: boolean;
 	blockers: DeputationBillingBlocker[];
-	total_hours: number;
-	/** Null while any row amount is missing; a frozen sum once closed. */
+	/**
+	 * Sum of confirmed hours only: null while any row's hours are missing
+	 * or unconfirmed (never a partial sum, never zero-for-missing); a
+	 * frozen sum once closed. Explicit confirmed zero stays 0.
+	 */
+	total_hours: number | null;
+	/** Null while any row amount is unavailable; a frozen sum once closed. */
 	total_client_amount: number | null;
 	row_count: number;
 }
@@ -309,20 +327,6 @@ export interface ClosedDeputationBillingLine {
 	wage_rate: number | null;
 	employee_cost: number | null;
 	margin: number | null;
-}
-
-export interface ClosedDeputationBilling {
-	close_id: number;
-	project_id: number;
-	month: string;
-	work_year: number;
-	work_month: number;
-	closed_by: number;
-	closed_at: string | null;
-	total_hours: number;
-	total_client_amount: number;
-	row_count: number;
-	lines: ClosedDeputationBillingLine[];
 }
 
 const RATE_PATTERN = /^(\d+)(?:\.(\d{1,2}))?$/;
@@ -352,68 +356,28 @@ export function normalizeClientRate(input: unknown): string | null {
 	return `${whole}.${fraction}`;
 }
 
-function rowText(row: DbRow, key: string): string | null {
-	const value = row[key];
-	if (value === null || value === undefined || value === '') return null;
-	if (value instanceof Date) return value.toISOString().slice(0, 10);
-	return String(value);
-}
+const deputationBillingError: DeputationDomainErrorFactory = (
+	status,
+	code,
+	message
+) => new DeputationBillingError(status, code, message);
 
-function rowTimestamp(row: DbRow, key: string): string | null {
-	const value = row[key];
-	if (value === null || value === undefined || value === '') return null;
-	if (value instanceof Date) return value.toISOString();
-	return String(value);
-}
-
-function rowNumber(row: DbRow, key: string): number {
-	const value = row[key];
-	const num = typeof value === 'number' ? value : Number(value);
-	return Number.isFinite(num) ? num : 0;
-}
-
-async function runRows(
-	executor: DeputationBillingExecutor,
-	sqlText: string,
-	params: unknown[]
-): Promise<DbRow[]> {
-	const run = executor.query ?? executor.execute;
-	if (!run) {
-		throw new DeputationBillingError(
-			500,
-			'executor_unavailable',
-			'A database executor is required'
-		);
-	}
-	const [rows] = await run.call(executor, sqlText, params);
-	return Array.isArray(rows) ? (rows as DbRow[]) : [];
-}
+const runRows = createDeputationRunRows(deputationBillingError);
 
 function drizzleDb(executor: DeputationBillingExecutor) {
 	return drizzle({ client: executor as unknown as PoolConnection });
 }
 
 function requirePositiveId(value: number, field: string): number {
-	if (!Number.isInteger(value) || value <= 0) {
-		throw new DeputationBillingError(
-			400,
-			'invalid_input',
-			`${field} must be a positive integer`
-		);
-	}
-	return value;
+	return requireDeputationPositiveId(value, field, deputationBillingError);
 }
 
 function requireMonth(input: string): ParsedClientDeploymentMonth {
-	const parsed = parseClientDeploymentMonth(input);
-	if (!parsed) {
-		throw new DeputationBillingError(
-			400,
-			'invalid_month',
-			'month must be a YYYY-MM month'
-		);
-	}
-	return parsed;
+	return requireDeputationMonth(
+		input,
+		deputationBillingError,
+		parseClientDeploymentMonth
+	);
 }
 
 function nowTimestamp(): string {
@@ -566,7 +530,14 @@ async function lockEmployeeRow(
 	}
 }
 
-/** Plain discovery read: employees of deployments covering one project/month. */
+/**
+ * Plain discovery read: employees of deployments covering one project/month.
+ * Callers must take it only after the run and project locks are held (see
+ * `closeDeputationBilling`): every `#519` deployment creation for the
+ * project serializes on those same locks, so no covering deployment can
+ * appear after discovery, and at READ COMMITTED this statement is a
+ * current read of everything committed before the project lock was won.
+ */
 async function coveringEmployeeIds(
 	executor: DeputationBillingExecutor,
 	projectId: number,
@@ -806,12 +777,28 @@ function billingBlockers(
 }
 
 function totalsOf(
-	rows: Array<{ hours: number | null; client_amount: number | null }>
+	rows: Array<{
+		hours: number | null;
+		client_amount: number | null;
+		state?: ClientDeploymentReportState;
+	}>
 ): {
-	total_hours: number;
+	total_hours: number | null;
 	total_client_amount: number | null;
 } {
-	const totalHours = round2(add(...rows.map((row) => row.hours ?? 0)));
+	// An aggregate is available only when every row behind it is complete:
+	// missing or unconfirmed hours null both totals (their amounts are
+	// never quoted), and a missing applicable rate nulls the amount total
+	// while the confirmed-hours total stays a real sum. An explicit
+	// confirmed zero is a real zero in both.
+	const hoursComplete = rows.every(
+		(row) =>
+			row.hours !== null &&
+			(row.state === undefined || row.state === 'confirmed')
+	);
+	const totalHours = hoursComplete
+		? round2(add(...rows.map((row) => row.hours ?? 0)))
+		: null;
 	const totalAmount =
 		rows.length === 0
 			? 0
@@ -1006,9 +993,13 @@ export async function readDeputationBilling(
 			false
 		);
 		const hours = report ? report.hours : null;
+		// Only HR-confirmed hours are ever priced in a preview: unconfirmed
+		// or missing hours quote no client amount (and no margin below),
+		// never an amount computed from provisional hours.
+		const confirmedHours = report?.state === 'confirmed' ? hours : null;
 		const clientAmount =
-			hours !== null && applicable.rate !== null
-				? round2(mul(applicable.rate, hours))
+			confirmedHours !== null && applicable.rate !== null
+				? round2(mul(applicable.rate, confirmedHours))
 				: null;
 		const first = rowText(sourceRow, 'first_name');
 		const last = rowText(sourceRow, 'last_name');
@@ -1030,7 +1021,11 @@ export async function readDeputationBilling(
 		if (includePrivileged) {
 			Object.assign(
 				row,
-				privilegedFields(hours, clientAmount, wages?.get(deployment.employeeId))
+				privilegedFields(
+					confirmedHours,
+					clientAmount,
+					wages?.get(deployment.employeeId)
+				)
 			);
 		}
 		rows.push(row);
@@ -1069,10 +1064,14 @@ export interface SetClientBillingRateInput {
 
 /**
  * Set or revise the dated client rate for one deployment from an effective
- * month. A revision into a closed period is refused (409 `billing_closed`):
- * any project close at or after the effective month blocks the revision,
- * because the dated rate would reprice that closed month. The caller owns
- * the transaction and its authorization (project_manhours edit or Finance).
+ * month. A revision is refused (409 `billing_closed`) only when it would
+ * reprice this assignment's own closed snapshot line: a close line for
+ * this deployment in the closed month must fall inside the interval this
+ * rate governs — from its effective month until the next dated rate for
+ * the same deployment. Closes of other assignments, closes before the
+ * effective month, and closes already superseded by a later dated rate
+ * never block. The caller owns the transaction and its authorization
+ * (project_manhours edit or Finance).
  * Locks run -> project -> employee -> deployment -> rate row.
  */
 export async function setClientBillingRate(
@@ -1150,17 +1149,41 @@ export async function setClientBillingRate(
 		);
 	}
 
+	// Refuse only a revision that would reprice this assignment's frozen
+	// line: the next dated rate for this deployment bounds the interval
+	// this rate governs, and only a close line for this deployment inside
+	// [effective, next) blocks. A close for another assignment in the same
+	// project, or one this rate never priced (before its effective month,
+	// or after a later rate superseded it), is untouched by the revision.
+	const nextRateRows = await runRows(
+		executor,
+		`SELECT DATE_FORMAT(effective_month, '%Y-%m-%d') AS effective_month
+		 FROM client_billing_rates
+		 WHERE deployment_id = ? AND effective_month > ? AND isDelete = 0
+		 ORDER BY effective_month ASC LIMIT 1 FOR UPDATE`,
+		[deploymentId, parsed.date]
+	);
+	const nextEffectiveMonth = nextRateRows[0]
+		? rowText(nextRateRows[0], 'effective_month')
+		: null;
 	const closedRows = await runRows(
 		executor,
-		`SELECT id FROM client_billing_closes
-		 WHERE project_id = ? AND month >= ? AND isDelete = 0 LIMIT 1`,
-		[projectId, parsed.date]
+		`SELECT c.id FROM client_billing_closes c
+		   JOIN client_billing_close_lines l
+		     ON l.close_id = c.id AND l.deployment_id = ?
+		    AND l.project_id = ? AND l.isDelete = 0
+		 WHERE c.project_id = ? AND c.month >= ?${
+				nextEffectiveMonth ? ' AND c.month < ?' : ''
+			} AND c.isDelete = 0 LIMIT 1`,
+		nextEffectiveMonth
+			? [deploymentId, projectId, projectId, parsed.date, nextEffectiveMonth]
+			: [deploymentId, projectId, projectId, parsed.date]
 	);
 	if (closedRows.length > 0) {
 		throw new DeputationBillingError(
 			409,
 			'billing_closed',
-			`Billing is closed for a period from ${parsed.key} onward — client rate revisions into closed periods are not allowed`
+			`Billing is closed for a period this client rate would reprice for this assignment — client rate revisions into closed periods are not allowed`
 		);
 	}
 
@@ -1225,13 +1248,22 @@ export async function closeDeputationBilling(
 	const actorUserId = requirePositiveId(input.actorUserId, 'actor_user_id');
 	const parsed = requireMonth(input.month);
 
-	const employeeIds = await coveringEmployeeIds(executor, projectId, parsed);
+	// Lock order is load-bearing here: run row, then project row, and only
+	// then the covering-employee discovery. A deployment created for this
+	// project (which takes the same run/project locks) either commits
+	// before the project lock is won — and the discovery below, a current
+	// read at READ COMMITTED, sees its employee — or waits behind the
+	// project lock until the close commits. Discovering first (the old
+	// order) could miss a just-created deployment and freeze wages for an
+	// employee whose row was never locked. Discovery itself takes no locks,
+	// so it cannot invert the run -> project -> employees order.
 	await lockPayrollRunForMonth(executor, parsed);
 	await lockDeputationBillingProjectRow(
 		executor,
 		projectId,
 		input.projectKeyColumn
 	);
+	const employeeIds = await coveringEmployeeIds(executor, projectId, parsed);
 	for (const employeeId of employeeIds) {
 		await lockEmployeeRow(executor, employeeId);
 	}
@@ -1387,52 +1419,4 @@ export async function closeDeputationBilling(
 		close,
 		input.includePrivileged === true
 	);
-}
-
-/**
- * The frozen close for one project/work month (#522 receipts, #523 closed-
- * period refusal), or null when billing is still open. Scoped closed-period
- * read: privileged wage/cost/margin evidence is nulled unless the caller
- * passes `includePrivileged` from its own server-side payroll:read check.
- */
-export async function readClosedDeputationBilling(
-	executor: DeputationBillingExecutor,
-	projectId: number,
-	month: string,
-	options?: { includePrivileged?: boolean }
-): Promise<ClosedDeputationBilling | null> {
-	const project = requirePositiveId(projectId, 'project_id');
-	const parsed = requireMonth(month);
-	const close = await readCloseRow(executor, project, parsed);
-	if (!close) return null;
-	const includePrivileged = options?.includePrivileged === true;
-	const lines = await readSnapshotLines(executor, close.id, includePrivileged);
-	const { total_hours, total_client_amount } = totalsOf(lines);
-	return {
-		close_id: close.id,
-		project_id: project,
-		month: parsed.key,
-		work_year: parsed.year,
-		work_month: parsed.month,
-		closed_by: close.closedBy,
-		closed_at: close.closedAt,
-		total_hours,
-		total_client_amount: total_client_amount ?? 0,
-		row_count: lines.length,
-		lines: lines.map((line) => ({
-			deployment_id: line.deployment_id,
-			employee_id: line.employee_id,
-			project_id: line.project_id,
-			report_id: line.report_id,
-			report_revision: line.report_revision,
-			report_fingerprint: line.report_fingerprint,
-			hours: line.hours,
-			client_rate: line.client_rate,
-			client_amount: line.client_amount,
-			rate_effective_month: line.rate_effective_month,
-			wage_rate: line.wage_rate,
-			employee_cost: line.employee_cost,
-			margin: line.margin,
-		})),
-	};
 }

@@ -753,6 +753,44 @@ describe('resolveProjectRights payroll rights', () => {
 		expect(rights.payroll).toEqual({ read: true, update: false });
 	});
 
+	it('uses the canonical parser shapes for module crud grants', () => {
+		// Enabled module with a truthy (non-boolean) crud flag counts, exactly
+		// as `checkPermission` reads it on the billing/legacy surfaces.
+		const enabled = resolveProjectRights({
+			user: user({
+				field_permissions: {
+					modules: {
+						payroll: {
+							enabled: true,
+							crud: { read: 'view' },
+						},
+					},
+				},
+			}),
+			project: { project_team: TEAM },
+		});
+		expect(enabled.payroll).toEqual({ read: true, update: false });
+
+		// A module without `enabled` grants nothing, and a direct
+		// `permissions` entry outside `merged_permissions` grants nothing —
+		// the canonical parser is the only payroll shape, so project detail
+		// can never expose wages another surface would withhold.
+		const disabled = resolveProjectRights({
+			user: user({
+				permissions: ['payroll:read'],
+				field_permissions: {
+					modules: {
+						payroll: {
+							crud: { read: true, update: true },
+						},
+					},
+				},
+			}),
+			project: { project_team: TEAM },
+		});
+		expect(disabled.payroll).toEqual({ read: false, update: false });
+	});
+
 	it('gives a super admin both payroll actions', () => {
 		const rights = resolveProjectRights({
 			user: user({ is_super_admin: true }),

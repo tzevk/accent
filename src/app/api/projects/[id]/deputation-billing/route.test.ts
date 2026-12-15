@@ -163,6 +163,29 @@ function reportRow(overrides: Record<string, unknown> = {}) {
 	};
 }
 
+function snapshotLineRow(overrides: Record<string, unknown> = {}) {
+	return {
+		deployment_id: 501,
+		employee_id: 77,
+		project_id: 10,
+		report_id: 901,
+		report_revision: 2,
+		report_fingerprint: 'fingerprint-901',
+		hours: '100.00',
+		client_rate: '1000.00',
+		client_amount: '100000.00',
+		rate_effective_month: '2026-01-01',
+		wage_rate: '300.00',
+		employee_cost: '30000.00',
+		margin: '70000.00',
+		employee_code: 'EMP-77',
+		first_name: 'Asha',
+		last_name: 'Rao',
+		email: 'asha@example.com',
+		...overrides,
+	};
+}
+
 interface Scenario {
 	employeeExists: boolean;
 	deploymentById: Record<string, unknown> | null;
@@ -176,8 +199,11 @@ interface Scenario {
 	}>;
 	existingRateRow: boolean;
 	coveringEmployeeIds: number[];
+	/** Employee a simulated concurrent creation adds after discovery would run. */
+	lateCoveringEmployeeId: number | null;
+	lateCoveringApplied: boolean;
 	closeRow: Record<string, unknown> | null;
-	closesFromEffective: boolean;
+	closes: Array<{ month: string; deployment_ids: number[] }>;
 	snapshotLines: Record<string, unknown>[];
 	wages: Record<number, number | null>;
 }
@@ -185,6 +211,7 @@ interface Scenario {
 let scenario: Scenario;
 let drizzleWrites: { sql: string; binds: unknown[] }[];
 let stringSqlOrder: string[];
+let employeeLockIds: number[];
 
 function resetScenario() {
 	scenario = {
@@ -198,13 +225,16 @@ function resetScenario() {
 		],
 		existingRateRow: false,
 		coveringEmployeeIds: [77],
+		lateCoveringEmployeeId: null,
+		lateCoveringApplied: false,
 		closeRow: null,
-		closesFromEffective: false,
+		closes: [],
 		snapshotLines: [],
 		wages: { 77: 300 },
 	};
 	drizzleWrites = [];
 	stringSqlOrder = [];
+	employeeLockIds = [];
 }
 
 function installQueryDouble() {
@@ -235,6 +265,16 @@ function installQueryDouble() {
 			const binds = (params ?? []) as unknown[];
 
 			if (sqlText.includes('FROM payroll_runs')) {
+				// Simulate a project-authorized deployment creation landing
+				// while the close holds no project lock yet: it joins the
+				// covering set here, before run/project acquisition below.
+				if (scenario.lateCoveringEmployeeId && !scenario.lateCoveringApplied) {
+					scenario.lateCoveringApplied = true;
+					scenario.coveringEmployeeIds = [
+						...scenario.coveringEmployeeIds,
+						scenario.lateCoveringEmployeeId,
+					].sort((a, b) => a - b);
+				}
 				return [[], []];
 			}
 			if (sqlText.includes('FROM projects WHERE')) {
@@ -243,13 +283,42 @@ function installQueryDouble() {
 			if (sqlText.includes('FROM client_billing_close_lines')) {
 				return [scenario.snapshotLines, []];
 			}
+			if (
+				sqlText.includes('FROM client_billing_closes') &&
+				sqlText.includes('JOIN client_billing_close_lines')
+			) {
+				const [deploymentId, , , effectiveMonth, nextMonth] = binds as [
+					number,
+					number,
+					number,
+					string,
+					string?,
+				];
+				const hit = scenario.closes.some(
+					(close) =>
+						close.deployment_ids.includes(Number(deploymentId)) &&
+						close.month >= String(effectiveMonth) &&
+						(nextMonth === undefined || close.month < nextMonth)
+				);
+				return [hit ? [{ id: 50 }] : [], []];
+			}
 			if (sqlText.includes('FROM client_billing_closes')) {
-				if (sqlText.includes('month >=')) {
-					return [scenario.closesFromEffective ? [{ id: 50 }] : [], []];
-				}
 				return [scenario.closeRow ? [scenario.closeRow] : [], []];
 			}
 			if (sqlText.includes('FROM client_billing_rates')) {
+				if (sqlText.includes('effective_month > ?')) {
+					const [deploymentId, effectiveMonth] = binds as [number, string];
+					const next = scenario.rates
+						.filter(
+							(rate) =>
+								rate.deployment_id === deploymentId &&
+								rate.effective_month > effectiveMonth
+						)
+						.sort((a, b) =>
+							a.effective_month.localeCompare(b.effective_month)
+						)[0];
+					return [next ? [{ effective_month: next.effective_month }] : [], []];
+				}
 				if (sqlText.includes('effective_month = ?')) {
 					return [scenario.existingRateRow ? [{ id: 71 }] : [], []];
 				}
@@ -280,6 +349,7 @@ function installQueryDouble() {
 				sqlText.includes('FOR UPDATE')
 			) {
 				const employeeId = Number(binds[0] ?? 77);
+				employeeLockIds.push(employeeId);
 				return [scenario.employeeExists ? [{ id: employeeId }] : [], []];
 			}
 			if (sqlText.includes('FROM client_deployment_reports')) {
@@ -520,6 +590,7 @@ describe('/api/projects/[id]/deputation-billing', () => {
 		expect(byDeployment.get(503).client_rate).toBe(0);
 		expect(byDeployment.get(503).hours).toBeNull();
 		expect(body.data.close.can_close).toBe(false);
+		expect(body.data.close.total_hours).toBeNull();
 		expect(body.data.close.total_client_amount).toBeNull();
 		expect(body.data.close.blockers).toEqual(
 			expect.arrayContaining([
@@ -527,6 +598,79 @@ describe('/api/projects/[id]/deputation-billing', () => {
 				{ deployment_id: 503, employee_id: 79, code: 'missing_hours' },
 			])
 		);
+	});
+
+	it('quotes no client amount or margin for unconfirmed hours and nulls both totals', async () => {
+		mockGetCurrentUser.mockResolvedValue(payrollReader);
+		scenario.cleanReports = [
+			reportRow({ confirmed_by: null, confirmed_at: null }),
+		];
+
+		const response = await GET(getRequest('2026-04'), params());
+		const body = await response.json();
+
+		expect(response.status).toBe(200);
+		const row = body.data.rows[0];
+		expect(row).toMatchObject({
+			hours: 100,
+			state: 'unconfirmed',
+			client_rate: 1000,
+			client_amount: null,
+			wage_rate: 300,
+			employee_cost: null,
+			margin: null,
+		});
+		expect(body.data.close).toMatchObject({
+			can_close: false,
+			total_hours: null,
+			total_client_amount: null,
+		});
+		expect(body.data.close.blockers).toEqual([
+			{ deployment_id: 501, employee_id: 77, code: 'unconfirmed_hours' },
+		]);
+	});
+
+	it('keeps the confirmed-hours total numeric when only the client rate is missing', async () => {
+		mockGetCurrentUser.mockResolvedValue(payrollReader);
+		scenario.rates = [];
+
+		const response = await GET(getRequest('2026-04'), params());
+		const body = await response.json();
+
+		expect(response.status).toBe(200);
+		const row = body.data.rows[0];
+		expect(row).toMatchObject({
+			hours: 100,
+			state: 'confirmed',
+			client_rate: null,
+			client_amount: null,
+			employee_cost: 30_000,
+			margin: null,
+		});
+		expect(body.data.close).toMatchObject({
+			can_close: false,
+			total_hours: 100,
+			total_client_amount: null,
+		});
+	});
+
+	it('keeps an explicit confirmed zero as a real zero in rows and totals', async () => {
+		scenario.cleanReports = [reportRow({ hours: '0.00' })];
+
+		const response = await GET(getRequest('2026-04'), params());
+		const body = await response.json();
+
+		expect(response.status).toBe(200);
+		expect(body.data.rows[0]).toMatchObject({
+			hours: 0,
+			state: 'confirmed',
+			client_amount: 0,
+		});
+		expect(body.data.close).toMatchObject({
+			can_close: true,
+			total_hours: 0,
+			total_client_amount: 0,
+		});
 	});
 
 	it('rejects set_rate from a read-only project user without writing', async () => {
@@ -607,9 +751,15 @@ describe('/api/projects/[id]/deputation-billing', () => {
 		expect(mockCommit).toHaveBeenCalledTimes(1);
 	});
 
-	it('refuses a rate revision into a closed period', async () => {
+	it('refuses a rate revision whose interval contains this assignment\u2019s closed month', async () => {
 		mockGetCurrentUser.mockResolvedValue(editor);
-		scenario.closesFromEffective = true;
+		// April closed for deployment 501; the March revision governs
+		// [2026-03, 2026-06), which contains April, so it would reprice it.
+		scenario.rates = [
+			{ deployment_id: 501, effective_month: '2026-01-01', rate: '1000.00' },
+			{ deployment_id: 501, effective_month: '2026-06-01', rate: '1200.00' },
+		];
+		scenario.closes = [{ month: '2026-04-01', deployment_ids: [501] }];
 
 		const response = await POST(
 			request({
@@ -626,6 +776,108 @@ describe('/api/projects/[id]/deputation-billing', () => {
 		expect(body.code).toBe('billing_closed');
 		expect(mockRollback).toHaveBeenCalledTimes(1);
 		expect(mockCommit).not.toHaveBeenCalled();
+	});
+
+	it('allows a rate revision when only another assignment closed that month', async () => {
+		mockGetCurrentUser.mockResolvedValue(editor);
+		// April closed for deployment 502 only; deployment 501's March
+		// revision reprices no frozen line of its own.
+		scenario.closes = [{ month: '2026-04-01', deployment_ids: [502] }];
+
+		const response = await POST(
+			request({
+				operation: 'set_rate',
+				deployment_id: 501,
+				effective_month: '2026-03',
+				rate: 1100,
+			}),
+			params()
+		);
+		const body = await response.json();
+
+		expect(response.status).toBe(200);
+		expect(body.data.operation).toBe('set_rate');
+		expect(mockCommit).toHaveBeenCalledTimes(1);
+	});
+
+	it('allows a rate revision in an interval already superseded before the closed month', async () => {
+		mockGetCurrentUser.mockResolvedValue(editor);
+		// April closed for deployment 501, but the April dated rate already
+		// supersedes a March revision: [2026-03, 2026-04) never priced April.
+		scenario.rates = [
+			{ deployment_id: 501, effective_month: '2026-01-01', rate: '1000.00' },
+			{ deployment_id: 501, effective_month: '2026-04-01', rate: '1200.00' },
+		];
+		scenario.closes = [{ month: '2026-04-01', deployment_ids: [501] }];
+
+		const response = await POST(
+			request({
+				operation: 'set_rate',
+				deployment_id: 501,
+				effective_month: '2026-03',
+				rate: 1100,
+			}),
+			params()
+		);
+		const body = await response.json();
+
+		expect(response.status).toBe(200);
+		expect(body.data.operation).toBe('set_rate');
+		expect(mockCommit).toHaveBeenCalledTimes(1);
+	});
+
+	it('locks a covering employee whose deployment appears before the project lock is won', async () => {
+		mockGetCurrentUser.mockResolvedValue(finance);
+		// Employee 78's deployment is created (project-authorized) after the
+		// close begins but before it wins the project lock: the double adds
+		// it at the payroll-run lock, ahead of project acquisition.
+		scenario.lateCoveringEmployeeId = 78;
+		scenario.projectDeployments = [
+			deploymentRow(),
+			deploymentRow({ id: 502, employee_id: 78 }),
+		];
+		scenario.cleanReports = [
+			reportRow(),
+			reportRow({ id: 902, deployment_id: 502, employee_id: 78 }),
+		];
+		scenario.rates = [
+			{ deployment_id: 501, effective_month: '2026-01-01', rate: '1000.00' },
+			{ deployment_id: 502, effective_month: '2026-01-01', rate: '1000.00' },
+		];
+		scenario.wages = { 77: 300, 78: 300 };
+		scenario.snapshotLines = [
+			snapshotLineRow(),
+			snapshotLineRow({
+				deployment_id: 502,
+				employee_id: 78,
+				report_id: 902,
+				report_fingerprint: 'fingerprint-902',
+				employee_code: 'EMP-78',
+			}),
+		];
+
+		const response = await POST(
+			request({ operation: 'close', month: '2026-04' }),
+			params()
+		);
+		const body = await response.json();
+
+		expect(response.status).toBe(200);
+		expect(body.data.close.row_count).toBe(2);
+		// Both covering employees were locked ascending, including the one
+		// discovered only after acquisition...
+		expect(employeeLockIds).toEqual([77, 78]);
+		// ...because discovery ran after the project lock, not before it.
+		const projectLockIndex = stringSqlOrder.findIndex(
+			(sqlText) =>
+				sqlText.includes('FROM projects WHERE') &&
+				sqlText.includes('FOR UPDATE')
+		);
+		const discoveryIndex = stringSqlOrder.findIndex((sqlText) =>
+			sqlText.includes('SELECT DISTINCT employee_id FROM client_deployments')
+		);
+		expect(projectLockIndex).toBeGreaterThanOrEqual(0);
+		expect(discoveryIndex).toBeGreaterThan(projectLockIndex);
 	});
 
 	it('refuses close from section edit alone (Finance only)', async () => {

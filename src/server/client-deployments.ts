@@ -73,15 +73,10 @@
  * chain (draft loader) would cycle with #520's use of this module.
  *
  * Entry, HR-confirmation and creation writes below follow this order.
- * `lockClientDeploymentForMonth` exports it for payroll finalization
- * (#520): calling it inside Finalize's transaction is re-entrant on the run
- * lock Finalize already holds, and it does not refuse a billing-closed
- * month — payroll may finalize after billing, pricing the frozen hours.
- * `lockClientDeploymentReportsForProjectMonth` takes the run lock first
- * (without refusing a finalized run — billing may close after payroll),
- * then the project lock, for billing close (#521). Because the locks are
- * taken before the checks, an hours edit cannot slip between a close
- * check and the close write.
+ * Payroll finalization (#520) and billing close (#521) each take these
+ * locks in their own modules (run -> project -> employees -> deployments
+ * -> reports); because the locks are taken before the checks, an hours
+ * edit cannot slip between a close check and the close write.
  *
  * Deployment creation also refuses when any month it would cover already
  * has a finalized/paid run or a closed billing month, so creation cannot
@@ -108,6 +103,17 @@ import {
 	uniqueIndex,
 } from 'drizzle-orm/mysql-core';
 
+import {
+	createDeputationRunRows,
+	requireDeputationMonth,
+	requireDeputationPositiveId,
+	rowNumber,
+	rowText,
+	rowTimestamp,
+	type DeputationDbRow,
+	type DeputationDomainErrorFactory,
+} from './deputation-rows';
+
 export class ClientDeploymentError extends Error {
 	status: number;
 	code: string;
@@ -126,7 +132,7 @@ export interface ClientDeploymentExecutor {
 	execute?: (sql: string, params?: unknown[]) => Promise<[unknown, unknown]>;
 }
 
-type DbRow = Record<string, unknown>;
+type DbRow = DeputationDbRow;
 
 /**
  * Drizzle mapping for the two client-deployment tables. This is a partial
@@ -377,67 +383,28 @@ export function clientMonthKeysBetween(
 	return Array.from({ length: count }, (_, i) => monthKeyFromIndex(start + i));
 }
 
-function rowText(row: DbRow, key: string): string | null {
-	const value = row[key];
-	if (value === null || value === undefined || value === '') return null;
-	if (value instanceof Date) return value.toISOString().slice(0, 10);
-	return String(value);
-}
+const clientDeploymentError: DeputationDomainErrorFactory = (
+	status,
+	code,
+	message
+) => new ClientDeploymentError(status, code, message);
 
-function rowTimestamp(row: DbRow, key: string): string | null {
-	const value = row[key];
-	if (value === null || value === undefined || value === '') return null;
-	if (value instanceof Date) return value.toISOString();
-	return String(value);
-}
-
-function rowNumber(row: DbRow, key: string): number {
-	const value = row[key];
-	const num = typeof value === 'number' ? value : Number(value);
-	return Number.isFinite(num) ? num : 0;
-}
-
-async function runRows(
-	executor: ClientDeploymentExecutor,
-	sqlText: string,
-	params: unknown[]
-): Promise<DbRow[]> {
-	const run = executor.query ?? executor.execute;
-	if (!run)
-		throw new ClientDeploymentError(
-			500,
-			'executor_unavailable',
-			'A database executor is required'
-		);
-	const [rows] = await run.call(executor, sqlText, params);
-	return Array.isArray(rows) ? (rows as DbRow[]) : [];
-}
+const runRows = createDeputationRunRows(clientDeploymentError);
 
 function drizzleDb(executor: ClientDeploymentExecutor) {
 	return drizzle({ client: executor as unknown as PoolConnection });
 }
 
 function requirePositiveId(value: number, field: string): number {
-	if (!Number.isInteger(value) || value <= 0) {
-		throw new ClientDeploymentError(
-			400,
-			'invalid_input',
-			`${field} must be a positive integer`
-		);
-	}
-	return value;
+	return requireDeputationPositiveId(value, field, clientDeploymentError);
 }
 
 function requireMonth(input: string): ParsedClientDeploymentMonth {
-	const parsed = parseClientDeploymentMonth(input);
-	if (!parsed) {
-		throw new ClientDeploymentError(
-			400,
-			'invalid_month',
-			'month must be a YYYY-MM month'
-		);
-	}
-	return parsed;
+	return requireDeputationMonth(
+		input,
+		clientDeploymentError,
+		parseClientDeploymentMonth
+	);
 }
 
 interface DeploymentRow {
@@ -1017,8 +984,8 @@ function nowTimestamp(): string {
  * The contract read for payroll (#520) and billing (#521): the deployment
  * covering one employee/month, or null when none does. `month` accepts
  * `YYYY-MM` (the API/UI form) and `YYYY-MM-01` (the payroll-slip form).
- * This is a plain read; closing callers that must freeze the result should
- * use `lockClientDeploymentForMonth` inside their transaction instead.
+ * This is a plain read; closing callers that must freeze the result lock
+ * the same rows inside their own transaction (see the lock ordering above).
  */
 export async function readClientDeploymentForMonth(
 	executor: ClientDeploymentExecutor,
@@ -1054,112 +1021,6 @@ export async function readClientDeploymentForMonth(
 		parsed,
 		reportRows[0] ? reportFromRow(reportRows[0]) : null
 	);
-}
-
-/**
- * Locking variant of the contract read, exported for payroll finalization
- * (#520). Takes lock steps 0–3 in order inside the caller's transaction
- * (step 0 is re-entrant when Finalize already holds the run lock), then
- * returns the same view as `readClientDeploymentForMonth` — or null when
- * no deployment covers the month; the employee lock is still held until
- * the caller ends its transaction, which keeps concurrent entry writes
- * for that employee out. Refuses a finalized/paid run with 409
- * `payroll_run_locked`.
- */
-export async function lockClientDeploymentForMonth(
-	executor: ClientDeploymentExecutor,
-	employeeId: number,
-	month: string
-): Promise<ClientDeploymentMonth | null> {
-	const employee = requirePositiveId(employeeId, 'employee_id');
-	const parsed = requireMonth(month);
-	await lockPayrollRunForMonth(executor, parsed);
-	await lockEmployee(executor, employee);
-	await assertPayrollRunStillOpen(executor, parsed);
-	const deployments = await lockDeploymentsForEmployee(executor, employee);
-	const deployment =
-		deployments.find((candidate) => deploymentCoversMonth(candidate, parsed)) ??
-		null;
-	if (!deployment) return null;
-	const report = await lockReportForMonth(executor, deployment.id, parsed);
-	return monthView(deployment, parsed, report);
-}
-
-/**
- * Lock every report for one project/month, in the shared lock order, for
- * billing close (#521). The month's Payroll Run row is locked first (when
- * one exists, without refusing a finalized run — billing may close after
- * payroll finalization), then the project row (step 0b; re-entrant when
- * the caller already holds billing close's project lock), then employee
- * rows (in employee id order), then deployments (id order), then reports
- * (id order), so a billing close and a payroll finalization for the same
- * hours contend on the same first lock. Returns the locked report views
- * (possibly empty). Employee discovery here is report-based; billing
- * close additionally locks employees of covering deployments without a
- * report row in its own module.
- */
-export async function lockClientDeploymentReportsForProjectMonth(
-	executor: ClientDeploymentExecutor,
-	projectId: number,
-	year: number,
-	monthNumber: number,
-	options?: { projectKeyColumn?: 'id' | 'project_id' }
-): Promise<ClientDeploymentReport[]> {
-	const project = requirePositiveId(projectId, 'project_id');
-	if (
-		!Number.isInteger(year) ||
-		year < 2000 ||
-		year > 2100 ||
-		!Number.isInteger(monthNumber) ||
-		monthNumber < 1 ||
-		monthNumber > 12
-	) {
-		throw new ClientDeploymentError(
-			400,
-			'invalid_month',
-			'year/month must name a valid work month'
-		);
-	}
-	const discovered = await runRows(
-		executor,
-		`SELECT DISTINCT employee_id FROM client_deployment_reports
-		 WHERE project_id = ? AND work_year = ? AND work_month = ?
-		   AND isDelete = 0 ORDER BY employee_id`,
-		[project, year, monthNumber]
-	);
-	const parsed = parseClientDeploymentMonth(
-		`${year}-${String(monthNumber).padStart(2, '0')}`
-	);
-	if (parsed) {
-		// Step 0 without the refusal: billing shares the run lock order but
-		// may close after payroll has finalized.
-		await readPayrollRunForMonth(executor, parsed, true);
-	}
-	// Step 0b: the project row, before any employee lock.
-	await lockProjectRow(executor, project, options?.projectKeyColumn ?? 'id');
-	for (const row of discovered) {
-		await lockEmployee(executor, rowNumber(row, 'employee_id'));
-	}
-	await runRows(
-		executor,
-		`SELECT ${DEPLOYMENT_COLUMNS} FROM client_deployments
-		 WHERE project_id = ? AND isDelete = 0
-		 ORDER BY id FOR UPDATE`,
-		[project]
-	);
-	const reportRows = await runRows(
-		executor,
-		`SELECT id, deployment_id, employee_id, project_id,
-		        work_year, work_month,
-		        DATE_FORMAT(month, '%Y-%m-%d') AS month,
-		        hours, revision, entered_by, entered_at,
-		        confirmed_by, confirmed_at, updated_at
-		 FROM client_deployment_reports
-		 WHERE project_id = ? AND work_year = ? AND work_month = ?
-		   AND isDelete = 0 ORDER BY id FOR UPDATE`,
-		[project, year, monthNumber]
-	);
-	return reportRows.map(reportFromRow);
 }
 
 export interface CreateClientDeploymentInput {

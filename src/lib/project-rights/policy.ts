@@ -11,6 +11,7 @@
  */
 
 import { getProjectTeamMembership } from '@/utils/project-access';
+import { PERMISSIONS, RESOURCES, checkPermission } from '@/utils/permissions';
 import {
 	MEMBER_READ_SECTIONS,
 	PROTECTED_COMMERCIAL_COLUMNS,
@@ -22,8 +23,6 @@ import {
 	hasProjectAction,
 	parseCommercialFieldRights,
 	parseExplicitSectionRights,
-	parseJsonArray,
-	parseJsonObject,
 	PROJECT_ACTIONS,
 	resolveProjectActionScope,
 	type PermissionCarrier,
@@ -104,36 +103,6 @@ function scopeCovers(
 	if (scope === 'all') return true;
 	if (scope === 'assigned') return relationships.isMember;
 	return relationships.isLead;
-}
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-	if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-	return value as Record<string, unknown>;
-}
-
-/**
- * Canonical payroll permission (`payroll:read` / `payroll:update`), parsed
- * the same way project grants are: a merged, direct, or role permission
- * string, or the enabled payroll module's `crud` flag.
- */
-function hasPayrollPermission(
-	user: PermissionCarrier,
-	action: 'read' | 'update'
-): boolean {
-	if (!user) return false;
-	if (user.is_super_admin) return true;
-	const key = `payroll:${action}`;
-	for (const source of [
-		user.merged_permissions,
-		user.permissions,
-		user.role_permissions,
-	]) {
-		if (parseJsonArray(source).some((item) => item === key)) return true;
-	}
-	const modules = asRecord(parseJsonObject(user.field_permissions).modules);
-	const payrollModule = asRecord(modules?.payroll);
-	if (!payrollModule || payrollModule.enabled === false) return false;
-	return asRecord(payrollModule.crud)?.[action] === true;
 }
 
 function allSections(value: boolean): Record<SectionId, SectionRight> {
@@ -262,8 +231,11 @@ export function resolveProjectRights({
 		: parseCommercialFieldRights(user?.field_permissions);
 
 	const payroll = {
-		read: hasPayrollPermission(user, 'read'),
-		update: hasPayrollPermission(user, 'update'),
+		// Canonical `checkPermission` — the one payroll parser every wage
+		// gate (billing, legacy review, serialize) shares, so a holder is
+		// never stripped here while allowed there or vice versa.
+		read: checkPermission(user, RESOURCES.PAYROLL, PERMISSIONS.READ),
+		update: checkPermission(user, RESOURCES.PAYROLL, PERMISSIONS.UPDATE),
 	};
 
 	const financialAreas: FinancialAreas = isSuperAdmin

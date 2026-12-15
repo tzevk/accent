@@ -30,9 +30,9 @@ import Modal from '@/components/ui/modal';
  * `payroll:read`; they are rendered only when this client also holds that
  * read, so this panel is a safe client-only projection for project staff.
  *
- * The same panel also carries the client payment receipt (#522): once
- * billing is closed, Finance records the full receipt date and reference
- * from a separate endpoint. Recording a receipt makes finalized
+ * The same panel also carries the client payment receipt (#522): Finance
+ * records the full receipt date and reference from a separate endpoint,
+ * independently of billing close (before or after it). Recording a receipt makes finalized
  * deputation slips eligible for HR's separate payout — it never pays the
  * employee and never changes a billing amount, and there is deliberately
  * no amount/part-payment field (full receipt only). Billing readers see
@@ -79,7 +79,8 @@ export interface DeputationBillingClose {
 	closed_at: string | null;
 	can_close: boolean;
 	blockers: DeputationBillingBlocker[];
-	total_hours: number;
+	/** Null while any confirmed-hours total is unavailable — never zero-for-missing. */
+	total_hours: number | null;
 	total_client_amount: number | null;
 	row_count: number;
 }
@@ -104,7 +105,6 @@ export interface DeputationReceiptPayload {
 	project_id: number;
 	recorded_by: number | null;
 	recorded_at: string | null;
-	close_id: number | null;
 	permissions: { record: boolean };
 }
 
@@ -235,10 +235,11 @@ export default function DeputationBillingPanel({
 	const closed = close?.closed ?? false;
 	const blockers = close?.blockers ?? [];
 
-	// Entry needs the loaded receipt status (Finance record permission, no
-	// receipt yet) on a closed month; every other reader only sees status.
+	// Entry needs only the loaded receipt status (Finance record permission,
+	// no receipt yet) — receipt is independent of billing close, so an open
+	// month offers entry exactly like a closed one; every other reader only
+	// sees status.
 	const canRecordReceipt =
-		closed &&
 		receipt !== null &&
 		!receiptRecorded &&
 		Boolean(receipt.permissions?.record);
@@ -699,7 +700,16 @@ export default function DeputationBillingPanel({
 				<div className="mt-3 flex flex-wrap items-center gap-x-6 gap-y-2 text-xs text-gray-700">
 					<span>
 						Total hours:{' '}
-						<span className="font-semibold">{close?.total_hours ?? 0}</span>
+						{close?.total_hours === null || close?.total_hours === undefined ? (
+							<span
+								className="font-semibold text-amber-700"
+								title="Unavailable while any hours are missing or unconfirmed — not zero."
+							>
+								Unavailable
+							</span>
+						) : (
+							<span className="font-semibold">{close.total_hours}</span>
+						)}
 					</span>
 					<span>
 						Total client amount:{' '}
@@ -804,9 +814,6 @@ export default function DeputationBillingPanel({
 					{receipt && !receiptRecorded && (
 						<p className="mt-2 text-xs text-gray-700">
 							Client receipt not recorded yet for {monthLabel(month)}.
-							{!closed
-								? ' Finance can record the full receipt after billing closes for the month.'
-								: ''}
 						</p>
 					)}
 
@@ -989,8 +996,11 @@ export default function DeputationBillingPanel({
 							? 'Unavailable'
 							: formatCurrency(totalClientAmount)}
 					</span>{' '}
-					for {close?.total_hours ?? 0} hours across{' '}
-					{close?.row_count ?? rows.length} rows.
+					for{' '}
+					{close?.total_hours === null || close?.total_hours === undefined
+						? 'Unavailable'
+						: close.total_hours}{' '}
+					hours across {close?.row_count ?? rows.length} rows.
 				</p>
 			</Modal>
 		</section>

@@ -1,6 +1,6 @@
 # Separate deputation billing, receipts and payouts
 
-**Status: Accepted design. Not implemented.**
+**Status: accepted. Implemented under #517–#523 (integration branch `integration/517-contract-payments`); no production rollout yet.**
 
 Keep one Payroll Run and one Payroll Slip per employee and work month. Separate client billing close, client payment receipt, deputation payout and regular payroll payment. HR can record the original month's slip before a client pays, but cannot record the deputation payout until Finance confirms full receipt. Regular payroll must not wait for, or pay out, deputation slips.
 
@@ -21,4 +21,4 @@ Keep one Payroll Run and one Payroll Slip per employee and work month. Separate 
 
 ## Relationship to earlier decisions
 
-This design retains [ADR-0008](0008-payroll-run-lock-and-route-tree.md)'s single monthly run and [ADR-0009](0009-payroll-slip-figures-are-the-snapshot.md)'s recorded amounts. It adds exceptions to [ADR-0040](0040-frappe-payroll-calculation-on-accent-data.md)'s attendance and daily-hour pricing: office Contract Pay follows contract dates, and deputation uses client-confirmed monthly hours. Existing payroll behavior does not change until implementation.
+This design retains [ADR-0008](0008-payroll-run-lock-and-route-tree.md)'s single monthly run and [ADR-0009](0009-payroll-slip-figures-are-the-snapshot.md)'s recorded amounts. It adds exceptions to [ADR-0040](0040-frappe-payroll-calculation-on-accent-data.md)'s attendance and daily-hour pricing: office Contract Pay follows contract dates, and deputation uses client-confirmed monthly hours. The #517–#523 implementation carries the exceptions above; payroll, billing and payout behavior outside them is unchanged.

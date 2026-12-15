@@ -117,6 +117,16 @@ import {
 	readClientBillingRateForMonth,
 	setClientBillingRate,
 } from '@/server/deputation-billing';
+import {
+	createDeputationRunRows,
+	requireDeputationMonth,
+	requireDeputationPositiveId,
+	rowNumber,
+	rowText,
+	rowTimestamp,
+	type DeputationDbRow,
+	type DeputationDomainErrorFactory,
+} from './deputation-rows';
 
 export type LegacyManhourAdoptionExecutor = ClientDeploymentExecutor;
 
@@ -132,7 +142,7 @@ export class LegacyManhourAdoptionError extends Error {
 	}
 }
 
-type DbRow = Record<string, unknown>;
+type DbRow = DeputationDbRow;
 
 /**
  * Drizzle mapping for the adoption ledger. Partial schema: the table is
@@ -289,67 +299,28 @@ const MONTH_LABELS: Record<string, number> = {
 const MAX_EVIDENCE_LENGTH = 512;
 const MAX_LEGACY_ROW_ID_LENGTH = 191;
 
-function rowText(row: DbRow, key: string): string | null {
-	const value = row[key];
-	if (value === null || value === undefined || value === '') return null;
-	if (value instanceof Date) return value.toISOString().slice(0, 10);
-	return String(value);
-}
+const legacyManhourAdoptionError: DeputationDomainErrorFactory = (
+	status,
+	code,
+	message
+) => new LegacyManhourAdoptionError(status, code, message);
 
-function rowTimestamp(row: DbRow, key: string): string | null {
-	const value = row[key];
-	if (value === null || value === undefined || value === '') return null;
-	if (value instanceof Date) return value.toISOString();
-	return String(value);
-}
-
-function rowNumber(row: DbRow, key: string): number {
-	const value = Number(row[key] ?? 0);
-	return Number.isFinite(value) ? value : 0;
-}
-
-async function runRows(
-	executor: LegacyManhourAdoptionExecutor,
-	sqlText: string,
-	params: unknown[]
-): Promise<DbRow[]> {
-	const run = executor.query ?? executor.execute;
-	if (!run) {
-		throw new LegacyManhourAdoptionError(
-			500,
-			'executor_unavailable',
-			'A database executor is required'
-		);
-	}
-	const [rows] = await run.call(executor, sqlText, params);
-	return Array.isArray(rows) ? (rows as DbRow[]) : [];
-}
+const runRows = createDeputationRunRows(legacyManhourAdoptionError);
 
 function drizzleDb(executor: LegacyManhourAdoptionExecutor) {
 	return drizzle({ client: executor as unknown as PoolConnection });
 }
 
 function requirePositiveId(value: number, field: string): number {
-	if (!Number.isInteger(value) || value <= 0) {
-		throw new LegacyManhourAdoptionError(
-			400,
-			'invalid_input',
-			`${field} must be a positive integer`
-		);
-	}
-	return value;
+	return requireDeputationPositiveId(value, field, legacyManhourAdoptionError);
 }
 
 function requireMonth(input: string): ParsedClientDeploymentMonth {
-	const parsed = parseClientDeploymentMonth(input);
-	if (!parsed) {
-		throw new LegacyManhourAdoptionError(
-			400,
-			'invalid_month',
-			'month must be a YYYY-MM month'
-		);
-	}
-	return parsed;
+	return requireDeputationMonth(
+		input,
+		legacyManhourAdoptionError,
+		parseClientDeploymentMonth
+	);
 }
 
 function presentText(value: unknown): string | null {

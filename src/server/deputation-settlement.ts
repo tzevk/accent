@@ -3,8 +3,12 @@
  * the separate deputation payout.
  *
  * Finance records ONE full receipt per project and work month
- * (`client_payment_receipts`, unique on project/work year/work month) once
- * billing for that month is closed. The receipt row is append-only: money
+ * (`client_payment_receipts`, unique on project/work year/work month).
+ * Receipt is a separate event from billing close (ADR 0041): Finance may
+ * record it before or after billing closes — including while a client
+ * rate is still missing — and eligibility at payout time is decided by
+ * the slip's stamp plus this exact project/month receipt under a
+ * finalized run, never by a billing close. The receipt row is append-only: money
  * movement is never proved by editing it, so an exact retry (same receipt
  * date and reference) returns the recorded row with its original actor and
  * timestamp, and a different date or reference is a conflict. Recording a
@@ -45,9 +49,10 @@
  * 0. the month's `payroll_runs` row (`SELECT ... FOR UPDATE`, when one
  *    exists; the payout refuses a missing or unfinalized run);
  * 1. the canonical `projects` row, for receipt writes only, via
- *    `lockDeputationBillingProjectRow` — this serializes a receipt against
- *    a billing close for the same project, so `readClosedDeputationBilling`
- *    under it is race-free.
+ *    `lockDeputationBillingProjectRow` — this serializes receipt writers
+ *    for the same project (and proves the project exists) under the same
+ *    lock billing writes take; the receipt itself does not depend on any
+ *    billing close.
  *
  * Because a receipt writer must take the run lock before it can insert,
  * receipts are stable while a payout holds the run lock: no receipt can
@@ -57,9 +62,9 @@
  * newly paid slip gets a required `payroll_audit_logs` entry in the same
  * transaction, so a payout without its audit trail rolls back whole.
  *
- * This module never creates a receipt for an open billing month, never
- * edits slips outside the deputation payout, and never reprices a slip:
- * `net_pay` in every projection is the slip's recorded figure.
+ * This module never edits slips outside the deputation payout and never
+ * reprices a slip: `net_pay` in every projection is the slip's recorded
+ * figure.
  */
 
 import {
@@ -92,9 +97,16 @@ import {
 import {
 	DeputationBillingError,
 	lockDeputationBillingProjectRow,
-	readClosedDeputationBilling,
-	type ClosedDeputationBilling,
 } from '@/server/deputation-billing';
+import {
+	createDeputationRunRows,
+	requireDeputationMonth,
+	requireDeputationPositiveId,
+	rowNumber,
+	rowText,
+	rowTimestamp,
+	type DeputationDomainErrorFactory,
+} from './deputation-rows';
 
 export type DeputationSettlementExecutor = ClientDeploymentExecutor;
 
@@ -109,8 +121,6 @@ export class DeputationSettlementError extends Error {
 		this.code = code;
 	}
 }
-
-type DbRow = Record<string, unknown>;
 
 /**
  * Drizzle mapping for the receipts table. Partial schema: the table is
@@ -127,8 +137,6 @@ export const clientPaymentReceipts = mysqlTable(
 		workMonth: int('work_month').notNull(),
 		/** Work month, YYYY-MM-01 — the same month payroll_slips.month uses. */
 		month: date('month', { mode: 'string' }).notNull(),
-		/** The billing close the receipt was gated on; null only for legacy rows. */
-		closeId: int('close_id'),
 		/** Full client payment date as recorded by Finance. */
 		receiptDate: date('receipt_date', { mode: 'string' }).notNull(),
 		/** Client payment reference; the receipt is full, never partial. */
@@ -171,8 +179,6 @@ export interface ClientPaymentReceipt {
 	reference: string;
 	recorded_by: number;
 	recorded_at: string | null;
-	/** The billing close this receipt was recorded against. */
-	close_id: number | null;
 }
 
 /** One slip in a payout projection: who is unpaid, and the recorded net. */
@@ -186,9 +192,10 @@ export interface DeputationPayoutSlip {
 /**
  * The payout buckets for one month. `eligible` may be paid by the separate
  * payout; `awaiting_receipt` holds positive-hours slips whose exact
- * project/month has no receipt yet; `unpayable` holds stamped slips whose
- * recorded stamp cannot prove eligibility (malformed, or a work month that
- * is not the slip's own month) — no receipt can release them.
+ * project/month has no receipt yet; `unpayable` holds stamped slips that
+ * cannot prove eligibility now (malformed stamp, a work month that is not
+ * the slip's own month, or no finalized Payroll Run for the month) — no
+ * receipt alone can release them.
  */
 export interface DeputationPayoutState {
 	eligible: DeputationPayoutSlip[];
@@ -223,42 +230,13 @@ export interface DeputationPayoutResult {
 
 const MAX_REFERENCE_LENGTH = 255;
 
-function rowText(row: DbRow, key: string): string | null {
-	const value = row[key];
-	if (value === null || value === undefined || value === '') return null;
-	if (value instanceof Date) return value.toISOString().slice(0, 10);
-	return String(value);
-}
+const deputationSettlementError: DeputationDomainErrorFactory = (
+	status,
+	code,
+	message
+) => new DeputationSettlementError(status, code, message);
 
-function rowTimestamp(row: DbRow, key: string): string | null {
-	const value = row[key];
-	if (value === null || value === undefined || value === '') return null;
-	if (value instanceof Date) return value.toISOString();
-	return String(value);
-}
-
-function rowNumber(row: DbRow, key: string): number {
-	const value = row[key];
-	const num = typeof value === 'number' ? value : Number(value);
-	return Number.isFinite(num) ? num : 0;
-}
-
-async function runRows(
-	executor: DeputationSettlementExecutor,
-	sqlText: string,
-	params: unknown[]
-): Promise<DbRow[]> {
-	const run = executor.query ?? executor.execute;
-	if (!run) {
-		throw new DeputationSettlementError(
-			500,
-			'executor_unavailable',
-			'A database executor is required'
-		);
-	}
-	const [rows] = await run.call(executor, sqlText, params);
-	return Array.isArray(rows) ? (rows as DbRow[]) : [];
-}
+const runRows = createDeputationRunRows(deputationSettlementError);
 
 async function runStatement(
 	executor: DeputationSettlementExecutor,
@@ -282,26 +260,15 @@ async function runStatement(
 }
 
 function requirePositiveId(value: number, field: string): number {
-	if (!Number.isInteger(value) || value <= 0) {
-		throw new DeputationSettlementError(
-			400,
-			'invalid_input',
-			`${field} must be a positive integer`
-		);
-	}
-	return value;
+	return requireDeputationPositiveId(value, field, deputationSettlementError);
 }
 
 function requireMonth(input: string): ParsedClientDeploymentMonth {
-	const parsed = parseClientDeploymentMonth(input);
-	if (!parsed) {
-		throw new DeputationSettlementError(
-			400,
-			'invalid_month',
-			'month must be a YYYY-MM month'
-		);
-	}
-	return parsed;
+	return requireDeputationMonth(
+		input,
+		deputationSettlementError,
+		parseClientDeploymentMonth
+	);
 }
 
 /**
@@ -336,7 +303,7 @@ async function lockPayrollRunForMonth(
 const RECEIPT_COLUMNS = `project_id,
        DATE_FORMAT(month, '%Y-%m-%d') AS month,
        DATE_FORMAT(receipt_date, '%Y-%m-%d') AS receipt_date,
-       reference, recorded_by, recorded_at, close_id`;
+       reference, recorded_by, recorded_at`;
 
 async function readReceiptRow(
 	executor: DeputationSettlementExecutor,
@@ -359,10 +326,6 @@ async function readReceiptRow(
 		reference: rowText(rows[0], 'reference') ?? '',
 		recorded_by: rowNumber(rows[0], 'recorded_by'),
 		recorded_at: rowTimestamp(rows[0], 'recorded_at'),
-		close_id:
-			rows[0]['close_id'] === null || rows[0]['close_id'] === undefined
-				? null
-				: rowNumber(rows[0], 'close_id'),
 	};
 }
 
@@ -398,11 +361,13 @@ export interface RecordClientPaymentReceiptInput {
 /**
  * Record the full client receipt for one project and work month. The
  * caller owns the transaction (the salary-write isolation the billing
- * close uses). Billing must already be closed for the exact project and
- * month (`readClosedDeputationBilling` under the project lock); the
- * receipt is then appended once. An exact retry — same receipt date and
- * reference — returns the recorded row with its original actor; a
- * different date or reference is refused 409 `receipt_conflict` and the
+ * close uses). Receipt is independent of billing close: no close is
+ * required (or read) here, so Finance can record full payment even while
+ * billing is still open, e.g. blocked on a missing client rate. The
+ * project lock still proves the project exists and serializes receipt
+ * writers. The receipt is appended once. An exact retry — same receipt
+ * date and reference — returns the recorded row with its original actor;
+ * a different date or reference is refused 409 `receipt_conflict` and the
  * recorded receipt stands.
  */
 export async function recordClientPaymentReceipt(
@@ -437,14 +402,12 @@ export async function recordClientPaymentReceipt(
 	}
 
 	await lockPayrollRunForMonth(executor, parsed);
-	let closed: ClosedDeputationBilling | null;
 	try {
 		await lockDeputationBillingProjectRow(
 			executor,
 			project,
 			input.projectKeyColumn === 'project_id' ? 'project_id' : 'id'
 		);
-		closed = await readClosedDeputationBilling(executor, project, parsed.key);
 	} catch (error) {
 		// Callers of this module map one error type; the billing helpers'
 		// refusal (missing project, unavailable executor) keeps its
@@ -457,13 +420,6 @@ export async function recordClientPaymentReceipt(
 			);
 		}
 		throw error;
-	}
-	if (!closed) {
-		throw new DeputationSettlementError(
-			409,
-			'billing_not_closed',
-			`Client payment cannot be recorded for ${parsed.key} before billing is closed for the project and month.`
-		);
 	}
 
 	const existing = await readReceiptRow(executor, project, parsed);
@@ -485,15 +441,14 @@ export async function recordClientPaymentReceipt(
 		await runStatement(
 			executor,
 			`INSERT INTO client_payment_receipts
-			   (project_id, work_year, work_month, month, close_id,
+			   (project_id, work_year, work_month, month,
 			    receipt_date, reference, recorded_by)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			 VALUES (?, ?, ?, ?, ?, ?, ?)`,
 			[
 				project,
 				parsed.year,
 				parsed.month,
 				parsed.date,
-				closed.close_id,
 				receiptDate,
 				reference,
 				actorId,
@@ -601,12 +556,17 @@ interface ClassifiedSlips {
  * Bucket the month's stamped slips by recorded provenance alone. The stamp
  * must parse and name this slip's own month; positive hours then need the
  * exact project/month receipt, zero hours need none. Regular slips (no
- * stamp at all) fall in no bucket.
+ * stamp at all) fall in no bucket. A slip that would otherwise be eligible
+ * still cannot be offered for payout while its Payroll Run is missing or
+ * not finalized: with `runFinalized` false those slips land in
+ * `unpayable`, never `eligible`, so a projection never advertises a payout
+ * the POST would refuse.
  */
 async function classifyDeputationSlips(
 	executor: DeputationSettlementExecutor,
 	parsed: ParsedClientDeploymentMonth,
-	slips: MonthSlipRow[]
+	slips: MonthSlipRow[],
+	runFinalized: boolean
 ): Promise<ClassifiedSlips> {
 	const eligible: MonthSlipRow[] = [];
 	const awaitingReceipt: MonthSlipRow[] = [];
@@ -628,7 +588,11 @@ async function classifyDeputationSlips(
 		}
 		if (paid) continue;
 		if (stamp.confirmed_hours === 0) {
-			eligible.push(slip);
+			if (runFinalized) {
+				eligible.push(slip);
+			} else {
+				unpayable.push(slip);
+			}
 		} else {
 			const group = needsReceipt.get(stamp.project_id) ?? [];
 			group.push(slip);
@@ -638,8 +602,10 @@ async function classifyDeputationSlips(
 
 	for (const [projectId, group] of needsReceipt) {
 		const receipt = await readReceiptRow(executor, projectId, parsed);
-		if (receipt) {
+		if (receipt && runFinalized) {
 			eligible.push(...group);
+		} else if (receipt) {
+			unpayable.push(...group);
 		} else {
 			awaitingReceipt.push(...group);
 		}
@@ -667,14 +633,33 @@ function projectionOf(slip: MonthSlipRow): DeputationPayoutSlip {
  * and the exact project/month receipts. Plain reads (the receipt route's
  * append-only writer cannot delete a receipt, so a raced read can only
  * lag a just-recorded receipt by one refresh, never invent eligibility).
+ * Eligibility additionally requires the month's Payroll Run to exist and
+ * be finalized — the same gate the payout POST enforces under the run
+ * lock — so a missing, draft or otherwise unfinalized run never projects
+ * a slip as eligible, receipt or confirmed zero hours notwithstanding.
  */
 export async function readDeputationPayoutState(
 	executor: DeputationSettlementExecutor,
 	input: ReadDeputationPayoutInput
 ): Promise<DeputationPayoutState> {
 	const parsed = requireMonth(input.month);
+	const runRowsForMonth = await runRows(
+		executor,
+		`SELECT status FROM payroll_runs
+		 WHERE month = ? AND year = ? AND run_number = 1
+		 LIMIT 1`,
+		[parsed.month, parsed.year]
+	);
+	const runFinalized =
+		!!runRowsForMonth[0] &&
+		String(runRowsForMonth[0]['status'] ?? '') === 'finalized';
 	const slips = await readMonthSlips(executor, parsed);
-	const classified = await classifyDeputationSlips(executor, parsed, slips);
+	const classified = await classifyDeputationSlips(
+		executor,
+		parsed,
+		slips,
+		runFinalized
+	);
 	return {
 		eligible: classified.eligible.map(projectionOf),
 		awaiting_receipt: classified.awaitingReceipt.map(projectionOf),
@@ -770,7 +755,15 @@ export async function recordDeputationPayout(
 	}
 
 	const slips = await readMonthSlips(executor, parsed);
-	const classified = await classifyDeputationSlips(executor, parsed, slips);
+	// The run lock above already proved this run finalized, so the POST
+	// classification keeps the exact behavior it had before the GET gained
+	// the same gate.
+	const classified = await classifyDeputationSlips(
+		executor,
+		parsed,
+		slips,
+		true
+	);
 	const eligibleIds = classified.eligible.map((slip) => slip.id);
 	const paidIds = new Set(classified.paidStamped.map((slip) => slip.id));
 	const paidNow = slips.filter((slip) => slip.payment_status === 'paid').length;

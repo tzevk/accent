@@ -113,9 +113,6 @@ export function hasDeputationStamp(value: unknown): boolean {
 	return isPlainObject(snapshot.deputation);
 }
 
-/** Alias of {@link hasDeputationStamp} for boolean classification call sites. */
-export const isDeputationSnapshot = hasDeputationStamp;
-
 /**
  * The deputation stamp recorded in a calculation snapshot, or null when the
  * snapshot carries none — including legacy snapshots, unparseable snapshots

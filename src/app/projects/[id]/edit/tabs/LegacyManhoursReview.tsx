@@ -4,6 +4,7 @@ import { useId, useMemo, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiGet, apiPost } from '@/lib/api-client';
 import { formatCurrency, formatMonth } from '@/lib/format';
+import { cn } from '@/lib/cn';
 import { Button } from '@/components/ui/button';
 import Modal from '@/components/ui/modal';
 
@@ -887,7 +888,10 @@ export default function LegacyManhoursReview({
 							<div className="mt-2 space-y-2 text-xs text-gray-800">
 								<label
 									htmlFor={`${uid}-disposition-open`}
-									className={`flex items-start gap-2 ${openBlocked ? 'opacity-60' : ''}`}
+									className={cn(
+										'flex items-start gap-2',
+										openBlocked && 'opacity-60'
+									)}
 								>
 									<input
 										id={`${uid}-disposition-open`}
