@@ -2121,6 +2121,16 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 			expect(unacknowledged.status).toBe(400);
 			expect(unacknowledged.body.code).toBe('acknowledgement_required');
 
+			// The proxy's API budget is per session (120/min), and this
+			// operator session has spent it on the journey above: the
+			// Accounting & Payment mount fires its reads in one burst,
+			// and the payout read came back 429. A fresh sign-in as the
+			// same operator gives the payout confirmation its own
+			// budget (the salary-profile journey's refresh pattern);
+			// the real limiter stays enabled.
+			await page.context().clearCookies();
+			await signInAsGenerationOperator(page, fixture);
+
 			// HR acknowledges and records through Accounting & Payment:
 			// the eligible list, the date/reference, the confirmation
 			// checkbox, then the record action — receipt alone posted
