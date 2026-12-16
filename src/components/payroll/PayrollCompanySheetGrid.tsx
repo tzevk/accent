@@ -584,7 +584,6 @@ function ExpandedDetails({
 				</div>
 				<div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
 					<span className="flex flex-wrap items-center gap-1.5">
-						<span className="text-muted-foreground">Payment</span>
 						<span
 							className={cn(
 								'inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium',
@@ -595,8 +594,8 @@ function ExpandedDetails({
 						</span>
 						<span className="text-muted-foreground">
 							{row.payment_date
-								? formatDate(row.payment_date)
-								: 'No payment date'}
+								? `Payment date: ${formatDate(row.payment_date)}`
+								: 'No payment date recorded.'}
 						</span>
 					</span>
 					<button

@@ -183,7 +183,9 @@ describe('PayrollCompanySheetGrid', () => {
 			)
 		).toBeInTheDocument();
 		expect(within(details).getAllByText('pending').length).toBeGreaterThan(0);
-		expect(within(details).getByText(/Nov 2026/)).toBeInTheDocument();
+		expect(
+			within(details).getByText('Payment date: 07 Nov 2026')
+		).toBeInTheDocument();
 
 		const breakdown = within(details).getByText('Attendance breakdown');
 		expect(breakdown.closest('details')).not.toHaveAttribute('open');
