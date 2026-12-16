@@ -146,9 +146,7 @@ test('payroll review separates current attendance from recorded money', async ({
 			name: `Expand attendance and deduction details for ${review.employee.fullName}`,
 		})
 		.click();
-	const details = page.getByRole('region', {
-		name: 'Current attendance',
-	});
+	const details = page.getByRole('region', { name: 'Current attendance' });
 	await expect(details).toBeVisible();
 	await expect(
 		details.getByRole('heading', {
@@ -157,18 +155,21 @@ test('payroll review separates current attendance from recorded money', async ({
 		})
 	).toBeVisible();
 	await expect(
-		details.getByRole('heading', {
-			name: 'Monthly attendance categories',
-			exact: true,
-		})
+		details.getByRole('heading', { name: 'Attendance', exact: true })
 	).toBeVisible();
-	await expect(details).toContainText('Outside Employment 20.00');
-	// The Unpaid bucket is the UL record (1.00). LWP Days is the separate
-	// Unpaid Leave + Absent figure (1.00 + 1.50), rendered as its own Stat.
-	await expect(details).toContainText('Unpaid leave 1.00');
+	await expect(
+		details.getByText('Outside Employment', { exact: true }).locator('xpath=..')
+	).toContainText('20.00');
 	await expect(
 		details.getByText('LWP Days', { exact: true }).locator('xpath=..')
 	).toContainText('2.50');
+
+	await details.getByText('Attendance breakdown', { exact: true }).click();
+	// The Unpaid bucket is the UL record (1.00). LWP Days is the separate
+	// Unpaid Leave + Absent figure (1.00 + 1.50), rendered as its own Stat.
+	await expect(
+		details.getByText('Unpaid leave', { exact: true }).locator('xpath=..')
+	).toContainText('1.00');
 	await expect(
 		details
 			.getByText('MLWF (labour welfare)', { exact: true })

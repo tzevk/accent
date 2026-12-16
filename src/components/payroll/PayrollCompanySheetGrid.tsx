@@ -14,13 +14,13 @@ import {
 	CheckCircleIcon,
 	ChevronDownIcon,
 	ChevronRightIcon,
+	ChevronUpIcon,
 	ExclamationCircleIcon,
 	ExclamationTriangleIcon,
 	InformationCircleIcon,
 } from '@heroicons/react/24/outline';
 import {
 	COMPANY_SHEET_COLUMNS,
-	type CompanySheetAttendanceBuckets,
 	type CompanySheetAttendanceUnavailableReason,
 	type CompanySheetCell,
 	type CompanySheetColumn,
@@ -234,46 +234,51 @@ function CellValue({
 	);
 }
 
-function Stat({ label, value }: { label: string; value: number }) {
+function Stat({
+	label,
+	value,
+	hint,
+}: {
+	label: string;
+	value: number;
+	hint?: string;
+}) {
 	return (
-		<div>
-			<dt className="text-xs text-muted-foreground">{label}</dt>
-			<dd className="font-semibold tabular-nums text-foreground">
+		<div className="min-w-0">
+			<dt className="text-[11px] leading-4 text-muted-foreground">{label}</dt>
+			<dd className="mt-0.5 flex flex-wrap items-baseline gap-x-1.5 text-sm font-semibold tabular-nums text-foreground">
 				{formatNumber(value)}
+				{hint && (
+					<span className="text-[11px] font-normal text-muted-foreground">
+						{hint}
+					</span>
+				)}
 			</dd>
 		</div>
 	);
 }
 
-function AttendanceCategoryText({
-	buckets,
+function BreakdownRow({
+	label,
+	value,
+	detail,
 }: {
-	buckets: CompanySheetAttendanceBuckets;
+	label: string;
+	value: number;
+	detail?: string;
 }) {
 	return (
-		<p className="mt-2 text-xs leading-relaxed text-muted-foreground">
-			Absent {formatNumber(buckets.absent)} · Half days{' '}
-			{formatNumber(buckets.half_days)} · Paid leave{' '}
-			{formatNumber(buckets.paid_leave)} (PL{' '}
-			{formatNumber(buckets.paid_leave_by_code.PL)}, CL{' '}
-			{formatNumber(buckets.paid_leave_by_code.CL)}, SL{' '}
-			{formatNumber(buckets.paid_leave_by_code.SL)}, EL{' '}
-			{formatNumber(buckets.paid_leave_by_code.EL)}) · Unpaid leave{' '}
-			{formatNumber(buckets.unpaid_leave)} (LWP{' '}
-			{formatNumber(buckets.unpaid_leave_by_code.LWP)}, UL{' '}
-			{formatNumber(buckets.unpaid_leave_by_code.UL)}) · Holidays{' '}
-			{formatNumber(buckets.holidays)} · Weekly Off{' '}
-			{formatNumber(buckets.weekly_off)} · Unrecorded{' '}
-			{formatNumber(buckets.unrecorded)}
-			{buckets.upcoming_unrecorded > 0
-				? ` (includes ${formatNumber(buckets.upcoming_unrecorded)} upcoming)`
-				: ''}{' '}
-			· Outside Employment {formatNumber(buckets.outside_employment)} · Recorded
-			days {formatNumber(buckets.recorded_days)}
-			{buckets.invalid_status > 0
-				? ` · Invalid status ${formatNumber(buckets.invalid_status)}`
-				: ''}
-		</p>
+		<div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3">
+			<dt className="text-xs text-muted-foreground">{label}</dt>
+			<dd className="whitespace-nowrap text-xs font-medium tabular-nums text-foreground">
+				{formatNumber(value)}
+			</dd>
+			{detail && (
+				<dd className="col-span-2 mt-0.5 text-[11px] text-muted-foreground">
+					{detail}
+				</dd>
+			)}
+		</div>
 	);
 }
 
@@ -286,11 +291,14 @@ function AttendanceSection({
 }) {
 	if (attendance.state === 'unavailable') {
 		return (
-			<section aria-labelledby={headingId} className="mt-3">
+			<section aria-labelledby={headingId} className="min-w-0">
 				<h4 id={headingId} className="text-xs font-semibold text-foreground">
-					Monthly attendance categories
+					Attendance
 				</h4>
-				<p className="mt-1 text-sm text-amber-800">
+				<p
+					role="status"
+					className="mt-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-900"
+				>
 					{ATTENDANCE_UNAVAILABLE[attendance.reason]}
 				</p>
 			</section>
@@ -298,30 +306,50 @@ function AttendanceSection({
 	}
 
 	const buckets = attendance.buckets;
+	const reconciled =
+		buckets.reconciliation.calendar_balanced &&
+		buckets.reconciliation.paid_balanced;
+
 	return (
-		<section aria-labelledby={headingId} className="mt-3">
-			<h4 id={headingId} className="text-xs font-semibold text-foreground">
-				Monthly attendance categories
-			</h4>
-			<dl className="mt-2 grid grid-cols-2 gap-x-6 gap-y-2 sm:grid-cols-4">
+		<section aria-labelledby={headingId} className="min-w-0">
+			<div className="flex flex-wrap items-center justify-between gap-2">
+				<h4 id={headingId} className="text-xs font-semibold text-foreground">
+					Attendance
+				</h4>
+				{reconciled && (
+					<span className="inline-flex items-center gap-1 text-[11px] font-medium text-green-700">
+						<CheckCircleIcon className="h-3.5 w-3.5" aria-hidden="true" />
+						Reconciles to Total Days
+					</span>
+				)}
+			</div>
+
+			<dl className="mt-3 grid grid-cols-2 gap-x-5 gap-y-3 sm:grid-cols-3 lg:grid-cols-4">
 				<Stat label="Total Days" value={buckets.total_days} />
 				<Stat label="Days Present" value={buckets.present} />
 				<Stat label="Days Paid" value={buckets.days_paid} />
 				<Stat label="LWP Days" value={buckets.lwp_days} />
-				<Stat label="Leave" value={buckets.paid_leave} />
-				<Stat label="WeekOff" value={buckets.weekly_off} />
+				<Stat label="Paid Leave" value={buckets.paid_leave} />
+				<Stat label="Weekly Off" value={buckets.weekly_off} />
 				<Stat label="Paid Holiday" value={buckets.holidays} />
+				<Stat
+					label="Unrecorded"
+					value={buckets.unrecorded}
+					hint={
+						buckets.upcoming_unrecorded > 0
+							? `${formatNumber(buckets.upcoming_unrecorded)} upcoming`
+							: undefined
+					}
+				/>
+				<Stat label="Outside Employment" value={buckets.outside_employment} />
 				<Stat label="OT Hours" value={buckets.ot_hours} />
 			</dl>
-			<AttendanceCategoryText buckets={buckets} />
-			{buckets.reconciliation.calendar_balanced &&
-			buckets.reconciliation.paid_balanced ? (
-				<p className="mt-2 flex items-center gap-1 text-xs text-green-700">
-					<CheckCircleIcon className="h-4 w-4" aria-hidden="true" />
-					Calendar categories reconcile to Total Days.
-				</p>
-			) : (
-				<div role="status" className="mt-2 space-y-1 text-xs text-amber-800">
+
+			{!reconciled && (
+				<div
+					role="status"
+					className="mt-3 space-y-1 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900"
+				>
 					{!buckets.reconciliation.calendar_balanced && (
 						<p>Calendar categories do not reconcile to Total Days.</p>
 					)}
@@ -333,7 +361,72 @@ function AttendanceSection({
 					)}
 				</div>
 			)}
+
+			<details className="mt-3">
+				<summary className="cursor-pointer text-[11px] font-medium text-muted-foreground hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#64126D]">
+					Attendance breakdown
+				</summary>
+				<dl className="mt-2 grid gap-x-8 gap-y-2 sm:grid-cols-2">
+					<BreakdownRow label="Absent" value={buckets.absent} />
+					<BreakdownRow label="Half days" value={buckets.half_days} />
+					<BreakdownRow
+						label="Paid leave codes"
+						value={buckets.paid_leave}
+						detail={`PL ${formatNumber(
+							buckets.paid_leave_by_code.PL
+						)} · CL ${formatNumber(
+							buckets.paid_leave_by_code.CL
+						)} · SL ${formatNumber(
+							buckets.paid_leave_by_code.SL
+						)} · EL ${formatNumber(buckets.paid_leave_by_code.EL)}`}
+					/>
+					<BreakdownRow
+						label="Unpaid leave"
+						value={buckets.unpaid_leave}
+						detail={`LWP ${formatNumber(
+							buckets.unpaid_leave_by_code.LWP
+						)} · UL ${formatNumber(buckets.unpaid_leave_by_code.UL)}`}
+					/>
+					<BreakdownRow label="Recorded days" value={buckets.recorded_days} />
+					{buckets.invalid_status > 0 && (
+						<BreakdownRow
+							label="Invalid status"
+							value={buckets.invalid_status}
+						/>
+					)}
+				</dl>
+			</details>
+
+			<p className="mt-3 text-[11px] leading-relaxed text-muted-foreground">
+				Days Paid is attendance credit; salary uses Payable Day. OT Hours are
+				not Logged Hours and never change pay.
+			</p>
 		</section>
+	);
+}
+
+function DeductionRow({ detail }: { detail: CompanySheetDeductionDetail }) {
+	return (
+		<div className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-4 px-3 py-2">
+			<dt className="min-w-0 text-xs font-medium text-foreground">
+				{detail.label}
+			</dt>
+			<dd className="whitespace-nowrap text-xs font-semibold tabular-nums text-foreground">
+				{detail.amount === null
+					? 'Not recorded'
+					: formatCurrency(detail.amount)}
+			</dd>
+			{(!detail.in_company_columns || detail.note) && (
+				<dd className="col-span-2 mt-0.5 flex flex-wrap items-baseline gap-x-2 text-[11px] leading-relaxed text-muted-foreground">
+					{!detail.in_company_columns && (
+						<span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium">
+							Not in columns
+						</span>
+					)}
+					{detail.note && <span>{detail.note}</span>}
+				</dd>
+			)}
+		</div>
 	);
 }
 
@@ -345,43 +438,54 @@ function DeductionDetailsList({
 	headingId: string;
 }) {
 	const recorded = details.filter((detail) => detail.state === 'recorded');
+	const withAmount = recorded.filter((detail) => detail.amount !== 0);
+	const zeroValue = recorded.filter((detail) => detail.amount === 0);
+
 	return (
-		<section aria-labelledby={headingId}>
-			<h4 id={headingId} className="text-xs font-semibold text-foreground">
-				Recorded deductions
-			</h4>
-			<p className="mt-1 text-xs text-muted-foreground">
-				Already part of the stored TOTAL DED.
-			</p>
+		<section aria-labelledby={headingId} className="min-w-0">
+			<div className="flex flex-wrap items-baseline justify-between gap-2">
+				<h4 id={headingId} className="text-xs font-semibold text-foreground">
+					Deductions
+				</h4>
+				{recorded.length > 0 && (
+					<span className="text-[11px] text-muted-foreground">
+						Included in TOTAL DED
+					</span>
+				)}
+			</div>
+
 			{recorded.length === 0 ? (
 				<p className="mt-2 text-xs text-muted-foreground">
-					No recorded deductions for this Payroll Slip.
+					No deductions recorded on this Payroll Slip.
 				</p>
 			) : (
-				<dl className="mt-2 grid gap-x-6 gap-y-1 sm:grid-cols-2">
-					{recorded.map((detail) => (
-						<div key={detail.id}>
-							<div className="flex items-baseline justify-between gap-3">
-								<dt className="text-xs text-foreground">{detail.label}</dt>
-								<dd className="whitespace-nowrap text-xs font-semibold tabular-nums text-foreground">
-									{detail.amount === null
-										? 'Not recorded'
-										: formatCurrency(detail.amount)}
-								</dd>
-							</div>
-							{!detail.in_company_columns && (
-								<p className="text-[11px] text-muted-foreground">
-									Not a company column
-								</p>
-							)}
-							{detail.note && (
-								<p className="text-[11px] text-muted-foreground">
-									{detail.note}
-								</p>
-							)}
-						</div>
-					))}
-				</dl>
+				<>
+					{withAmount.length > 0 ? (
+						<dl className="mt-2 divide-y divide-border overflow-hidden rounded-lg border border-border bg-card">
+							{withAmount.map((detail) => (
+								<DeductionRow key={detail.id} detail={detail} />
+							))}
+						</dl>
+					) : (
+						<p className="mt-2 text-xs text-muted-foreground">
+							No deductions above zero.
+						</p>
+					)}
+
+					{zeroValue.length > 0 && (
+						<details className="mt-2">
+							<summary className="cursor-pointer text-[11px] font-medium text-muted-foreground hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#64126D]">
+								{zeroValue.length} zero-value{' '}
+								{zeroValue.length === 1 ? 'deduction' : 'deductions'}
+							</summary>
+							<dl className="mt-2 divide-y divide-border overflow-hidden rounded-lg border border-border bg-card">
+								{zeroValue.map((detail) => (
+									<DeductionRow key={detail.id} detail={detail} />
+								))}
+							</dl>
+						</details>
+					)}
+				</>
 			)}
 		</section>
 	);
@@ -414,9 +518,12 @@ function IssueList({
 }) {
 	if (issues.length === 0) return null;
 	return (
-		<section aria-labelledby={headingId} className="mt-4">
+		<section
+			aria-labelledby={headingId}
+			className="mt-4 border-t border-border pt-3"
+		>
 			<h4 id={headingId} className="text-xs font-semibold text-foreground">
-				Source and review warnings
+				Review notes
 			</h4>
 			<ul className="mt-2 space-y-1.5">
 				{issues.map((issue, index) => {
@@ -463,64 +570,56 @@ function ExpandedDetails({
 			id={detailsId(sheet.slip_id)}
 			role="region"
 			aria-labelledby={headingId}
-			className="space-y-3 border-t border-[#64126D]/15 bg-[#faf7fb] px-3 py-4 sm:px-4"
+			className="border-t border-[#64126D]/15 bg-[#faf7fb] px-4 py-4 sm:px-5"
 		>
-			<div className="flex flex-wrap items-start justify-between gap-3">
-				<div>
-					<h3
-						id={headingId}
-						className="flex items-center gap-1.5 text-base font-semibold text-foreground"
-					>
-						<InformationCircleIcon
-							className="h-5 w-5 shrink-0 text-primary"
-							aria-hidden="true"
-						/>
+			<div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-2">
+				<div className="min-w-0">
+					<h3 id={headingId} className="text-sm font-semibold text-foreground">
 						Current attendance
 					</h3>
+					<p className="mt-1 max-w-xl text-xs leading-relaxed text-muted-foreground">
+						Attendance is current; amounts are fixed to the generated Payroll
+						Slip.
+					</p>
 				</div>
-				<button
-					type="button"
-					onClick={onCollapse}
-					className="rounded px-2 py-1 text-xs font-medium text-foreground hover:bg-card hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#64126D]"
-					aria-label={`Collapse details for ${name}`}
-				>
-					Collapse details
-				</button>
-			</div>
-
-			<AttendanceSection
-				attendance={sheet.attendance}
-				headingId={`${headingId}-attendance`}
-			/>
-
-			<div className="grid gap-4 lg:grid-cols-2">
-				<DeductionDetailsList
-					details={sheet.deduction_details}
-					headingId={`${headingId}-deductions`}
-				/>
-				<section aria-labelledby={`${headingId}-payment`}>
-					<h4
-						id={`${headingId}-payment`}
-						className="text-xs font-semibold text-foreground"
-					>
-						Payment state
-					</h4>
-					<div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-foreground">
+				<div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
+					<span className="flex flex-wrap items-center gap-1.5">
+						<span className="text-muted-foreground">Payment</span>
 						<span
 							className={cn(
-								'inline-flex rounded-full px-2 py-0.5 font-medium',
+								'inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium',
 								status.badge
 							)}
 						>
 							{status.label}
 						</span>
-						{row.payment_date ? (
-							<span>Payment date: {formatDate(row.payment_date)}</span>
-						) : (
-							<span>No payment date recorded.</span>
-						)}
-					</div>
-				</section>
+						<span className="text-muted-foreground">
+							{row.payment_date
+								? formatDate(row.payment_date)
+								: 'No payment date'}
+						</span>
+					</span>
+					<button
+						type="button"
+						onClick={onCollapse}
+						className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-foreground hover:bg-card focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#64126D]"
+						aria-label={`Collapse details for ${name}`}
+					>
+						<ChevronUpIcon className="h-3.5 w-3.5" aria-hidden="true" />
+						Collapse
+					</button>
+				</div>
+			</div>
+
+			<div className="mt-4 grid gap-x-8 gap-y-5 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,0.8fr)]">
+				<AttendanceSection
+					attendance={sheet.attendance}
+					headingId={`${headingId}-attendance`}
+				/>
+				<DeductionDetailsList
+					details={sheet.deduction_details}
+					headingId={`${headingId}-deductions`}
+				/>
 			</div>
 
 			<IssueList issues={sheet.issues} headingId={`${headingId}-issues`} />

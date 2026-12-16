@@ -7,25 +7,30 @@ Read [ADR-0008](../../../../../../docs/adr/0008-payroll-run-lock-and-route-tree.
 
 ## Entry points
 
-| Area                                                             | Guide or file                                                                                                                              |
-| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| Run lifecycle: read, finalize, mark paid, reopen                 | [runs/](runs/README.md)                                                                                                                    |
-| Shared run lock, audit, company-sheet projection                 | [_lib/](_lib/README.md)                                                                                                                    |
-| Slip listing, payment edits, deletion, company sheet             | [slips/](slips/README.md)                                                                                                                  |
-| Component-rate CRUD and current values                           | [schedules/](schedules/README.md)                                                                                                          |
-| DA schedule facade and current DA                                | [da-schedule/](da-schedule/README.md)                                                                                                      |
-| Salary agreement commands and directory reads                    | [salary-profile/](salary-profile/README.md)                                                                                                |
-| Generate/preview a month                                         | [generate/route.js](../../../../../../src/app/api/payroll/generate/route.js)                                                               |
-| Signed adjustments from paid slips (#515): record/list           | [adjustments/route.ts](../../../../../../src/app/api/payroll/adjustments/route.ts)                                                         |
-| HR time review: day minutes, evidence, confirmations             | [time-review/route.ts](../../../../../../src/app/api/payroll/time-review/route.ts)                                                         |
-| Daily overtime preview: fixed-480 split at explicit rates        | [overtime-preview/route.ts](../../../../../../src/app/api/payroll/overtime-preview/route.ts)                                               |
-| Monthly earnings preview: payable days, prorated components      | [monthly-preview/route.ts](../../../../../../src/app/api/payroll/monthly-preview/route.ts)                                                 |
-| Income tax evidence: period openings, prior slips, HR resolution | [income-tax-evidence/route.ts](../../../../../../src/app/api/payroll/income-tax-evidence/route.ts)                                         |
-| Bulk slip PDF                                                    | [bulk-pdf/route.js](../../../../../../src/app/api/payroll/bulk-pdf/route.js)                                                               |
-| Excel pay sheet                                                  | [export-sheet/route.js](../../../../../../src/app/api/payroll/export-sheet/route.js)                                                       |
-| Salary Profile directory projection                              | [employees-with-profiles/route.js](../../../../../../src/app/api/payroll/employees-with-profiles/route.js)                                 |
-| Test permission/audit helpers                                    | [test-perms.ts](../../../../../../src/app/api/payroll/test-perms.ts), [audit-rows.ts](../../../../../../src/app/api/payroll/audit-rows.ts) |
-| Cross-route figure proof                                         | [slip-figures.test.ts](../../../../../../src/app/api/payroll/slip-figures.test.ts)                                                         |
+| Area                                                                | Guide or file                                                                                                                                                |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Run lifecycle: read, finalize, mark paid, reopen                    | [runs/](runs/README.md)                                                                                                                                      |
+| Shared run lock, audit, company-sheet projection                    | [_lib/](_lib/README.md)                                                                                                                                      |
+| Slip listing, payment edits, deletion, company sheet                | [slips/](slips/README.md)                                                                                                                                    |
+| Component-rate CRUD and current values                              | [schedules/](schedules/README.md)                                                                                                                            |
+| DA schedule facade and current DA                                   | [da-schedule/](da-schedule/README.md)                                                                                                                        |
+| Salary agreement commands and directory reads                       | [salary-profile/](salary-profile/README.md)                                                                                                                  |
+| Generate/preview a month                                            | [generate/route.js](../../../../../../src/app/api/payroll/generate/route.js)                                                                                 |
+| Signed adjustments from paid slips (#515): record/list              | [adjustments/route.ts](../../../../../../src/app/api/payroll/adjustments/route.ts)                                                                           |
+| HR time review: day minutes, evidence, confirmations                | [time-review/route.ts](../../../../../../src/app/api/payroll/time-review/route.ts)                                                                           |
+| Daily overtime preview: fixed-480 split at explicit rates           | [overtime-preview/route.ts](../../../../../../src/app/api/payroll/overtime-preview/route.ts)                                                                 |
+| Monthly earnings preview: payable days, prorated components         | [monthly-preview/route.ts](../../../../../../src/app/api/payroll/monthly-preview/route.ts)                                                                   |
+| Income tax evidence: period openings, prior slips, HR resolution    | [income-tax-evidence/route.ts](../../../../../../src/app/api/payroll/income-tax-evidence/route.ts)                                                           |
+| Supplementary Frappe inputs: reviewed terms and Timesheet approvals | [frappe-inputs/route.ts](../../../../../../src/app/api/payroll/frappe-inputs/route.ts)                                                                       |
+| Supplementary draft adjustment: line edit, recalculation, repricing | [slips/adjust/route.ts](../../../../../../src/app/api/payroll/slips/adjust/route.ts)                                                                         |
+| Supplementary later-month corrections: record/list                  | [corrections/route.ts](../../../../../../src/app/api/payroll/corrections/route.ts)                                                                           |
+| Supplementary accounting journals: preview/generate/list/cancel     | [journals/route.ts](../../../../../../src/app/api/payroll/journals/route.ts)                                                                                 |
+| Supplementary statutory files: EPF/ECR/ESI/LWF and TDS workbook     | [statutory/route.ts](../../../../../../src/app/api/payroll/statutory/route.ts), [tds/route.ts](../../../../../../src/app/api/payroll/statutory/tds/route.ts) |
+| Bulk slip PDF                                                       | [bulk-pdf/route.js](../../../../../../src/app/api/payroll/bulk-pdf/route.js)                                                                                 |
+| Excel pay sheet                                                     | [export-sheet/route.js](../../../../../../src/app/api/payroll/export-sheet/route.js)                                                                         |
+| Salary Profile directory projection                                 | [employees-with-profiles/route.js](../../../../../../src/app/api/payroll/employees-with-profiles/route.js)                                                   |
+| Test permission/audit helpers                                       | [test-perms.ts](../../../../../../src/app/api/payroll/test-perms.ts), [audit-rows.ts](../../../../../../src/app/api/payroll/audit-rows.ts)                   |
+| Cross-route figure proof                                            | [slip-figures.test.ts](../../../../../../src/app/api/payroll/slip-figures.test.ts)                                                                           |
 
 ## Authorization
 

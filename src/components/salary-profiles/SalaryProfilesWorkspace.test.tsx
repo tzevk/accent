@@ -999,6 +999,37 @@ describe('SalaryProfileEditor', () => {
 		expect(body).not.toHaveProperty('pf_applicable');
 	});
 
+	it('warns when Professional Tax or MLWF is enabled without an employment state', async () => {
+		await beginCorrection();
+
+		expect(
+			screen.queryByText(
+				/Employment state is required for Professional Tax and MLWF/
+			)
+		).not.toBeInTheDocument();
+
+		await userEvent.click(
+			screen.getByRole('checkbox', { name: 'Professional Tax' })
+		);
+
+		expect(
+			screen.getByText(
+				/Employment state is required for Professional Tax and MLWF/
+			)
+		).toBeInTheDocument();
+
+		await userEvent.selectOptions(
+			screen.getByLabelText('Employment state'),
+			'Maharashtra'
+		);
+
+		expect(
+			screen.queryByText(
+				/Employment state is required for Professional Tax and MLWF/
+			)
+		).not.toBeInTheDocument();
+	});
+
 	it('records India statutory evidence on a correction (#511)', async () => {
 		await beginCorrection();
 

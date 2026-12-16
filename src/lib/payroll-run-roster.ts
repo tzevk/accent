@@ -82,7 +82,10 @@ export type PayrollRunSalaryIssue =
 	| 'salary_profile_missing'
 	| 'salary_profile_ambiguous'
 	| 'salary_ctc_missing'
-	| 'salary_ctc_invalid';
+	| 'salary_ctc_invalid'
+	| 'payroll_terms_unreviewed'
+	| 'payroll_timesheet_unsubmitted'
+	| 'payroll_state_missing';
 
 /**
  * Explicit Pay Basis readiness (#514), separate from the CTC `salary_issue`

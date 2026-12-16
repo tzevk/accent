@@ -3,11 +3,14 @@
 The month's payroll in one page: what must be true before a run, how a run is
 started, locked and paid, and what to check when a number looks wrong.
 
-> **Status (2026-12-13):** the Salary Profiles workspace (#434) and the
-> explicit-Pay-Basis payroll workflow (#503, delivered as #504–#515) are
-> implemented in source on `integration/503-payroll`. No production
-> migration, deployment or rollout is claimed by this guide; the #434
-> migration/cutover procedure and its verification state are in
+> **Status (2026-12-16):** the consolidated payroll branch
+> `integration/payroll` carries the Salary Profiles workspace (#434), the
+> explicit-Pay-Basis payroll workflow (#503, delivered as #504–#515), and the
+> contract and deputation settlement work (#517–#523), together with the
+> supplementary Frappe-compatible input and output tools under
+> `src/server/payroll/`. No production migration, deployment or rollout is
+> claimed by this guide; the #434 migration/cutover procedure and its
+> verification state are in
 > [Salary Profiles migration and rollout](salary-profiles-rollout.md), and
 > [ADR-0039](../../adr/0039-payroll-uses-agreed-pay-bases.md) /
 > [ADR-0040](../../adr/0040-frappe-payroll-calculation-on-accent-data.md)
@@ -453,6 +456,17 @@ every payroll API additionally checks `RESOURCES.PAYROLL` (generate needs
 8. **Employees** see their slips at `/user/payslips` once the month's run is
    finalized (months with no run row — historical slips — stay visible).
 
+### Supplementary Frappe-compatible tools
+
+The same branch carries API-only tools under `src/server/payroll/`: reviewed
+input overrides and Timesheet approvals at `/api/payroll/frappe-inputs`, draft
+line adjustment and recalculation at `/api/payroll/slips/adjust`, later-month
+corrections at `/api/payroll/corrections`, accounting journals at
+`/api/payroll/journals`, and EPF/ECR/ESI/LWF plus TDS review files at
+`/api/payroll/statutory` and `/api/payroll/statutory/tds`. Canonical Payroll Run
+generation still prices slips through `src/server/payroll-drafts/` from the
+explicit Pay Basis on each Salary Profile; these endpoints do not replace it.
+
 ### Company sheet grid (Payroll stream)
 
 The **Payroll** stream displays the company's 51 column captions, verbatim and
@@ -465,9 +479,11 @@ check — the grid's rows are not evidence of roster completeness.
 
 Amounts are the **generated Payroll Slip snapshot**. Attendance counts are
 **current Attendance Records**, which can change after generation. Expanding a
-row shows **Current attendance**, the monthly category breakdown, reconciliation state, source and
-review warnings, payment state, and recorded deductions that the company
-columns do not show.
+row shows **Current attendance** with the notice that amounts are fixed to the
+generated Payroll Slip, the attendance summary, reconciliation state, leave-code
+breakdown, review notes, payment state and date, and recorded deductions.
+Zero-value recorded deductions sit behind a disclosure, and deductions without
+a company column carry a **Not in columns** marker.
 
 - A missing or unsupported value reads **Not available**. It never becomes a
   blank cell or a zero. A genuine recorded zero still displays as `0.00` or

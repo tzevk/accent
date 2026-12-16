@@ -78,6 +78,19 @@ Sum all projects for each day. The first eight hours are regular. When the exces
 
 Timesheets keep actual hours. Existing slips retain recorded amounts. Regenerate affected drafts before finalizing.
 
+## Consolidated branch addendum (2026-12-16)
+
+`integration/payroll` is the single branch for payroll work. Its Payroll Run
+calculation remains the incremental #503 workflow above
+(`src/server/payroll-drafts/`, `src/server/payroll-monthly/`,
+`src/server/payroll-time/`). The separate Frappe-compatible parity engine and
+tools under `src/server/payroll/` (reviewed inputs, draft line adjustment,
+corrections, journals, statutory and TDS review files) are carried in the same
+branch for their dedicated `/api/payroll/*` endpoints. They do not replace,
+override, or gate the run calculation; canonical generated slips carry
+`calculation_snapshot`, and the `frappe_snapshot`/`frappe_submitted_at`
+columns belong only to that supplementary tooling.
+
 ## Prepare statutory files for review
 
 Use the India Payroll rules for statutory deductions and employer contributions.
@@ -127,4 +140,3 @@ repricing (#513); whole-month finalization under the existing run lock
 (#514 — integration with ADR-0008's run, not a new workflow, per the closing
 paragraph above); and signed Payroll Adjustments pricing once into a later
 slip (#515). Historical Payroll Slips keep their ADR-0010 figures.
-

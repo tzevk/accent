@@ -232,6 +232,7 @@ export function SalaryProfileFields({
 						id="salary-std-working-days"
 						label="Standard working days"
 						error={errors.std_working_days}
+						help="Reference only. Payroll uses the working-day calendar for each pay month."
 					>
 						<input
 							id="salary-std-working-days"
@@ -247,7 +248,8 @@ export function SalaryProfileFields({
 							aria-invalid={Boolean(errors.std_working_days)}
 							aria-describedby={describedBy(
 								'salary-std-working-days',
-								errors.std_working_days
+								errors.std_working_days,
+								'Reference only. Payroll uses the working-day calendar for each pay month.'
 							)}
 							className={INPUT_CLASS}
 						/>
@@ -485,6 +487,17 @@ export function SalaryProfileFields({
 							</label>
 						))}
 					</div>
+					{(draft.pt_applicable || draft.mlwf_applicable) &&
+						!draft.employment_state.trim() && (
+							<p
+								id="salary-employment-state-note"
+								role="status"
+								className="mt-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900"
+							>
+								Employment state is required for Professional Tax and MLWF.
+								Choose it under Statutory evidence (India).
+							</p>
+						)}
 				</fieldset>
 			</fieldset>
 
