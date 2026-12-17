@@ -744,7 +744,12 @@ function PayrollRun() {
 	const employmentIssueCount = readiness?.employment_issue_count ?? 0;
 	const unexpectedSlipCount = readiness?.unexpected_slip_count ?? 0;
 	const staleDraftCount = staleEmployees.length;
-	/** Only non-zero problems render here; counts live in the Employees roster. */
+	/**
+	 * Only non-zero problems render here; counts live in the Employees roster.
+	 * Missing-profile and conflicting-agreement rows open that roster because
+	 * the Salary Profiles directory lists agreement rows only and cannot show
+	 * the blocked employees.
+	 */
 	const problemRows = [
 		...(missingSlipCount > 0
 			? [
@@ -760,7 +765,7 @@ function PayrollRun() {
 					{
 						key: 'missing-profiles',
 						label: `${missingProfileCount} missing profile${missingProfileCount === 1 ? '' : 's'}`,
-						action: salaryProfilesAction,
+						action: employeesAction,
 					},
 				]
 			: []),
@@ -769,7 +774,7 @@ function PayrollRun() {
 					{
 						key: 'conflicting-agreements',
 						label: `${conflictingAgreementCount} conflicting agreement${conflictingAgreementCount === 1 ? '' : 's'}`,
-						action: salaryProfilesAction,
+						action: employeesAction,
 					},
 				]
 			: []),
