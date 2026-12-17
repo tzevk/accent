@@ -8,7 +8,7 @@
 | ------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | [route.js](../../../../../../../src/app/api/admin/cash-vouchers/route.js)                         | `GET` paginated list, stats, and voucher rows. `POST` creates a voucher with its funding mirror. `DELETE` soft-deletes by `?id=`. |
 | [[id]/route.js](../../../../../../../src/app/api/admin/cash-vouchers/[id]/route.js)               | Single voucher `GET`; `PUT` edits and updates the funding mirror; `DELETE` soft-deletes the voucher and its mirror.               |
-| [download/route.js](../../../../../../../src/app/api/admin/cash-vouchers/download/route.js)       | A4 HTML print document, optionally auto-printing with `?print=true`.                                                              |
+| [download/route.js](../../../../../../../src/app/api/admin/cash-vouchers/download/route.js)       | Half-A4 (A5 landscape) HTML paper voucher, optionally auto-printing with `?print=true`.                                           |
 | [next-number/route.js](../../../../../../../src/app/api/admin/cash-vouchers/next-number/route.js) | Preview of the next `C-MM/NNN` number for the current month.                                                                      |
 
 The UI consumers are [admin/cash-voucher/page.jsx](../../../../../../../src/app/admin/cash-voucher/page.jsx), [new/page.jsx](../../../../../../../src/app/admin/cash-voucher/new/page.jsx), and [edit/[id]/page.jsx](../../../../../../../src/app/admin/cash-voucher/edit/[id]/page.jsx).
@@ -20,7 +20,7 @@ The UI consumers are [admin/cash-voucher/page.jsx](../../../../../../../src/app/
 - **Spending protects its funding.** `loadVoucherGuard` locks the voucher row for the mutation. `voucherRegisterRefusal` refuses deletion while spending exists and refuses a total below the spending drawn from it. Spending capture locks the same row, so the check cannot race.
 - **Closed months freeze vouchers.** Edit and delete check `isMonthClosed` for both the stored and requested voucher date and return `409 month_closed` ([ADR-0024](../../../../../../../docs/adr/0024-closed-financial-month-freezes-figures.md)).
 - **Deletion is soft.** Both routes set `cash_vouchers.isDelete = 1` and soft-delete only the `entry_kind = 'funding'` mirror row. Spending rows remain.
-- **The print document is self-contained.** The logo is inlined as a data URI; a missing file falls back to a text mark. Deleted vouchers return 404.
+- **The print document is self-contained.** It mirrors the physical cash-cheque voucher grid with no external assets. Deleted vouchers return 404.
 
 ## Numbering
 

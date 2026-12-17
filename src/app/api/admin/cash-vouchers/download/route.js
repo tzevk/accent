@@ -1,5 +1,3 @@
-import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { dbConnect } from '@/utils/database';
 import {
 	ensurePermission,
@@ -10,10 +8,9 @@ import { renderCashVoucherPrintDocument } from '@/lib/cash-voucher-print';
 
 /**
  * GET /api/admin/cash-vouchers/download?id=X[&print=true]
- * Standalone print document: full-page A4 invoice with the Accent logo,
- * natural pagination, and a manual Print / Save as PDF toolbar.
- * `print=true` auto-prints once images/fonts finish loading; a plain open
- * stays a preview. Deleted vouchers (isDelete = 1) return 404.
+ * Standalone half-A4 (A5 landscape) paper voucher print document with a
+ * manual Print / Save as PDF toolbar. `print=true` auto-prints once fonts
+ * finish loading; a plain open stays a preview. Deleted vouchers return 404.
  */
 export async function GET(request) {
 	let db;
@@ -52,24 +49,7 @@ export async function GET(request) {
 				? JSON.parse(voucher.line_items || '[]')
 				: voucher.line_items || [];
 
-		// Inline the logo as a data URI so the document is self-contained.
-		// Null when the file is missing so the renderer shows a text mark
-		// instead of a broken image.
-		let logoSrc = null;
-		try {
-			const logoBuffer = await readFile(
-				join(process.cwd(), 'public', 'accent-logo.png')
-			);
-			logoSrc = `data:image/png;base64,${logoBuffer.toString('base64')}`;
-		} catch {
-			logoSrc = null;
-		}
-
-		const html = renderCashVoucherPrintDocument({
-			voucher,
-			lineItems,
-			logoSrc,
-		});
+		const html = renderCashVoucherPrintDocument({ voucher, lineItems });
 
 		return new Response(html, {
 			headers: {
