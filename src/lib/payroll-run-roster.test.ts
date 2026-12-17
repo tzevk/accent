@@ -508,7 +508,11 @@ describe('Salary Profile selection', () => {
 			build({
 				employees: [employee()],
 				canonical_profiles: [
-					profile({ pay_basis: null, monthly_earnings: null, hourly_wage: null }),
+					profile({
+						pay_basis: null,
+						monthly_earnings: null,
+						hourly_wage: null,
+					}),
 				],
 			})
 		);
@@ -521,9 +525,7 @@ describe('Salary Profile selection', () => {
 		const monthly = onlyMember(
 			build({
 				employees: [employee()],
-				canonical_profiles: [
-					profile({ monthly_earnings: null }),
-				],
+				canonical_profiles: [profile({ monthly_earnings: null })],
 			})
 		);
 		expect(monthly.pay_terms_issue).toBe('monthly_earnings_missing');
@@ -1427,9 +1429,10 @@ describe('payroll run roster review (issue #506)', () => {
 			employment_end: '2026-10-18',
 		});
 		// Ready members without a slip are named; the slipped member is not.
-		expect(
-			review.blockers.map((b) => `${b.name}:${b.code}`)
-		).toEqual(['Ravi Kumar:missing_slip', 'Meera Nair:missing_slip']);
+		expect(review.blockers.map((b) => `${b.name}:${b.code}`)).toEqual([
+			'Ravi Kumar:missing_slip',
+			'Meera Nair:missing_slip',
+		]);
 		expect(review.blockers[0].action).toMatch(/Generate a Payroll Slip/);
 	});
 
@@ -1550,8 +1553,7 @@ describe('payroll run roster review (issue #506)', () => {
 			review.blockers.find((b) => b.code === 'pay_basis_missing')?.action
 		).toContain('Salary Profile 10');
 		expect(
-			review.blockers.find((b) => b.code === 'monthly_earnings_missing')
-				?.action
+			review.blockers.find((b) => b.code === 'monthly_earnings_missing')?.action
 		).toContain('Salary Profile 20');
 	});
 
@@ -1587,6 +1589,29 @@ describe('payroll run roster review (issue #506)', () => {
 			'work_outside_employment'
 		);
 		expect(workReview.blockers[0].action).toMatch(/Logged Hours/);
+	});
+
+	it('names the missing exit date on an inactive employee with a known start', () => {
+		const roster = build({
+			employees: [
+				employee({
+					status: 'inactive',
+					joining_date: '2026-10-01',
+					exit_date: null,
+				}),
+			],
+			canonical_profiles: [profile()],
+		});
+
+		const review = buildPayrollRunRosterReview(roster, []);
+
+		expect(review.blockers).toEqual([
+			expect.objectContaining({
+				code: 'employment_dates_missing',
+				message: 'Employment end date is missing',
+			}),
+		]);
+		expect(review.blockers[0].action).toMatch(/exit date/i);
 	});
 
 	it('reviews a frozen roster from the snapshot alone, preserving dates and streams', () => {
@@ -1658,8 +1683,8 @@ describe('payroll run roster review (issue #506)', () => {
 			],
 		});
 		expect(liveLater.members).toEqual([]);
-		expect(
-			buildFrozenPayrollRunRosterReview(frozen, [2]).members
-		).toEqual(review.members);
+		expect(buildFrozenPayrollRunRosterReview(frozen, [2]).members).toEqual(
+			review.members
+		);
 	});
 });

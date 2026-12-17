@@ -836,12 +836,21 @@ function reviewBlockers(
 ): PayrollRunBlocker[] {
 	const blockers: PayrollRunBlocker[] = [];
 	if (member.issue === 'employment_dates_missing') {
-		blockers.push({
-			code: member.issue,
-			message: 'Employment start date is missing',
-			action:
-				'Add the joining date (or hire date) on the employee record, then regenerate the roster.',
-		});
+		if (member.employment_start !== null && member.employment_end === null) {
+			blockers.push({
+				code: member.issue,
+				message: 'Employment end date is missing',
+				action:
+					'Add the exit date on the employee record, then regenerate the roster.',
+			});
+		} else {
+			blockers.push({
+				code: member.issue,
+				message: 'Employment start date is missing',
+				action:
+					'Add the joining date (or hire date) on the employee record, then regenerate the roster.',
+			});
+		}
 	} else if (member.issue === 'employment_dates_invalid') {
 		blockers.push({
 			code: member.issue,
