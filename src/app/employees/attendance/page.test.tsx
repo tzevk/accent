@@ -245,12 +245,12 @@ describe('attendance page OT payout salary source', () => {
 		// The linked month is July even though the server's current month is
 		// August: July's nested profile (400 basic+DA) must price the export.
 		await waitFor(async () => {
-			expect(await exportCsv()).toContain('"150.00"');
+			expect(await exportCsv()).toContain('"10.00"');
 		});
 		const julyCsv = await exportCsv();
-		expectAmount(julyCsv, '150.00');
+		expectAmount(julyCsv, '10.00');
 		expect(otAmountCell(julyCsv, 'Bob Unpriced')).toBe('""');
-		expect(julyCsv).not.toContain('"300.00"');
+		expect(julyCsv).not.toContain('"19.00"');
 
 		july.unmount();
 		linkedMonth = '2026-08';
@@ -259,11 +259,11 @@ describe('attendance page OT payout salary source', () => {
 		expect(await screen.findByText('August 2026')).toBeInTheDocument();
 
 		await waitFor(async () => {
-			expect(await exportCsv()).toContain('"300.00"');
+			expect(await exportCsv()).toContain('"19.00"');
 		});
 		const augustCsv = await exportCsv();
-		expectAmount(augustCsv, '300.00');
+		expectAmount(augustCsv, '19.00');
 		expect(otAmountCell(augustCsv, 'Bob Unpriced')).toBe('""');
-		expect(augustCsv).not.toContain('"150.00"');
+		expect(augustCsv).not.toContain('"10.00"');
 	});
 });

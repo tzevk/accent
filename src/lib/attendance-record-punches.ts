@@ -19,7 +19,7 @@ export type AttendancePunchDays = Record<
 
 /**
  * Group mapped punches into per-employee, per-day direction-gated times.
- * Directions are inferred by deriveDayTimes; payable OT keeps its 2h gate.
+ * Directions are inferred by deriveDayTimes; every hour past 8h is payable OT.
  */
 export function buildAttendancePunchDays(
 	rows?: readonly AttendancePunchRow[] | null

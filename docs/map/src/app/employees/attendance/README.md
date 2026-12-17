@@ -22,12 +22,12 @@ Edit one month of employee attendance as a matrix. Each cell holds an authored s
 - A punch on an empty cell is prefilled as `P` with device times and OT, and marks the bar unsaved so the times can be posted. An authored status always wins. See [ADR-0007](../../../../../../docs/adr/0007-device-punches-override-stored-times.md).
 - Saturdays use `isWeeklyOff` ([ADR-0004](../../../../../../docs/adr/0004-unified-weekly-off-rule.md)); holidays win on collision. “Fill Present” and Saturday marking fill empty cells only. “Mark Sundays WO” and “Mark Holidays” overwrite existing statuses.
 - Save posts every authored cell as-is. The server owns Sandwich conversion/reversal ([ADR-0005](../../../../../../docs/adr/0005-sandwich-leave-warn-then-deduct.md)); the page reloads the returned rows instead of guessing.
-- `computeAttendanceSummary` in [attendance-summary.ts](../../../../../../src/lib/attendance-summary.ts) owns payable days, hours, and gate-filtered OT. The grid shows hours only; amounts appear in CSV and payroll.
+- `computeAttendanceSummary` in [attendance-summary.ts](../../../../../../src/lib/attendance-summary.ts) owns payable days, hours, and payable OT. The grid shows hours only; amounts appear in CSV and payroll using the client salary-sheet formula.
 
 ## OT and CSV rules
 
-- Modal OT is `worked − 8`, but only counts when it exceeds 2 hours. A manual override is also zeroed unless it exceeds 2 hours.
-- The payable OT column and tooltip come from the shared helper, so the threshold text cannot drift.
+- Modal OT is every hour beyond 8h/day; there is no minimum gate. OT amount = `2 × (Basic + DA) ÷ (days in month × 8) × OT hours`, rounded half-up to whole rupees.
+- The payable OT column and tooltip come from the shared helper, so the formula text cannot drift.
 - CSV adds OT amount only when the selected month's profile has `basic_plus_da`, `basic`, or `da`. The batch endpoint must return `state: 'selected'` and a nested `profile`; unavailable or ambiguous entries render a blank amount, never zero.
 - The second test suite proves July's nested profile prices July even when the server's current month is August.
 

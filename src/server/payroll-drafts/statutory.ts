@@ -851,12 +851,13 @@ export function calculateBuiltInStatutory(input: {
 				pfWageFull,
 				evidence.is_person_with_disability === true
 			);
-			statutory.esic_employee = split.covered
-				? (explicit('esic_employee') ?? split.employee)
-				: 0;
-			statutory.esic_employer = split.covered
-				? (explicit('esic_employer') ?? split.employer)
-				: 0;
+			// An explicit HR override is evidence for its own field and wins
+			// even outside the computed coverage ceiling (for example a
+			// client-mandated ESIC deduction on a recorded profile).
+			statutory.esic_employee =
+				explicit('esic_employee') ?? (split.covered ? split.employee : 0);
+			statutory.esic_employer =
+				explicit('esic_employer') ?? (split.covered ? split.employer : 0);
 			snapshot.esic = {
 				wage_paid: round2(pfWagePaid),
 				wage_full: round2(pfWageFull),

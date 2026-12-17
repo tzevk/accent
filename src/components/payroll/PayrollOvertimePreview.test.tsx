@@ -21,7 +21,9 @@ function monthlyPreview() {
 			month: '2026-03',
 			employee: { id: 9, employee_id: 'EMP009', name: 'Asha Rao' },
 			pay_basis: 'monthly',
-			normal_hourly_rate: 250,
+			overtime_hourly_rate: 250,
+			basic_plus_da: 31000,
+			days_in_month: 31,
 			pay_terms: {
 				pay_basis: 'monthly',
 				monthly_earnings: 40000,
@@ -51,7 +53,7 @@ function monthlyPreview() {
 					regular_hours: 8,
 					overtime_hours: 2,
 					regular_amount: null,
-					overtime_amount: 600,
+					overtime_amount: 500,
 					candidate_regular_amount: null,
 					candidate_overtime_amount: null,
 					total_amount: null,
@@ -67,7 +69,7 @@ function monthlyPreview() {
 				regular_hours: 8,
 				overtime_hours: 2,
 				regular_amount: null,
-				overtime_amount: 600,
+				overtime_amount: 500,
 				total_amount: null,
 			},
 			blockers: [],
@@ -94,20 +96,24 @@ describe('PayrollOvertimePreview', () => {
 			screen.getByText('Agreed monthly salary', { selector: 'dt' })
 		).toBeInTheDocument();
 		expect(screen.getByText('₹40,000.00')).toBeInTheDocument();
-		expect(screen.getByText('Normal hourly wage')).toBeInTheDocument();
+		expect(screen.getByText('Basic + DA')).toBeInTheDocument();
+		expect(screen.getByText('₹31,000.00')).toBeInTheDocument();
+		expect(screen.getByText('Overtime hourly rate')).toBeInTheDocument();
 		expect(screen.getByText('₹250.00/hour')).toBeInTheDocument();
-		expect(screen.getByText(/at least 10 hours in a day/)).toBeInTheDocument();
+		expect(
+			screen.getByText(/2 × \(Basic \+ DA\) ÷ \(days in month × 8\)/)
+		).toBeInTheDocument();
 		expect(screen.getAllByText('8h 00m').length).toBeGreaterThan(0);
 		expect(screen.getAllByText('2h 00m').length).toBeGreaterThan(0);
 		expect(screen.getAllByText('Recorded time').length).toBeGreaterThan(0);
 		expect(screen.getByText('Paid time')).toBeInTheDocument();
-		expect(screen.getAllByText(/600\.00/).length).toBeGreaterThan(0);
+		expect(screen.getAllByText(/500\.00/).length).toBeGreaterThan(0);
 		expect(screen.getByText(/2026-03-02/)).toBeInTheDocument();
 		// The stored Overtime rate is legacy data, never an instruction.
 		expect(screen.queryByText(/Overtime rate/)).not.toBeInTheDocument();
 	});
 
-	it('records a sub-two-hour excess without paying it', async () => {
+	it('pays a one-hour excess beyond eight hours', async () => {
 		apiGet.mockResolvedValue({
 			success: true,
 			data: {
@@ -117,19 +123,19 @@ describe('PayrollOvertimePreview', () => {
 						...monthlyPreview().data.days[0],
 						minutes: 540,
 						regular_minutes: 480,
-						overtime_minutes: 0,
-						overtime_hours: 0,
-						overtime_amount: 0,
+						overtime_minutes: 60,
+						overtime_hours: 1,
+						overtime_amount: 250,
 					},
 				],
 				totals: {
 					...monthlyPreview().data.totals,
-					payable_minutes: 480,
+					payable_minutes: 540,
 					known_minutes: 540,
-					overtime_minutes: 0,
-					overtime_hours: 0,
-					payable_hours: 8,
-					overtime_amount: 0,
+					overtime_minutes: 60,
+					overtime_hours: 1,
+					payable_hours: 9,
+					overtime_amount: 250,
 					total_amount: null,
 				},
 			},
@@ -137,12 +143,10 @@ describe('PayrollOvertimePreview', () => {
 		render(<PayrollOvertimePreview month="2026-03" members={members} />);
 
 		expect(await screen.findByText(/Asha Rao/)).toBeInTheDocument();
-		// Nine hours are recorded, eight are paid: the one-hour excess
-		// is visible as recorded time but never as eligible overtime.
 		expect(screen.getAllByText('9h 00m').length).toBeGreaterThan(0);
 		expect(screen.getAllByText('8h 00m').length).toBeGreaterThan(0);
-		expect(screen.getAllByText('0h 00m').length).toBeGreaterThan(0);
-		expect(screen.queryByText('1h 00m')).not.toBeInTheDocument();
+		expect(screen.getAllByText('1h 00m').length).toBeGreaterThan(0);
+		expect(screen.getAllByText(/250\.00/).length).toBeGreaterThan(0);
 	});
 
 	it('shows regular pay next to overtime pay for hourly staff', async () => {
@@ -160,14 +164,16 @@ describe('PayrollOvertimePreview', () => {
 				days: [
 					{
 						...monthlyPreview().data.days[0],
+						overtime_amount: 400,
 						regular_amount: 1600,
-						total_amount: 2200,
+						total_amount: 2000,
 					},
 				],
 				totals: {
 					...monthlyPreview().data.totals,
+					overtime_amount: 400,
 					regular_amount: 1600,
-					total_amount: 2200,
+					total_amount: 2000,
 				},
 			},
 		});
@@ -175,7 +181,7 @@ describe('PayrollOvertimePreview', () => {
 
 		expect(await screen.findByText(/Hourly wage/)).toBeInTheDocument();
 		expect(screen.getAllByText(/1,600\.00/).length).toBeGreaterThan(0);
-		expect(screen.getAllByText(/600\.00/).length).toBeGreaterThan(0);
+		expect(screen.getAllByText(/400\.00/).length).toBeGreaterThan(0);
 		expect(screen.getByText('₹200.00/hour')).toBeInTheDocument();
 		expect(screen.queryByText(/Overtime rate/)).not.toBeInTheDocument();
 		// Per-day regular pay column and the combined hourly total.
@@ -183,7 +189,7 @@ describe('PayrollOvertimePreview', () => {
 			screen.getByRole('columnheader', { name: 'Regular pay' })
 		).toBeInTheDocument();
 		expect(screen.getByText('Total hourly pay')).toBeInTheDocument();
-		expect(screen.getAllByText(/2,200\.00/).length).toBeGreaterThan(0);
+		expect(screen.getAllByText(/2,000\.00/).length).toBeGreaterThan(0);
 		// Month prop is normalized before the API call.
 		expect(apiGet).toHaveBeenCalledWith('/api/payroll/overtime-preview', {
 			employee_id: 9,
@@ -304,7 +310,7 @@ describe('PayrollOvertimePreview', () => {
 						regular_amount: null,
 						overtime_amount: null,
 						candidate_regular_amount: 1600,
-						candidate_overtime_amount: 600,
+						candidate_overtime_amount: 400,
 						total_amount: null,
 					},
 				],
@@ -332,7 +338,7 @@ describe('PayrollOvertimePreview', () => {
 			screen.getAllByText(/1,600\.00 \(unreviewed\)/).length
 		).toBeGreaterThan(0);
 		expect(
-			screen.getAllByText(/600\.00 \(unreviewed\)/).length
+			screen.getAllByText(/400\.00 \(unreviewed\)/).length
 		).toBeGreaterThan(0);
 		expect(screen.getByText(/Total hourly pay/)).toBeInTheDocument();
 		expect(screen.getAllByText('Not priced').length).toBeGreaterThan(0);

@@ -101,10 +101,10 @@ The agreed wage for one payable hour on an hourly Pay Basis agreement. Recorded 
 _Avoid_: Hourly rate (when meaning the stored legacy reference), CTC-derived rate
 
 **Daily Overtime**:
-Sum all projects for each day. The first eight hours are regular. When the excess reaches two hours, pay the entire excess at the normal hourly rate. Shorter excess remains recorded but unpaid. Never combine days to qualify. Use the Hourly wage for hourly staff. For monthly staff, divide full Monthly earnings by eight times the full month’s scheduled working days. Pay qualifying overtime on top of monthly earnings. Round each day’s amount to paise, not the intermediate rate.
+Every minute past the first eight hours of a Timesheet day is eligible overtime; there is no two-hour minimum. Never combine days to qualify. For hourly staff, overtime minutes earn the explicit Hourly wage. For monthly staff, the client salary sheet rate is `2 × (Basic + DA) ÷ (days in month × 8)` per hour, and the month's overtime amount is `ROUND_HALF_UP(rate × overtime hours, 0)` (whole rupees), paid on top of monthly earnings. Missing Basic + DA evidence blocks the draft (`overtime_basic_da_missing`) instead of being inferred.
 
 **Payable Hours**:
-Worked time, counted in minutes, that HR time review accepts for pricing: Logged Hours minutes from Effective Daily Entries, plus Attendance Record fallback minutes (present = the standard day, half day = half the standard day, plus recorded attendance overtime) that HR has confirmed. A missing or unavailable day has no Payable Hours (`null`) until HR records a Confirmed Zero; it is never silently zero. For payroll pricing, Payable Hours split per day at a fixed 480 minutes (8 hours) for both Pay Bases, with only qualifying Daily Overtime included; the Salary Profile standard daily hours do not move that split. They may differ from unconfirmed Logged Hours and from customer-billable hours.
+Worked time, counted in minutes, that HR time review accepts for pricing: Logged Hours minutes from Effective Daily Entries, plus Attendance Record fallback minutes (present = the standard day, half day = half the standard day, plus recorded attendance overtime) that HR has confirmed. A missing or unavailable day has no Payable Hours (`null`) until HR records a Confirmed Zero; it is never silently zero. For payroll pricing, Payable Hours split per day at a fixed 480 minutes (8 hours) for both Pay Bases, and every minute past 480 is Daily Overtime; the Salary Profile standard daily hours do not move that split. They may differ from unconfirmed Logged Hours and from customer-billable hours.
 _Avoid_: Logged Hours (when meaning hours approved for pay), Billable hours, Submitted timesheet hours
 
 **Payable Days**:
@@ -271,7 +271,7 @@ _Avoid_: Canonical Work Period, Raw legacy history (when entries are merged)
 
 **Logged Hours**:
 The uncapped sum of hours in Effective Daily Entries for an Employee and period, including overtime. It is actual Project effort used by Timesheet, utilization, billing and Project-cost readers, and, on historical ADR-0010 slips, the payroll numerator (Gross = Hourly Rate × Logged Hours). New hourly slips price reviewed Payable Hours, not raw Logged Hours.
- It is never planned or estimated effort, Attendance Record hours, or Payable Hours approval; correcting a Work Period does not reprice a recorded Payroll Slip.
+It is never planned or estimated effort, Attendance Record hours, or Payable Hours approval; correcting a Work Period does not reprice a recorded Payroll Slip.
 _Avoid_: Manhours (ambiguous), Planned hours, Assigned hours, Payable Hours
 
 **Utilization**:
@@ -450,8 +450,8 @@ _Avoid_: Attendance (ambiguous), Attendance log (when meaning the cell), Punch (
 Attendance credit toward salary — `P` = 1, `HD` = 0.5, paid leave (`PL`/`CL`/`SL`/`EL`) = 1; `WO`/`H`/`A`/`LWP`/`UL` = 0.
 _Avoid_: Present day, Working day
 
-**Payable OT** (legacy):
-The former attendance-grid payability gate — daily excess over 8h counted only when it exceeded 2h (ADR-0006). It no longer gates payroll pricing: payroll Daily Overtime includes exactly two hours of excess, unlike the former strict gate. Records created under the gate keep their historical meaning.
+**Payable OT** (historical term):
+The former attendance-grid payability gate — daily excess over 8h counted only when it exceeded 2h (ADR-0006). The 2026-12-17 client salary-sheet amendment removes that gate from both attendance and payroll: every recorded overtime hour past 8h/day is now payable. Historical records keep their meaning.
 _Avoid_: Daily Overtime (payroll pricing), OT (ambiguous)
 
 **Session**:

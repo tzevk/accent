@@ -36,6 +36,7 @@ import {
 	type PayrollTimeProjectEvidence,
 } from './classify';
 import {
+	basicPlusDaOf,
 	buildOvertimePreview,
 	type PayrollOvertimeAgreementInfo,
 	type PayrollOvertimeBlocker,
@@ -282,6 +283,7 @@ export async function clearPayrollTime(
 
 interface OvertimeAgreementResolution {
 	payTerms: SalaryPayTerms;
+	basicPlusDa: number | null;
 	agreement: PayrollOvertimeAgreementInfo | null;
 	agreementBlocker: PayrollOvertimeBlocker | null;
 }
@@ -317,6 +319,7 @@ async function resolveOvertimeAgreement(
 	if (resolution?.state === 'selected' && resolution.pay_terms) {
 		return {
 			payTerms: resolution.pay_terms,
+			basicPlusDa: basicPlusDaOf(resolution.profile),
 			agreement: {
 				state: 'selected',
 				source: resolution.source,
@@ -332,6 +335,7 @@ async function resolveOvertimeAgreement(
 	const conflictIds = resolution?.conflict_ids ?? [];
 	return {
 		payTerms: payTermsOf(null),
+		basicPlusDa: null,
 		agreement: {
 			state: ambiguous ? 'ambiguous' : 'unavailable',
 			source: resolution?.source ?? null,
@@ -375,17 +379,14 @@ export async function loadOvertimePreview(
 ): Promise<PayrollOvertimePreview> {
 	const review = await loadPayrollTime(employeeId, month, executor);
 	// Sequential: a caller transaction is one connection.
-	const { payTerms, agreement, agreementBlocker } =
+	const { payTerms, basicPlusDa, agreement, agreementBlocker } =
 		await resolveOvertimeAgreement(executor, employeeId, review.month);
 	return buildOvertimePreview({
-		scheduledDays: review.days.reduce(
-			(count, day) => count + Number(day.day_type === 'working'),
-			0
-		),
 		month: review.month,
 		employee: review.employee,
 		days: review.days,
 		payTerms,
+		basic_plus_da: basicPlusDa,
 		agreement,
 		agreementBlocker,
 		timeBlockers: review.blockers

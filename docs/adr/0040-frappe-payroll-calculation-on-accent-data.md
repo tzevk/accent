@@ -70,13 +70,17 @@ inputs invalidate the confirmation: the day becomes stale, needs review
 again, and blocks pricing until re-confirmed. Payroll totals are unavailable
 while any day is blocked — a partial sum is never priced as the month.
 
-## Amendment: Daily Overtime eligibility and pricing
+## Amendment: Daily Overtime eligibility and pricing (2026-12-17, client salary sheet)
 
-This supersedes the separate rate and minute-by-minute eligibility in ADR-0010 and the earlier time rule here.
+This supersedes the separate rate and minute-by-minute eligibility in ADR-0010, the 2026-12-13 daily overtime rule in this ADR, and the attendance-grid two-hour gate in ADR-0006. The client's October 2026 salary sheet is the source for the monthly formula and rounding.
 
-Sum all projects for each day. The first eight hours are regular. When the excess reaches two hours, pay the entire excess at the normal hourly rate. Shorter excess remains recorded but unpaid. Never combine days to qualify. Use the Hourly wage for hourly staff. For monthly staff, divide full Monthly earnings by eight times the full month’s scheduled working days. Pay qualifying overtime on top of monthly earnings. Round each day’s amount to paise, not the intermediate rate.
+For each Timesheet day, the first eight hours (480 minutes) are regular. Every minute past 480 is eligible overtime — there is no minimum daily excess, so a one-hour overtime day pays in full. Never combine days to qualify; a short day never cancels another day's excess.
 
-Timesheets keep actual hours. Existing slips retain recorded amounts. Regenerate affected drafts before finalizing.
+- **Monthly Pay Basis:** overtime hourly rate = `2 × (Basic + DA) ÷ (days in month × 8)`. The month's overtime amount = `ROUND_HALF_UP(overtime hourly rate × overtime hours, 0)` — the whole-rupee rounding of the sheet's `OT Amount = ROUND(2 × (Basic + DA) / (Total Days × 8) × OT Hours, 0)`. Basic + DA is recorded component evidence on the Salary Profile (`basic` + `da`, falling back to the combined `basic_plus_da`); missing evidence blocks the draft by name (`overtime_basic_da_missing`) rather than being inferred from Monthly earnings. Monthly overtime is paid on top of monthly earnings.
+- **Hourly Pay Basis:** regular minutes earn the explicit Hourly wage and overtime minutes earn the same explicit Hourly wage, each minute exactly once, rounded per day to paise.
+- **Preview days** show per-day reference amounts; the monthly total is the sheet whole-rupee calculation so the payable amount matches the salary register.
+
+Timesheets keep actual hours. Existing slips retain recorded amounts (ADR-0009). Regenerate affected drafts before finalizing.
 
 ## Consolidated branch addendum (2026-12-16)
 

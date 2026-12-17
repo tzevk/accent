@@ -69,8 +69,8 @@ import {
 	type MonthlyPayrollPreview,
 } from '@/server/payroll-monthly/calculate';
 import {
+	basicPlusDaOf,
 	buildOvertimePreview,
-	normalHourlyRate,
 	type PayrollOvertimePreview,
 } from '@/server/payroll-time/overtime';
 import type { PayrollTimeDay } from '@/server/payroll-time/classify';
@@ -1431,9 +1431,7 @@ export function calculatePayrollDraft(
 		effectiveMonthlyPreview = outcome.preview;
 	}
 
-	const scheduledDays = monthlyPreview.total_working_days;
 	const overtimePreview = buildOvertimePreview({
-		scheduledDays,
 		month,
 		employee: input.employee_id
 			? {
@@ -1444,6 +1442,7 @@ export function calculatePayrollDraft(
 			: null,
 		days: input.days,
 		payTerms,
+		basic_plus_da: basicPlusDaOf(profile),
 		agreement: {
 			state:
 				input.profile_id !== null &&
@@ -1995,7 +1994,7 @@ export function calculatePayrollDraft(
 		? round2(deputationWage ?? 0)
 		: isOfficeContract
 			? 0
-			: round2(normalHourlyRate(payTerms, scheduledDays) ?? 0);
+			: round2(overtimePreview.overtime_hourly_rate ?? 0);
 	const slip: PayrollDraftSlip = {
 		month,
 		employee_id: input.employee_id,

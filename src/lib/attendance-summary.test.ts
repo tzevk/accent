@@ -89,7 +89,7 @@ describe('computeAttendanceSummary', () => {
 		expect(summary.totalHours).toBeCloseTo(10, 5);
 	});
 
-	it('excludes sub-gate overtime from payable OT hours and amounts', () => {
+	it('pays every overtime hour at the salary-sheet rate', () => {
 		const summary = computeAttendanceSummary(
 			{
 				'2026-08-01': { status: 'P', overtime_hours: 1.5 },
@@ -98,10 +98,9 @@ describe('computeAttendanceSummary', () => {
 			},
 			{ basic_plus_da: 8000 }
 		);
-		expect(summary.totalOTHours).toBe(3);
-		// (8000 / 8) * 3 = 3000 via money helpers, no float drift
-		expect(summary.totalOTAmount).toBe(3000);
-		// OT day still counts as present for hours even when gated
+		expect(summary.totalOTHours).toBe(6.5);
+		// 2 × 8000 ÷ (31 days × 8h) × 6.5h = 419.3548 → 419 whole rupees.
+		expect(summary.totalOTAmount).toBe(419);
 		expect(summary.totalHours).toBe(24);
 	});
 

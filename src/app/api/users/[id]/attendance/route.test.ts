@@ -459,10 +459,10 @@ describe('GET /api/users/[id]/attendance — shared dashboard contract', () => {
 		const { body } = await attendance();
 
 		// P + OT are Present. HD and A are not. The P day's 3h device OT
-		// replaces stale stored time; HD keeps its sub-gate authored OT;
-		// the OT day's stored 1.5h and the A day's replaced 2.1h do not pay.
+		// replaces stale stored time; HD keeps its authored 1.5h OT; the OT
+		// day's stored 1.5h pays; the A day's replaced 2.1h does not pay.
 		expect(body.data?.daysPresent).toBe(2);
-		expect(body.data?.overtimeHours).toBe(3);
+		expect(body.data?.overtimeHours).toBe(6);
 		expect(body.data?.daysInMonth).toBe(31);
 	});
 
