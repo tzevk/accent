@@ -1,6 +1,7 @@
 import { test, expect } from '../support/test.ts';
 import type { RowDataPacket } from 'mysql2/promise';
 import {
+	clearPayBasisTerms,
 	readPayrollGenerationState,
 	seedPaidPreviousMonthSlip,
 	seedPayrollGenerationFixture,
@@ -314,7 +315,7 @@ test('stale drafts are flagged and only explicit regeneration replaces them', as
 		).not.toContain(fixture.monthly.id);
 
 		// A blocked regeneration preserves the last good slip exactly.
-		await setMonthlyEarnings(db, fixture.monthly.profileId, null);
+		await clearPayBasisTerms(db, fixture.monthly.profileId);
 		const blocked = await postGenerate(page, {
 			employee_id: fixture.monthly.id,
 			month: fixture.month,
@@ -326,8 +327,8 @@ test('stale drafts are flagged and only explicit regeneration replaces them', as
 		// (code + review_reason, empty blockers[]), unlike a draft-seam
 		// block which carries blockers[]; either way the saved slip below
 		// must survive byte-for-byte.
-		expect(blocked.body.code).toBe('monthly_earnings_missing');
-		expect(blocked.body.review_reason).toBe('monthly_earnings_missing');
+		expect(blocked.body.code).toBe('pay_basis_missing');
+		expect(blocked.body.review_reason).toBe('pay_basis_missing');
 		const afterBlocked = await readPayrollGenerationState(db, fixture);
 		expect(
 			afterBlocked.slips.filter(

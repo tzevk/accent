@@ -484,13 +484,32 @@ export async function readPayrollGenerationState(
 export async function setMonthlyEarnings(
 	connection: Connection,
 	profileId: number,
-	monthlyEarnings: number | null
+	monthlyEarnings: number
 ): Promise<void> {
 	await connection.execute(
 		`UPDATE employee_salary_profile
         SET monthly_earnings = ?
       WHERE id = ?`,
 		[monthlyEarnings, profileId]
+	);
+}
+
+/**
+ * Clear the explicit Pay Basis terms to the legacy no-basis state allowed by
+ * the salary-profile hardening constraint, so generation blocks with
+ * `pay_basis_missing` while the prior draft remains intact.
+ */
+export async function clearPayBasisTerms(
+	connection: Connection,
+	profileId: number
+): Promise<void> {
+	await connection.execute(
+		`UPDATE employee_salary_profile
+        SET pay_basis = NULL,
+            monthly_earnings = NULL,
+            hourly_wage = NULL
+      WHERE id = ?`,
+		[profileId]
 	);
 }
 

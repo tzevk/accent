@@ -18,7 +18,7 @@
  * - Current attendance differs from the frozen slip snapshot. The stored
  *   snapshot says 26 present days; current attendance reconciles to 5.5
  *   present, 1 paid leave, 1 holiday, 1 weekly off, 2.5 unpaid/absent and
- *   3.5 payable OT hours (one sub-gate row is excluded).
+ *   5.0 payable OT hours (both overtime rows count).
  * - `mlwf` 25 and the combined `other_deductions` 1250 are recorded only in
  *   the expanded details, never in separate company LOAN/ADVANCE cells.
  * - The Employee joins on day 10 over a hire date on day 1 and exits on day
@@ -356,8 +356,8 @@ const PRIMARY_SNAPSHOT: PayrollReviewSnapshotAttendance = {
  * One recorded status per employed day. The employment window (joining day
  * 10, exit day 20) is inclusive, so the plan covers 11 calendar days:
  * P 4, OT 1, HD 1, PL 1, A 1, H 1, WO 1, UL 1. The other 20 days are
- * Outside Employment, never fabricated absence. The 1.5h overtime row on day
- * 19 is below the >2h payable gate, so expected OT is 3.5 hours from day 12.
+ * Outside Employment, never fabricated absence. Both overtime rows count:
+ * 3.5h on day 12 plus 1.5h on day 19, so expected OT is 5.0 hours.
  */
 const PRIMARY_ATTENDANCE: readonly AttendanceSeedDay[] = [
 	{ day: 10, status: 'P' },
@@ -390,7 +390,7 @@ const PRIMARY_EXPECTED: PayrollReviewExpectedEmployee = {
 		leave: 1,
 		weekOff: 1,
 		paidHoliday: 1,
-		otHours: 3.5,
+		otHours: 5,
 		absent: 1.5,
 		unrecorded: 0,
 		outsideEmployment: 20,

@@ -805,12 +805,11 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 				code: 'pay_basis_missing',
 			})
 		);
-		// The roster review names the slip-less deputation member; the
-		// generation failure above names its missing-report cause.
+		// Readiness names the deputation member with its missing-report cause.
 		expect(blockedPanel?.roster?.blockers).toContainEqual(
 			expect.objectContaining({
 				employee_id: deputationEmployeeId,
-				code: 'missing_slip',
+				code: REPORT_MISSING_CODE,
 			})
 		);
 
@@ -1006,7 +1005,7 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 		expect(depBlockedPanel?.roster?.blockers).toEqual([
 			expect.objectContaining({
 				employee_id: deputationEmployeeId,
-				code: 'missing_slip',
+				code: REPORT_MISSING_CODE,
 			}),
 		]);
 		const missingGenerate = await postGenerate(page, {
