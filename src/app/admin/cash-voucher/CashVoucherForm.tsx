@@ -2,7 +2,7 @@
 
 import type { Dispatch, SetStateAction } from 'react';
 import SearchableSelect from '@/components/ui/searchable-select';
-import { formatCurrency } from '@/lib/format';
+import { formatCurrency, formatDateInput } from '@/lib/format';
 import './cash-voucher.css';
 
 export interface VoucherOption {
@@ -72,6 +72,50 @@ export const hasLineItemData = (item: VoucherLineItem): boolean =>
 		item.description,
 	].some((value) => String(value ?? '').trim() !== '');
 
+/**
+ * Accept the stored line items whether the API returns JSON text or the
+ * parsed array, and normalise dates and missing values for controlled inputs.
+ */
+export function normalizeStoredLineItems(raw: unknown): VoucherLineItem[] {
+	let parsed = raw;
+	if (typeof parsed === 'string') {
+		try {
+			parsed = JSON.parse(parsed);
+		} catch {
+			return [];
+		}
+	}
+	if (!parsed || typeof parsed !== 'object') return [];
+	const items = Array.isArray(parsed)
+		? parsed
+		: Object.values(parsed as Record<string, unknown>);
+	return items
+		.filter((item) => item !== null && typeof item === 'object')
+		.map((item, index) => {
+			const row = item as Record<string, unknown>;
+			return {
+				sr_no: index + 1,
+				bill_date: formatDateInput(row.bill_date),
+				bill_no: (row.bill_no ?? '') as string,
+				account_head: (row.account_head ?? '') as string,
+				amount_rs: (row.amount_rs ?? '') as string | number,
+				amount_ps: (row.amount_ps ?? '') as string | number,
+				description: (row.description ?? '') as string,
+			};
+		});
+}
+
+/** Keep a stored value visible even when its master option is inactive or absent. */
+function withStoredValue(
+	options: VoucherOption[],
+	value: string
+): VoucherOption[] {
+	if (!value || options.some((option) => String(option.value) === value)) {
+		return options;
+	}
+	return [...options, { value, label: value }];
+}
+
 export default function CashVoucherForm({
 	mode,
 	formData,
@@ -128,6 +172,14 @@ export default function CashVoucherForm({
 
 	const project = formData.project_number.trim();
 	const totalDisplay = formatCurrency(formData.total_amount);
+	const projectSelectOptions = withStoredValue(
+		[{ value: '', label: 'No project' }, ...projectOptions],
+		formData.project_number
+	);
+	const employeeSelectOptions = withStoredValue(
+		employeeOptions,
+		formData.paid_to
+	);
 
 	return (
 		<form onSubmit={onSubmit} className="cv-form">
@@ -135,7 +187,7 @@ export default function CashVoucherForm({
 				<div className="cv-project-picker">
 					<span className="cv-project-label">Project (optional)</span>
 					<SearchableSelect
-						options={[{ value: '', label: 'No project' }, ...projectOptions]}
+						options={projectSelectOptions}
 						value={formData.project_number}
 						onChange={(val: string) =>
 							setFormData((prev) => ({ ...prev, project_number: val }))
@@ -205,7 +257,7 @@ export default function CashVoucherForm({
 						<div className="cv-meta-paidto">
 							<span className="cv-meta-label">PAID TO :</span>
 							<SearchableSelect
-								options={employeeOptions}
+								options={employeeSelectOptions}
 								value={formData.paid_to}
 								onChange={(val: string) =>
 									setFormData((prev) => ({ ...prev, paid_to: val }))
@@ -273,7 +325,7 @@ export default function CashVoucherForm({
 										<input
 											type="date"
 											aria-label={`Bill date for item ${itemNo}`}
-											value={item.bill_date ?? ''}
+											value={formatDateInput(item.bill_date)}
 											onChange={(e) =>
 												updateRow(index, 'bill_date', e.target.value)
 											}
@@ -290,16 +342,20 @@ export default function CashVoucherForm({
 												updateRow(index, 'bill_no', e.target.value)
 											}
 											className="cv-input"
+											placeholder="Bill no."
 										/>
 									</td>
 									<td className="cv-cell">
 										<SearchableSelect
-											options={accountHeadOptions}
+											options={withStoredValue(
+												accountHeadOptions,
+												item.account_head ?? ''
+											)}
 											value={item.account_head ?? ''}
 											onChange={(val: string) =>
 												updateRow(index, 'account_head', val)
 											}
-											placeholder=""
+											placeholder="Select"
 											aria-label={`Item ${itemNo} account head`}
 											className="cv-select cv-cell-select"
 										/>
@@ -316,7 +372,7 @@ export default function CashVoucherForm({
 												updateRow(index, 'amount_rs', e.target.value)
 											}
 											className="cv-input cv-money-input"
-											placeholder=""
+											placeholder="0"
 										/>
 									</td>
 									<td className="cv-cell">
@@ -332,17 +388,20 @@ export default function CashVoucherForm({
 												updateRow(index, 'amount_ps', e.target.value)
 											}
 											className="cv-input cv-money-input"
-											placeholder=""
+											placeholder="00"
 										/>
 									</td>
 									<td className="cv-cell cv-desc-cell">
 										<SearchableSelect
-											options={descriptionOptions}
+											options={withStoredValue(
+												descriptionOptions,
+												item.description ?? ''
+											)}
 											value={item.description ?? ''}
 											onChange={(val: string) =>
 												updateRow(index, 'description', val)
 											}
-											placeholder=""
+											placeholder="Select"
 											aria-label={`Item ${itemNo} description`}
 											className="cv-select cv-cell-select"
 										/>

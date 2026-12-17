@@ -334,7 +334,7 @@ body {
 @media (max-width: 640px) {
   .sheet { padding: 2mm; }
 }
-@page { size: A5 landscape; margin: 4mm; }
+@page { size: A4 portrait; margin: 4mm; }
 @media print {
   html, body { background: #ffffff; }
   body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
@@ -350,6 +350,8 @@ body {
     border-radius: 0;
     box-shadow: none;
   }
+  .sheet { page-break-after: always; }
+  .sheet:last-of-type { page-break-after: auto; }
   .voucher-head,
   .voucher-foot,
   .total-row { break-inside: avoid; }
@@ -486,7 +488,7 @@ export function renderCashVoucherPrintDocument(
 <body>
   <div class="toolbar no-print" role="toolbar" aria-label="Print actions">
     <button type="button" aria-describedby="print-guidance" onclick="window.print()">Print / Save as PDF</button>
-    <p id="print-guidance" class="print-hint"><strong>Printing tip:</strong> In Chrome or Edge, open <strong>More settings</strong> in the print dialog and turn off <strong>Headers and footers</strong>. The voucher is sized to A5 landscape (half an A4 sheet).</p>
+    <p id="print-guidance" class="print-hint"><strong>Printing tip:</strong> In Chrome or Edge, open <strong>More settings</strong> in the print dialog and turn off <strong>Headers and footers</strong>. The voucher prints on the top half of an A4 sheet at A5 landscape size.</p>
   </div>
 
   <main class="sheet">

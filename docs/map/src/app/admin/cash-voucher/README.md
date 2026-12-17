@@ -7,12 +7,12 @@ The amount is stored in rupees and paise columns, and the printed words must agr
 
 ## Entry points
 
-| File                                                                                                                                                                        | Responsibility                                                                                                                  |
-| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| [page.jsx](../../../../../../src/app/admin/cash-voucher/page.jsx)                                                                                                           | List with stats, type/status filters, client-side search, print link, edit, and delete.                                         |
-| [new/page.jsx](../../../../../../src/app/admin/cash-voucher/new/page.jsx)                                                                                                   | Create form; fetches the next number and lookup lists, builds line items, posts `voucher_type: 'payment'`.                      |
-| [edit/[id]/page.jsx](../../../../../../src/app/admin/cash-voucher/edit/%5Bid%5D/page.jsx)                                                                                   | Loads one voucher, keeps its number read-only, updates line items, puts the same shape.                                         |
-| [CashVoucherForm.tsx](../../../../../../src/app/admin/cash-voucher/CashVoucherForm.tsx) / [cash-voucher.css](../../../../../../src/app/admin/cash-voucher/cash-voucher.css) | Shared paper-voucher form matching the printed grid: header, seven minimum visible rows, total strip, and four signature boxes. |
+| File                                                                                                                                                                        | Responsibility                                                                                                                                                              |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [page.jsx](../../../../../../src/app/admin/cash-voucher/page.jsx)                                                                                                           | List with stats, type/status filters, client-side search, print link, edit, and delete.                                                                                     |
+| [new/page.jsx](../../../../../../src/app/admin/cash-voucher/new/page.jsx)                                                                                                   | Create form; fetches the next number and lookup lists, builds line items, posts `voucher_type: 'payment'`.                                                                  |
+| [edit/[id]/page.jsx](../../../../../../src/app/admin/cash-voucher/edit/%5Bid%5D/page.jsx)                                                                                   | Loads one voucher, normalizes stored `line_items` (string or array), keeps its number read-only, updates line items, puts the same shape.                                   |
+| [CashVoucherForm.tsx](../../../../../../src/app/admin/cash-voucher/CashVoucherForm.tsx) / [cash-voucher.css](../../../../../../src/app/admin/cash-voucher/cash-voucher.css) | Shared paper-voucher form matching the printed grid: header, seven minimum visible rows, total strip, and four signature boxes; shows stored values and field placeholders. |
 
 The list page also exposes a Receipt filter, but both create and edit force `voucher_type: 'payment'`.
 No UI path in this folder creates a receipt voucher.
@@ -21,9 +21,9 @@ No UI path in this folder creates a receipt voucher.
 
 - `GET /api/admin/cash-vouchers` returns rows, pagination, and stats. `line_items` may arrive as a JSON string; the list parses it.
 - `GET /api/admin/cash-vouchers/next-number` supplies the draft number.
-- Lookup reads: `/api/employee-master/list` (paid to), `/api/projects/list` (optional project), `/api/masters/descriptions` and `/api/masters/account-heads` (active rows only).
+- Lookup reads: `/api/employee-master/list` (paid to), `/api/projects/list` (optional project), `/api/masters/descriptions` and `/api/masters/account-heads` (active rows only). Stored values stay visible even when their master row is inactive or absent.
 - `POST /api/admin/cash-vouchers` creates; `PUT /api/admin/cash-vouchers/{id}` updates; `DELETE /api/admin/cash-vouchers?id={id}` deletes from the list.
-- Printing is a same-origin link to `/api/admin/cash-vouchers/download?id={id}&print=true`. Browser navigation sends the session cookie and keeps normal link behavior. The print document is a half-A4 (A5 landscape) paper voucher matching the edit form.
+- Printing is a same-origin link to `/api/admin/cash-vouchers/download?id={id}&print=true`. Browser navigation sends the session cookie and keeps normal link behavior. The print document is a half-A4 (A5 landscape) paper voucher placed on the top half of an A4 portrait page, matching the edit form.
 
 ## Money and text
 

@@ -5,8 +5,12 @@ import { useRouter } from 'next/navigation';
 import { useSessionRBAC } from '@/utils/client-rbac';
 import Navbar from '@/components/Navbar';
 import { BanknotesIcon, ArrowLeftIcon } from '@heroicons/react/24/outline';
+import { formatDateInput } from '@/lib/format';
 import { add, div } from '@/lib/money';
-import CashVoucherForm, { hasLineItemData } from '../../CashVoucherForm';
+import CashVoucherForm, {
+	hasLineItemData,
+	normalizeStoredLineItems,
+} from '../../CashVoucherForm';
 
 // Total-only parsing: invalid input counts as 0, valid decimals pass through
 // to the money helpers. Raw line-item strings still persist untouched.
@@ -67,9 +71,7 @@ export default function EditCashVoucherPage({ params }) {
 					const voucher = data.data;
 					setFormData({
 						voucher_number: voucher.voucher_number ?? '',
-						voucher_date: voucher.voucher_date
-							? new Date(voucher.voucher_date).toISOString().split('T')[0]
-							: '',
+						voucher_date: formatDateInput(voucher.voucher_date),
 						paid_to: voucher.paid_to ?? '',
 						project_number: voucher.project_number ?? '',
 						payment_mode: voucher.payment_mode || 'cash',
@@ -83,23 +85,9 @@ export default function EditCashVoucherPage({ params }) {
 						notes: voucher.notes ?? '',
 					});
 
-					// Set line items
-					if (
-						voucher.line_items &&
-						Array.isArray(voucher.line_items) &&
-						voucher.line_items.length > 0
-					) {
-						setLineItems(
-							voucher.line_items.map((item, index) => ({
-								sr_no: index + 1,
-								bill_date: item.bill_date ?? '',
-								bill_no: item.bill_no ?? '',
-								account_head: item.account_head ?? '',
-								amount_rs: item.amount_rs ?? '',
-								amount_ps: item.amount_ps ?? '',
-								description: item.description ?? '',
-							}))
-						);
+					const storedLineItems = normalizeStoredLineItems(voucher.line_items);
+					if (storedLineItems.length > 0) {
+						setLineItems(storedLineItems);
 					}
 				}
 			} catch (error) {

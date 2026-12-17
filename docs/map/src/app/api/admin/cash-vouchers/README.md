@@ -8,7 +8,7 @@
 | ------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | [route.js](../../../../../../../src/app/api/admin/cash-vouchers/route.js)                         | `GET` paginated list, stats, and voucher rows. `POST` creates a voucher with its funding mirror. `DELETE` soft-deletes by `?id=`. |
 | [[id]/route.js](../../../../../../../src/app/api/admin/cash-vouchers/[id]/route.js)               | Single voucher `GET`; `PUT` edits and updates the funding mirror; `DELETE` soft-deletes the voucher and its mirror.               |
-| [download/route.js](../../../../../../../src/app/api/admin/cash-vouchers/download/route.js)       | Half-A4 (A5 landscape) HTML paper voucher, optionally auto-printing with `?print=true`.                                           |
+| [download/route.js](../../../../../../../src/app/api/admin/cash-vouchers/download/route.js)       | Half-A4 (A5 landscape) HTML paper voucher on the top half of an A4 portrait page, optionally auto-printing with `?print=true`.    |
 | [next-number/route.js](../../../../../../../src/app/api/admin/cash-vouchers/next-number/route.js) | Preview of the next `C-MM/NNN` number for the current month.                                                                      |
 
 The UI consumers are [admin/cash-voucher/page.jsx](../../../../../../../src/app/admin/cash-voucher/page.jsx), [new/page.jsx](../../../../../../../src/app/admin/cash-voucher/new/page.jsx), and [edit/[id]/page.jsx](../../../../../../../src/app/admin/cash-voucher/edit/[id]/page.jsx).

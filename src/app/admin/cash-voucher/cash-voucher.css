@@ -186,8 +186,17 @@
 	color: #111111 !important;
 }
 
-.cv-paper .cv-select span {
+.cv-paper .cv-select button .text-foreground {
 	color: #111111 !important;
+}
+
+.cv-paper .cv-select button .text-muted-foreground {
+	color: #7a7f89 !important;
+}
+
+.cv-paper input::placeholder {
+	color: #8a8f98;
+	opacity: 1;
 }
 
 .cv-table {
@@ -265,6 +274,10 @@
 
 .cv-cell {
 	position: relative;
+}
+
+.cv-cell:hover {
+	background: rgba(100, 18, 109, 0.035);
 }
 
 .cv-input {

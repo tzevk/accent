@@ -219,4 +219,12 @@ describe('renderCashVoucherPrintDocument', () => {
 		expect(html).not.toContain('<img');
 		expect(visibleText(html)).toContain('Accent');
 	});
+
+	it('lays out the half-A4 voucher on the top half of an A4 portrait page', () => {
+		const html = renderCashVoucherPrintDocument(makeInput());
+		expect(html).toContain('@page { size: A4 portrait; margin: 4mm; }');
+		expect(html).toContain(
+			'The voucher prints on the top half of an A4 sheet at A5 landscape size.'
+		);
+	});
 });
