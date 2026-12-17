@@ -11,12 +11,9 @@
 
 export type PunchDirection = 'in' | 'out' | 'unknown';
 
-// Gate constants live with the Payable Day math they belong to (ADR-0006)
-// so the entry-modal rule and the summary rule can't drift apart.
-import {
-	STANDARD_HOURS_PER_DAY,
-	PAYABLE_OT_GATE_HOURS,
-} from './attendance-summary';
+// Standard-day constant lives with the Payable Day math it belongs to so
+// the entry-modal rule and the summary rule can't drift apart.
+import { STANDARD_HOURS_PER_DAY } from './attendance-summary';
 
 /** Normalize a raw device direction; blank/unknown values → 'unknown'. */
 export function resolveDirection(
@@ -183,7 +180,8 @@ export function deriveDayTimes(
 
 /**
  * Payable overtime for a punch-derived day: worked hours beyond 8, kept
- * only when they exceed the 2h gate — the same rule the entry modal shows.
+ * from the first minute past the standard eight-hour day — the same rule
+ * the entry modal and payroll preview show.
  * Returns 0 unless both times exist and the span is positive.
  */
 export function deriveOvertime(
@@ -202,5 +200,5 @@ export function deriveOvertime(
 	const worked = outDec - inDec;
 	if (worked <= 0) return 0;
 	const excess = worked - STANDARD_HOURS_PER_DAY;
-	return excess > PAYABLE_OT_GATE_HOURS ? parseFloat(excess.toFixed(2)) : 0;
+	return excess > 0 ? parseFloat(excess.toFixed(2)) : 0;
 }

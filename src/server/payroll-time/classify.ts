@@ -30,10 +30,10 @@
  * confirmation is reported `stale`, and the day needs review again. Changed
  * inputs therefore invalidate review instead of being silently repriced.
  *
- * Regular/overtime split: minutes up to the standard day are regular,
- * the entire excess qualifies only from two hours (ADR-0040). Month totals
- * are `null` while any day is blocked — a partial total must never be
- * priced as if it were the month.
+ * Regular/overtime split: minutes up to the fixed eight-hour day are
+ * regular, and every minute beyond it is eligible overtime (client salary
+ * sheet). Month totals are `null` while any day is blocked — a partial
+ * total must never be priced as if it were the month.
  */
 
 import {

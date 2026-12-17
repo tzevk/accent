@@ -80,7 +80,7 @@ describe('classifyPayrollTime project days', () => {
 		expect(result.totals.overtime_minutes).toBe(121);
 	});
 
-	it('keeps actual minutes but pays only qualifying daily excess', () => {
+	it('pays every daily excess past eight hours', () => {
 		const result = classifyPayrollTime({
 			month: '2026-03',
 			days: [
@@ -93,9 +93,9 @@ describe('classifyPayrollTime project days', () => {
 			employmentEnd: null,
 		});
 		expect(result.totals.regular_minutes).toBe(960);
-		expect(result.totals.overtime_minutes).toBe(120);
+		expect(result.totals.overtime_minutes).toBe(121);
 		expect(result.totals.known_minutes).toBe(1081);
-		expect(result.totals.payable_minutes).toBe(1080);
+		expect(result.totals.payable_minutes).toBe(1081);
 	});
 });
 

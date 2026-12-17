@@ -162,7 +162,7 @@ describe('calculatePayrollDraft — monthly basis', () => {
 		expect(snapshot?.monthly_preview?.monthly_earnings_prorated).toBe(31500);
 	});
 
-	it('adds qualifying overtime on top of monthly earnings at the normal rate', () => {
+	it('adds overtime on top of monthly earnings using the salary-sheet rate', () => {
 		// 2026-02-02 is a Monday with 600 project minutes: 120 overtime minutes.
 		const days = monthDays('2026-02', {
 			'2026-02-02': classifiedDay('2026-02-02', {
@@ -184,14 +184,24 @@ describe('calculatePayrollDraft — monthly basis', () => {
 				},
 			}),
 		});
-		const draft = calculatePayrollDraft(baseInput({ days }));
+		const draft = calculatePayrollDraft(
+			baseInput({
+				days,
+				profile: {
+					pay_basis: 'monthly',
+					monthly_earnings: 31500,
+					basic: 15000,
+					da: 5000,
+				},
+			})
+		);
 
 		expect(draft.status).toBe('ready');
-		// Normal rate ₹31,500 / (8h × 24 working days) = ₹164.0625/h;
-		// 2 overtime hours = ₹328.125 → ₹328.13 on top of ₹31,500.
-		expect(draft.slip?.total_earnings).toBe(31828.13);
-		expect(draft.slip?.ot_rate).toBe(164.06);
-		expect(draft.calculation_snapshot?.earnings.overtime_amount).toBe(328.13);
+		// 2 × (₹15,000 + ₹5,000) ÷ (28 days × 8h) = ₹178.5714/h;
+		// 2 overtime hours = ₹357.14 → ₹357 whole rupees on top of ₹31,500.
+		expect(draft.slip?.total_earnings).toBe(31857);
+		expect(draft.slip?.ot_rate).toBe(178.57);
+		expect(draft.calculation_snapshot?.earnings.overtime_amount).toBe(357);
 	});
 
 	it('prices overtime without any overtime rate term and ignores a legacy one', () => {
@@ -201,21 +211,24 @@ describe('calculatePayrollDraft — monthly basis', () => {
 				overtime_minutes: 120,
 			}),
 		});
-		const withLegacyRate = calculatePayrollDraft(baseInput({ days }));
-		const withoutRate = calculatePayrollDraft(
-			baseInput({
-				days,
-				profile: { pay_basis: 'monthly', monthly_earnings: 31500 },
-			})
+		const profile = {
+			pay_basis: 'monthly',
+			monthly_earnings: 31500,
+			basic: 15000,
+			da: 5000,
+		};
+		const withLegacyRate = calculatePayrollDraft(
+			baseInput({ days, profile: { ...profile, overtime_rate: 300 } })
 		);
+		const withoutRate = calculatePayrollDraft(baseInput({ days, profile }));
 
 		expect(withLegacyRate.status).toBe('ready');
 		expect(withoutRate.status).toBe('ready');
 		// The retired Overtime rate never multiplies or blocks: both price
-		// the same normal-rate overtime amount.
-		expect(withLegacyRate.slip?.total_earnings).toBe(31828.13);
-		expect(withoutRate.slip?.total_earnings).toBe(31828.13);
-		expect(withoutRate.slip?.ot_rate).toBe(164.06);
+		// the same salary-sheet overtime amount.
+		expect(withLegacyRate.slip?.total_earnings).toBe(31857);
+		expect(withoutRate.slip?.total_earnings).toBe(31857);
+		expect(withoutRate.slip?.ot_rate).toBe(178.57);
 		expect(
 			withoutRate.blockers.some(
 				(blocker) => blocker.code === 'overtime_rate_missing'
@@ -223,50 +236,55 @@ describe('calculatePayrollDraft — monthly basis', () => {
 		).toBe(false);
 	});
 
-	it('keeps a sub-threshold overtime excess recorded but unpaid', () => {
-		// 599 minutes leaves 119 overtime minutes: below the two-hour minimum.
+	it('pays a sub-two-hour overtime excess under the salary-sheet rule', () => {
+		// 599 minutes leaves 119 overtime minutes: still paid.
 		const days = monthDays('2026-02', {
 			'2026-02-02': classifiedDay('2026-02-02', {
 				minutes: 599,
 				overtime_minutes: 119,
 			}),
 		});
-		const draft = calculatePayrollDraft(baseInput({ days }));
+		const draft = calculatePayrollDraft(
+			baseInput({
+				days,
+				profile: {
+					pay_basis: 'monthly',
+					monthly_earnings: 31500,
+					basic: 15000,
+					da: 5000,
+				},
+			})
+		);
 
 		expect(draft.status).toBe('ready');
-		expect(draft.slip?.total_earnings).toBe(31500);
-		expect(draft.slip?.ot_rate).toBe(164.06);
-		expect(draft.calculation_snapshot?.earnings.overtime_amount).toBe(0);
+		expect(draft.slip?.total_earnings).toBe(31854);
+		expect(draft.slip?.ot_rate).toBe(178.57);
+		expect(draft.calculation_snapshot?.earnings.overtime_amount).toBe(354);
 	});
 
-	it('rounds each day overtime amount to paise, never the intermediate rate', () => {
-		// ₹40,000 / (8 × 24) = ₹208.3333/hour; two hours = ₹416.6666 → ₹416.67,
-		// whereas rounding the rate first would pay ₹416.66.
+	it('rounds the month overtime amount to whole rupees like the salary sheet', () => {
 		const days = monthDays('2026-02', {
 			'2026-02-02': classifiedDay('2026-02-02', {
-				minutes: 600,
-				overtime_minutes: 120,
+				minutes: 540,
+				overtime_minutes: 60,
 			}),
 		});
 		const draft = calculatePayrollDraft(
 			baseInput({
 				days,
-				profile: { pay_basis: 'monthly', monthly_earnings: 40000 },
-				monthlyComponents: [
-					{
-						code: 'monthly_earnings',
-						label: 'Monthly earnings',
-						amount: 40000,
-						depends_on_payment_days: true,
-					},
-				],
+				profile: {
+					pay_basis: 'monthly',
+					monthly_earnings: 31500,
+					basic: 15000,
+					da: 5000,
+				},
 			})
 		);
 
 		expect(draft.status).toBe('ready');
-		expect(draft.slip?.ot_rate).toBe(208.33);
-		expect(draft.calculation_snapshot?.earnings.overtime_amount).toBe(416.67);
-		expect(draft.slip?.total_earnings).toBe(40416.67);
+		expect(draft.slip?.ot_rate).toBe(178.57);
+		expect(draft.calculation_snapshot?.earnings.overtime_amount).toBe(179);
+		expect(draft.slip?.total_earnings).toBe(31679);
 	});
 
 	it('blocks missing attendance instead of assuming a payable day', () => {
@@ -377,7 +395,7 @@ describe('calculatePayrollDraft — hourly basis', () => {
 		});
 	});
 
-	it('keeps actual logged hours while paying only per-day qualifying overtime', () => {
+	it('keeps actual logged hours while paying every daily excess', () => {
 		const days = monthDays('2026-02', {
 			'2026-02-02': classifiedDay('2026-02-02', { minutes: 599 }),
 			'2026-02-03': classifiedDay('2026-02-03', { minutes: 600 }),
@@ -393,20 +411,18 @@ describe('calculatePayrollDraft — hourly basis', () => {
 		);
 
 		expect(draft.status).toBe('ready');
-		// 599 minutes (119 excess) stays unpaid; 600 and 700 minutes pay the
-		// entire excess at ₹200 (2h + 3h40m = 5h40m → ₹1,133.33). Days never
-		// combine, and 220 excess minutes are not trimmed to the 120 gate.
+		// 119 + 120 + 220 excess minutes = 459 minutes at ₹200/hour = ₹1,530.
 		expect(draft.slip).toMatchObject({
-			total_earnings: 39533.33,
+			total_earnings: 39930,
 			hourly_rate: 200,
 			ot_rate: 200,
-			basis_hours: 197.6667,
+			basis_hours: 199.65,
 			logged_hours: 199.65,
 		});
 		expect(draft.calculation_snapshot?.earnings).toMatchObject({
 			hourly_regular_amount: 38400,
-			hourly_overtime_amount: 1133.33,
-			hourly_total_amount: 39533.33,
+			hourly_overtime_amount: 1530,
+			hourly_total_amount: 39930,
 		});
 	});
 
@@ -1705,6 +1721,20 @@ describe('calculatePayrollDraft — India statutory rules (#511 pinned)', () => 
 		expect(disability.slip).toMatchObject({
 			esic_employee: 180,
 			esic_employer: 780,
+		});
+	});
+
+	it('honors explicit ESIC overrides even above the computed coverage ceiling', () => {
+		const draft = basicWageDraft('2026-11', 90000, {
+			esic_applicable: 1,
+			is_person_with_disability: 0,
+			esic_employee: 675,
+			esic_employer: 2925,
+		});
+		expect(draft.status).toBe('ready');
+		expect(draft.slip).toMatchObject({
+			esic_employee: 675,
+			esic_employer: 2925,
 		});
 	});
 

@@ -35,7 +35,7 @@ name, never a colleague's.
   working day inside employment with no Attendance Record has no Payable
   Days (`null`) and blocks the draft until attendance is recorded — it is
   never assumed present or absent.
-- **Hourly basis and Daily Overtime:** Sum all projects for each day. The first eight hours are regular. When the excess reaches two hours, pay the entire excess at the normal hourly rate. Shorter excess remains recorded but unpaid. Never combine days to qualify. Use the Hourly wage for hourly staff. For monthly staff, divide full Monthly earnings by eight times the full month’s scheduled working days. Pay qualifying overtime on top of monthly earnings. Round each day’s amount to paise, not the intermediate rate.
+- **Hourly basis and Daily Overtime:** For each day, the first eight hours are regular and every minute past eight hours is payable overtime (no two-hour minimum). Never combine days to qualify. Hourly staff earn the explicit Hourly wage for regular and overtime minutes. Monthly staff use the client salary-sheet formula `2 × (Basic + DA) ÷ (days in month × 8)` per overtime hour, with the month's overtime amount rounded half-up to whole rupees (`ROUND(2 × (Basic+DA)/(Total Days×8) × OT Hours, 0)`), paid on top of monthly earnings. Missing Basic + DA evidence blocks that draft (`overtime_basic_da_missing`), never inferred from Monthly earnings. Preview day rows show paise reference amounts; the month total is the whole-rupee payable amount.
 - **Time review first:** project Logged Hours minutes are accepted directly;
   attendance-fallback minutes and missing time price nothing until HR
   confirms them or records a **Confirmed Zero** (Payroll Time Review on the
@@ -120,8 +120,9 @@ Monthly earnings whose components all depend on payment days →
 ₹44,000 × 15/22 = ₹30,000 earnings, before overtime, allowances,
 deductions and any signed Payroll Adjustment.
 
-At ₹200/hour, 9h 59m pays ₹1,600. Exactly 10 hours pays ₹2,000.
-At ₹40,000 monthly earnings with 24 scheduled working days, two overtime hours add ₹416.67.
+At ₹200/hour, 9h 59m pays ₹1,600 regular + ₹396.67 overtime; exactly 10 hours pays ₹2,000.
+At Basic + DA ₹20,650 for a 30-day month with 30 overtime hours, monthly overtime adds
+`ROUND(2 × 20,650 ÷ (30 × 8) × 30, 0)` = ₹5,163 (worked example from the salary-sheet formula).
 
 Historical ADR-0010 worked example (₹26,000 CTC over 208 Basis Hours,
 104 Logged Hours → ₹13,000 gross base) describes those slips only; see
@@ -610,7 +611,8 @@ cutover order and rollback limitations.
   Frappe payroll rules on Accent data; statutory filing files narrowed out
   2026-12-13.
 - [ADR-0006](../../adr/0006-payable-ot-gate-coexists-with-timesheet.md) — the
-  > 2h Payable OT gate is attendance-display only; it never prices a slip.
+  former > 2h Payable OT gate is superseded by the 2026-12-17 client salary-sheet
+  amendment; attendance and payroll now pay every overtime hour past 8h/day.
 - [ADR-0009](../../adr/0009-payroll-slip-figures-are-the-snapshot.md) — a slip's
   figures are its snapshot; readers never re-price it.
 - [ADR-0008](../../adr/0008-payroll-run-lock-and-route-tree.md) — Payroll Run

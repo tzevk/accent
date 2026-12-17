@@ -187,7 +187,7 @@ describe('loadPayrollDraftCalculation', () => {
 		expect(draft.calculation_snapshot?.monthly_preview).toBeNull();
 	});
 
-	it('keeps actual logged hours but pays only qualifying overtime', async () => {
+	it('keeps actual logged hours and pays every overtime minute', async () => {
 		const time = februaryTime();
 		mocks.loadPayrollTime.mockResolvedValue({
 			...time,
@@ -211,13 +211,13 @@ describe('loadPayrollDraftCalculation', () => {
 		);
 
 		expect(draft.status).toBe('ready');
-		// 119 excess minutes stay recorded in Logged Hours but are unpaid;
-		// the retired ₹900 Overtime rate is ignored in favour of ₹200.
+		// 119 excess minutes are paid; the retired ₹900 Overtime rate is
+		// ignored in favour of ₹200/hour.
 		expect(draft.slip).toMatchObject({
-			total_earnings: 38400,
+			total_earnings: 38796.67,
 			hourly_rate: 200,
 			ot_rate: 200,
-			basis_hours: 192,
+			basis_hours: 193.9833,
 			logged_hours: 193.98,
 		});
 	});

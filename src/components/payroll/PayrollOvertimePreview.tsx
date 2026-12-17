@@ -4,14 +4,13 @@
  * from `GET /api/payroll/overtime-preview`.
  *
  * The first 480 minutes (8 hours) of each Timesheet day are regular time.
- * A day's excess is recorded whenever it exists but paid only from two
- * hours: the whole excess then earns the normal hourly wage, while a
- * shorter excess stays unpaid. Days never combine, and a short day never
- * cancels another day's overtime. Paid minutes are regular plus eligible
- * overtime, each priced exactly once, with a combined hourly total.
- * Unreviewed attendance fallback and missing time stay flagged for HR
- * review (candidate amounts are labelled unreviewed), a confirmed zero
- * prices at zero, and a missing wage is named instead of guessed.
+ * Every minute past 480 is eligible overtime. Monthly overtime follows the
+ * client salary sheet: `2 × (Basic + DA) ÷ (days in month × 8)` per hour,
+ * rounded half-up to whole rupees for the month. Hourly agreements pay
+ * overtime at the explicit Hourly wage. Days never combine. Unreviewed
+ * attendance fallback and missing time stay flagged for HR review
+ * (candidate amounts are labelled unreviewed), a confirmed zero prices at
+ * zero, and missing terms are named instead of guessed.
  *
  * This is a read-only preview. It never writes a Payroll Slip and never
  * reprices a recorded one.
@@ -153,7 +152,8 @@ export function PayrollOvertimePreview({
 		preview?.pay_basis === 'monthly'
 			? (preview.pay_terms.monthly_earnings ?? null)
 			: null;
-	const normalHourlyRate = preview?.normal_hourly_rate ?? null;
+	const basicPlusDa = preview?.basic_plus_da ?? null;
+	const overtimeHourlyRate = preview?.overtime_hourly_rate ?? null;
 
 	return (
 		<section
@@ -167,8 +167,9 @@ export function PayrollOvertimePreview({
 				Overtime pay{monthLabel ? ` — ${monthLabel}` : ''}
 			</h3>
 			<p className="mt-1 text-xs text-muted-foreground">
-				Work at least 10 hours in a day to earn overtime. Every hour beyond 8
-				counts at the normal hourly rate.
+				Every hour beyond 8 hours in a day is payable overtime. Monthly OT = 2 ×
+				(Basic + DA) ÷ (days in month × 8) × OT hours, rounded to whole rupees.
+				Hourly staff use their hourly wage.
 			</p>
 
 			{members.length === 0 ? (
@@ -247,19 +248,28 @@ export function PayrollOvertimePreview({
 										</dd>
 									</div>
 								)}
-								{preview.pay_basis === 'monthly' &&
-									(normalHourlyRate !== null || monthlyEarnings !== null) && (
-										<div>
-											<dt className="text-muted-foreground">
-												Normal hourly wage
-											</dt>
-											<dd className="font-semibold text-foreground">
-												{normalHourlyRate !== null
-													? `${formatCurrency(normalHourlyRate)}/hour`
-													: 'Unavailable: scheduled working days unknown'}
-											</dd>
-										</div>
-									)}
+								{preview.pay_basis === 'monthly' && (
+									<div>
+										<dt className="text-muted-foreground">Basic + DA</dt>
+										<dd className="font-semibold text-foreground">
+											{basicPlusDa !== null
+												? formatCurrency(basicPlusDa)
+												: 'Missing'}
+										</dd>
+									</div>
+								)}
+								{preview.pay_basis === 'monthly' && (
+									<div>
+										<dt className="text-muted-foreground">
+											Overtime hourly rate
+										</dt>
+										<dd className="font-semibold text-foreground">
+											{overtimeHourlyRate !== null
+												? `${formatCurrency(overtimeHourlyRate)}/hour`
+												: 'Unavailable: Basic + DA missing'}
+										</dd>
+									</div>
+								)}
 								<div>
 									<dt className="text-muted-foreground">Recorded time</dt>
 									<dd className="font-semibold text-foreground">

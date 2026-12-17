@@ -6,10 +6,12 @@ import type {
 } from '@/app/reports/timesheet-report/data-source';
 import { classifyPayrollTime } from './classify';
 import {
+	basicPlusDaOf,
 	buildOvertimePreview,
+	daysInMonthOf,
 	eligibleOvertimeMinutes,
-	normalHourlyRate,
 	OVERTIME_SPLIT_MINUTES_PER_DAY,
+	overtimeHourlyRate,
 	type OvertimePreviewDayInput,
 } from './overtime';
 import { buildPayrollTimeReview } from './index';
@@ -60,13 +62,13 @@ function hourlyTerms(overrides: Partial<SalaryPayTerms> = {}): SalaryPayTerms {
 function preview(
 	days: OvertimePreviewDayInput[],
 	payTerms: SalaryPayTerms = monthlyTerms(),
-	scheduledDays = 22
+	basicPlusDa: number | null = 31000
 ) {
 	return buildOvertimePreview({
 		month: '2026-03',
 		days,
 		payTerms,
-		scheduledDays,
+		basic_plus_da: basicPlusDa,
 	});
 }
 
@@ -85,64 +87,82 @@ function fallbackDay(candidateMinutes: number): OvertimePreviewDayInput {
 }
 
 describe('eligibleOvertimeMinutes', () => {
-	it('records but does not pay a daily excess below two hours', () => {
+	it('pays every minute past the fixed eight-hour day', () => {
 		expect(eligibleOvertimeMinutes(0)).toBe(0);
 		expect(eligibleOvertimeMinutes(480)).toBe(0);
-		expect(eligibleOvertimeMinutes(481)).toBe(0);
-		expect(eligibleOvertimeMinutes(599)).toBe(0);
+		expect(eligibleOvertimeMinutes(481)).toBe(1);
+		expect(eligibleOvertimeMinutes(599)).toBe(119);
 	});
 
-	it('pays the entire excess from two hours', () => {
+	it('pays the whole excess, with no two-hour minimum', () => {
 		expect(eligibleOvertimeMinutes(600)).toBe(120);
 		expect(eligibleOvertimeMinutes(601)).toBe(121);
 		expect(eligibleOvertimeMinutes(720)).toBe(240);
 	});
 });
 
-describe('normalHourlyRate', () => {
+describe('overtimeHourlyRate', () => {
 	it('uses the Hourly wage for hourly agreements', () => {
-		expect(normalHourlyRate(hourlyTerms(), 22)).toBe(200);
-		expect(normalHourlyRate(hourlyTerms(), undefined)).toBe(200);
-		expect(normalHourlyRate(hourlyTerms({ hourly_wage: 0 }))).toBe(0);
-		expect(normalHourlyRate(hourlyTerms({ hourly_wage: null }))).toBeNull();
-	});
-
-	it('spreads Monthly earnings over scheduled days at eight hours each', () => {
-		const rate = normalHourlyRate(
-			monthlyTerms({ monthly_earnings: 40000 }),
-			22
+		expect(overtimeHourlyRate(hourlyTerms(), null, 31)).toBe(200);
+		expect(overtimeHourlyRate(hourlyTerms(), undefined, 0)).toBe(200);
+		expect(overtimeHourlyRate(hourlyTerms({ hourly_wage: 0 }), null, 31)).toBe(
+			0
 		);
-		expect(rate).not.toBeNull();
-		expect(rate).toBeCloseTo(40000 / (22 * 8), 10);
-		// The rate is not prematurely rounded to paise.
-		expect(rate).not.toBe(227.27);
-	});
-
-	it('needs scheduled working days to derive a monthly rate', () => {
-		expect(normalHourlyRate(monthlyTerms())).toBeNull();
-		expect(normalHourlyRate(monthlyTerms(), 0)).toBeNull();
-		expect(normalHourlyRate(monthlyTerms(), -1)).toBeNull();
-		expect(normalHourlyRate(monthlyTerms(), 22)).toBe(100);
-	});
-
-	it('has no rate without a Pay Basis or Monthly earnings', () => {
-		expect(normalHourlyRate(monthlyTerms({ pay_basis: null }), 22)).toBeNull();
 		expect(
-			normalHourlyRate(monthlyTerms({ monthly_earnings: null }), 22)
+			overtimeHourlyRate(hourlyTerms({ hourly_wage: null }), null, 31)
 		).toBeNull();
+	});
+
+	it('uses 2 × (Basic + DA) ÷ (days in month × 8) for monthly agreements', () => {
+		expect(overtimeHourlyRate(monthlyTerms(), 31000, 31)).toBe(250);
+		// The rate is not prematurely rounded to paise.
+		const rate = overtimeHourlyRate(monthlyTerms(), 20000, 31);
+		expect(rate).not.toBeNull();
+		expect(rate).toBeCloseTo((2 * 20000) / (31 * 8), 10);
+	});
+
+	it('needs Basic + DA and a positive month length for a monthly rate', () => {
+		expect(overtimeHourlyRate(monthlyTerms(), null, 31)).toBeNull();
+		expect(overtimeHourlyRate(monthlyTerms(), 0, 31)).toBeNull();
+		expect(overtimeHourlyRate(monthlyTerms(), 31000, 0)).toBeNull();
+		expect(overtimeHourlyRate(monthlyTerms(), 31000, undefined)).toBeNull();
+	});
+
+	it('has no rate without a Pay Basis', () => {
+		expect(
+			overtimeHourlyRate(monthlyTerms({ pay_basis: null }), 31000, 31)
+		).toBeNull();
+	});
+});
+
+describe('basicPlusDaOf and daysInMonthOf', () => {
+	it('reads separate Basic and DA first, then legacy combined Basic + DA', () => {
+		expect(basicPlusDaOf({ basic: 15000, da: 5000 })).toBe(20000);
+		expect(basicPlusDaOf({ basic: '15000.50', da: '5000.25' })).toBe(20000.75);
+		expect(basicPlusDaOf({ basic_plus_da: 18000 })).toBe(18000);
+		expect(basicPlusDaOf({ basic: null, da: null })).toBeNull();
+		expect(basicPlusDaOf({})).toBeNull();
+	});
+
+	it('computes calendar days in the payroll month', () => {
+		expect(daysInMonthOf('2026-02')).toBe(28);
+		expect(daysInMonthOf('2026-03')).toBe(31);
+		expect(daysInMonthOf('2026-04-01')).toBe(30);
+		expect(daysInMonthOf('2028-02')).toBe(29);
+		expect(daysInMonthOf('not-a-month')).toBe(0);
 	});
 });
 
 describe('buildOvertimePreview daily eligibility', () => {
 	it.each([
 		[480, 0, 1600],
-		[540, 0, 1600],
-		[599, 0, 1600],
+		[540, 60, 1800],
+		[599, 119, 1996.67],
 		[600, 120, 2000],
 		[630, 150, 2100],
 		[720, 240, 2400],
 	])(
-		'prices %i recorded minutes at the normal wage',
+		'prices %i recorded minutes at the hourly wage',
 		(minutes, eligible, total) => {
 			const result = preview(
 				[dayInput({ date: '2026-03-02', minutes })],
@@ -161,8 +181,8 @@ describe('buildOvertimePreview daily eligibility', () => {
 			),
 			hourlyTerms()
 		);
-		expect(result.totals.overtime_minutes).toBe(0);
-		expect(result.totals.total_amount).toBe(3200);
+		expect(result.totals.overtime_minutes).toBe(120);
+		expect(result.totals.total_amount).toBe(3600);
 	});
 	it('splits at a fixed 480 minutes regardless of the profile standard day', () => {
 		expect(OVERTIME_SPLIT_MINUTES_PER_DAY).toBe(480);
@@ -209,32 +229,35 @@ describe('buildOvertimePreview daily eligibility', () => {
 		expect(result.ready).toBe(true);
 	});
 
-	it('leaves 8h01 recorded but unpaid', () => {
+	it('pays from the first minute past eight hours', () => {
 		const result = preview([dayInput({ date: '2026-03-02', minutes: 481 })]);
 		expect(result.days[0].minutes).toBe(481);
 		expect(result.days[0].regular_minutes).toBe(480);
-		expect(result.days[0].overtime_minutes).toBe(0);
-		expect(result.days[0].overtime_amount).toBe(0);
-		expect(result.totals.overtime_minutes).toBe(0);
+		expect(result.days[0].overtime_minutes).toBe(1);
+		expect(result.days[0].overtime_amount).toBe(4.17);
+		expect(result.totals.overtime_minutes).toBe(1);
 		expect(result.totals.known_minutes).toBe(481);
-		expect(result.totals.payable_minutes).toBe(480);
+		expect(result.totals.payable_minutes).toBe(481);
+		expect(result.totals.overtime_amount).toBe(4);
 	});
 
-	it('pays from exactly two hours of excess', () => {
+	it('pays every excess with no two-hour minimum', () => {
 		const below = preview([dayInput({ date: '2026-03-02', minutes: 599 })]);
-		expect(below.days[0].overtime_minutes).toBe(0);
+		expect(below.days[0].overtime_minutes).toBe(119);
+		expect(below.days[0].overtime_amount).toBe(495.83);
+		expect(below.totals.overtime_amount).toBe(496);
 
 		const at = preview([dayInput({ date: '2026-03-02', minutes: 600 })]);
 		expect(at.days[0].overtime_minutes).toBe(120);
-		// 2h at ₹100/hour normal rate.
-		expect(at.days[0].overtime_amount).toBe(200);
+		expect(at.days[0].overtime_amount).toBe(500);
+		expect(at.totals.overtime_amount).toBe(500);
 	});
 
-	it('prices every minute of excess past the threshold', () => {
+	it('prices every minute of excess at the sheet rate', () => {
 		const result = preview([dayInput({ date: '2026-03-02', minutes: 601 })]);
 		expect(result.days[0].overtime_minutes).toBe(121);
-		// 121 minutes at ₹100/hour = ₹201.666… → ₹201.67.
-		expect(result.days[0].overtime_amount).toBe(201.67);
+		expect(result.days[0].overtime_amount).toBe(504.17);
+		expect(result.totals.overtime_amount).toBe(504);
 	});
 
 	it('does not let a shorter next day cancel overtime (no monthly netting)', () => {
@@ -244,7 +267,7 @@ describe('buildOvertimePreview daily eligibility', () => {
 		]);
 		expect(result.totals.regular_minutes).toBe(720);
 		expect(result.totals.overtime_minutes).toBe(120);
-		expect(result.totals.overtime_amount).toBe(200);
+		expect(result.totals.overtime_amount).toBe(500);
 	});
 
 	it('sums split projects on one Timesheet day before splitting', () => {
@@ -336,12 +359,12 @@ describe('buildOvertimePreview daily eligibility', () => {
 			employee: review.employee,
 			days: review.days,
 			payTerms: monthlyTerms(),
-			scheduledDays: 22,
+			basic_plus_da: 31000,
 		});
 		expect(result.days[0].minutes).toBe(600);
 		expect(result.days[0].projects).toHaveLength(2);
 		expect(result.days[0].overtime_minutes).toBe(120);
-		expect(result.totals.overtime_amount).toBe(200);
+		expect(result.totals.overtime_amount).toBe(500);
 	});
 });
 
@@ -372,11 +395,11 @@ describe('buildOvertimePreview candidates', () => {
 		);
 	});
 
-	it('applies the same two-hour threshold to candidate overtime', () => {
+	it('uses the same no-minimum eligibility for candidate overtime', () => {
 		const below = preview([fallbackDay(599)], hourlyTerms());
-		expect(below.days[0].candidate_overtime_minutes).toBe(0);
-		expect(below.days[0].candidate_overtime_amount).toBeNull();
-		expect(below.totals.candidate_overtime_minutes).toBe(0);
+		expect(below.days[0].candidate_overtime_minutes).toBe(119);
+		expect(below.days[0].candidate_overtime_amount).toBe(396.67);
+		expect(below.totals.candidate_overtime_minutes).toBe(119);
 
 		const at = preview([fallbackDay(600)], hourlyTerms());
 		expect(at.days[0].candidate_overtime_minutes).toBe(120);
@@ -385,24 +408,24 @@ describe('buildOvertimePreview candidates', () => {
 });
 
 describe('buildOvertimePreview blockers', () => {
-	it('blocks monthly overtime when scheduled working days are missing', () => {
+	it('blocks monthly overtime when Basic + DA evidence is missing', () => {
 		const result = buildOvertimePreview({
 			month: '2026-03',
 			days: [dayInput({ date: '2026-03-02', minutes: 600 })],
 			payTerms: monthlyTerms(),
 		});
-		expect(result.normal_hourly_rate).toBeNull();
+		expect(result.overtime_hourly_rate).toBeNull();
 		expect(result.days[0].overtime_amount).toBeNull();
 		expect(result.totals.overtime_amount).toBeNull();
 		expect(result.ready).toBe(false);
 		expect(result.blockers).toEqual(
 			expect.arrayContaining([
-				expect.objectContaining({ code: 'scheduled_days_missing' }),
+				expect.objectContaining({ code: 'overtime_basic_da_missing' }),
 			])
 		);
 	});
 
-	it('needs no scheduled days when there is no overtime', () => {
+	it('needs no Basic + DA evidence when there is no overtime', () => {
 		const result = buildOvertimePreview({
 			month: '2026-03',
 			days: [dayInput({ date: '2026-03-02', minutes: 480 })],
@@ -411,23 +434,23 @@ describe('buildOvertimePreview blockers', () => {
 		expect(result.totals.overtime_amount).toBe(0);
 		expect(
 			result.blockers.some(
-				(blocker) => blocker.code === 'scheduled_days_missing'
+				(blocker) => blocker.code === 'overtime_basic_da_missing'
 			)
 		).toBe(false);
 		expect(result.ready).toBe(true);
 	});
 
-	it('prices hourly overtime without scheduled days', () => {
+	it('prices hourly overtime without Basic + DA', () => {
 		const result = buildOvertimePreview({
 			month: '2026-03',
 			days: [dayInput({ date: '2026-03-02', minutes: 600 })],
 			payTerms: hourlyTerms(),
 		});
-		expect(result.normal_hourly_rate).toBe(200);
+		expect(result.overtime_hourly_rate).toBe(200);
 		expect(result.totals.overtime_amount).toBe(400);
 		expect(
 			result.blockers.some(
-				(blocker) => blocker.code === 'scheduled_days_missing'
+				(blocker) => blocker.code === 'overtime_basic_da_missing'
 			)
 		).toBe(false);
 	});
@@ -442,7 +465,7 @@ describe('buildOvertimePreview blockers', () => {
 				(blocker) => blocker.code === 'overtime_rate_missing'
 			)
 		).toBe(false);
-		expect(result.totals.overtime_amount).toBe(200);
+		expect(result.totals.overtime_amount).toBe(500);
 	});
 
 	it('names missing pay-basis terms for each basis', () => {
@@ -501,16 +524,16 @@ describe('buildOvertimePreview blockers', () => {
 });
 
 describe('buildOvertimePreview payable totals', () => {
-	it('counts only paid time in payable hours', () => {
+	it('counts every worked minute in payable hours', () => {
 		const result = preview([
 			dayInput({ date: '2026-03-02', minutes: 600 }),
 			dayInput({ date: '2026-03-03', minutes: 481 }),
 		]);
 		expect(result.totals.regular_minutes).toBe(960);
-		expect(result.totals.overtime_minutes).toBe(120);
+		expect(result.totals.overtime_minutes).toBe(121);
 		expect(result.totals.known_minutes).toBe(1081);
-		expect(result.totals.payable_minutes).toBe(1080);
-		expect(result.totals.payable_hours).toBe(18);
+		expect(result.totals.payable_minutes).toBe(1081);
+		expect(result.totals.payable_hours).toBe(18.0167);
 	});
 
 	it('rounds each day half-up to paise and sums the rounded days', () => {
@@ -550,20 +573,26 @@ describe('buildOvertimePreview payable totals', () => {
 		expect(result.totals.total_amount).toBe(2000);
 	});
 
-	it('exposes the unrounded normal hourly rate on the preview', () => {
-		expect(preview([dayInput({ date: '2026-03-02' })]).normal_hourly_rate).toBe(
-			100
+	it('exposes the unrounded overtime hourly rate and evidence on the preview', () => {
+		const monthly = preview(
+			[dayInput({ date: '2026-03-02' })],
+			monthlyTerms(),
+			20000
 		);
+		expect(monthly.overtime_hourly_rate).toBeCloseTo(
+			(2 * 20000) / (31 * 8),
+			10
+		);
+		expect(monthly.basic_plus_da).toBe(20000);
+		expect(monthly.days_in_month).toBe(31);
 		expect(
 			preview([dayInput({ date: '2026-03-02' })], hourlyTerms())
-				.normal_hourly_rate
+				.overtime_hourly_rate
 		).toBe(200);
 		expect(
-			preview(
-				[dayInput({ date: '2026-03-02' })],
-				monthlyTerms({ monthly_earnings: 40000 })
-			).normal_hourly_rate
-		).toBeCloseTo(40000 / (22 * 8), 10);
+			preview([dayInput({ date: '2026-03-02' })], monthlyTerms(), 31000)
+				.overtime_hourly_rate
+		).toBe(250);
 	});
 });
 
@@ -651,6 +680,6 @@ describe('buildOvertimePreview hourly earnings', () => {
 		expect(result.days[0].total_amount).toBeNull();
 		expect(result.totals.total_amount).toBeNull();
 		// Monthly overtime stays separately priced on top of day earnings.
-		expect(result.totals.overtime_amount).toBe(200);
+		expect(result.totals.overtime_amount).toBe(500);
 	});
 });
