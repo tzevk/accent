@@ -324,6 +324,18 @@ describe('EmployeeHub', () => {
 				if (url === '/api/employees' && init?.method === 'POST') {
 					return response({ success: true, data: { id: 3, ...employees[0] } });
 				}
+				if (
+					/^\/api\/employees\/[^/?]+$/.test(url) &&
+					(!init?.method || init.method === 'GET')
+				) {
+					const employeeId = decodeURIComponent(url.split('/').pop() || '');
+					const employee = employees.find(
+						(item) => String(item.id) === employeeId
+					);
+					return employee
+						? response({ success: true, data: employee })
+						: response({ success: false, error: 'Employee not found' }, false);
+				}
 
 				if (url.startsWith('/api/employees?id=') && init?.method === 'PUT') {
 					const employeeId = new URL(url, 'http://localhost').searchParams.get(
@@ -434,6 +446,63 @@ describe('EmployeeHub', () => {
 			);
 		});
 		expect(await screen.findByAltText('Employee profile')).toBeVisible();
+	});
+
+	it('opens the linked employee edit page from ?edit= on refresh', async () => {
+		renderHub('?edit=1');
+
+		expect(await screen.findByLabelText(/First Name/)).toHaveValue('Alice');
+		expect(
+			screen.getByRole('button', { name: 'Back to Employees' })
+		).toBeVisible();
+		expect(window.location.search).toBe('?edit=1');
+	});
+
+	it('writes and clears the employee edit URL while preserving the type filter', async () => {
+		renderHub('?type=Payroll');
+		await screen.findByText('Alice Worker');
+
+		fireEvent.click(screen.getByRole('button', { name: 'Edit Alice Worker' }));
+		expect(window.location.search).toBe('?type=Payroll&edit=1');
+
+		fireEvent.click(screen.getByRole('button', { name: 'Back to Employees' }));
+		expect(window.location.search).toBe('?type=Payroll');
+	});
+
+	it('switches a ?view= deep link to the edit URL when Edit is clicked', async () => {
+		renderHub('?view=1');
+
+		const editButton = await screen.findByRole('button', { name: 'Edit' });
+		expect(window.location.search).toBe('?view=1');
+		fireEvent.click(editButton);
+		expect(window.location.search).toBe('?edit=1');
+		expect(screen.getByRole('button', { name: 'Save Employee' })).toBeVisible();
+	});
+
+	it('shows and saves Exit Date from the Attendance & Exit section in edit mode', async () => {
+		renderHub();
+		await screen.findByText('Alice Worker');
+		fireEvent.click(screen.getByRole('button', { name: 'Edit Alice Worker' }));
+		fireEvent.click(screen.getByRole('button', { name: 'Attendance & Exit' }));
+
+		const exitDate = await screen.findByLabelText('Exit Date');
+		expect(exitDate).toBeVisible();
+		fireEvent.change(exitDate, { target: { value: '2026-12-15' } });
+		fireEvent.click(screen.getByRole('button', { name: 'Bank Details' }));
+
+		await waitFor(() => {
+			expect(
+				fetchMock.mock.calls
+					.filter(
+						([url, init]) =>
+							String(url) === '/api/employees?id=1' && init?.method === 'PUT'
+					)
+					.some(
+						([, init]) =>
+							JSON.parse(String(init?.body)).exit_date === '2026-12-15'
+					)
+			).toBe(true);
+		});
 	});
 
 	it('resets employee form and attendance state when selection changes', async () => {

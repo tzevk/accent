@@ -294,8 +294,8 @@ describe('loadPayrollDraftCalculation', () => {
 		expect(draft.status).toBe('ready');
 		expect(draft.slip?.adjustment_amount).toBe(0);
 		expect(
-			adjustmentExecutor.execute.mock.calls.some(([sql]) =>
-				String(sql).includes('payroll_adjustments')
+			adjustmentExecutor.execute.mock.calls.some((call) =>
+				String(call[0]).includes('payroll_adjustments')
 			)
 		).toBe(false);
 	});
@@ -481,6 +481,61 @@ describe('loadPayrollDraftCalculation', () => {
 			confirmed_hours: 160,
 			work_month: '2026-02-01',
 		});
+	});
+
+	it('prices project manhours as deputation hours when no Client Deployment covers the month', async () => {
+		const projectExecutor = {
+			query: vi.fn(async (sql: string) => {
+				if (String(sql).includes('FROM projects')) {
+					return [
+						[
+							{
+								project_id: 13,
+								project_manhours_list: JSON.stringify([
+									{
+										employee_id: '7',
+										source_employee_id: 7,
+										monthly_hours: { feb: 160 },
+									},
+								]),
+							},
+						],
+						undefined,
+					];
+				}
+				return [[], undefined];
+			}),
+		};
+
+		const draft = await loadPayrollDraftCalculation(
+			projectExecutor as never,
+			deployedMember,
+			'2026-02-01'
+		);
+
+		expect(mocks.readClientDeploymentForMonth).toHaveBeenCalledWith(
+			projectExecutor,
+			7,
+			'2026-02'
+		);
+		expect(mocks.loadPayrollTime).not.toHaveBeenCalled();
+		expect(draft.status).toBe('ready');
+		expect(draft.slip).toMatchObject({
+			total_earnings: 40000,
+			net_pay: 40000,
+			hourly_rate: 250,
+			logged_hours: 160,
+		});
+		expect(draft.calculation_snapshot?.deputation).toMatchObject({
+			deployment_id: 13,
+			project_id: 13,
+			report_id: 13,
+			confirmed_hours: 160,
+			work_month: '2026-02-01',
+		});
+		expect(draft.calculation_snapshot?.deputation?.report_fingerprint).toMatch(
+			/^project-manhours:/
+		);
 	});
 
 	it('blocks a deployed month with no client report instead of pricing time (#520)', async () => {

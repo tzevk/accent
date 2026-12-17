@@ -25,7 +25,7 @@ These are not HTTP routes. Their callers are the payroll handlers and tests.
 - `SLIP_VISIBILITY` publishes a slip when its month has no run, or the run is locked. Draft months stay internal.
 - `findMonthSlips` joins employee identity so a leaver or a soft-deleted employee can still be named during finalize or reopen.
 - `summarizeSlipRows` sums the slips' own `slipFigures`, not the contractual `gross` column. It applies the February PT correction. `is_paid` is derived: true only when every slip is paid and at least one slip exists.
-- `loadPayrollRunReadiness` returns `basis: 'live' | 'frozen' | 'legacy'`. `live` reads the current roster; `frozen` reads the saved finalization roster; `legacy` refuses to promise an eligible count. `can_finalize` is a preflight, not the final gate.
+- `loadPayrollRunReadiness` returns `basis: 'live' | 'frozen' | 'legacy'`. `live` reads the current roster; `frozen` reads the saved finalization roster; `legacy` refuses to promise an eligible count. `can_finalize` is a preflight, not the final gate. On the live basis it prices each eligible missing-slip member read-only through `loadPayrollDraftCalculation` and replaces a blocked member's `missing_slip` blocker with its grouped draft blockers and actions, so HR sees the fixes before Generate.
 
 ## Audit writer
 

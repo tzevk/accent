@@ -60,6 +60,10 @@ vi.mock('@/lib/payroll-run-roster', () => ({
 // calls it, but the module must still load under this mock.
 vi.mock('@/server/payroll-drafts', () => ({
 	loadStalePayrollEmployees: vi.fn(async () => []),
+	loadPayrollDraftCalculation: vi.fn(async () => ({
+		status: 'ready',
+		blockers: [],
+	})),
 	findStalePayrollEmployees: vi.fn(() => []),
 	staleReasonForSlip: vi.fn(() => null),
 }));

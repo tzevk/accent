@@ -111,6 +111,23 @@ describe('PayrollSlipDocument — recorded amounts reconcile (#513)', () => {
 		expect(rowTextFor('OTHER DEDUCTIONS')).toContain('175');
 	});
 
+	it('prints the recorded absent days for a partial-month slip, not unpaid days outside employment', () => {
+		render(
+			<PayrollSlipDocument
+				slip={{
+					...FEBRUARY_SLIP,
+					standard_working_days: 25,
+					payable_days: 12,
+					days_absent: 0,
+				}}
+			/>
+		);
+
+		const row = screen.getByText(/ABSENT DAYS/).closest('tr');
+		expect(row?.textContent).toContain('0.0');
+		expect(row?.textContent).not.toContain('13.0');
+	});
+
 	it('shows employer contribution and employer cost from the stored columns', () => {
 		render(<PayrollSlipDocument slip={FEBRUARY_SLIP} />);
 

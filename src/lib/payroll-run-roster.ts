@@ -11,9 +11,10 @@
  *   explicit `exit_date` closes the window inclusively. `created_at` never
  *   determines employment.
  * - Payroll candidates are employees with an active Salary Profile covering
- *   the month, Payroll/Contract employees without one (the missing-profile
- *   gate), and people with the month's Payroll Slip or positive Logged Hours.
- *   Agreement-paid employees are not constrained by Employee Type.
+ *   the month, Payroll/Contract/Deputation employees without one (the
+ *   missing-profile gate), and people with the month's Payroll Slip or
+ *   positive Logged Hours. Agreement-paid employees are not constrained by
+ *   Employee Type.
  * - A candidate who cannot be placed in the month is reported under
  *   `excluded` with the date that excluded them. A known start after the month
  *   or a known exit before it is definite even when the other date is missing;
@@ -1113,8 +1114,13 @@ export function buildPayrollRunRoster(
 	}
 	for (const [employeeId, row] of employees) {
 		const employeeType = text(row.employee_type)?.toLowerCase();
-		if (employeeType === 'payroll' || employeeType === 'contract')
+		if (
+			employeeType === 'payroll' ||
+			employeeType === 'contract' ||
+			employeeType === 'deputation'
+		) {
 			candidates.add(employeeId);
+		}
 	}
 	for (const employeeId of slips) candidates.add(employeeId);
 	for (const [employeeId, row] of evidence) {

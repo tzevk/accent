@@ -179,6 +179,53 @@ describe('PayrollRunRoster', () => {
 		expect(screen.getByText(/Left Before Month/)).toBeTruthy();
 	});
 
+	it('shows draft blockers with their actions instead of a Generate button', () => {
+		render(
+			<PayrollRunRoster
+				readiness={{
+					...liveReadiness,
+					blockers: [
+						{
+							employee_id: 13,
+							employee_code: 'EMP-3',
+							name: 'Tara Menon',
+							pay_stream: 'contract',
+							code: 'missing_attendance',
+							message: 'No attendance record for 2026-10-12',
+							action: 'Record attendance for the missing days.',
+						},
+						{
+							employee_id: 13,
+							employee_code: 'EMP-3',
+							name: 'Tara Menon',
+							pay_stream: 'contract',
+							code: 'income_tax_evidence_missing',
+							message: 'No income-tax evidence or explicit TDS decision',
+							action: 'Record the TDS percentage on the Salary Profile.',
+						},
+					],
+				}}
+				monthLabel="October 2026"
+				onGenerateSlip={vi.fn()}
+			/>
+		);
+
+		expect(
+			screen.getByText(/No attendance record for 2026-10-12/)
+		).toBeTruthy();
+		expect(
+			screen.getByText('Record attendance for the missing days.')
+		).toBeTruthy();
+		expect(
+			screen.getByText('Record the TDS percentage on the Salary Profile.')
+		).toBeTruthy();
+		expect(
+			screen.queryByRole('button', {
+				name: 'Generate Payroll Slip for Tara Menon',
+			})
+		).toBeNull();
+	});
+
 	it('offers a Generate slip button for a missing slip and calls back with the blocker', () => {
 		const onGenerateSlip = vi.fn();
 		render(

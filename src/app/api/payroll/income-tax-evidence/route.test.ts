@@ -23,6 +23,10 @@ vi.mock('@/utils/api-permissions', () => ({
 	PERMISSIONS: { READ: 'read', UPDATE: 'update' },
 }));
 vi.mock('@/server/payroll-drafts', () => ({
+	loadPayrollDraftCalculation: vi.fn(async () => ({
+		status: 'ready',
+		blockers: [],
+	})),
 	taxPeriodStartOf: (month: string) => {
 		const year = Number(month.slice(0, 4));
 		const monthNumber = Number(month.slice(5, 7));

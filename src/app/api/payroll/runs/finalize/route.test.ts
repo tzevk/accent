@@ -48,6 +48,10 @@ vi.mock('@/lib/company-expenditure', () => ({
 // only the under-lock refusal, so the loader is stubbed here.
 vi.mock('@/server/payroll-drafts', () => ({
 	loadStalePayrollEmployees: mocks.mockLoadStalePayrollEmployees,
+	loadPayrollDraftCalculation: vi.fn(async () => ({
+		status: 'ready',
+		blockers: [],
+	})),
 }));
 
 const { POST } = await import('@/app/api/payroll/runs/finalize/route');

@@ -448,6 +448,27 @@ describe('Salary Profile selection', () => {
 		expect(member.salary_ctc_source).toBe('gross_salary');
 	});
 
+	it('includes a Deputation employee without an agreement as missing-profile', () => {
+		const roster = build({
+			employees: [
+				employee({
+					id: 77,
+					employee_id: 'EMP-077',
+					name: 'Deputed Person',
+					employee_type: 'Deputation',
+					joining_date: '2026-01-01',
+				}),
+			],
+		});
+
+		expect(roster.members).toHaveLength(1);
+		expect(roster.members[0]).toMatchObject({
+			employee_id: 77,
+			name: 'Deputed Person',
+			salary_issue: 'salary_profile_missing',
+		});
+	});
+
 	it('does not let a future agreement fill an uncovered historical anchor', () => {
 		const member = onlyMember(
 			build({

@@ -1,6 +1,6 @@
 'use client';
 
-import { useId, useMemo, useState, type FormEvent } from 'react';
+import { useId, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiGet, apiPost } from '@/lib/api-client';
 import {
@@ -280,7 +280,7 @@ export default function DeputationBillingPanel({
 					return next;
 				});
 				setNotice(
-					`Client rate saved effective ${monthLabel(variables.effective_month)}.`
+					`Client rate saved for ${monthLabel(variables.effective_month)}.`
 				);
 			} else {
 				setCloseOpen(false);
@@ -315,7 +315,7 @@ export default function DeputationBillingPanel({
 			setReceiptDateDraft('');
 			setReceiptReferenceDraft('');
 			setNotice(
-				`Client receipt recorded for ${monthLabel(variables.month)} on ${formatDate(variables.receipt_date)} — reference ${variables.reference}. This receipt does not pay the employee.`
+				`Client receipt recorded for ${monthLabel(variables.month)} on ${formatDate(variables.receipt_date)}. This receipt does not pay the employee.`
 			);
 		},
 	});
@@ -338,8 +338,7 @@ export default function DeputationBillingPanel({
 		setNotice(null);
 	}
 
-	function submitReceipt(event: FormEvent<HTMLFormElement>) {
-		event.preventDefault();
+	function submitReceipt() {
 		if (!canSubmitReceipt) return;
 		receiptMutation.mutate({
 			month,
@@ -348,11 +347,7 @@ export default function DeputationBillingPanel({
 		});
 	}
 
-	function submitRate(
-		event: FormEvent<HTMLFormElement>,
-		row: DeputationBillingRow
-	) {
-		event.preventDefault();
+	function submitRate(row: DeputationBillingRow) {
 		const draft = draftRate(rateDrafts, row).trim();
 		if (draft === '') return;
 		const value = Number(draft);
@@ -370,8 +365,7 @@ export default function DeputationBillingPanel({
 	}
 
 	const headingId = `${uid}-heading`;
-	const monthHelpId = `${uid}-month-help`;
-	const blockersHelpId = `${uid}-blockers-help`;
+	const blockersId = `${uid}-blockers`;
 	const canEditRates = permissions.edit_rates && !closed;
 	const canClose = permissions.close && !closed && (close?.can_close ?? false);
 	const totalClientAmount = close?.total_client_amount ?? null;
@@ -379,23 +373,21 @@ export default function DeputationBillingPanel({
 	return (
 		<section
 			aria-labelledby={headingId}
-			className="mb-4 rounded-lg border border-gray-200 bg-white px-4 py-4 shadow-sm"
+			className="mb-4 rounded-lg border border-border bg-card p-4 shadow-sm"
 		>
-			<h3 id={headingId} className="text-sm font-bold text-gray-900">
-				Deputation billing
-			</h3>
-			<p className="mt-1 text-xs text-gray-600">
-				Client rates and the billing close for deployed employees, billed on
-				HR-confirmed client hours. A missing rate or report shows as unavailable
-				— never as zero — and blocks closing. Finance closing freezes the hours,
-				rates and amounts for the month; it does not create an invoice.
-			</p>
-
-			<div className="mt-3 flex flex-wrap items-end gap-3">
+			<div className="flex flex-wrap items-end justify-between gap-3">
+				<div>
+					<h3 id={headingId} className="text-sm font-semibold text-foreground">
+						Deputation billing
+					</h3>
+					<p className="mt-0.5 text-xs text-muted-foreground">
+						Client rates and monthly close for HR-confirmed hours.
+					</p>
+				</div>
 				<div>
 					<label
 						htmlFor={`${uid}-month`}
-						className="mb-1 block text-xs font-medium text-gray-700"
+						className="mb-1 block text-xs text-muted-foreground"
 					>
 						Billing work month
 					</label>
@@ -403,13 +395,9 @@ export default function DeputationBillingPanel({
 						id={`${uid}-month`}
 						type="month"
 						value={month}
-						aria-describedby={monthHelpId}
 						onChange={(event) => changeMonth(event.target.value)}
-						className="rounded border border-gray-300 px-2 py-1.5 text-sm"
+						className="h-9 rounded-md border border-input bg-background px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
 					/>
-					<p id={monthHelpId} className="mt-1 text-[11px] text-gray-500">
-						Rates you save and any close apply to this work month.
-					</p>
 				</div>
 			</div>
 
@@ -431,7 +419,7 @@ export default function DeputationBillingPanel({
 			)}
 
 			{billingQuery.isPending && (
-				<p role="status" className="mt-3 text-xs text-gray-600">
+				<p role="status" className="mt-3 text-xs text-muted-foreground">
 					Loading deputation billing…
 				</p>
 			)}
@@ -460,13 +448,13 @@ export default function DeputationBillingPanel({
 					Billing closed for{' '}
 					<time dateTime={`${month}-01`}>{monthLabel(month)}</time>
 					{close?.closed_at ? ` on ${formatDateTime(close.closed_at)}` : ''}.
-					Hours, client rates and amounts below are frozen; later corrections
-					need manual billing adjustments.
+					Hours, client rates and amounts are frozen.
 				</p>
 			)}
 
 			{payload && !closed && blockers.length > 0 && (
 				<div
+					id={blockersId}
 					role="status"
 					className="mt-3 rounded border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900"
 				>
@@ -488,46 +476,47 @@ export default function DeputationBillingPanel({
 			)}
 
 			{payload && rows.length === 0 && (
-				<p className="mt-3 text-xs text-gray-600">
-					No client deployments bill {monthLabel(month)}.
+				<p className="mt-3 text-xs text-muted-foreground">
+					No deployments bill {monthLabel(month)}. Add one in Client deployments
+					or choose another month.
 				</p>
 			)}
 
 			{payload && rows.length > 0 && (
-				<div className="mt-3 overflow-x-auto">
+				<div className="mt-3 overflow-x-auto rounded-md border border-border">
 					<table className="w-full border-collapse text-xs">
 						<caption className="sr-only">
 							Deputation billing for {monthLabel(month)}
 						</caption>
 						<thead>
-							<tr className="bg-purple-50">
+							<tr className="bg-muted/50">
 								<th
 									scope="col"
-									className="border-b border-gray-200 px-2 py-1.5 text-left font-semibold text-gray-700"
+									className="border-b border-border px-3 py-2 text-left font-medium text-muted-foreground"
 								>
 									Employee
 								</th>
 								<th
 									scope="col"
-									className="border-b border-gray-200 px-2 py-1.5 text-left font-semibold text-gray-700"
+									className="border-b border-border px-3 py-2 text-left font-medium text-muted-foreground"
 								>
-									Client hours
+									Hours
 								</th>
 								<th
 									scope="col"
-									className="border-b border-gray-200 px-2 py-1.5 text-left font-semibold text-gray-700"
+									className="border-b border-border px-3 py-2 text-left font-medium text-muted-foreground"
 								>
-									Report state
+									Status
 								</th>
 								<th
 									scope="col"
-									className="border-b border-gray-200 px-2 py-1.5 text-left font-semibold text-gray-700"
+									className="border-b border-border px-3 py-2 text-left font-medium text-muted-foreground"
 								>
 									Client rate
 								</th>
 								<th
 									scope="col"
-									className="border-b border-gray-200 px-2 py-1.5 text-left font-semibold text-gray-700"
+									className="border-b border-border px-3 py-2 text-left font-medium text-muted-foreground"
 								>
 									Client amount
 								</th>
@@ -535,19 +524,19 @@ export default function DeputationBillingPanel({
 									<>
 										<th
 											scope="col"
-											className="border-b border-gray-200 px-2 py-1.5 text-left font-semibold text-gray-700"
+											className="border-b border-border px-3 py-2 text-left font-medium text-muted-foreground"
 										>
 											Wage rate
 										</th>
 										<th
 											scope="col"
-											className="border-b border-gray-200 px-2 py-1.5 text-left font-semibold text-gray-700"
+											className="border-b border-border px-3 py-2 text-left font-medium text-muted-foreground"
 										>
 											Employee cost
 										</th>
 										<th
 											scope="col"
-											className="border-b border-gray-200 px-2 py-1.5 text-left font-semibold text-gray-700"
+											className="border-b border-border px-3 py-2 text-left font-medium text-muted-foreground"
 										>
 											Margin
 										</th>
@@ -562,16 +551,16 @@ export default function DeputationBillingPanel({
 								const inputId = `${uid}-rate-${row.deployment_id}`;
 								return (
 									<tr key={row.deployment_id}>
-										<td className="border-b border-gray-100 px-2 py-1.5">
+										<td className="border-b border-border/60 px-3 py-2 text-foreground">
 											<span>{title}</span>
 											{row.employee_code && row.name ? (
-												<span className="text-gray-500">
+												<span className="text-muted-foreground">
 													{' '}
 													({row.employee_code})
 												</span>
 											) : null}
 										</td>
-										<td className="border-b border-gray-100 px-2 py-1.5">
+										<td className="border-b border-border/60 px-3 py-2 text-foreground">
 											{row.hours === null ? (
 												<span className="font-medium text-amber-700">
 													Missing
@@ -580,15 +569,12 @@ export default function DeputationBillingPanel({
 												`${row.hours} hours`
 											)}
 										</td>
-										<td className="border-b border-gray-100 px-2 py-1.5">
+										<td className="border-b border-border/60 px-3 py-2 text-foreground">
 											{stateText(row)}
 										</td>
-										<td className="border-b border-gray-100 px-2 py-1.5">
+										<td className="border-b border-border/60 px-3 py-2">
 											{canEditRates ? (
-												<form
-													onSubmit={(event) => submitRate(event, row)}
-													className="flex flex-wrap items-center gap-2"
-												>
+												<div className="flex flex-wrap items-center gap-2">
 													<label htmlFor={inputId} className="sr-only">
 														Client rate for {title}
 													</label>
@@ -609,24 +595,11 @@ export default function DeputationBillingPanel({
 																[row.deployment_id]: event.target.value,
 															}))
 														}
-														className="w-28 rounded border border-gray-300 px-2 py-1.5 text-sm"
+														className="h-8 w-28 rounded-md border border-input bg-background px-2 text-right text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
 													/>
-													{row.client_rate === null && (
-														<span className="text-amber-700">Missing rate</span>
-													)}
-													{row.rate_effective_month &&
-														row.client_rate !== null && (
-															<span className="text-gray-500">
-																from{' '}
-																<time
-																	dateTime={`${row.rate_effective_month}-01`}
-																>
-																	{monthLabel(row.rate_effective_month)}
-																</time>
-															</span>
-														)}
 													<Button
-														type="submit"
+														type="button"
+														onClick={() => submitRate(row)}
 														size="sm"
 														variant="outline"
 														disabled={
@@ -636,7 +609,19 @@ export default function DeputationBillingPanel({
 													>
 														Save rate
 													</Button>
-												</form>
+													{row.client_rate === null ? (
+														<span className="text-xs text-amber-700">
+															Missing rate
+														</span>
+													) : row.rate_effective_month ? (
+														<span className="text-xs text-muted-foreground">
+															From{' '}
+															<time dateTime={`${row.rate_effective_month}-01`}>
+																{monthLabel(row.rate_effective_month)}
+															</time>
+														</span>
+													) : null}
+												</div>
 											) : row.client_rate === null ? (
 												<span className="font-medium text-amber-700">
 													Unavailable
@@ -645,7 +630,7 @@ export default function DeputationBillingPanel({
 												formatCurrency(row.client_rate)
 											)}
 										</td>
-										<td className="border-b border-gray-100 px-2 py-1.5">
+										<td className="border-b border-border/60 px-3 py-2 text-foreground">
 											{row.client_amount === null ? (
 												<span
 													className="font-medium text-amber-700"
@@ -659,7 +644,7 @@ export default function DeputationBillingPanel({
 										</td>
 										{showPrivileged && (
 											<>
-												<td className="border-b border-gray-100 px-2 py-1.5">
+												<td className="border-b border-border/60 px-3 py-2 text-foreground">
 													{row.wage_rate == null ? (
 														<span title="Wage rate unavailable — not zero.">
 															Unavailable
@@ -668,7 +653,7 @@ export default function DeputationBillingPanel({
 														formatCurrency(row.wage_rate)
 													)}
 												</td>
-												<td className="border-b border-gray-100 px-2 py-1.5">
+												<td className="border-b border-border/60 px-3 py-2 text-foreground">
 													{row.employee_cost == null ? (
 														<span title="Employee cost unavailable — not zero.">
 															Unavailable
@@ -677,7 +662,7 @@ export default function DeputationBillingPanel({
 														formatCurrency(row.employee_cost)
 													)}
 												</td>
-												<td className="border-b border-gray-100 px-2 py-1.5">
+												<td className="border-b border-border/60 px-3 py-2 text-foreground">
 													{row.margin == null ? (
 														<span title="Margin unavailable — not zero.">
 															Unavailable
@@ -696,39 +681,41 @@ export default function DeputationBillingPanel({
 				</div>
 			)}
 
-			{payload && (
-				<div className="mt-3 flex flex-wrap items-center gap-x-6 gap-y-2 text-xs text-gray-700">
+			{payload && rows.length > 0 && (
+				<div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-muted-foreground">
 					<span>
-						Total hours:{' '}
+						Total hours{' '}
 						{close?.total_hours === null || close?.total_hours === undefined ? (
 							<span
-								className="font-semibold text-amber-700"
+								className="font-medium text-amber-700"
 								title="Unavailable while any hours are missing or unconfirmed — not zero."
 							>
 								Unavailable
 							</span>
 						) : (
-							<span className="font-semibold">{close.total_hours}</span>
+							<span className="font-medium text-foreground">
+								{close.total_hours}
+							</span>
 						)}
 					</span>
 					<span>
-						Total client amount:{' '}
+						Client amount{' '}
 						{totalClientAmount === null ? (
 							<span
-								className="font-semibold text-amber-700"
+								className="font-medium text-amber-700"
 								title="Unavailable while any hours or client rate are missing — not zero."
 							>
 								Unavailable
 							</span>
 						) : (
-							<span className="font-semibold">
+							<span className="font-medium text-foreground">
 								{formatCurrency(totalClientAmount)}
 							</span>
 						)}
 					</span>
 					<span>
-						Rows:{' '}
-						<span className="font-semibold">
+						Rows{' '}
+						<span className="font-medium text-foreground">
 							{close?.row_count ?? rows.length}
 						</span>
 					</span>
@@ -739,36 +726,30 @@ export default function DeputationBillingPanel({
 								size="sm"
 								disabled={!canClose || busy}
 								aria-describedby={
-									blockers.length > 0 ? blockersHelpId : undefined
+									!canClose && blockers.length > 0 ? blockersId : undefined
 								}
 								onClick={() => setCloseOpen(true)}
 							>
 								Close billing for {monthLabel(month)}
 							</Button>
-							{blockers.length > 0 && (
-								<span id={blockersHelpId} className="ml-2 text-amber-700">
-									Resolve the items above to close.
-								</span>
-							)}
 						</span>
 					)}
 				</div>
 			)}
 
-			{payload && (
-				<div className="mt-4 border-t border-gray-200 pt-3">
-					<h4 className="text-xs font-bold text-gray-900">
+			{payload && (rows.length > 0 || receiptRecorded) && (
+				<div className="mt-4 border-t border-border pt-4">
+					<h4 className="text-sm font-semibold text-foreground">
 						Client payment receipt
 					</h4>
-					<p className="mt-1 text-xs text-gray-600">
-						Full client receipt for {monthLabel(month)}. Recording it makes
-						finalized deputation slips eligible for HR&apos;s separate payout —
-						recording the receipt does not pay the employee, and it does not
-						change any billing amount above.
+					<p className="mt-0.5 text-xs text-muted-foreground">
+						Recording the full client receipt makes finalized deputation slips
+						eligible for payout; recording the receipt does not pay the
+						employee.
 					</p>
 
 					{receiptQuery.isPending && (
-						<p role="status" className="mt-2 text-xs text-gray-600">
+						<p role="status" className="mt-2 text-xs text-muted-foreground">
 							Loading client receipt…
 						</p>
 					)}
@@ -812,20 +793,17 @@ export default function DeputationBillingPanel({
 					)}
 
 					{receipt && !receiptRecorded && (
-						<p className="mt-2 text-xs text-gray-700">
+						<p className="mt-2 text-xs text-muted-foreground">
 							Client receipt not recorded yet for {monthLabel(month)}.
 						</p>
 					)}
 
 					{canRecordReceipt && (
-						<form
-							onSubmit={submitReceipt}
-							className="mt-3 flex flex-wrap items-end gap-3"
-						>
+						<div className="mt-3 flex flex-wrap items-end gap-3">
 							<div>
 								<label
 									htmlFor={`${uid}-receipt-date`}
-									className="mb-1 block text-xs font-medium text-gray-700"
+									className="mb-1 block text-xs text-muted-foreground"
 								>
 									Client receipt date
 								</label>
@@ -836,13 +814,13 @@ export default function DeputationBillingPanel({
 									autoComplete="off"
 									value={receiptDateDraft}
 									onChange={(event) => setReceiptDateDraft(event.target.value)}
-									className="rounded border border-gray-300 px-2 py-1.5 text-sm"
+									className="h-9 rounded-md border border-input bg-background px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
 								/>
 							</div>
 							<div>
 								<label
 									htmlFor={`${uid}-receipt-reference`}
-									className="mb-1 block text-xs font-medium text-gray-700"
+									className="mb-1 block text-xs text-muted-foreground"
 								>
 									Client receipt reference
 								</label>
@@ -856,17 +834,17 @@ export default function DeputationBillingPanel({
 									onChange={(event) =>
 										setReceiptReferenceDraft(event.target.value)
 									}
-									className="rounded border border-gray-300 px-2 py-1.5 text-sm"
+									className="h-9 rounded-md border border-input bg-background px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
 								/>
 							</div>
 							<Button
-								type="submit"
-								size="sm"
+								type="button"
+								onClick={submitReceipt}
 								disabled={receiptBusy || !canSubmitReceipt}
 							>
 								Record client receipt
 							</Button>
-						</form>
+						</div>
 					)}
 
 					{receiptMutationError && (
@@ -912,10 +890,9 @@ export default function DeputationBillingPanel({
 				}
 			>
 				<p className="text-sm text-muted-foreground">
-					This freezes the confirmed hours, client rates and client amounts
-					below for {monthLabel(month)}. Closing billing does not create an
-					invoice. Rates for this month can no longer be changed afterwards;
-					later corrections need manual billing adjustments.
+					This freezes the confirmed hours, client rates and client amounts for{' '}
+					{monthLabel(month)}. It does not create an invoice, and later rate
+					changes need a manual adjustment.
 				</p>
 				<div className="mt-4 overflow-x-auto">
 					<table className="w-full border-collapse text-xs">

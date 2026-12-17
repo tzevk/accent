@@ -1,9 +1,10 @@
 'use client';
 
-import { useId, useMemo, useState, type FormEvent } from 'react';
+import { useId, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiGet, apiPost } from '@/lib/api-client';
 import { formatMonth } from '@/lib/format';
+import { Button } from '@/components/ui/button';
 import LegacyManhoursReview from './LegacyManhoursReview';
 
 /**
@@ -16,10 +17,10 @@ import LegacyManhoursReview from './LegacyManhoursReview';
  * confirm action is rendered only when the server says the caller holds
  * `payroll:update`. The legacy manhours grid below this panel is untouched;
  * its rows stay exactly as they were. Dated client rates and the Finance
- * billing close live in the deputation billing panel below this one (#521).
- * Legacy manhours adoption (#523) renders as a sibling below this panel:
- * preserved rows stay untouched there too, and adoption invalidates this
- * panel's and the billing panel's queries.
+ * billing close belong to DeputationBillingPanel (#521), which is not
+ * mounted in this tab. Legacy manhours adoption (#523) renders as a sibling
+ * below this panel: preserved rows stay untouched there too, and adoption
+ * invalidates this panel's and the billing panel's queries.
  */
 
 interface ExpectedClientMonth {
@@ -105,10 +106,22 @@ function monthLabel(monthKey: string): string {
 }
 
 function stateText(row: ExpectedClientMonth): string {
-	if (row.state === 'missing') return 'Missing — no report recorded';
+	if (row.state === 'missing') return 'Missing';
 	if (row.state === 'confirmed') return 'Confirmed';
-	return 'Unconfirmed — awaiting HR confirmation';
+	return 'Unconfirmed';
 }
+
+function deploymentPeriod(deployment: ClientDeploymentSummary): string {
+	const start = monthLabel(deployment.start_month);
+	if (!deployment.end_month) return `Deployed ${start} – ongoing`;
+	if (deployment.start_month === deployment.end_month) {
+		return `Deployed ${start}`;
+	}
+	return `Deployed ${start} – ${monthLabel(deployment.end_month)}`;
+}
+
+const inputClass =
+	'h-9 rounded-md border border-input bg-background px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring';
 
 function firstOpenMonth(deployment: ClientDeploymentSummary): string {
 	const missing = deployment.expected_months.find(
@@ -201,11 +214,9 @@ export default function ClientDeploymentsPanel({
 					delete next[variables.deployment_id];
 					return next;
 				});
-				setNotice(
-					'Client hours recorded. HR confirmation is still required before payroll or billing use.'
-				);
+				setNotice('Client hours saved. Waiting for HR confirmation.');
 			} else {
-				setNotice('Monthly report confirmed.');
+				setNotice('Client hours confirmed.');
 			}
 		},
 		onError: () => {
@@ -217,11 +228,10 @@ export default function ClientDeploymentsPanel({
 		postMutation.error instanceof Error
 			? postMutation.error.message
 			: postMutation.isError
-				? 'The request could not be completed. Try again.'
+				? "Couldn't save changes. Try again."
 				: null;
 
-	function submitCreate(event: FormEvent<HTMLFormElement>) {
-		event.preventDefault();
+	function submitCreate() {
 		const employeeId = Number(newEmployeeId);
 		if (!Number.isInteger(employeeId) || employeeId <= 0) return;
 		postMutation.mutate({
@@ -232,11 +242,7 @@ export default function ClientDeploymentsPanel({
 		});
 	}
 
-	function submitRecord(
-		event: FormEvent<HTMLFormElement>,
-		deployment: ClientDeploymentSummary
-	) {
-		event.preventDefault();
+	function submitRecord(deployment: ClientDeploymentSummary) {
 		const draft = recordDrafts[deployment.deployment_id] ?? {
 			month: firstOpenMonth(deployment),
 			hours: '',
@@ -251,26 +257,21 @@ export default function ClientDeploymentsPanel({
 	}
 
 	const headingId = `${uid}-heading`;
-	const createHelpId = `${uid}-create-help`;
+	const createHeadingId = `${uid}-create-heading`;
 	const busy = postMutation.isPending;
 
 	return (
 		<>
 			<section
 				aria-labelledby={headingId}
-				className="mb-4 rounded-lg border border-gray-200 bg-white px-4 py-4 shadow-sm"
+				className="mb-4 rounded-lg border border-border bg-card p-4 shadow-sm"
 			>
-				<h3 id={headingId} className="text-sm font-bold text-gray-900">
-					Client deployments &amp; confirmed hours
+				<h3 id={headingId} className="text-sm font-semibold text-foreground">
+					Client deployments
 				</h3>
-				<p className="mt-1 text-xs text-gray-600">
-					Record the client&apos;s monthly hours for each deployed employee.
-					Every month in a deployment needs a report — enter 0 for a genuine
-					zero — and HR confirms each report before it is used. Missing months
-					stay listed until a report is recorded, and hours for a finalized
-					payroll month cannot be changed. Client rates and the Finance billing
-					close are handled in the deputation billing panel below; the legacy
-					manhours rows further below are unchanged.
+				<p className="mt-0.5 text-xs text-muted-foreground">
+					Record each client&apos;s monthly hours. HR confirms each report
+					before billing or payroll.
 				</p>
 
 				{notice && !mutationError && (
@@ -291,7 +292,7 @@ export default function ClientDeploymentsPanel({
 				)}
 
 				{deploymentsQuery.isPending && (
-					<p role="status" className="mt-3 text-xs text-gray-600">
+					<p role="status" className="mt-3 text-xs text-muted-foreground">
 						Loading client deployments…
 					</p>
 				)}
@@ -301,21 +302,23 @@ export default function ClientDeploymentsPanel({
 						className="mt-3 rounded border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800"
 					>
 						<p>Client deployments could not be loaded.</p>
-						<button
+						<Button
 							type="button"
+							variant="outline"
+							size="sm"
+							className="mt-2"
 							onClick={() => void deploymentsQuery.refetch()}
-							className="mt-2 rounded bg-[#7F2487] px-3 py-1.5 text-xs font-medium text-white hover:bg-purple-700"
 						>
 							Try again
-						</button>
+						</Button>
 					</div>
 				)}
 
 				{!deploymentsQuery.isPending &&
 					!deploymentsQuery.isError &&
 					deployments.length === 0 && (
-						<p className="mt-3 text-xs text-gray-600">
-							No client deployments for this project yet.
+						<p className="mt-3 text-xs text-muted-foreground">
+							No client deployments yet.
 						</p>
 					)}
 
@@ -332,61 +335,50 @@ export default function ClientDeploymentsPanel({
 					return (
 						<div
 							key={deployment.deployment_id}
-							className="mt-4 rounded-lg border border-gray-200 p-3"
+							className="mt-4 border-t border-border pt-4"
 						>
-							<h4 className="text-xs font-bold text-gray-900">
-								{title}
-								{deployment.employee_code
-									? ` (${deployment.employee_code})`
-									: ''}
-							</h4>
-							<p className="mt-0.5 text-xs text-gray-600">
-								Deployed from{' '}
-								<time dateTime={`${deployment.start_month}-01`}>
-									{monthLabel(deployment.start_month)}
-								</time>{' '}
-								—
-								{deployment.end_month ? (
-									<>
-										{' '}
-										to{' '}
-										<time dateTime={`${deployment.end_month}-01`}>
-											{monthLabel(deployment.end_month)}
-										</time>
-									</>
-								) : (
-									' open-ended'
-								)}
-							</p>
+							<div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+								<h4 className="text-sm font-semibold text-foreground">
+									{title}
+									{deployment.employee_code ? (
+										<span className="ml-1.5 text-xs font-normal text-muted-foreground">
+											({deployment.employee_code})
+										</span>
+									) : null}
+								</h4>
+								<p className="text-xs text-muted-foreground">
+									{deploymentPeriod(deployment)}
+								</p>
+							</div>
 
-							<div className="mt-2 overflow-x-auto">
+							<div className="mt-3 overflow-x-auto rounded-md border border-border">
 								<table className="w-full border-collapse text-xs">
 									<caption className="sr-only">
 										Monthly client reports for {title}
 									</caption>
 									<thead>
-										<tr className="bg-purple-50">
+										<tr className="bg-muted/50">
 											<th
 												scope="col"
-												className="border-b border-gray-200 px-2 py-1.5 text-left font-semibold text-gray-700"
+												className="border-b border-border px-3 py-2 text-left font-medium text-muted-foreground"
 											>
-												Work month
+												Month
 											</th>
 											<th
 												scope="col"
-												className="border-b border-gray-200 px-2 py-1.5 text-left font-semibold text-gray-700"
+												className="border-b border-border px-3 py-2 text-left font-medium text-muted-foreground"
 											>
-												Client hours
+												Hours
 											</th>
 											<th
 												scope="col"
-												className="border-b border-gray-200 px-2 py-1.5 text-left font-semibold text-gray-700"
+												className="border-b border-border px-3 py-2 text-left font-medium text-muted-foreground"
 											>
 												Status
 											</th>
 											<th
 												scope="col"
-												className="border-b border-gray-200 px-2 py-1.5 text-left font-semibold text-gray-700"
+												className="border-b border-border px-3 py-2 text-left font-medium text-muted-foreground"
 											>
 												Action
 											</th>
@@ -395,21 +387,32 @@ export default function ClientDeploymentsPanel({
 									<tbody>
 										{deployment.expected_months.map((row) => (
 											<tr key={row.month_key}>
-												<td className="border-b border-gray-100 px-2 py-1.5">
+												<td className="border-b border-border/60 px-3 py-2 text-foreground">
 													<time dateTime={`${row.month_key}-01`}>
 														{monthLabel(row.month_key)}
 													</time>
 												</td>
-												<td className="border-b border-gray-100 px-2 py-1.5">
+												<td className="border-b border-border/60 px-3 py-2 text-foreground">
 													{row.hours === null ? '—' : `${row.hours} hours`}
 												</td>
-												<td className="border-b border-gray-100 px-2 py-1.5">
-													{stateText(row)}
+												<td className="border-b border-border/60 px-3 py-2">
+													<span
+														className={
+															row.state === 'confirmed'
+																? 'text-emerald-700'
+																: row.state === 'unconfirmed'
+																	? 'text-amber-700'
+																	: 'text-muted-foreground'
+														}
+													>
+														{stateText(row)}
+													</span>
 												</td>
-												<td className="border-b border-gray-100 px-2 py-1.5">
+												<td className="border-b border-border/60 px-3 py-2">
 													{canConfirm && row.state === 'unconfirmed' ? (
-														<button
+														<Button
 															type="button"
+															size="sm"
 															disabled={busy}
 															onClick={() =>
 																postMutation.mutate({
@@ -424,14 +427,15 @@ export default function ClientDeploymentsPanel({
 																})
 															}
 															aria-label={`Confirm ${monthLabel(row.month_key)} hours for ${title}`}
-															className="rounded bg-[#7F2487] px-2.5 py-1 text-xs font-medium text-white hover:bg-purple-700 disabled:cursor-not-allowed disabled:opacity-60"
 														>
 															Confirm
-														</button>
+														</Button>
 													) : row.state === 'unconfirmed' ? (
-														'Awaiting HR'
+														<span className="text-muted-foreground">
+															Awaiting HR
+														</span>
 													) : (
-														'—'
+														<span className="text-muted-foreground">—</span>
 													)}
 												</td>
 											</tr>
@@ -441,181 +445,173 @@ export default function ClientDeploymentsPanel({
 							</div>
 
 							{canEdit && (
-								<form
+								<div
 									className="mt-3"
-									onSubmit={(event) => submitRecord(event, deployment)}
+									role="group"
 									aria-labelledby={`${uid}-record-${deployment.deployment_id}`}
 								>
-									<fieldset>
-										<legend
-											id={`${uid}-record-${deployment.deployment_id}`}
-											className="text-xs font-semibold text-gray-800"
-										>
-											Record client hours for {title}
-										</legend>
-										<div className="mt-2 flex flex-wrap items-end gap-3">
-											<div>
-												<label
-													htmlFor={`${uid}-month-${deployment.deployment_id}`}
-													className="mb-1 block text-xs font-medium text-gray-700"
-												>
-													Work month
-												</label>
-												<input
-													id={`${uid}-month-${deployment.deployment_id}`}
-													name="month"
-													type="month"
-													required
-													value={draft.month}
-													onChange={(event) =>
-														setRecordDrafts((previous) => ({
-															...previous,
-															[deployment.deployment_id]: {
-																...(previous[deployment.deployment_id] ??
-																	draft),
-																month: event.target.value,
-															},
-														}))
-													}
-													className="rounded border border-gray-300 px-2 py-1.5 text-sm"
-												/>
-											</div>
-											<div>
-												<label
-													htmlFor={`${uid}-hours-${deployment.deployment_id}`}
-													className="mb-1 block text-xs font-medium text-gray-700"
-												>
-													Client hours
-												</label>
-												<input
-													id={`${uid}-hours-${deployment.deployment_id}`}
-													name="hours"
-													type="text"
-													inputMode="decimal"
-													autoComplete="off"
-													required
-													aria-describedby={hoursHelpId}
-													placeholder="0"
-													value={draft.hours}
-													onChange={(event) =>
-														setRecordDrafts((previous) => ({
-															...previous,
-															[deployment.deployment_id]: {
-																...(previous[deployment.deployment_id] ??
-																	draft),
-																hours: event.target.value,
-															},
-														}))
-													}
-													className="w-28 rounded border border-gray-300 px-2 py-1.5 text-sm"
-												/>
-												<p
-													id={hoursHelpId}
-													className="mt-1 text-[11px] text-gray-500"
-												>
-													Enter 0 for a genuine zero.
-												</p>
-											</div>
-											<button
-												type="submit"
-												disabled={busy}
-												className="rounded bg-[#7F2487] px-3 py-1.5 text-xs font-medium text-white hover:bg-purple-700 disabled:cursor-not-allowed disabled:opacity-60"
+									<h5
+										id={`${uid}-record-${deployment.deployment_id}`}
+										className="text-xs font-medium text-foreground"
+									>
+										Record client hours
+									</h5>
+									<div className="mt-2 flex flex-wrap items-end gap-3">
+										<div>
+											<label
+												htmlFor={`${uid}-month-${deployment.deployment_id}`}
+												className="mb-1 block text-xs text-muted-foreground"
 											>
-												Record hours
-											</button>
+												Work month
+											</label>
+											<input
+												id={`${uid}-month-${deployment.deployment_id}`}
+												name="month"
+												type="month"
+												required
+												value={draft.month}
+												onChange={(event) =>
+													setRecordDrafts((previous) => ({
+														...previous,
+														[deployment.deployment_id]: {
+															...(previous[deployment.deployment_id] ?? draft),
+															month: event.target.value,
+														},
+													}))
+												}
+												className={inputClass}
+											/>
 										</div>
-									</fieldset>
-								</form>
+										<div>
+											<label
+												htmlFor={`${uid}-hours-${deployment.deployment_id}`}
+												className="mb-1 block text-xs text-muted-foreground"
+											>
+												Hours
+											</label>
+											<input
+												id={`${uid}-hours-${deployment.deployment_id}`}
+												name="hours"
+												type="text"
+												inputMode="decimal"
+												autoComplete="off"
+												required
+												aria-describedby={hoursHelpId}
+												placeholder="0"
+												value={draft.hours}
+												onChange={(event) =>
+													setRecordDrafts((previous) => ({
+														...previous,
+														[deployment.deployment_id]: {
+															...(previous[deployment.deployment_id] ?? draft),
+															hours: event.target.value,
+														},
+													}))
+												}
+												className={`${inputClass} w-28`}
+											/>
+										</div>
+										<Button
+											type="button"
+											onClick={() => submitRecord(deployment)}
+											disabled={busy}
+										>
+											Record hours
+										</Button>
+									</div>
+									<p
+										id={hoursHelpId}
+										className="mt-1 text-xs text-muted-foreground"
+									>
+										Use 0 for a confirmed zero.
+									</p>
+								</div>
 							)}
 						</div>
 					);
 				})}
 
 				{canEdit && !deploymentsQuery.isError && (
-					<form
-						className="mt-4 rounded-lg border border-gray-200 p-3"
-						onSubmit={submitCreate}
-						aria-labelledby={createHelpId}
+					<div
+						className="mt-4 border-t border-border pt-4"
+						role="group"
+						aria-labelledby={createHeadingId}
 					>
-						<fieldset>
-							<legend className="text-xs font-semibold text-gray-800">
-								Create client deployment
-							</legend>
-							<p id={createHelpId} className="mt-1 text-[11px] text-gray-500">
-								One client project per employee per month. Leave the end month
-								blank while the deployment continues.
-							</p>
-							<div className="mt-2 flex flex-wrap items-end gap-3">
-								<div>
-									<label
-										htmlFor={`${uid}-employee`}
-										className="mb-1 block text-xs font-medium text-gray-700"
-									>
-										Employee
-									</label>
-									<select
-										id={`${uid}-employee`}
-										name="employee_id"
-										required
-										value={newEmployeeId}
-										onChange={(event) => setNewEmployeeId(event.target.value)}
-										className="rounded border border-gray-300 px-2 py-1.5 text-sm"
-									>
-										<option value="">
-											{employeesLoading
-												? 'Loading employees…'
-												: 'Select an employee'}
-										</option>
-										{employeeOptions.map((option) => (
-											<option key={option.id} value={option.id}>
-												{option.label}
-											</option>
-										))}
-									</select>
-								</div>
-								<div>
-									<label
-										htmlFor={`${uid}-start`}
-										className="mb-1 block text-xs font-medium text-gray-700"
-									>
-										Start month
-									</label>
-									<input
-										id={`${uid}-start`}
-										name="start_month"
-										type="month"
-										required
-										value={newStartMonth}
-										onChange={(event) => setNewStartMonth(event.target.value)}
-										className="rounded border border-gray-300 px-2 py-1.5 text-sm"
-									/>
-								</div>
-								<div>
-									<label
-										htmlFor={`${uid}-end`}
-										className="mb-1 block text-xs font-medium text-gray-700"
-									>
-										End month (optional)
-									</label>
-									<input
-										id={`${uid}-end`}
-										name="end_month"
-										type="month"
-										value={newEndMonth}
-										onChange={(event) => setNewEndMonth(event.target.value)}
-										className="rounded border border-gray-300 px-2 py-1.5 text-sm"
-									/>
-								</div>
-								<button
-									type="submit"
-									disabled={busy}
-									className="rounded bg-[#7F2487] px-3 py-1.5 text-xs font-medium text-white hover:bg-purple-700 disabled:cursor-not-allowed disabled:opacity-60"
+						<h4
+							id={createHeadingId}
+							className="text-sm font-semibold text-foreground"
+						>
+							Add a client deployment
+						</h4>
+						<p className="mt-0.5 text-xs text-muted-foreground">
+							One project per employee per month. End month is optional.
+						</p>
+						<div className="mt-2 flex flex-wrap items-end gap-3">
+							<div>
+								<label
+									htmlFor={`${uid}-employee`}
+									className="mb-1 block text-xs text-muted-foreground"
 								>
-									Create deployment
-								</button>
+									Employee
+								</label>
+								<select
+									id={`${uid}-employee`}
+									name="employee_id"
+									required
+									value={newEmployeeId}
+									onChange={(event) => setNewEmployeeId(event.target.value)}
+									className={inputClass}
+								>
+									<option value="">
+										{employeesLoading
+											? 'Loading employees…'
+											: 'Select employee'}
+									</option>
+									{employeeOptions.map((option) => (
+										<option key={option.id} value={option.id}>
+											{option.label}
+										</option>
+									))}
+								</select>
 							</div>
-						</fieldset>
-					</form>
+							<div>
+								<label
+									htmlFor={`${uid}-start`}
+									className="mb-1 block text-xs text-muted-foreground"
+								>
+									Start month
+								</label>
+								<input
+									id={`${uid}-start`}
+									name="start_month"
+									type="month"
+									required
+									value={newStartMonth}
+									onChange={(event) => setNewStartMonth(event.target.value)}
+									className={inputClass}
+								/>
+							</div>
+							<div>
+								<label
+									htmlFor={`${uid}-end`}
+									className="mb-1 block text-xs text-muted-foreground"
+								>
+									End month (optional)
+								</label>
+								<input
+									id={`${uid}-end`}
+									name="end_month"
+									type="month"
+									value={newEndMonth}
+									onChange={(event) => setNewEndMonth(event.target.value)}
+									className={inputClass}
+								/>
+							</div>
+							<Button type="button" onClick={submitCreate} disabled={busy}>
+								Create deployment
+							</Button>
+						</div>
+					</div>
 				)}
 			</section>
 			<LegacyManhoursReview

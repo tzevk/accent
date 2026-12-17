@@ -141,7 +141,7 @@ export function PayrollIndividualPayment({
 			{slips.length === 0 ? (
 				<p className="text-sm text-muted-foreground">
 					{hasUnpaidDeputation
-						? 'No regular Payroll Slips await payment. Unpaid deputation slips are paid separately after client receipt.'
+						? 'No regular Payroll Slips await payment. Unpaid deputation slips are paid separately after client receipt — see Deputation payout below.'
 						: 'All Payroll Slips for this month are paid.'}
 				</p>
 			) : (

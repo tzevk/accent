@@ -262,6 +262,10 @@ describe('deputation payout API — separate payout gated on client receipt (#52
 			// slips never ask the receipts table.
 			[[receiptRow()], []]
 		);
+		mocks.mockExecute.mockResolvedValueOnce([
+			[{ project_id: 10, name: 'Manpower on Deputation' }],
+			undefined,
+		]);
 
 		const res = await GET(
 			new Request(
@@ -277,12 +281,63 @@ describe('deputation payout API — separate payout gated on client receipt (#52
 			{ id: 4, name: 'Zero Four', employee_code: 'EMP014', net_pay: 5000 },
 		]);
 		expect(body.data.awaiting_receipt).toEqual([
-			{ id: 3, name: 'Awaiting Three', employee_code: 'EMP013', net_pay: 5000 },
+			{
+				id: 3,
+				name: 'Awaiting Three',
+				employee_code: 'EMP013',
+				net_pay: 5000,
+				project_id: 10,
+				project_name: 'Manpower on Deputation',
+			},
 		]);
 		expect(body.data.unpayable.map((row: { id: number }) => row.id)).toEqual([
 			5, 7,
 		]);
 		expect(body.data.paid_count).toBe(1);
+	});
+
+	it('unlocks every employee slip on a project with one project/month receipt', async () => {
+		queueMonth(
+			FINALIZED_RUN,
+			[
+				deputationSlip(
+					{
+						id: 21,
+						employee_id: 21,
+						name: 'Asha Rao',
+						employee_code: 'EMP021',
+					},
+					{ ...DEPUTATION, project_id: 11, deployment_id: 7 }
+				),
+				deputationSlip(
+					{
+						id: 22,
+						employee_id: 22,
+						name: 'Ravi Kumar',
+						employee_code: 'EMP022',
+					},
+					{ ...DEPUTATION, project_id: 11, deployment_id: 8 }
+				),
+			],
+			[[receiptRow({ project_id: 11, reference: 'CLIENT-RECEIPT-11' })]]
+		);
+
+		const res = await GET(
+			new Request(
+				'http://localhost/api/payroll/runs/deputation-payout?month=2026-08-01'
+			)
+		);
+
+		expect(res.status).toBe(200);
+		const body = await res.json();
+		expect(body.data.eligible.map((row: { id: number }) => row.id)).toEqual([
+			21, 22,
+		]);
+		expect(body.data.awaiting_receipt).toEqual([]);
+		expect(
+			statements().filter((sql) => sql.includes('client_payment_receipts'))
+				.length
+		).toBe(1);
 	});
 
 	it('never projects eligible slips for a draft run, receipt or zero hours notwithstanding', async () => {

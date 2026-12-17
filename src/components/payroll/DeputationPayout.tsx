@@ -35,12 +35,19 @@ import {
 } from '@/lib/format';
 import Modal from '@/components/ui/modal';
 import { Button } from '@/components/ui/button';
+import {
+	DeputationReceiptGate,
+	type RecordedDeputationReceipt,
+} from './DeputationReceiptGate';
 
 export interface DeputationPayoutSlip {
 	id: number;
 	name: string | null;
 	employee_code: string | null;
 	net_pay: number;
+	/** Present on awaiting-receipt slips: the project whose receipt is missing. */
+	project_id?: number;
+	project_name?: string | null;
 }
 
 export interface DeputationPayoutProps {
@@ -145,6 +152,40 @@ export function DeputationPayout({ month, onRecorded }: DeputationPayoutProps) {
 
 	const closeModal = () => {
 		if (!busy) setOpen(false);
+	};
+
+	const awaitingGroups = new Map<
+		number,
+		{
+			projectId: number;
+			projectName: string | null;
+			slips: DeputationPayoutSlip[];
+		}
+	>();
+	const awaitingWithoutProject: DeputationPayoutSlip[] = [];
+	for (const slip of awaitingReceipt) {
+		if (slip.project_id == null) {
+			awaitingWithoutProject.push(slip);
+			continue;
+		}
+		const group = awaitingGroups.get(slip.project_id) ?? {
+			projectId: slip.project_id,
+			projectName: slip.project_name ?? null,
+			slips: [],
+		};
+		group.projectName = group.projectName ?? slip.project_name ?? null;
+		group.slips.push(slip);
+		awaitingGroups.set(slip.project_id, group);
+	}
+
+	const handleReceiptRecorded = async (receipt: RecordedDeputationReceipt) => {
+		await onRecorded?.();
+		await queryClient.invalidateQueries({ queryKey: payoutKey });
+		setSuccess(
+			`Client receipt recorded for ${
+				receipt.projectName ?? `Project #${receipt.projectId}`
+			} on ${receipt.receiptDate}. The slips are now eligible for deputation payout.`
+		);
 	};
 
 	const handleConfirm = async () => {
@@ -261,12 +302,33 @@ export function DeputationPayout({ month, onRecorded }: DeputationPayoutProps) {
 					<h3 className="text-sm font-medium text-foreground">
 						Awaiting client receipt
 					</h3>
-					{renderSlipList(awaitingReceipt)}
+					<p className="mt-1 text-sm text-muted-foreground">
+						These slips cannot be paid yet. Finance must record the full client
+						payment receipt for the project and work month; recording the
+						receipt does not pay the employee.
+					</p>
+					{awaitingWithoutProject.length > 0 &&
+						renderSlipList(awaitingWithoutProject)}
+					{[...awaitingGroups.values()].map((group) => (
+						<DeputationReceiptGate
+							key={group.projectId}
+							month={month}
+							projectId={group.projectId}
+							projectName={group.projectName}
+							slips={group.slips}
+							onRecorded={handleReceiptRecorded}
+						/>
+					))}
 				</div>
 			)}
 			{unpayable.length > 0 && (
 				<div className="mt-4">
 					<h3 className="text-sm font-medium text-foreground">Not payable</h3>
+					<p className="mt-1 text-sm text-muted-foreground">
+						These stamped slips cannot be paid from this month. Their recorded
+						deputation evidence is invalid or the Payroll Run is not finalized.
+						Check the slip snapshot or regenerate the slip.
+					</p>
 					{renderSlipList(unpayable)}
 				</div>
 			)}

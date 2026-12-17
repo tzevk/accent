@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
 	mockLoadPayrollRunRoster: vi.fn(),
 	mockLoadFrozenPayrollRunRoster: vi.fn(),
 	mockLoadStalePayrollEmployees: vi.fn(),
+	mockLoadPayrollDraftCalculation: vi.fn(),
 }));
 
 vi.mock('@/utils/database', () => ({
@@ -30,6 +31,7 @@ vi.mock('@/utils/api-permissions', () => ({
 // readiness contract, not the comparison itself.
 vi.mock('@/server/payroll-drafts', () => ({
 	loadStalePayrollEmployees: mocks.mockLoadStalePayrollEmployees,
+	loadPayrollDraftCalculation: mocks.mockLoadPayrollDraftCalculation,
 }));
 vi.mock('@/lib/payroll-run-roster', async () => {
 	const actual = await vi.importActual<typeof PayrollRunRosterModule>(
@@ -169,6 +171,10 @@ describe('payroll runs API — month status, totals and derived paid indicator (
 		mocks.mockLoadPayrollRunRoster.mockResolvedValue(roster());
 		mocks.mockLoadFrozenPayrollRunRoster.mockResolvedValue(null);
 		mocks.mockLoadStalePayrollEmployees.mockResolvedValue([]);
+		mocks.mockLoadPayrollDraftCalculation.mockResolvedValue({
+			status: 'ready',
+			blockers: [],
+		});
 	});
 
 	it('denies a caller without payroll:read', async () => {
@@ -443,6 +449,62 @@ describe('payroll runs API — month status, totals and derived paid indicator (
 			excluded_count: 0,
 			can_finalize: true,
 		});
+	});
+
+	it('names a missing-slip employee’s draft blockers instead of the generate prompt', async () => {
+		grant('payroll:read');
+		state = { run: DRAFT_RUN, slips: monthSlips([11]) };
+		mocks.mockLoadPayrollDraftCalculation.mockResolvedValue({
+			status: 'blocked',
+			blockers: [
+				{
+					code: 'missing_attendance',
+					message: 'No attendance record for 2026-08-03',
+					action: 'Record attendance for the missing days.',
+				},
+				{
+					code: 'fallback_unconfirmed',
+					message: '2026-08-03: attendance fallback needs confirmation',
+					action: 'Confirm the fallback minutes in Payroll Time Review.',
+				},
+				{
+					code: 'fallback_unconfirmed',
+					message: '2026-08-04: attendance fallback needs confirmation',
+					action: 'Confirm the fallback minutes in Payroll Time Review.',
+				},
+			],
+		});
+
+		const res = await GET(runRequest('2026-08-01'));
+
+		expect(res.status).toBe(200);
+		const body = await res.json();
+		const readiness = body.data.readiness;
+		expect(mocks.mockLoadPayrollDraftCalculation).toHaveBeenCalledWith(
+			expect.anything(),
+			ELIGIBLE_MEMBERS[1],
+			'2026-08-01'
+		);
+		expect(readiness.blockers).toEqual([
+			expect.objectContaining({
+				employee_id: 12,
+				name: 'Ravi Kumar',
+				code: 'missing_attendance',
+				message: 'No attendance record for 2026-08-03',
+				action: 'Record attendance for the missing days.',
+			}),
+			expect.objectContaining({
+				employee_id: 12,
+				name: 'Ravi Kumar',
+				code: 'fallback_unconfirmed',
+				message: expect.stringContaining('2 days affected'),
+				action: 'Confirm the fallback minutes in Payroll Time Review.',
+			}),
+		]);
+		expect(
+			readiness.blockers.some((blocker) => blocker.code === 'missing_slip')
+		).toBe(false);
+		expect(readiness.roster.blockers).toEqual(readiness.blockers);
 	});
 
 	it('names stale drafts and refuses readiness while any remains (#510)', async () => {

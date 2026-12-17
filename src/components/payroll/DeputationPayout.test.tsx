@@ -23,6 +23,35 @@ const ELIGIBLE = [
 const AWAITING = [
 	{ id: 46, name: 'Mira Shah', employee_code: 'EMP011', net_pay: 5000 },
 ];
+const AWAITING_PROJECT = [
+	{
+		id: 47,
+		name: 'Meera Nair',
+		employee_code: 'EMP-002',
+		net_pay: 45000,
+		project_id: 60,
+		project_name: 'Manpower on Deputation',
+	},
+	{
+		id: 48,
+		name: 'Rohan Kulkarni',
+		employee_code: 'EMP-003',
+		net_pay: 30000,
+		project_id: 60,
+		project_name: 'Manpower on Deputation',
+	},
+];
+
+const receiptData = (record: boolean, receiptDate: string | null = null) => ({
+	success: true,
+	data: {
+		project_id: 60,
+		month: '2026-08',
+		receipt_date: receiptDate,
+		reference: receiptDate ? 'UTR-42' : null,
+		permissions: { record },
+	},
+});
 
 const payoutData = (overrides = {}) => ({
 	success: true,
@@ -195,6 +224,197 @@ describe('DeputationPayout — separate payout after client receipt (#522)', () 
 		expect(
 			screen.getByRole('button', { name: 'Pay deputation payout' })
 		).toBeTruthy();
+	});
+
+	it('names the missing client receipt, project and Finance owner when HR cannot record it', async () => {
+		mocks.apiGet.mockImplementation(async (url: string) => {
+			if (String(url).includes('/deputation-receipt')) {
+				return receiptData(false);
+			}
+			return payoutData({
+				eligible: [],
+				awaiting_receipt: AWAITING_PROJECT,
+			});
+		});
+
+		renderPanel();
+
+		expect(await screen.findByText('Manpower on Deputation')).toBeTruthy();
+		expect(
+			await screen.findByText(
+				/Finance must record the full client payment receipt for Manpower on Deputation/
+			)
+		).toBeTruthy();
+		expect(
+			screen.getByText(/recording the receipt does not pay the employee/i)
+		).toBeTruthy();
+		expect(screen.getByText(/Meera Nair \(EMP-002\)/)).toBeTruthy();
+		expect(
+			screen.queryByRole('button', { name: 'Record client receipt' })
+		).toBeNull();
+		expect(mocks.apiPost).not.toHaveBeenCalled();
+	});
+
+	it('lets Finance record the receipt inline and then shows the separate payout action', async () => {
+		const user = userEvent.setup();
+		let receiptRecorded = false;
+		mocks.apiGet.mockImplementation(async (url: string) => {
+			if (String(url).includes('/deputation-receipt')) {
+				return receiptData(true, receiptRecorded ? '2026-09-05' : null);
+			}
+			return receiptRecorded
+				? payoutData({ eligible: AWAITING_PROJECT, awaiting_receipt: [] })
+				: payoutData({
+						eligible: [],
+						awaiting_receipt: AWAITING_PROJECT,
+					});
+		});
+		mocks.apiPost.mockImplementation(async () => {
+			receiptRecorded = true;
+			return { success: true };
+		});
+
+		renderPanel();
+
+		expect(
+			await screen.findByRole('button', { name: 'Record client receipt' })
+		).toBeTruthy();
+		expect(
+			screen.queryByRole('button', { name: 'Pay deputation payout' })
+		).toBeNull();
+		const dateInput = await screen.findByLabelText('Client receipt date');
+		await user.clear(dateInput);
+		await user.type(dateInput, '2026-09-05');
+		await user.type(
+			screen.getByLabelText('Client receipt reference'),
+			'UTR-42'
+		);
+		await user.click(
+			screen.getByRole('button', { name: 'Record client receipt' })
+		);
+
+		await waitFor(() =>
+			expect(mocks.apiPost).toHaveBeenCalledWith(
+				'/api/projects/60/deputation-receipt',
+				{
+					month: '2026-08',
+					receipt_date: '2026-09-05',
+					reference: 'UTR-42',
+				}
+			)
+		);
+		expect(
+			await screen.findByText(
+				/Client receipt recorded for Manpower on Deputation on 2026-09-05/
+			)
+		).toBeTruthy();
+		expect(
+			await screen.findByRole('button', { name: 'Pay deputation payout' })
+		).toBeTruthy();
+		// Recording the receipt never records the employee payout.
+		expect(mocks.apiPost).toHaveBeenCalledTimes(1);
+	});
+
+	it('groups one project receipt for multiple employees and pays them together', async () => {
+		const user = userEvent.setup();
+		let receiptRecorded = false;
+		mocks.apiGet.mockImplementation(async (url: string) => {
+			if (String(url).includes('/deputation-receipt')) {
+				return receiptData(true, receiptRecorded ? '2026-09-05' : null);
+			}
+			return receiptRecorded
+				? payoutData({ eligible: AWAITING_PROJECT, awaiting_receipt: [] })
+				: payoutData({
+						eligible: [],
+						awaiting_receipt: AWAITING_PROJECT,
+					});
+		});
+		mocks.apiPost.mockImplementation(async (url: string) => {
+			if (String(url).includes('/deputation-receipt')) {
+				receiptRecorded = true;
+				return { success: true };
+			}
+			return {
+				success: true,
+				message: 'Recorded.',
+				data: { updated: 2, already_paid: 0, paid_count: 2 },
+			};
+		});
+
+		renderPanel();
+
+		expect(await screen.findByText(/Meera Nair \(EMP-002\)/)).toBeTruthy();
+		expect(screen.getByText(/Rohan Kulkarni \(EMP-003\)/)).toBeTruthy();
+		expect(
+			await screen.findByRole('button', { name: 'Record client receipt' })
+		).toBeTruthy();
+		expect(
+			screen.getAllByRole('button', { name: 'Record client receipt' })
+		).toHaveLength(1);
+		await user.type(
+			screen.getByLabelText('Client receipt reference'),
+			'UTR-42'
+		);
+		await user.click(
+			screen.getByRole('button', { name: 'Record client receipt' })
+		);
+
+		await user.click(
+			await screen.findByRole('button', { name: 'Pay deputation payout' })
+		);
+		await user.click(
+			screen.getByRole('checkbox', { name: /eligible for payout/ })
+		);
+		await user.click(
+			screen.getByRole('button', { name: 'Record deputation payout' })
+		);
+
+		await waitFor(() =>
+			expect(mocks.apiPost).toHaveBeenLastCalledWith(
+				'/api/payroll/runs/deputation-payout',
+				expect.objectContaining({
+					acknowledged: true,
+					slip_ids: [47, 48],
+				})
+			)
+		);
+	});
+
+	it('shows the receipt refusal and keeps the payout blocked', async () => {
+		const user = userEvent.setup();
+		mocks.apiGet.mockImplementation(async (url: string) => {
+			if (String(url).includes('/deputation-receipt')) {
+				return receiptData(true);
+			}
+			return payoutData({
+				eligible: [],
+				awaiting_receipt: AWAITING_PROJECT,
+			});
+		});
+		mocks.apiPost.mockRejectedValue(
+			new Error('Only Finance can record the client payment receipt.')
+		);
+
+		renderPanel();
+
+		await screen.findByLabelText('Client receipt reference');
+		await user.type(
+			screen.getByLabelText('Client receipt reference'),
+			'UTR-42'
+		);
+		await user.click(
+			screen.getByRole('button', { name: 'Record client receipt' })
+		);
+
+		expect(
+			await screen.findByText(
+				/Only Finance can record the client payment receipt/
+			)
+		).toBeTruthy();
+		expect(
+			screen.queryByRole('button', { name: 'Pay deputation payout' })
+		).toBeNull();
+		expect(screen.getByText(/Meera Nair \(EMP-002\)/)).toBeTruthy();
 	});
 
 	it('says so plainly when the month has no deputation slips', async () => {

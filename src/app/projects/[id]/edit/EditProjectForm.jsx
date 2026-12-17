@@ -82,8 +82,6 @@ import InputDocumentsTab from './tabs/InputDocumentsTab';
 import DocumentsIssuedTab from './tabs/DocumentsIssuedTab';
 import MeetingTab from './tabs/MeetingTab';
 import ProjectManhoursTab from './tabs/ProjectManhoursTab';
-import ClientDeploymentsPanel from './tabs/ClientDeploymentsPanel';
-import DeputationBillingPanel from './tabs/DeputationBillingPanel';
 import SoftwareTab from './tabs/SoftwareTab';
 import QueryLogTab from './tabs/QueryLogTab';
 import AssumptionTab from './tabs/AssumptionTab';
@@ -483,6 +481,11 @@ export default function EditProjectForm() {
 	}, [sessionUser, isSuperAdmin]);
 
 	const [activeTab, setActiveTab] = useState('project_details');
+	// Deep link: `/projects/<id>/edit?tab=<tab id>` opens that editable tab.
+	// Read after mount so the server markup keeps the default tab, and keep
+	// the URL's choice across the initial rights load before visibility wins.
+	const tabFromUrlRef = useRef(null);
+	const tabDeepLinkAppliedRef = useRef(false);
 	const [functions, setFunctions] = useState([]); // Top-level disciplines/functions
 	const [activities, setActivities] = useState([]); // Standalone activities list
 	const [subActivities, setSubActivities] = useState([]); // Standalone subactivities list
@@ -4037,9 +4040,46 @@ export default function EditProjectForm() {
 			return;
 		}
 		if (!visibleTabs.some((tab) => tab.id === activeTab)) {
+			const fromUrl = tabFromUrlRef.current;
+			if (fromUrl && visibleTabs.some((tab) => tab.id === fromUrl)) {
+				setActiveTab(fromUrl);
+				return;
+			}
 			setActiveTab(visibleTabs[0]?.id || 'project_details');
 		}
 	}, [activeTab, visibleTabs]);
+
+	useEffect(() => {
+		if (tabDeepLinkAppliedRef.current) return;
+		const requested = resolveTabIdLocal(
+			new URLSearchParams(window.location.search).get('tab') || ''
+		);
+		if (!requested) {
+			tabDeepLinkAppliedRef.current = true;
+			return;
+		}
+		tabFromUrlRef.current = requested;
+		if (!visibleTabs.some((tab) => tab.id === requested)) return;
+		tabDeepLinkAppliedRef.current = true;
+		setActiveTab(requested);
+	}, [visibleTabs]);
+
+	const selectTab = useCallback((tabId) => {
+		const resolved = resolveTabIdLocal(tabId);
+		setActiveTab(resolved);
+		if (typeof window === 'undefined') return;
+		const url = new URL(window.location.href);
+		if (resolved === 'project_details') {
+			url.searchParams.delete('tab');
+		} else {
+			url.searchParams.set('tab', resolved);
+		}
+		const next = `${url.pathname}${url.search}${url.hash}`;
+		const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+		if (next !== current) {
+			window.history.replaceState(window.history.state, '', next);
+		}
+	}, []);
 
 	const EXPORT_TAB_OPTIONS = [
 		{ key: 'input_documents', title: 'Input Documents' },
@@ -4463,7 +4503,7 @@ export default function EditProjectForm() {
 												<button
 													key={tab.id}
 													type="button"
-													onClick={() => setActiveTab(tab.id)}
+													onClick={() => selectTab(tab.id)}
 													aria-pressed={isActive}
 													className={`min-h-10 shrink-0 rounded-lg px-3 py-2 text-sm font-medium transition-colors transition-shadow transition-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-500 focus-visible:ring-offset-1 active:scale-[0.96] ${
 														isActive
@@ -4487,34 +4527,6 @@ export default function EditProjectForm() {
 							role="tabpanel"
 							aria-label={`${visibleTabs.find((tab) => tab.id === activeTab)?.label || 'Project'} section`}
 						>
-							{/* Client Deployments (#519) — mutations use the
-							    client-deployments endpoint and never submit project
-							    content, so this panel renders outside the disabled
-							    section fieldset, like Project Team below. HR
-							    confirmation follows payroll:update, not section edit. */}
-							{activeTab === 'project_manhours' && id && (
-								<ClientDeploymentsPanel
-									projectId={id}
-									employees={employeesWithRates}
-									employeesLoading={employeesLoading}
-									canEdit={canEditSection('project_manhours')}
-									canReadPayroll={canReadPayroll}
-								/>
-							)}
-
-							{/* Deputation billing (#521) — dated client rates and the
-							    Finance close also mutate outside project content, so
-							    this panel renders outside the disabled section
-							    fieldset too. The server's permissions decide rate
-							    entry and close; payroll figures render only with
-							    payroll read, otherwise the payload omits them. */}
-							{activeTab === 'project_manhours' && id && (
-								<DeputationBillingPanel
-									projectId={id}
-									canReadPayroll={canReadPayroll}
-								/>
-							)}
-
 							<fieldset
 								disabled={!activeSectionEditable}
 								className="m-0 min-w-0 border-0 p-0"

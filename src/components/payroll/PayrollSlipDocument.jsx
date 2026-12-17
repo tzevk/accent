@@ -1,5 +1,9 @@
 import { formatDateNumeric, formatMonth } from '@/lib/format';
-import { normalizedSlipFigures, recordedSlipComponents } from '@/lib/payroll';
+import {
+	normalizedSlipFigures,
+	recordedSlipComponents,
+	slipAbsentDaysLabel,
+} from '@/lib/payroll';
 
 /** A recorded component amount at two decimals; zero/absent prints blank. */
 const slipAmount = (v) => {
@@ -303,12 +307,7 @@ export default function PayrollSlipDocument({ slip }) {
 							className="px-2 py-1.5 bg-[#ffffff]"
 							style={{ border: '1px solid #d8b4fe' }}
 						>
-							{slip.standard_working_days && slip.payable_days
-								? (
-										parseFloat(slip.standard_working_days) -
-										parseFloat(slip.payable_days)
-									).toFixed(1)
-								: slip.lop_days || '0.0'}
+							{slipAbsentDaysLabel(slip)}
 						</td>
 						<td
 							className="px-2 py-1.5 font-bold text-[10px]"

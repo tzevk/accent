@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { recordedSlipComponents } from './payroll';
+import { recordedSlipComponents, slipAbsentDaysLabel } from './payroll';
 
 /**
  * One recorded Payroll Slip, read through every output (dashboard, employee
@@ -93,6 +93,34 @@ const amountOf = (components: ComponentRows, code: string) =>
 	components.earnings
 		.concat(components.deductions)
 		.find((row) => row.code === code)?.amount;
+
+describe('slipAbsentDaysLabel — printed absent days follow the recorded slip', () => {
+	it('uses the recorded days_absent instead of treating unpaid partial-month days as absences', () => {
+		expect(
+			slipAbsentDaysLabel({
+				standard_working_days: 25,
+				payable_days: 12,
+				days_absent: 0,
+			})
+		).toBe('0.0');
+		expect(
+			slipAbsentDaysLabel({
+				standard_working_days: 25,
+				payable_days: 20,
+				days_absent: '5.0',
+			})
+		).toBe('5.0');
+	});
+
+	it('keeps the legacy difference when an older slip has no recorded days_absent', () => {
+		expect(
+			slipAbsentDaysLabel({
+				standard_working_days: 26,
+				payable_days: 24.5,
+			})
+		).toBe('1.5');
+	});
+});
 
 describe('recordedSlipComponents — February reads stored amounts verbatim (#513)', () => {
 	it('keeps a February slip whose stored PT is not ₹300 at its stored PT, deductions and net', () => {

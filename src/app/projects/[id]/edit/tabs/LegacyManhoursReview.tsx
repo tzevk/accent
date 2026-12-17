@@ -279,16 +279,14 @@ export default function LegacyManhoursReview({
 			setReviewRow(null);
 			const data = result?.data;
 			if (data?.already_adopted) {
-				setNotice(
-					`Legacy row already adopted for ${monthLabel(data.month)}. No duplicate adoption was created.`
-				);
+				setNotice(`Already adopted for ${monthLabel(data.month)}.`);
 			} else if ((data?.disposition ?? variables.disposition) === 'open') {
 				setNotice(
-					`Adopted for ${monthLabel(data?.month ?? variables.month)}. Dated hours seeded as unconfirmed — HR confirmation is still required before payroll or billing use. Legacy row unchanged.`
+					`Adopted for ${monthLabel(data?.month ?? variables.month)}. Dated hours are unconfirmed — HR confirmation is still required before payroll or billing.`
 				);
 			} else {
 				setNotice(
-					`Recorded as reconciliation-only for ${monthLabel(data?.month ?? variables.month)}. No hours, rates or payments were recreated.`
+					`Recorded as reconciliation only for ${monthLabel(data?.month ?? variables.month)}. No hours, rates or payments were recreated.`
 				);
 			}
 		},
@@ -423,27 +421,23 @@ export default function LegacyManhoursReview({
 	return (
 		<section
 			aria-labelledby={headingId}
-			className="mb-4 rounded-lg border border-gray-200 bg-white px-4 py-4 shadow-sm"
+			className="mb-4 rounded-lg border border-border bg-card p-4 shadow-sm"
 		>
-			<h3 id={headingId} className="text-sm font-bold text-gray-900">
+			<h3 id={headingId} className="text-sm font-semibold text-foreground">
 				Legacy manhours review
 			</h3>
-			<p className="mt-1 text-xs text-gray-600">
-				Preserved legacy rows for HR/Finance review. Values below are copied as
-				stored and cannot be edited here; the legacy grid rows stay unchanged.
-				Confirm the calendar month, employee and this project assignment row by
-				row — the work year of annual rows is not stored and is never inferred.
-				Open adoption seeds dated hours for HR confirmation; it does not approve
-				them.
+			<p className="mt-0.5 text-xs text-muted-foreground">
+				Imported project rows. Adopt a month to seed client hours; original rows
+				stay unchanged.
 			</p>
 
 			<div className="mt-3 flex flex-wrap items-end gap-3">
 				<div>
 					<label
 						htmlFor={`${uid}-month`}
-						className="mb-1 block text-xs font-medium text-gray-700"
+						className="mb-1 block text-xs text-muted-foreground"
 					>
-						Legacy rows for work month
+						Work month
 					</label>
 					<input
 						id={`${uid}-month`}
@@ -451,11 +445,10 @@ export default function LegacyManhoursReview({
 						value={month}
 						aria-describedby={monthHelpId}
 						onChange={(event) => changeMonth(event.target.value)}
-						className="rounded border border-gray-300 px-2 py-1.5 text-sm"
+						className="h-9 rounded-md border border-input bg-background px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
 					/>
-					<p id={monthHelpId} className="mt-1 text-[11px] text-gray-500">
-						Lists rows stored for this month-of-year. The saved year is
-						confirmed in each review.
+					<p id={monthHelpId} className="mt-1 text-xs text-muted-foreground">
+						Rows store no year; confirm it when reviewing.
 					</p>
 				</div>
 			</div>
@@ -478,7 +471,7 @@ export default function LegacyManhoursReview({
 			)}
 
 			{reviewQuery.isPending && (
-				<p role="status" className="mt-3 text-xs text-gray-600">
+				<p role="status" className="mt-3 text-xs text-muted-foreground">
 					Loading legacy manhours…
 				</p>
 			)}
@@ -500,61 +493,61 @@ export default function LegacyManhoursReview({
 			)}
 
 			{payload && rows.length === 0 && (
-				<p className="mt-3 text-xs text-gray-600">
-					No legacy manhours rows stored for{' '}
+				<p className="mt-3 text-xs text-muted-foreground">
+					No legacy rows for{' '}
 					<time dateTime={`${month}-01`}>{monthLabel(month)}</time>.
 				</p>
 			)}
 
 			{payload && rows.length > 0 && (
-				<div className="mt-3 overflow-x-auto">
+				<div className="mt-3 overflow-x-auto rounded-md border border-border">
 					<table className="w-full border-collapse text-xs">
 						<caption className="sr-only">
 							Legacy manhours rows for {monthLabel(month)}
 						</caption>
 						<thead>
-							<tr className="bg-purple-50">
+							<tr className="bg-muted/50">
 								<th
 									scope="col"
-									className="border-b border-gray-200 px-2 py-1.5 text-left font-semibold text-gray-700"
+									className="border-b border-border px-3 py-2 text-left font-medium text-muted-foreground"
 								>
-									Source month
+									Month
 								</th>
 								<th
 									scope="col"
-									className="border-b border-gray-200 px-2 py-1.5 text-left font-semibold text-gray-700"
+									className="border-b border-border px-3 py-2 text-left font-medium text-muted-foreground"
 								>
-									Legacy employee
+									Employee
 								</th>
 								<th
 									scope="col"
-									className="border-b border-gray-200 px-2 py-1.5 text-left font-semibold text-gray-700"
+									className="border-b border-border px-3 py-2 text-left font-medium text-muted-foreground"
 								>
-									Legacy hours
+									Hours
 								</th>
 								<th
 									scope="col"
-									className="border-b border-gray-200 px-2 py-1.5 text-left font-semibold text-gray-700"
+									className="border-b border-border px-3 py-2 text-left font-medium text-muted-foreground"
 								>
-									Legacy client rate
+									Client rate
 								</th>
 								{showWage && (
 									<th
 										scope="col"
-										className="border-b border-gray-200 px-2 py-1.5 text-left font-semibold text-gray-700"
+										className="border-b border-border px-3 py-2 text-left font-medium text-muted-foreground"
 									>
 										Legacy wage
 									</th>
 								)}
 								<th
 									scope="col"
-									className="border-b border-gray-200 px-2 py-1.5 text-left font-semibold text-gray-700"
+									className="border-b border-border px-3 py-2 text-left font-medium text-muted-foreground"
 								>
-									State
+									Status
 								</th>
 								<th
 									scope="col"
-									className="border-b border-gray-200 px-2 py-1.5 text-left font-semibold text-gray-700"
+									className="border-b border-border px-3 py-2 text-left font-medium text-muted-foreground"
 								>
 									Action
 								</th>
@@ -563,10 +556,10 @@ export default function LegacyManhoursReview({
 						<tbody>
 							{rows.map((row) => (
 								<tr key={row.legacy_row_id}>
-									<td className="border-b border-gray-100 px-2 py-1.5">
+									<td className="border-b border-border/60 px-3 py-2 text-foreground">
 										{sourceMonthText(row)}
 									</td>
-									<td className="border-b border-gray-100 px-2 py-1.5">
+									<td className="border-b border-border/60 px-3 py-2 text-foreground">
 										<span>{rowTitle(row)}</span>
 										{row.employee_match !== 'matched' && (
 											<span className="block text-amber-700">
@@ -574,7 +567,7 @@ export default function LegacyManhoursReview({
 											</span>
 										)}
 									</td>
-									<td className="border-b border-gray-100 px-2 py-1.5">
+									<td className="border-b border-border/60 px-3 py-2 text-foreground">
 										{row.hours === null ? (
 											<span className="font-medium text-amber-700">
 												{hoursText(null)}
@@ -583,7 +576,7 @@ export default function LegacyManhoursReview({
 											hoursText(row.hours)
 										)}
 									</td>
-									<td className="border-b border-gray-100 px-2 py-1.5">
+									<td className="border-b border-border/60 px-3 py-2 text-foreground">
 										{row.rate_client === null ? (
 											<span className="font-medium text-amber-700">
 												{rateText(null)}
@@ -593,7 +586,7 @@ export default function LegacyManhoursReview({
 										)}
 									</td>
 									{showWage && (
-										<td className="border-b border-gray-100 px-2 py-1.5">
+										<td className="border-b border-border/60 px-3 py-2 text-foreground">
 											{row.rate_employee == null ? (
 												<span title="Legacy wage unavailable — not zero.">
 													Unavailable
@@ -603,12 +596,12 @@ export default function LegacyManhoursReview({
 											)}
 										</td>
 									)}
-									<td className="border-b border-gray-100 px-2 py-1.5">
+									<td className="border-b border-border/60 px-3 py-2 text-foreground">
 										{stateText(row)}
 									</td>
-									<td className="border-b border-gray-100 px-2 py-1.5">
+									<td className="border-b border-border/60 px-3 py-2 text-foreground">
 										{row.adoption !== null ? (
-											'Recorded'
+											<span className="text-muted-foreground">Recorded</span>
 										) : (
 											<Button
 												type="button"
@@ -773,7 +766,7 @@ export default function LegacyManhoursReview({
 								</tbody>
 							</table>
 						</div>
-						<p className="mt-2 text-[11px] text-gray-500">
+						<p className="mt-2 text-xs text-muted-foreground">
 							Stored values are read-only evidence. The employee wage is
 							reviewed in the Salary Profile, never saved as a project override
 							here.
@@ -810,7 +803,7 @@ export default function LegacyManhoursReview({
 							/>
 							<p
 								id={`${uid}-confirmed-month-help`}
-								className="mt-1 text-[11px] text-gray-500"
+								className="mt-1 text-xs text-muted-foreground"
 							>
 								{isDatedSource(reviewRow)
 									? `This entry is dated ${sourceMonthText(reviewRow)}; confirm that calendar month.`
@@ -851,7 +844,7 @@ export default function LegacyManhoursReview({
 							</select>
 							<p
 								id={`${uid}-employee-help`}
-								className="mt-1 text-[11px] text-gray-500"
+								className="mt-1 text-xs text-muted-foreground"
 							>
 								{matchText(reviewRow)}. The chosen employee is saved to the
 								adoption ledger; the legacy text itself is unchanged.
@@ -975,7 +968,7 @@ export default function LegacyManhoursReview({
 							/>
 							<p
 								id={`${uid}-evidence-help`}
-								className="mt-1 text-[11px] text-gray-500"
+								className="mt-1 text-xs text-muted-foreground"
 							>
 								Required for the adoption ledger. Repeat reviews of the same row
 								and month stay idempotent.

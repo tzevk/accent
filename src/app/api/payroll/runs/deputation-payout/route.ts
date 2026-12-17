@@ -12,7 +12,8 @@
  * - GET (`payroll:read`) ?month=YYYY-MM-01 returns
  *   `{ eligible, awaiting_receipt, unpayable, paid_count }`, every bucket
  *   `[{ id, name, employee_code, net_pay }]` at the slips' recorded net.
- *   `awaiting_receipt` is why a slip cannot be paid yet; `unpayable` is a
+ *   `awaiting_receipt` rows also name `{ project_id, project_name }` so
+ *   Finance can see which full client receipt is missing; `unpayable` is a
  *   stamped slip whose provenance cannot prove eligibility at all.
  * - POST (`payroll:update`) body
  *   `{ month, payment_date, payment_reference?, acknowledged: true,

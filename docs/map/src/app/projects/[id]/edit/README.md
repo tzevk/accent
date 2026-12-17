@@ -41,6 +41,8 @@ In practice the registry has only work sections and the three financial tabs. Th
 
 Legacy tab ids resolve through `TAB_ALIASES`. The form also contains render branches for `activities`, `team`, `planning`, `documentation`, `meetings`, `commercial`, `procurement`, `construction`, `risk`, `closeout`, and `input_documents`; none of those ids is in `PROJECT_TABS`, so the branches cannot be reached by clicking or by the tab URL. `project_team_tab` resolves to `project_team` before the explicit team condition is evaluated.
 
+`?tab=<id>` is a deliberate deep link (legacy ids resolve through `TAB_ALIASES`). A requested tab that is not yet visible waits for the server rights payload, then wins over the default when readable. Clicking a tab keeps the URL in sync with `window.history.replaceState`; `project_details` clears the `tab` parameter. The tab panel is wrapped in the single outer `<form>`, so panel components must not render their own `<form>` elements. The Project Manhours tab renders only `ProjectManhoursTab`; the separate Client Deployments, Deputation Billing, and Legacy Manhours Review panels are not mounted by the form.
+
 ## Section-scoped save
 
 The page no longer submits the whole project form.

@@ -88,6 +88,27 @@ export function slipFigures(row, { scheduledDA = 0 } = {}) {
 }
 
 /**
+ * Absent days printed on a Payroll Slip. The generated slip records authored
+ * absence (`days_absent` — zero for days outside a partial-month employment
+ * window and for half days). Use that recorded count when present; older rows
+ * without it keep the legacy working-days minus payable-days reading.
+ */
+export function slipAbsentDaysLabel(row) {
+	const recorded = row?.days_absent;
+	if (
+		recorded !== null &&
+		recorded !== undefined &&
+		String(recorded).trim() !== ''
+	) {
+		return safeNum(recorded).toFixed(1);
+	}
+	const standard = safeNum(row?.standard_working_days);
+	const payable = safeNum(row?.payable_days);
+	if (standard && payable) return (standard - payable).toFixed(1);
+	return String(row?.lop_days || '0.0');
+}
+
+/**
  * The same six figures for a row the slips listing has ALREADY normalized —
  * the shape `/api/payroll/slips` returns and `normalizeSlips` hands the PDF.
  *

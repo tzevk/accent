@@ -25,6 +25,7 @@ import {
 } from '@/lib/salary-pay-terms';
 import {
 	findStalePayrollEmployees,
+	loadPayrollDraftCalculation,
 	loadStalePayrollEmployees,
 	staleReasonForSlip,
 } from '@/server/payroll-drafts';
@@ -412,6 +413,39 @@ export async function summarizeMonthSlips(db, month) {
 	return summarizeSlipRows(await findMonthSlips(db, month), month);
 }
 
+const DRAFT_BLOCKER_ACTION_FALLBACK =
+	'Review the employee record, attendance, time evidence, Salary Profile terms and statutory evidence, then reload the Payroll Run.';
+
+/**
+ * Group a blocked draft's per-day time blockers by code for the roster list.
+ * The message keeps the first occurrence and counts the remaining days.
+ */
+function summarizeDraftBlockers(blockers) {
+	const grouped = new Map();
+	for (const blocker of blockers) {
+		const code = String(blocker?.code ?? 'payroll_draft_blocked');
+		const existing = grouped.get(code);
+		if (existing) {
+			existing.count += 1;
+			continue;
+		}
+		grouped.set(code, {
+			code,
+			message: String(blocker?.message ?? 'Payroll draft is blocked'),
+			action:
+				typeof blocker?.action === 'string' && blocker.action.trim() !== ''
+					? blocker.action
+					: DRAFT_BLOCKER_ACTION_FALLBACK,
+			count: 1,
+		});
+	}
+	return [...grouped.values()].map(({ code, message, action, count }) => ({
+		code,
+		message: count > 1 ? `${message} — ${count} days affected` : message,
+		action,
+	}));
+}
+
 /**
  * The admin completeness panel's exact contract.
  *
@@ -445,6 +479,11 @@ export async function summarizeMonthSlips(db, month) {
  * calculation snapshot no longer matches the current agreement terms or
  * classified time, named by employee for explicit regeneration. Frozen and
  * legacy bases always return an empty list — history is never stale.
+ *
+ * A live missing-slip employee whose read-only draft calculation is blocked
+ * is named by those draft blockers (grouped per code) instead of the bare
+ * missing-slip prompt, so HR sees the attendance, time, agreement, statutory
+ * and income-tax fixes before clicking Generate.
  */
 export async function loadPayrollRunReadiness(db, period, run, slips) {
 	const slipEmployeeIds = new Set(
@@ -560,6 +599,51 @@ export async function loadPayrollRunReadiness(db, period, run, slips) {
 	// stream filter must never hide a blocker found here.
 	const review = buildPayrollRunRosterReview(roster, [...slipEmployeeIds]);
 
+	// For every eligible employee still missing a slip, price a read-only
+	// draft to name the blockers that would refuse Generate. Replace the bare
+	// missing-slip prompt with those blockers (grouped per code) so HR sees the
+	// required fixes before clicking; a ready draft keeps the missing-slip
+	// blocker and its Generate action.
+	const missingSlipMembers = eligible.filter(
+		(member) => !slipEmployeeIds.has(Number(member.employee_id))
+	);
+	const draftBlockersByEmployee = new Map();
+	for (const member of missingSlipMembers) {
+		let draftBlockers = [];
+		try {
+			const draft = await loadPayrollDraftCalculation(db, member, period.month);
+			if (draft?.status === 'blocked' && Array.isArray(draft.blockers)) {
+				draftBlockers = summarizeDraftBlockers(draft.blockers);
+			}
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			draftBlockers = [
+				{
+					code: 'payroll_draft_unavailable',
+					message: `Payroll readiness could not be calculated: ${message}`,
+					action:
+						'Reload the Payroll Run; if the problem persists, report the unavailable payroll draft.',
+				},
+			];
+		}
+		if (draftBlockers.length > 0) {
+			draftBlockersByEmployee.set(Number(member.employee_id), draftBlockers);
+		}
+	}
+	const blockers = review.blockers.flatMap((blocker) => {
+		if (blocker.code !== 'missing_slip') return [blocker];
+		const draftBlockers = draftBlockersByEmployee.get(
+			Number(blocker.employee_id)
+		);
+		if (!draftBlockers || draftBlockers.length === 0) return [blocker];
+		return draftBlockers.map((draftBlocker) => ({
+			...blocker,
+			code: draftBlocker.code,
+			message: draftBlocker.message,
+			action: draftBlocker.action,
+		}));
+	});
+
 	// Stale drafts (#510): a saved slip whose snapshot no longer matches the
 	// current agreement terms or classified time must be explicitly
 	// regenerated before the month can finalize. Frozen/legacy runs above
@@ -594,8 +678,8 @@ export async function loadPayrollRunReadiness(db, period, run, slips) {
 			unexpectedSlipCount === 0 &&
 			staleEmployees.length === 0,
 		stale_employees: staleEmployees,
-		roster: { ...review, basis: 'live' },
-		blockers: review.blockers,
+		roster: { ...review, blockers, basis: 'live' },
+		blockers,
 		stream_counts: review.stream_counts,
 		partial_month_count: review.partial_month_count,
 	};

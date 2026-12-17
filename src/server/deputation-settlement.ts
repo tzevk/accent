@@ -187,6 +187,9 @@ export interface DeputationPayoutSlip {
 	name: string | null;
 	employee_code: string | null;
 	net_pay: number;
+	/** Present for awaiting-receipt slips so Finance knows which receipt is missing. */
+	project_id?: number;
+	project_name?: string | null;
 }
 
 /**
@@ -550,6 +553,8 @@ interface ClassifiedSlips {
 	unpayable: MonthSlipRow[];
 	/** Paid slips carrying a deputation stamp (present, parseable or not). */
 	paidStamped: MonthSlipRow[];
+	/** Project from each parseable deputation stamp, keyed by slip id. */
+	projectBySlipId: Map<number, number>;
 }
 
 /**
@@ -572,6 +577,7 @@ async function classifyDeputationSlips(
 	const awaitingReceipt: MonthSlipRow[] = [];
 	const unpayable: MonthSlipRow[] = [];
 	const paidStamped: MonthSlipRow[] = [];
+	const projectBySlipId = new Map<number, number>();
 	const needsReceipt = new Map<number, MonthSlipRow[]>(); // project_id -> slips
 
 	for (const slip of slips) {
@@ -586,6 +592,7 @@ async function classifyDeputationSlips(
 			if (!paid) unpayable.push(slip);
 			continue;
 		}
+		projectBySlipId.set(slip.id, stamp.project_id);
 		if (paid) continue;
 		if (stamp.confirmed_hours === 0) {
 			if (runFinalized) {
@@ -616,16 +623,46 @@ async function classifyDeputationSlips(
 	awaitingReceipt.sort(byId);
 	unpayable.sort(byId);
 	paidStamped.sort(byId);
-	return { eligible, awaitingReceipt, unpayable, paidStamped };
+	return {
+		eligible,
+		awaitingReceipt,
+		unpayable,
+		paidStamped,
+		projectBySlipId,
+	};
 }
 
-function projectionOf(slip: MonthSlipRow): DeputationPayoutSlip {
+function projectionOf(
+	slip: MonthSlipRow,
+	project?: { project_id: number; project_name: string | null }
+): DeputationPayoutSlip {
 	return {
 		id: slip.id,
 		name: slip.name,
 		employee_code: slip.employee_code,
 		net_pay: slipFigures(slip.figuresRow).net,
+		...(project
+			? { project_id: project.project_id, project_name: project.project_name }
+			: {}),
 	};
+}
+
+async function readProjectNames(
+	executor: DeputationSettlementExecutor,
+	projectIds: number[]
+): Promise<Map<number, string | null>> {
+	const names = new Map<number, string | null>();
+	if (projectIds.length === 0) return names;
+	const rows = await runRows(
+		executor,
+		`SELECT project_id, name FROM projects
+		  WHERE project_id IN (${projectIds.map(() => '?').join(', ')})`,
+		projectIds
+	);
+	for (const row of rows) {
+		names.set(rowNumber(row, 'project_id'), rowText(row, 'name'));
+	}
+	return names;
 }
 
 /**
@@ -660,10 +697,29 @@ export async function readDeputationPayoutState(
 		slips,
 		runFinalized
 	);
+	const awaitingProjectIds = [
+		...new Set(
+			classified.awaitingReceipt
+				.map((slip) => classified.projectBySlipId.get(slip.id))
+				.filter((id): id is number => id !== undefined)
+		),
+	];
+	const projectNames = await readProjectNames(executor, awaitingProjectIds);
 	return {
-		eligible: classified.eligible.map(projectionOf),
-		awaiting_receipt: classified.awaitingReceipt.map(projectionOf),
-		unpayable: classified.unpayable.map(projectionOf),
+		eligible: classified.eligible.map((slip) => projectionOf(slip)),
+		awaiting_receipt: classified.awaitingReceipt.map((slip) => {
+			const projectId = classified.projectBySlipId.get(slip.id);
+			return projectionOf(
+				slip,
+				projectId === undefined
+					? undefined
+					: {
+							project_id: projectId,
+							project_name: projectNames.get(projectId) ?? null,
+						}
+			);
+		}),
+		unpayable: classified.unpayable.map((slip) => projectionOf(slip)),
 		paid_count: classified.paidStamped.length,
 	};
 }

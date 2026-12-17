@@ -15,6 +15,7 @@ import {
 	recordedSlipComponents,
 	resolveScheduledDA,
 	safeNum,
+	slipAbsentDaysLabel,
 	slipFigures,
 } from '@/lib/payroll';
 
@@ -134,12 +135,7 @@ function renderSlip(doc, slip, yStart) {
 			{ label: 'ESIC NUMBER', value: safeStr(slip.esic_number) },
 			{
 				label: 'ABSENT DAYS',
-				value:
-					slip.standard_working_days && slip.payable_days
-						? (
-								safeNum(slip.standard_working_days) - safeNum(slip.payable_days)
-							).toFixed(1)
-						: safeStr(slip.lop_days || '0.0'),
+				value: slipAbsentDaysLabel(slip),
 			},
 			{
 				label: 'BALANCE',
