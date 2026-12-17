@@ -1928,6 +1928,48 @@ describe('SalaryProfileEditor', () => {
 		});
 	});
 
+	it('explains that a used agreement needs a new Revision starting next month', async () => {
+		api.timeline = timeline({
+			agreements: [
+				agreement({
+					used: true,
+					read_only: true,
+					actions: ['revise'],
+					use_months: ['2026-11-01'],
+					pay_terms: {
+						pay_basis: null,
+						monthly_earnings: null,
+						hourly_wage: null,
+						overtime_rate: null,
+						legacy: true,
+						complete: false,
+						missing_fields: ['pay_basis'],
+						conflicting_fields: [],
+					},
+				}),
+			],
+		});
+
+		await openEditor();
+
+		expect(
+			await screen.findByText(
+				/This agreement is already used by payroll and cannot be edited/
+			)
+		).toBeInTheDocument();
+		expect(screen.getByText(/starting December 2026/)).toBeInTheDocument();
+		expect(
+			screen.getByRole('button', { name: 'Add pay terms in new Revision' })
+		).toBeInTheDocument();
+
+		await userEvent.click(
+			screen.getByRole('button', { name: 'Add pay terms in new Revision' })
+		);
+		await waitFor(() => {
+			expect(screen.getByLabelText('Pay Basis')).toHaveFocus();
+		});
+	});
+
 	it('saves an hourly Pay Basis with its wage, whichever the Salary Type', async () => {
 		await beginCorrection();
 

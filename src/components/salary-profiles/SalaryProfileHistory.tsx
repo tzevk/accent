@@ -13,8 +13,10 @@ import {
 	agreementKey,
 	blockerExplanations,
 	displayDate,
+	displayMonth,
 	formatPeriod,
 	payBasisLabel,
+	revisionStartFor,
 	payTermMissingActions,
 	salaryTypeLabel,
 } from '@/components/salary-profiles/salary-profile-form';
@@ -134,6 +136,7 @@ function PayBasisBlockedCallout({
 	busy,
 	canCorrect,
 	canRevise,
+	revisionStart,
 	onCorrect,
 	onRevise,
 }: {
@@ -141,9 +144,11 @@ function PayBasisBlockedCallout({
 	busy: boolean;
 	canCorrect: boolean;
 	canRevise: boolean;
+	revisionStart: string | null;
 	onCorrect: (agreement: SalaryTimelineAgreementDto) => void;
 	onRevise: (agreement: SalaryTimelineAgreementDto) => void;
 }) {
+	const needsRevision = !canCorrect && canRevise;
 	const addPayTerms = () => {
 		if (canCorrect) {
 			onCorrect(agreement);
@@ -167,9 +172,17 @@ function PayBasisBlockedCallout({
 				<p className="text-base font-bold text-amber-950 dark:text-amber-100">
 					Payroll blocked — Pay Basis missing
 				</p>
-				<p className="text-sm text-amber-900 dark:text-amber-200">
-					Choose Monthly earnings or Hourly wage.
-				</p>
+				{needsRevision ? (
+					<p className="text-sm text-amber-900 dark:text-amber-200">
+						This agreement is already used by payroll and cannot be edited. Add
+						Monthly earnings or Hourly wage in a new Salary Revision
+						{revisionStart ? ` starting ${displayMonth(revisionStart)}` : ''}.
+					</p>
+				) : (
+					<p className="text-sm text-amber-900 dark:text-amber-200">
+						Choose Monthly earnings or Hourly wage.
+					</p>
+				)}
 			</div>
 			{(canCorrect || canRevise) && (
 				<button
@@ -181,7 +194,7 @@ function PayBasisBlockedCallout({
 						'bg-primary px-4 text-sm text-primary-foreground hover:bg-primary/90'
 					)}
 				>
-					Add pay terms
+					{needsRevision ? 'Add pay terms in new Revision' : 'Add pay terms'}
 				</button>
 			)}
 		</div>
@@ -293,6 +306,14 @@ export function SalaryProfileHistory({
 														busy={busy}
 														canCorrect={canCorrect}
 														canRevise={canRevise}
+														revisionStart={
+															!canCorrect && canRevise
+																? revisionStartFor(
+																		agreement,
+																		timeline.server_date
+																	)
+																: null
+														}
 														onCorrect={onCorrect}
 														onRevise={onRevise}
 													/>
