@@ -20,7 +20,7 @@ The UI consumers are [admin/cash-voucher/page.jsx](../../../../../../../src/app/
 - **Spending protects its funding.** `loadVoucherGuard` locks the voucher row for the mutation. `voucherRegisterRefusal` refuses deletion while spending exists and refuses a total below the spending drawn from it. Spending capture locks the same row, so the check cannot race.
 - **Closed months freeze vouchers.** Edit and delete check `isMonthClosed` for both the stored and requested voucher date and return `409 month_closed` ([ADR-0024](../../../../../../../docs/adr/0024-closed-financial-month-freezes-figures.md)).
 - **Deletion is soft.** Both routes set `cash_vouchers.isDelete = 1` and soft-delete only the `entry_kind = 'funding'` mirror row. Spending rows remain.
-- **The print document is self-contained.** It mirrors the physical cash-cheque voucher grid with no external assets. Deleted vouchers return 404.
+- **The print document is self-contained.** It mirrors the physical cash-cheque voucher grid with no external assets. Deleted vouchers return 404. Its layout is computed from A4 geometry: 4mm page margins, a 202mm × 144.5mm framed half-A4 voucher on the top half of the portrait page, columns and table rows summing to the 195mm × 138.5mm content box, keeping the frame border in print and padding the amount-in-words cell in the total strip.
 
 ## Numbering
 
@@ -43,7 +43,8 @@ The create page fetches the second format and sends it back, so a user-created v
 ## Existing proof
 
 No route test exists for this folder.
-The funding, guard, and refusal behavior is covered by the shared `src/lib/company-expenditure` suites and by the petty-cash route contract, not by a cash-voucher render or lock test.
+The document renderer, money columns, escaping, and computed print geometry are covered by `src/lib/cash-voucher-print.test.ts`.
+The funding, guard, and refusal behavior is covered by the shared `src/lib/company-expenditure` suites and by the petty-cash route contract, not by a cash-voucher lock test.
 
 ## Related context
 

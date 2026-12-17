@@ -1,6 +1,12 @@
 'use client';
 
-import type { Dispatch, SetStateAction } from 'react';
+import {
+	useEffect,
+	useRef,
+	useState,
+	type Dispatch,
+	type SetStateAction,
+} from 'react';
 import SearchableSelect from '@/components/ui/searchable-select';
 import { formatCurrency, formatDateInput } from '@/lib/format';
 import './cash-voucher.css';
@@ -53,6 +59,8 @@ interface CashVoucherFormProps {
 }
 
 const MIN_ROWS = 7;
+const ROWS_PER_PAGE = 25;
+const LONG_VOUCHER_NUMBER_LENGTH = 12;
 const EMPTY_ROW: VoucherLineItem = {
 	bill_date: '',
 	bill_no: '',
@@ -130,11 +138,34 @@ export default function CashVoucherForm({
 	onSubmit,
 	onCancel,
 }: CashVoucherFormProps) {
-	const rows = Array.from(
-		{ length: Math.max(MIN_ROWS, lineItems.length) },
-		(_, index) => lineItems[index] ?? { ...EMPTY_ROW, sr_no: index + 1 }
+	const [page, setPage] = useState(0);
+	const numberInputRef = useRef<HTMLTextAreaElement | null>(null);
+	const totalRows = Math.max(MIN_ROWS, lineItems.length);
+	const pageCount = Math.max(1, Math.ceil(totalRows / ROWS_PER_PAGE));
+	const activePage = Math.min(page, pageCount - 1);
+	const startIndex = activePage * ROWS_PER_PAGE;
+	const endIndex = Math.min(totalRows, startIndex + ROWS_PER_PAGE);
+	const visibleIndices = Array.from(
+		{ length: endIndex - startIndex },
+		(_, offset) => startIndex + offset
 	);
 	const busy = lineItems.filter(hasLineItemData).length;
+	const hasLongVoucherNumber =
+		formData.voucher_number.length > LONG_VOUCHER_NUMBER_LENGTH;
+
+	useEffect(() => {
+		const input = numberInputRef.current;
+		if (!input) return;
+		const resize = () => {
+			input.style.height = 'auto';
+			if (input.scrollHeight > 0) {
+				input.style.height = `${input.scrollHeight}px`;
+			}
+		};
+		resize();
+		window.addEventListener('resize', resize);
+		return () => window.removeEventListener('resize', resize);
+	}, [formData.voucher_number]);
 
 	const updateRow = (
 		index: number,
@@ -152,6 +183,7 @@ export default function CashVoucherForm({
 	};
 
 	const addRow = () => {
+		const nextRowCount = Math.max(MIN_ROWS, lineItems.length) + 1;
 		setLineItems((prev) => {
 			const next = [...prev];
 			while (next.length < MIN_ROWS) {
@@ -160,6 +192,7 @@ export default function CashVoucherForm({
 			next.push({ ...EMPTY_ROW, sr_no: next.length + 1 });
 			return next;
 		});
+		setPage(Math.floor((nextRowCount - 1) / ROWS_PER_PAGE));
 	};
 
 	const removeRow = (index: number) => {
@@ -219,25 +252,36 @@ export default function CashVoucherForm({
 						<span>VOUCHER</span>
 					</div>
 
-					<div className="cv-meta">
-						<div className="cv-meta-top">
+					<div
+						className={`cv-meta${hasLongVoucherNumber ? ' cv-meta-long' : ''}`}
+					>
+						<div
+							className={`cv-meta-top${hasLongVoucherNumber ? ' cv-meta-top-long' : ''}`}
+						>
 							<span className="cv-meta-label">SR. NO. :</span>
-							<input
-								id="voucher-number"
-								name="voucher_number"
-								type="text"
-								autoComplete="off"
-								aria-label="Voucher number"
-								value={formData.voucher_number}
-								readOnly={mode === 'edit'}
-								onChange={(e) =>
-									setFormData((prev) => ({
-										...prev,
-										voucher_number: e.target.value,
-									}))
-								}
-								className="cv-number-input"
-							/>
+							<div className="cv-number-field">
+								<textarea
+									ref={numberInputRef}
+									id="voucher-number"
+									name="voucher_number"
+									rows={1}
+									maxLength={50}
+									autoComplete="off"
+									aria-label="Voucher number"
+									value={formData.voucher_number}
+									readOnly={mode === 'edit'}
+									onChange={(e) =>
+										setFormData((prev) => ({
+											...prev,
+											voucher_number: e.target.value,
+										}))
+									}
+									onKeyDown={(e) => {
+										if (e.key === 'Enter') e.preventDefault();
+									}}
+									className="cv-number-input"
+								/>
+							</div>
 							<span className="cv-meta-label cv-date-label">DATE :</span>
 							<input
 								id="voucher-date"
@@ -269,6 +313,32 @@ export default function CashVoucherForm({
 						</div>
 					</div>
 				</div>
+
+				{pageCount > 1 ? (
+					<div
+						className="cv-pagination no-print"
+						role="navigation"
+						aria-label="Voucher line item pages"
+					>
+						<button
+							type="button"
+							onClick={() => setPage(activePage - 1)}
+							disabled={activePage === 0}
+						>
+							Previous
+						</button>
+						<span className="cv-pagination-status">
+							{`Rows ${(startIndex + 1).toLocaleString('en-IN')}–${endIndex.toLocaleString('en-IN')} of ${totalRows.toLocaleString('en-IN')}`}
+						</span>
+						<button
+							type="button"
+							onClick={() => setPage(activePage + 1)}
+							disabled={activePage >= pageCount - 1}
+						>
+							Next
+						</button>
+					</div>
+				) : null}
 
 				<table className="cv-table">
 					<caption className="sr-only">
@@ -314,7 +384,11 @@ export default function CashVoucherForm({
 						</tr>
 					</thead>
 					<tbody>
-						{rows.map((item, index) => {
+						{visibleIndices.map((index) => {
+							const item = lineItems[index] ?? {
+								...EMPTY_ROW,
+								sr_no: index + 1,
+							};
 							const itemNo = index + 1;
 							const filled = hasLineItemData(item);
 							const canRemove = filled && busy > 0;
@@ -329,7 +403,7 @@ export default function CashVoucherForm({
 											onChange={(e) =>
 												updateRow(index, 'bill_date', e.target.value)
 											}
-											className="cv-input"
+											className="cv-input cv-cell-date"
 										/>
 									</td>
 									<td className="cv-cell">
@@ -337,6 +411,7 @@ export default function CashVoucherForm({
 											type="text"
 											autoComplete="off"
 											aria-label={`Bill no. for item ${itemNo}`}
+											title={item.bill_no || undefined}
 											value={item.bill_no ?? ''}
 											onChange={(e) =>
 												updateRow(index, 'bill_no', e.target.value)

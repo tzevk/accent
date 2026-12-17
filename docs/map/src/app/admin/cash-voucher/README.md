@@ -30,7 +30,7 @@ No UI path in this folder creates a receipt voucher.
 Line items keep `amount_rs` and `amount_ps` as separate raw strings.
 Only the computed total passes through `src/lib/money`: whole rupees plus paise divided by 100.
 Invalid input counts as zero for the total, while the raw strings persist untouched.
-The Indian-numbering `numberToWords` routine is duplicated in create and edit; change both if the wording must change.
+The shared `numberToWords` helper in `src/lib/number-to-words.ts` converts totals to Indian-numbering words, omitting zero groups and supporting crore counts above 999.
 `amount_in_words` is cleared when the total is zero.
 
 ## Workarounds and traps
@@ -40,6 +40,7 @@ The Indian-numbering `numberToWords` routine is duplicated in create and edit; c
 - `prepared_by` defaults to the session user's display name; it remains editable.
 - Dates are seeded with `new Date().toISOString()`, which is UTC, not local time.
 - Both create and edit pages render `CashVoucherForm.tsx`; update the shared component for layout changes instead of duplicating markup.
+- `CashVoucherForm.tsx` renders 25 line items per page once a voucher exceeds 25 rows; long voucher numbers and payee names wrap instead of clipping, and bill numbers show an ellipsis with the full value in `title`.
 - There is no page-level permission check. Deleting or saving depends on the route's authorization, documented in [cash-vouchers API](../../api/admin/cash-vouchers/README.md).
 
 ## Related context

@@ -7,6 +7,7 @@ import Navbar from '@/components/Navbar';
 import { BanknotesIcon, ArrowLeftIcon } from '@heroicons/react/24/outline';
 import { formatDateInput } from '@/lib/format';
 import { add, div } from '@/lib/money';
+import { numberToWords } from '@/lib/number-to-words';
 import CashVoucherForm, {
 	hasLineItemData,
 	normalizeStoredLineItems,
@@ -169,94 +170,6 @@ export default function EditCashVoucherPage({ params }) {
 		}, 0);
 		setFormData((prev) => ({ ...prev, total_amount: total }));
 	}, [lineItems]);
-
-	// Convert number to words
-	const numberToWords = (num) => {
-		const ones = [
-			'',
-			'One',
-			'Two',
-			'Three',
-			'Four',
-			'Five',
-			'Six',
-			'Seven',
-			'Eight',
-			'Nine',
-			'Ten',
-			'Eleven',
-			'Twelve',
-			'Thirteen',
-			'Fourteen',
-			'Fifteen',
-			'Sixteen',
-			'Seventeen',
-			'Eighteen',
-			'Nineteen',
-		];
-		const tens = [
-			'',
-			'',
-			'Twenty',
-			'Thirty',
-			'Forty',
-			'Fifty',
-			'Sixty',
-			'Seventy',
-			'Eighty',
-			'Ninety',
-		];
-
-		if (num === 0) return 'Zero';
-
-		const convertLessThanThousand = (n) => {
-			if (n === 0) return '';
-			if (n < 20) return ones[n];
-			if (n < 100)
-				return tens[Math.floor(n / 10)] + (n % 10 ? ' ' + ones[n % 10] : '');
-			return (
-				ones[Math.floor(n / 100)] +
-				' Hundred' +
-				(n % 100 ? ' ' + convertLessThanThousand(n % 100) : '')
-			);
-		};
-
-		const wholePart = Math.floor(num);
-		const decimalPart = Math.round((num - wholePart) * 100);
-
-		let result = '';
-
-		if (wholePart >= 10000000) {
-			result +=
-				convertLessThanThousand(Math.floor(wholePart / 10000000)) + ' Crore ';
-		}
-		if (wholePart >= 100000) {
-			result +=
-				convertLessThanThousand(Math.floor((wholePart % 10000000) / 100000)) +
-				' Lakh ';
-		}
-		if (wholePart >= 1000) {
-			result +=
-				convertLessThanThousand(Math.floor((wholePart % 100000) / 1000)) +
-				' Thousand ';
-		}
-		if (wholePart >= 100) {
-			result +=
-				convertLessThanThousand(Math.floor((wholePart % 1000) / 100)) +
-				' Hundred ';
-		}
-		if (wholePart % 100 > 0) {
-			result += convertLessThanThousand(wholePart % 100);
-		}
-
-		result = result.trim() + ' Rupees';
-
-		if (decimalPart > 0) {
-			result += ' and ' + convertLessThanThousand(decimalPart) + ' Paise';
-		}
-
-		return result + ' Only';
-	};
 
 	// Update amount in words when total changes; clear stale words at zero
 	useEffect(() => {

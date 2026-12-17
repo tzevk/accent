@@ -77,13 +77,135 @@ function signatureName(value: unknown): string {
 }
 
 function splitAmount(total: number): { rs: string; ps: string } {
-	const rs = Math.floor(total);
-	const ps = Math.round((total - rs) * 100);
+	const totalPaise = Math.round(total * 100);
+	const rs = Math.floor(totalPaise / 100);
+	const ps = totalPaise - rs * 100;
 	return {
-		rs: formatNumber(rs),
-		ps: String(ps).padStart(2, '0'),
+		rs: formatNumber(rs).replace(/\.00$/, ''),
+		ps: String(Math.abs(ps)).padStart(2, '0'),
 	};
 }
+
+/*
+ * Print geometry, derived from the A4 sheet rather than hand-tuned values:
+ * - A4 portrait is 210mm x 297mm; 4mm margins leave 202mm x 289mm.
+ * - The voucher occupies the top half: 202mm x 144.5mm.
+ * - The frame border and padding leave 195mm x 138.5mm of content.
+ * - Header, footer and gaps are fixed; the table gets the remainder.
+ * - Two header rows, seven minimum body rows and the total row sum to it.
+ * Table columns are percentages of the 195mm content width so the preview
+ * scales on narrow screens and the print resolves to exact millimetres.
+ */
+const PAGE_WIDTH_MM = 210;
+const PAGE_HEIGHT_MM = 297;
+const PAGE_MARGIN_MM = 4;
+const SHEET_BORDER_MM = 0.5;
+const SHEET_PADDING_X_MM = 3;
+const SHEET_PADDING_Y_MM = 2.5;
+const SHEET_RADIUS_MM = 3;
+const SECTION_GAP_MM = 2;
+const HEADER_HEIGHT_MM = 20;
+const FOOTER_HEIGHT_MM = 14;
+const TABLE_HEAD_ROW_MM = 6;
+const TOTAL_ROW_MM = 11;
+const MIN_BODY_ROWS = 7;
+const HEADER_FIXED_COLUMNS_MM = [73, 50] as const;
+const TABLE_FIXED_COLUMNS_MM = [12, 19, 19, 29, 22, 14] as const;
+
+export interface CashVoucherPrintLayout {
+	pageWidthMm: number;
+	pageHeightMm: number;
+	pageMarginMm: number;
+	printableWidthMm: number;
+	printableHeightMm: number;
+	sheetWidthMm: number;
+	sheetHeightMm: number;
+	sheetBorderMm: number;
+	sheetPaddingXMm: number;
+	sheetPaddingYMm: number;
+	sheetRadiusMm: number;
+	sectionGapMm: number;
+	contentWidthMm: number;
+	contentHeightMm: number;
+	headerHeightMm: number;
+	footerHeightMm: number;
+	tableHeightMm: number;
+	tableHeadRowMm: number;
+	bodyRowMm: number;
+	totalRowMm: number;
+	minBodyRows: number;
+	headerColumnMm: readonly number[];
+	tableColumnMm: readonly number[];
+}
+
+function computeLayout(): CashVoucherPrintLayout {
+	const printableWidthMm = PAGE_WIDTH_MM - PAGE_MARGIN_MM * 2;
+	const printableHeightMm = PAGE_HEIGHT_MM - PAGE_MARGIN_MM * 2;
+	const sheetHeightMm = printableHeightMm / 2;
+	const contentWidthMm =
+		printableWidthMm - (SHEET_BORDER_MM + SHEET_PADDING_X_MM) * 2;
+	const contentHeightMm =
+		sheetHeightMm - (SHEET_BORDER_MM + SHEET_PADDING_Y_MM) * 2;
+	const tableHeightMm =
+		contentHeightMm - HEADER_HEIGHT_MM - FOOTER_HEIGHT_MM - SECTION_GAP_MM * 2;
+	const fixedRowMm = TABLE_HEAD_ROW_MM * 2 + TOTAL_ROW_MM;
+	const bodyRowMm = (tableHeightMm - fixedRowMm) / MIN_BODY_ROWS;
+	const headerFixedMm = HEADER_FIXED_COLUMNS_MM.reduce((a, b) => a + b, 0);
+	const tableFixedMm = TABLE_FIXED_COLUMNS_MM.reduce((a, b) => a + b, 0);
+	return {
+		pageWidthMm: PAGE_WIDTH_MM,
+		pageHeightMm: PAGE_HEIGHT_MM,
+		pageMarginMm: PAGE_MARGIN_MM,
+		printableWidthMm,
+		printableHeightMm,
+		sheetWidthMm: printableWidthMm,
+		sheetHeightMm,
+		sheetBorderMm: SHEET_BORDER_MM,
+		sheetPaddingXMm: SHEET_PADDING_X_MM,
+		sheetPaddingYMm: SHEET_PADDING_Y_MM,
+		sheetRadiusMm: SHEET_RADIUS_MM,
+		sectionGapMm: SECTION_GAP_MM,
+		contentWidthMm,
+		contentHeightMm,
+		headerHeightMm: HEADER_HEIGHT_MM,
+		footerHeightMm: FOOTER_HEIGHT_MM,
+		tableHeightMm,
+		tableHeadRowMm: TABLE_HEAD_ROW_MM,
+		bodyRowMm,
+		totalRowMm: TOTAL_ROW_MM,
+		minBodyRows: MIN_BODY_ROWS,
+		headerColumnMm: [
+			...HEADER_FIXED_COLUMNS_MM,
+			contentWidthMm - headerFixedMm,
+		],
+		tableColumnMm: [...TABLE_FIXED_COLUMNS_MM, contentWidthMm - tableFixedMm],
+	};
+}
+
+export const CASH_VOUCHER_PRINT_LAYOUT = computeLayout();
+
+function mm(value: number): string {
+	return `${Number(value.toFixed(3))}mm`;
+}
+
+function columnPercent(valueMm: number): string {
+	return `${Number(
+		((valueMm / CASH_VOUCHER_PRINT_LAYOUT.contentWidthMm) * 100).toFixed(4)
+	)}%`;
+}
+
+const [companyColumn, titleColumn, metaColumn] =
+	CASH_VOUCHER_PRINT_LAYOUT.headerColumnMm.map(columnPercent);
+const [
+	srColumn,
+	dateColumn,
+	billColumn,
+	headColumn,
+	rsColumn,
+	psColumn,
+	descColumn,
+] = CASH_VOUCHER_PRINT_LAYOUT.tableColumnMm.map(columnPercent);
+const L = CASH_VOUCHER_PRINT_LAYOUT;
 
 const STYLES = `
 * { box-sizing: border-box; }
@@ -95,7 +217,7 @@ body {
   font-size: 12px;
   line-height: 1.3;
 }
-.toolbar { max-width: 202mm; margin: 0 auto; padding: 12px 12px 0; }
+.toolbar { max-width: ${mm(L.sheetWidthMm)}; margin: 0 auto; padding: 12px 12px 0; }
 .toolbar button {
   display: inline-block;
   padding: 9px 20px;
@@ -110,26 +232,26 @@ body {
 .toolbar button:hover { background: #52105a; }
 .print-hint { margin: 10px 0 0; max-width: 80ch; font-size: 13px; color: #444444; }
 .sheet {
-  width: 202mm;
+  width: ${mm(L.sheetWidthMm)};
   max-width: calc(100vw - 24px);
-  min-height: 138mm;
+  min-height: ${mm(L.sheetHeightMm)};
   margin: 12px auto 32px;
-  padding: 2.5mm 3mm;
+  padding: ${mm(L.sheetPaddingYMm)} ${mm(L.sheetPaddingXMm)};
   background: #fffef5;
-  border: 0.5mm solid #171717;
-  border-radius: 3mm;
+  border: ${mm(L.sheetBorderMm)} solid #171717;
+  border-radius: ${mm(L.sheetRadiusMm)};
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.14);
   display: flex;
   flex-direction: column;
-  gap: 2mm;
+  gap: ${mm(L.sectionGapMm)};
 }
 .voucher-head {
   display: grid;
-  grid-template-columns: 37.5% 25.5% 37%;
+  grid-template-columns: ${companyColumn} ${titleColumn} ${metaColumn};
   border: 0.4mm solid #171717;
   border-radius: 1.8mm;
   overflow: hidden;
-  min-height: 19.5mm;
+  min-height: ${mm(L.headerHeightMm)};
 }
 .company {
   padding: 1.8mm 1.6mm 1.2mm;
@@ -190,6 +312,7 @@ body {
   font-family: "Times New Roman", Georgia, serif;
   font-size: 15pt;
   font-weight: 700;
+  line-height: 1.1;
   overflow-wrap: anywhere;
   padding: 0 1mm;
 }
@@ -203,19 +326,15 @@ body {
   font-family: "Times New Roman", Georgia, serif;
   font-size: 8pt;
   font-weight: 700;
+  line-height: 1.15;
   padding: 0 1.4mm;
   overflow-wrap: anywhere;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 .voucher-table {
   width: 100%;
   border-collapse: collapse;
   table-layout: fixed;
   border: 0.4mm solid #171717;
-  border-radius: 1.8mm;
-  overflow: hidden;
 }
 .voucher-table th,
 .voucher-table td {
@@ -223,8 +342,10 @@ body {
   padding: 0;
   vertical-align: middle;
 }
+.voucher-table thead tr {
+  height: ${mm(L.tableHeadRowMm)};
+}
 .voucher-table thead th {
-  height: 5.8mm;
   font-size: 6.4pt;
   font-weight: 600;
   letter-spacing: 0.01em;
@@ -234,59 +355,64 @@ body {
 }
 .voucher-table .subhead { font-size: 5.6pt; }
 .voucher-table tbody td {
-  height: 8.3mm;
+  height: ${mm(L.bodyRowMm)};
   font-size: 7pt;
   padding: 0.5mm 1mm;
   overflow-wrap: anywhere;
 }
-.col-sr { width: 6%; }
-.col-date { width: 9.5%; }
-.col-bill { width: 9.5%; }
-.col-head { width: 14%; }
-.col-rs { width: 8.5%; }
-.col-ps { width: 6.5%; }
-.col-desc { width: 46%; }
+.col-sr { width: ${srColumn}; }
+.col-date { width: ${dateColumn}; }
+.col-bill { width: ${billColumn}; }
+.col-head { width: ${headColumn}; }
+.col-rs { width: ${rsColumn}; }
+.col-ps { width: ${psColumn}; }
+.col-desc { width: ${descColumn}; }
 .center { text-align: center; }
 .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .desc-cell { white-space: normal; }
-.total-row td { height: 9mm; }
-.paidby {
+.total-row td { height: ${mm(L.totalRowMm)}; }
+.total-row .paidby {
   padding: 0.8mm 1.6mm;
   font-size: 11pt;
   text-align: center;
   white-space: nowrap;
 }
-.paidby strong {
+.total-row .paidby strong {
   font-weight: 700;
   text-decoration: underline;
   text-decoration-thickness: 0.35mm;
 }
-.total-label {
+.total-row .total-label {
   font-size: 6.6pt;
   font-weight: 600;
   text-align: center;
   letter-spacing: 0.02em;
+  padding: 0 1mm;
 }
-.total-value {
+.total-row .total-value {
   text-align: right;
   font-size: 7.5pt;
   font-weight: 700;
-  padding: 0.5mm 1.2mm;
+  padding: 0.5mm 1.6mm;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+.total-row .words-cell {
+  padding: 0.9mm 1.6mm;
+  vertical-align: middle;
+}
 .words-label {
   display: block;
-  font-size: 6.4pt;
+  font-size: 6.6pt;
   font-weight: 600;
-  line-height: 1.05;
+  line-height: 1.15;
 }
 .words-value {
   display: block;
   margin-top: 0.7mm;
-  font-size: 6.6pt;
+  font-size: 7pt;
   font-style: italic;
-  line-height: 1.15;
+  line-height: 1.2;
   overflow-wrap: anywhere;
 }
 .voucher-foot {
@@ -295,7 +421,7 @@ body {
   border: 0.4mm solid #171717;
   border-radius: 1.8mm;
   overflow: hidden;
-  min-height: 13.5mm;
+  min-height: ${mm(L.footerHeightMm)};
 }
 .sig {
   border-left: 0.4mm solid #171717;
@@ -334,20 +460,20 @@ body {
 @media (max-width: 640px) {
   .sheet { padding: 2mm; }
 }
-@page { size: A4 portrait; margin: 4mm; }
+@page { size: A4 portrait; margin: ${mm(L.pageMarginMm)}; }
 @media print {
   html, body { background: #ffffff; }
   body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   .no-print { display: none !important; }
   .sheet {
-    width: 100%;
+    width: ${mm(L.sheetWidthMm)};
     max-width: none;
-    min-height: 0;
+    min-height: ${mm(L.sheetHeightMm)};
     margin: 0;
-    padding: 0;
+    padding: ${mm(L.sheetPaddingYMm)} ${mm(L.sheetPaddingXMm)};
     background: #ffffff;
-    border: 0;
-    border-radius: 0;
+    border: ${mm(L.sheetBorderMm)} solid #171717;
+    border-radius: ${mm(L.sheetRadiusMm)};
     box-shadow: none;
   }
   .sheet { page-break-after: always; }
@@ -407,9 +533,7 @@ export function renderCashVoucherPrintDocument(
 ): string {
 	const { voucher, lineItems } = input;
 
-	const minRows = 7;
-	const totalStored = toMoneyNumber(voucher.total_amount);
-	const totalParts = splitAmount(totalStored);
+	const minRows = CASH_VOUCHER_PRINT_LAYOUT.minBodyRows;
 	const totalDisplay = formatCurrency(voucher.total_amount);
 
 	const rows = lineItems
@@ -549,8 +673,8 @@ export function renderCashVoucherPrintDocument(
         <tr class="total-row">
           <td colspan="3" class="paidby">${paidByHtml}</td>
           <td class="total-label">TOTAL</td>
-          <td colspan="2" class="total-value"><span class="visually-hidden">${escapeHtml(totalDisplay)}</span>${escapeHtml(totalParts.rs)} / ${escapeHtml(totalParts.ps)}</td>
-          <td>
+          <td colspan="2" class="total-value">${escapeHtml(totalDisplay)}</td>
+          <td class="words-cell">
             <span class="words-label">Rs. (in Words)</span>
             <span class="words-value">${text(voucher.amount_in_words)}</span>
           </td>
