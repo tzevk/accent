@@ -91,13 +91,13 @@ The Lead rules are one vocabulary, one activity log, and one transaction for con
 
 ### Documents, exports, and session
 
-| File                                                                                                                        | Responsibility                                                                                                          |
-| --------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| [cash-voucher-print.ts](../../../../src/lib/cash-voucher-print.ts) / [test](../../../../src/lib/cash-voucher-print.test.ts) | Standalone cash-voucher HTML. Stored total and words win; each line combines rupees and paise.                          |
-| [logout.ts](../../../../src/lib/logout.ts) / [test](../../../../src/lib/logout.test.ts)                                     | Revoke the session, confirm success, then hard-replace the document with `/signin`. Concurrent calls share one request. |
-| [theme.ts](../../../../src/lib/theme.ts)                                                                                    | Theme bootstrap, OS preference, explicit override storage, and the circular View Transition reveal.                     |
-| [role-permissions.ts](../../../../src/lib/role-permissions.ts) / [test](../../../../src/lib/role-permissions.test.ts)       | Parses flat `resource:action` permissions and builds the grouped role editor.                                           |
-| [project-tabs.js](../../../../src/lib/project-tabs.js)                                                                      | Shared project tab ids, labels, legacy aliases, and server-resolved financial-area checks.                              |
+| File                                                                                                                        | Responsibility                                                                                                                    |
+| --------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| [cash-voucher-print.ts](../../../../src/lib/cash-voucher-print.ts) / [test](../../../../src/lib/cash-voucher-print.test.ts) | Standalone cash-voucher HTML. Stored total and words win; each line combines rupees and paise; A4 portrait top-half print layout. |
+| [logout.ts](../../../../src/lib/logout.ts) / [test](../../../../src/lib/logout.test.ts)                                     | Revoke the session, confirm success, then hard-replace the document with `/signin`. Concurrent calls share one request.           |
+| [theme.ts](../../../../src/lib/theme.ts)                                                                                    | Theme bootstrap, OS preference, explicit override storage, and the circular View Transition reveal.                               |
+| [role-permissions.ts](../../../../src/lib/role-permissions.ts) / [test](../../../../src/lib/role-permissions.test.ts)       | Parses flat `resource:action` permissions and builds the grouped role editor.                                                     |
+| [project-tabs.js](../../../../src/lib/project-tabs.js)                                                                      | Shared project tab ids, labels, legacy aliases, and server-resolved financial-area checks.                                        |
 
 ## Boundaries and decisions
 
