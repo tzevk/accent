@@ -144,6 +144,89 @@ function queueCreateReads(
 		.mockResolvedValueOnce([{ affectedRows: 1 }]);
 }
 
+const combinedLegacyActivityId = 'project-activity-uuid-1';
+const combinedLegacyAssignmentId = 'legacy-assignment-1';
+
+function combinedLegacySelfAssignment(activityId = combinedLegacyActivityId) {
+	return {
+		...assignment(),
+		id: combinedLegacyAssignmentId,
+		activity_id: activityId,
+		activity_name: 'Piping Isometric - Isometric Extractions',
+		discipline_id: null,
+		discipline_name: 'PIPING ENGINEERING',
+		catalog_activity_id: null,
+		catalog_sub_activity_id: null,
+		sub_activity_name: 'Isometric Extractions',
+	};
+}
+
+const combinedLegacyProject = {
+	project_team: JSON.stringify([{ user_id: 42 }]),
+	project_activities_list: JSON.stringify([
+		{
+			id: combinedLegacyActivityId,
+			discipline_id: null,
+			catalog_activity_id: null,
+			catalog_sub_activity_id: null,
+			activity_name: 'Piping Isometric',
+			function_name: 'PIPING ENGINEERING',
+			discipline: 'PIPING ENGINEERING',
+			sub_activity_name: 'Isometric Extractions',
+			default_manhours: '8',
+			assigned_users: [],
+		},
+	]),
+};
+
+function queueCombinedLegacySelfCreateReads(
+	legacyActivityId = combinedLegacyActivityId
+) {
+	const legacy = combinedLegacySelfAssignment(legacyActivityId);
+	const loaded =
+		legacyActivityId === combinedLegacyActivityId
+			? {
+					...legacy,
+					discipline_id: 'discipline-piping',
+					catalog_activity_id: 'activity-piping',
+					catalog_sub_activity_id: 'sub-isometric',
+				}
+			: {
+					...assignment(),
+					id: 'new-assignment-1',
+					activity_id: combinedLegacyActivityId,
+					activity_name: 'Piping Isometric',
+					discipline_id: 'discipline-piping',
+					discipline_name: 'PIPING ENGINEERING',
+					catalog_activity_id: 'activity-piping',
+					catalog_sub_activity_id: 'sub-isometric',
+					sub_activity_name: 'Isometric Extractions',
+				};
+	mocks.execute
+		.mockResolvedValueOnce([[{ id: 42 }]])
+		.mockResolvedValueOnce([[combinedLegacyProject]])
+		.mockResolvedValueOnce([
+			[
+				{
+					discipline_id: 'discipline-piping',
+					discipline_name: 'PIPING ENGINEERING',
+					activity_id: 'activity-piping',
+					activity_name: 'Piping Isometric',
+					default_manhours: '8',
+				},
+			],
+		])
+		.mockResolvedValueOnce([
+			[{ id: 'sub-isometric', name: 'Isometric Extractions' }],
+		])
+		.mockResolvedValueOnce([[legacy]])
+		.mockResolvedValueOnce([{ affectedRows: 1 }])
+		.mockResolvedValueOnce([[loaded]])
+		.mockResolvedValueOnce([[loaded]])
+		.mockResolvedValueOnce([{ affectedRows: 1 }])
+		.mockResolvedValueOnce([{ affectedRows: 1 }]);
+}
+
 beforeEach(() => {
 	vi.clearAllMocks();
 	mocks.execute.mockReset();
@@ -821,5 +904,90 @@ describe('Work Period manager attribution', () => {
 
 		expect(mocks.beginTransaction).not.toHaveBeenCalled();
 		expect(mocks.updateWorkPeriod).not.toHaveBeenCalled();
+	});
+});
+
+describe('Work Period self-service legacy assignment reuse', () => {
+	const selfOptions = {
+		db,
+		actor: { id: 42, email: 'asha@example.com' },
+		project,
+		projectId: 7,
+		manager: false,
+		employeeId: 9,
+		input,
+		disciplineId: 'discipline-piping',
+		activityId: 'activity-piping',
+		subActivityId: 'sub-isometric',
+	};
+
+	it('reuses and backfills a combined legacy assignment for the matching project activity', async () => {
+		queueCombinedLegacySelfCreateReads();
+
+		await expect(createWorkPeriod(selfOptions)).resolves.toEqual({
+			id: expect.any(String),
+		});
+
+		expect(mocks.insertWorkPeriod).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({
+				assignmentId: combinedLegacyAssignmentId,
+				employeeId: 9,
+			})
+		);
+		expect(
+			mocks.execute.mock.calls.some(([query]) =>
+				query.sql.includes('INSERT INTO user_activity_assignments')
+			)
+		).toBe(false);
+		const backfill = mocks.execute.mock.calls.find(([query]) =>
+			query.sql.includes('UPDATE user_activity_assignments')
+		);
+		expect(backfill?.[1]).toEqual(
+			expect.arrayContaining([
+				'discipline-piping',
+				'activity-piping',
+				'sub-isometric',
+				combinedLegacyAssignmentId,
+			])
+		);
+		const projectUpdate = mocks.execute.mock.calls.find(([query]) =>
+			query.sql.includes('UPDATE projects')
+		);
+		const activities = JSON.parse(String(projectUpdate?.[1]?.[0])) as Array<
+			Record<string, unknown>
+		>;
+		expect(activities).toEqual([
+			expect.objectContaining({
+				id: combinedLegacyActivityId,
+				activity_name: 'Piping Isometric',
+				sub_activity_name: 'Isometric Extractions',
+				catalog_activity_id: 'activity-piping',
+				catalog_sub_activity_id: 'sub-isometric',
+			}),
+		]);
+	});
+
+	it('does not bind a combined legacy assignment with a different project activity id', async () => {
+		queueCombinedLegacySelfCreateReads('other-project-activity-uuid');
+
+		await expect(createWorkPeriod(selfOptions)).resolves.toEqual({
+			id: expect.any(String),
+		});
+
+		expect(mocks.insertWorkPeriod).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({ assignmentId: 'new-assignment-1' })
+		);
+		expect(
+			mocks.execute.mock.calls.some(([query]) =>
+				query.sql.includes('INSERT INTO user_activity_assignments')
+			)
+		).toBe(true);
+		expect(
+			mocks.execute.mock.calls.some(([query]) =>
+				query.sql.includes('UPDATE user_activity_assignments')
+			)
+		).toBe(false);
 	});
 });

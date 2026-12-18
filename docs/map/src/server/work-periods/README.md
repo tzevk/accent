@@ -55,9 +55,9 @@ These rules follow [ADR-0038](../../../../../docs/adr/0038-timesheets-use-record
 ## Assignment and Project rules
 
 - Self service selects Discipline, Activity, and optional Sub-activity from the catalog. Sub-activity is required when the Activity has children.
-- Matching prefers stable `catalog_activity_id` identity. Legacy label matching is accepted only when exactly one candidate matches.
-- Missing catalog identity is backfilled on the assignment row.
-- A self save reuses or creates a `user_activity_assignments` row and mirrors the selected activity into the Project's `project_activities_list` JSON.
+- Matching prefers stable `catalog_activity_id` identity, then accepts a unique plain legacy label. A combined legacy label is recognized only when it is exactly `Activity - Sub` for a matching nonempty Sub-activity, the Discipline is compatible, catalog IDs do not conflict, and an unambiguous `findBlobActivity` match has the same Project activity UUID.
+- Reuse backfills missing Discipline and catalog identity on the assignment row through the existing update; a legacy assignment retains its display name.
+- A self save reuses or creates a `user_activity_assignments` row and mirrors the selected activity into the Project's `project_activities_list` JSON. Syncing preserves an existing split project `activity_name` rather than replacing it with the legacy assignment label.
 - A manager save uses an existing assignment. A blank assignment Employee is filled only after the save passes lock and link checks.
 - Project Team membership gates access. Manager rights are checked by the route before the command.
 
