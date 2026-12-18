@@ -1158,8 +1158,10 @@ describe('payroll generation — locked terms, recorded provenance and durable u
 		// UL 0.5 + each HD unpaid half 0.5, counted once.
 		expect(slip.days_absent).toBe(1.5);
 		expect(slip.lop_days).toBe(1.5);
-		// ₹30,000 × 24.5 / 26 = ₹28,269.23.
-		expect(slip.total_earnings).toBe(28269.23);
+		// August 2026 has 31 calendar days; working-day losses leave 29.5
+		// paid calendar days. ₹30,000 × 29.5 / 31 = 28548.39 → whole-rupee
+		// partial-month rounding = ₹28,548.
+		expect(slip.total_earnings).toBe(28548);
 	});
 
 	it('records the same payable-day proration from batch generation', async () => {
@@ -1189,7 +1191,7 @@ describe('payroll generation — locked terms, recorded provenance and durable u
 		expect(slip.days_leave).toBe(0.5);
 		expect(slip.days_absent).toBe(1.5);
 		expect(slip.lop_days).toBe(1.5);
-		expect(slip.total_earnings).toBe(28269.23);
+		expect(slip.total_earnings).toBe(28548);
 	});
 
 	it('locks the candidate population before pricing an all-employee run and records use only for new slips', async () => {

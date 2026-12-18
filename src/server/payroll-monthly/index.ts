@@ -41,7 +41,6 @@
 
 import { dbConnect } from '@/utils/database';
 import { loadPayrollRunRoster } from '@/lib/payroll-run-roster';
-import { flagEnabled, moneyOrNull } from '@/lib/money';
 import { payTermsOf } from '@/lib/salary-pay-terms';
 import { loadPayrollTime, type PayrollTimeDay } from '@/server/payroll-time';
 import {
@@ -50,7 +49,7 @@ import {
 } from '@/server/payroll-drafts/calculate';
 import {
 	calculateMonthlyPreview,
-	type MonthlyEarningComponentInput,
+	monthlyEarningComponentsOf,
 	type MonthlyPayrollPreview,
 	type MonthlyPreviewDay,
 } from './calculate';
@@ -94,67 +93,6 @@ export class MonthlyPreviewError extends Error {
 		this.status = status;
 		this.code = code;
 	}
-}
-
-const EARNING_HEADS: ReadonlyArray<{
-	code: string;
-	label: string;
-	field: string;
-}> = [
-	{ code: 'basic', label: 'Basic', field: 'basic' },
-	{ code: 'da', label: 'DA', field: 'da' },
-	{ code: 'hra', label: 'HRA', field: 'hra' },
-	{ code: 'conveyance', label: 'Conveyance', field: 'conveyance' },
-	{ code: 'call_allowance', label: 'Call allowance', field: 'call_allowance' },
-	{
-		code: 'other_allowances',
-		label: 'Other allowances',
-		field: 'other_allowances',
-	},
-];
-
-/**
- * The explicit recurring earning components recorded on one dated profile.
- * Override heads are used only in manual-override mode; otherwise the
- * agreed Monthly earnings amount is the single component. A legacy profile
- * with neither yields no components — the core then blocks the preview
- * instead of inventing an amount from CTC.
- */
-export function monthlyEarningComponentsOf(
-	profile: Record<string, unknown> | null | undefined
-): MonthlyEarningComponentInput[] {
-	if (!profile) return [];
-	if (flagEnabled(profile.is_manual_override)) {
-		// Zero-only heads are DB defaults, not recorded components: an
-		// override recorded for TDS% alone (other_allowances 0.00) must
-		// not flip the basis to a sole zero head. Positive heads keep
-		// pricing as components (and mismatching totals keep blocking);
-		// with none recorded, the agreed Monthly earnings stand alone.
-		const components = EARNING_HEADS.flatMap((head) => {
-			const amount = moneyOrNull(profile[head.field]);
-			return amount === null || amount <= 0
-				? []
-				: [
-						{
-							code: head.code,
-							label: head.label,
-							amount,
-							depends_on_payment_days: true,
-						},
-					];
-		});
-		if (components.length > 0) return components;
-	}
-	const monthlyEarnings = moneyOrNull(profile.monthly_earnings);
-	if (monthlyEarnings === null) return [];
-	return [
-		{
-			code: 'monthly_earnings',
-			label: 'Monthly earnings',
-			amount: monthlyEarnings,
-			depends_on_payment_days: true,
-		},
-	];
 }
 
 /** A profile date field as `YYYY-MM-DD` (DB rows may carry `Date`s), or null. */

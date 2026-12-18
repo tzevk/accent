@@ -30,6 +30,11 @@ import {
 } from '@/lib/salary-profile-timeline';
 import { payTermsOf, type SalaryPayTerms } from '@/lib/salary-pay-terms';
 import {
+	calculateMonthlyPreview,
+	monthlyEarningComponentsOf,
+	proratedBasicPlusDaForOvertime,
+} from '@/server/payroll-monthly/calculate';
+import {
 	classifyPayrollTime,
 	type PayrollTimeClassification,
 	type PayrollTimeConfirmation,
@@ -282,6 +287,7 @@ export async function clearPayrollTime(
 }
 
 interface OvertimeAgreementResolution {
+	profile: Record<string, unknown> | null;
 	payTerms: SalaryPayTerms;
 	basicPlusDa: number | null;
 	agreement: PayrollOvertimeAgreementInfo | null;
@@ -318,6 +324,7 @@ async function resolveOvertimeAgreement(
 	});
 	if (resolution?.state === 'selected' && resolution.pay_terms) {
 		return {
+			profile: resolution.profile,
 			payTerms: resolution.pay_terms,
 			basicPlusDa: basicPlusDaOf(resolution.profile),
 			agreement: {
@@ -334,6 +341,7 @@ async function resolveOvertimeAgreement(
 	const ambiguous = resolution?.state === 'ambiguous';
 	const conflictIds = resolution?.conflict_ids ?? [];
 	return {
+		profile: null,
 		payTerms: payTermsOf(null),
 		basicPlusDa: null,
 		agreement: {
@@ -379,14 +387,37 @@ export async function loadOvertimePreview(
 ): Promise<PayrollOvertimePreview> {
 	const review = await loadPayrollTime(employeeId, month, executor);
 	// Sequential: a caller transaction is one connection.
-	const { payTerms, basicPlusDa, agreement, agreementBlocker } =
+	const { profile, payTerms, basicPlusDa, agreement, agreementBlocker } =
 		await resolveOvertimeAgreement(executor, employeeId, review.month);
+	let overtimeBasicPlusDa = basicPlusDa;
+	if (profile !== null && payTerms.pay_basis === 'monthly') {
+		const preview = calculateMonthlyPreview({
+			month: review.month,
+			employmentStart: review.employment.start,
+			employmentEnd: review.employment.end,
+			employmentInvalid: review.employment.invalid,
+			payTerms,
+			components: monthlyEarningComponentsOf(profile),
+			days: review.days.map((day) => ({
+				date: day.date,
+				day_type: day.day_type,
+				attendance_status: day.attendance_status,
+				leave_days: day.leave_days,
+				project_minutes: day.evidence.projects.reduce(
+					(sum, project) => sum + project.minutes,
+					0
+				),
+				overtime_minutes: day.overtime_minutes,
+			})),
+		});
+		overtimeBasicPlusDa = proratedBasicPlusDaForOvertime(preview, basicPlusDa);
+	}
 	return buildOvertimePreview({
 		month: review.month,
 		employee: review.employee,
 		days: review.days,
 		payTerms,
-		basic_plus_da: basicPlusDa,
+		basic_plus_da: overtimeBasicPlusDa,
 		agreement,
 		agreementBlocker,
 		timeBlockers: review.blockers

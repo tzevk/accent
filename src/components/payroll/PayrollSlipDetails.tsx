@@ -21,7 +21,11 @@ import {
 	formatMonth,
 	formatNumber,
 } from '@/lib/format';
-import { normalizedSlipFigures, recordedSlipComponents } from '@/lib/payroll';
+import {
+	normalizedSlipFigures,
+	recordedSlipComponents,
+	tdsRoundingDetail,
+} from '@/lib/payroll';
 import { paymentStatusBadge } from '@/lib/payment-status';
 import { cn } from '@/lib/cn';
 
@@ -84,6 +88,7 @@ interface ComponentRow {
 	code: string;
 	label: string;
 	amount: number;
+	detail?: string;
 }
 
 /** A column value counts as recorded only when it is actually there. */
@@ -333,7 +338,12 @@ function ComponentTable({
 								>
 									<td className="px-3 py-2 text-foreground">{row.label}</td>
 									<td className="px-3 py-2 text-right tabular-nums text-foreground">
-										{formatCurrency(row.amount)}
+										<div>{formatCurrency(row.amount)}</div>
+										{row.detail ? (
+											<div className="text-xs font-normal text-muted-foreground">
+												{row.detail}
+											</div>
+										) : null}
 									</td>
 								</tr>
 							))}
@@ -360,9 +370,19 @@ function EarningsPanel({ slip }: { slip: PayrollSlipRow }) {
 	const earnings = (components.earnings as ComponentRow[]).filter(
 		(row) => Number(row.amount) !== 0
 	);
-	const deductions = (components.deductions as ComponentRow[]).filter(
-		(row) => Number(row.amount) !== 0
-	);
+	const tdsRounding = tdsRoundingDetail(slip);
+	const deductions = (components.deductions as ComponentRow[])
+		.filter((row) => Number(row.amount) !== 0)
+		.map((row) =>
+			row.code === 'tds' &&
+			tdsRounding !== null &&
+			Math.abs(tdsRounding.unrounded - tdsRounding.applied) >= 0.005
+				? {
+						...row,
+						detail: `Calculated ${formatCurrency(tdsRounding.unrounded)}; rounded to nearest ₹100`,
+					}
+				: row
+		);
 	return (
 		<div className="space-y-5">
 			<ComponentTable

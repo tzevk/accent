@@ -3,6 +3,7 @@ import {
 	normalizedSlipFigures,
 	recordedSlipComponents,
 	slipAbsentDaysLabel,
+	tdsRoundingDetail,
 } from '@/lib/payroll';
 
 /** A recorded component amount at two decimals; zero/absent prints blank. */
@@ -43,6 +44,7 @@ export default function PayrollSlipDocument({ slip }) {
 	const figures = normalizedSlipFigures(slip);
 	const components = recordedSlipComponents(slip, { figures });
 	const { gross, deductionsTotal: deductions, net } = components;
+	const tdsRounding = tdsRoundingDetail(slip);
 	const lwfAmount = components.deductions.find((d) => d.code === 'lwf')?.amount;
 	// Recorded basis earnings (#509): hourly regular pay / single-component
 	// monthly earnings have no industry head column, so the document prints
@@ -864,7 +866,14 @@ export default function PayrollSlipDocument({ slip }) {
 								background: '#fff1f2',
 							}}
 						>
-							{slip.tds || ''}
+							<div>{slip.tds || ''}</div>
+							{tdsRounding !== null &&
+								Math.abs(tdsRounding.unrounded - tdsRounding.applied) >=
+									0.005 && (
+									<div className="text-[8px] font-normal text-[#6b7280]">
+										calc {tdsRounding.unrounded.toFixed(2)}
+									</div>
+								)}
 						</td>
 					</tr>
 					<tr>

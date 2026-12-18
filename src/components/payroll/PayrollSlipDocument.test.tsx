@@ -134,4 +134,29 @@ describe('PayrollSlipDocument — recorded amounts reconcile (#513)', () => {
 		expect(rowTextFor('EMPLOYER CONTRIBUTION')).toContain('4012');
 		expect(rowTextFor('EMPLOYER COST')).toContain('56762');
 	});
+
+	it('shows the rounded TDS entry with the unrounded calculation beside it', () => {
+		render(
+			<PayrollSlipDocument
+				slip={{
+					...FEBRUARY_SLIP,
+					tds: '10000.00',
+					calculation_snapshot: {
+						...FEBRUARY_SLIP.calculation_snapshot,
+						income_tax: {
+							tds: 10000,
+							tds_unrounded: 10249.27,
+							tds_base: 129024.6,
+							tds_rounding: 'nearest_100',
+							tds_percentage: 7.75,
+						},
+					},
+				}}
+			/>
+		);
+
+		const row = rowTextFor('TAX DEDUCTED AT SOURCE');
+		expect(row).toContain('10000.00');
+		expect(row).toContain('calc 10249.27');
+	});
 });

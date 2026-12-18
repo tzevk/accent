@@ -143,9 +143,12 @@ describe('loadMonthlyPayrollPreview', () => {
 
 		expect(preview.status).toBe('ready');
 		expect(preview.coverage).toBeNull();
-		// 31500 × 22 payable ÷ 23 working days: attendance still decides pay.
+		// February 2026 has 28 calendar days; one absence leaves 27 paid
+		// calendar days. 31500 × 27 / 28 = 30375.
 		expect(preview.payable_days).toBe(22);
-		expect(preview.monthly_earnings_prorated).toBe(30130.43);
+		expect(preview.calendar_payable_days).toBe(27);
+		expect(preview.days_in_month).toBe(28);
+		expect(preview.monthly_earnings_prorated).toBe(30375);
 	});
 
 	it('prices office Contract monthly by covered calendar days, not payable attendance (#518)', async () => {

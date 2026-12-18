@@ -15,7 +15,11 @@ import Navbar from '@/components/Navbar';
 import { useSession } from '@/context/SessionContext';
 import { R, add, sub, toNumber } from '@/lib/money';
 import { formatCurrency, formatMonth, formatNumber } from '@/lib/format';
-import { normalizedSlipFigures, recordedSlipComponents } from '@/lib/payroll';
+import {
+	normalizedSlipFigures,
+	recordedSlipComponents,
+	tdsRoundingDetail,
+} from '@/lib/payroll';
 import { PAYMENT_STATUS, paymentStatusBadge } from '@/lib/payment-status';
 import { apiGet, apiPost } from '@/lib/api-client';
 import { downloadFile } from '@/lib/download';
@@ -36,6 +40,7 @@ import { PayrollIndividualPayment } from '@/components/payroll/PayrollIndividual
 import { DeputationPayout } from '@/components/payroll/DeputationPayout';
 import { PayrollOvertimePreview } from '@/components/payroll/PayrollOvertimePreview';
 import { MonthlyPayrollPreview } from '@/components/payroll/MonthlyPayrollPreview';
+import { PayrollGenerateDialog } from '@/components/payroll/PayrollGenerateDialog';
 import {
 	Download as ArrowDownTrayIcon,
 	RotateCcw as ArrowPathIcon,
@@ -158,9 +163,12 @@ function PayrollRun() {
 	const [exporting, setExporting] = useState(false);
 	const [error, setError] = useState('');
 	const [paymentDate, setPaymentDate] = useState(todayInput);
-	// Per-employee failures of the last Generate (#510), named with the
-	// server's message so one blocked employee never hides behind a count.
-	const [generationFailures, setGenerationFailures] = useState([]);
+	// Outcome of the last Generate (#510), keyed by month and stream so
+	// switching either never leaves stale failures on screen. Failures keep
+	// the server's message and blockers so users can see why generation failed.
+	const [generationOutcome, setGenerationOutcome] = useState(null);
+	const [generateDialogOpen, setGenerateDialogOpen] = useState(false);
+	const [generateDialogBusy, setGenerateDialogBusy] = useState(false);
 	const [regeneratingEmployeeId, setRegeneratingEmployeeId] = useState(null);
 	// The employee whose missing slip is being generated from the roster.
 	const [generatingEmployeeId, setGeneratingEmployeeId] = useState(null);
@@ -229,6 +237,13 @@ function PayrollRun() {
 
 	const streamLabel = stream === 'contract' ? 'Contract' : 'Payroll';
 	const monthSlug = month.substring(0, 7);
+	const activeGenerationOutcome =
+		generationOutcome &&
+		generationOutcome.monthSlug === monthSlug &&
+		generationOutcome.stream === stream
+			? generationOutcome
+			: null;
+	const generationFailures = activeGenerationOutcome?.failures ?? [];
 	const isFinalized = run?.status === 'finalized';
 	// Derived from the month's slips, never stored on the run: paid means every
 	// slip is paid, so it drops off the moment one slip leaves `paid`.
@@ -242,6 +257,7 @@ function PayrollRun() {
 	// Saved drafts priced from older terms/time, or with no calculation
 	// snapshot at all (#510). Readiness names them; Finalize refuses them.
 	const staleEmployees = readiness?.stale_employees ?? [];
+	const bonusCandidates = readiness?.bonus_candidates ?? [];
 	// Regular batch payment (#520) pays only slips with no deputation stamp:
 	// when every regular slip is already paid, the bulk action has nothing to
 	// do, even while deputation slips await their separate payout. A summary
@@ -275,11 +291,20 @@ function PayrollRun() {
 		]);
 
 	const generateMutation = useMutation({
-		mutationFn: ({ month: runMonth, salary_type }) =>
+		mutationFn: ({
+			month: runMonth,
+			salary_type,
+			include_bonus,
+			bonus_employee_ids,
+		}) =>
 			apiPost('/api/payroll/generate', {
 				month: runMonth,
 				all: true,
 				salary_type,
+				include_bonus: include_bonus === true,
+				...(include_bonus === true
+					? { bonus_employee_ids: bonus_employee_ids ?? [] }
+					: {}),
 			}),
 		onSuccess: (_data, variables) => invalidateRunAndSlips(variables.month),
 	});
@@ -351,38 +376,68 @@ function PayrollRun() {
 		setPendingConfirm(null);
 	};
 
-	const generateSlips = () => {
-		setPendingConfirm({
-			title: 'Generate Payroll Slips',
-			body: [
-				`Generate Payroll Slips for all ${streamLabel} employees for ${formatMonth(month)}?`,
-			],
-			confirmLabel: 'Generate Payroll Slips',
-			action: async () => {
-				try {
-					setError('');
+	const generateSlips = async ({ includeBonus, bonusEmployeeIds }) => {
+		try {
+			setError('');
+			setGenerationOutcome(null);
+			setGenerateDialogBusy(true);
 
-					// A first generate also creates the month's Payroll Run; the mutation's
-					// onSuccess refetches the run and the slips, so the header, the reopen
-					// block and the mark-paid confirmation read the month as it now is.
-					const data = await generateMutation.mutateAsync({
-						month,
-						salary_type: stream,
-					});
-					const results = data.results || {};
-					const failures = generationFailuresFromResults(results);
-					setGenerationFailures(failures);
-					const failedCount =
-						typeof results.failed === 'number'
-							? results.failed
-							: failures.length;
-					toast.success(
-						`Payroll Slips generated for ${streamLabel} employees: ${results.success || 0} created, ${results.skipped || 0} skipped, ${failedCount} failed`
-					);
-				} catch (err) {
-					setError(err.message || 'Failed to generate payroll');
-				}
-			},
+			// A first generate also creates the month's Payroll Run; the mutation's
+			// onSuccess refetches the run and the slips, so the header, the reopen
+			// block and the mark-paid confirmation read the month as it now is.
+			const data = await generateMutation.mutateAsync({
+				month,
+				salary_type: stream,
+				include_bonus: includeBonus,
+				bonus_employee_ids: bonusEmployeeIds,
+			});
+			const results = data.results || {};
+			const created = results.success || 0;
+			const skipped = results.skipped || 0;
+			const failures = generationFailuresFromResults(results);
+			const failedCount =
+				typeof results.failed === 'number' ? results.failed : failures.length;
+			setGenerationOutcome({
+				monthSlug,
+				stream,
+				created,
+				skipped,
+				failed: failedCount,
+				failures,
+			});
+			setGenerateDialogOpen(false);
+			if (failedCount > 0) {
+				toast.error(
+					created === 0
+						? `No slips were generated for ${streamLabel} employees in ${formatMonth(month)}: ${failedCount} employee${failedCount === 1 ? '' : 's'} blocked. Check the blockers at the top of the page.`
+						: `${created} slip${created === 1 ? '' : 's'} generated for ${streamLabel} employees in ${formatMonth(month)}; ${failedCount} blocked. Check the blockers at the top of the page.`
+				);
+			} else {
+				toast.success(
+					`Payroll Slips generated for ${streamLabel} employees: ${created} created, ${skipped} skipped, 0 failed`
+				);
+			}
+		} catch (err) {
+			setError(err.message || 'Failed to generate payroll');
+			setGenerateDialogOpen(false);
+		} finally {
+			setGenerateDialogBusy(false);
+		}
+	};
+
+	const clearGenerationFailure = (employeeId) => {
+		setGenerationOutcome((previous) => {
+			if (!previous) return previous;
+			const failures = previous.failures.filter(
+				(failure) => failure.employee_id !== employeeId
+			);
+			const removed = previous.failures.length - failures.length;
+			if (removed === 0) return previous;
+			return {
+				...previous,
+				failures,
+				failed: Math.max(0, previous.failed - removed),
+			};
 		});
 	};
 
@@ -410,11 +465,7 @@ function PayrollRun() {
 						month,
 						employee_id: employee.employee_id,
 					});
-					setGenerationFailures((failures) =>
-						failures.filter(
-							(failure) => failure.employee_id !== employee.employee_id
-						)
-					);
+					clearGenerationFailure(employee.employee_id);
 					toast.success(
 						data.message ||
 							`Payroll Slip regenerated for ${employee.employee_name}.`
@@ -449,11 +500,7 @@ function PayrollRun() {
 						month,
 						employee_id: employee.employee_id,
 					});
-					setGenerationFailures((failures) =>
-						failures.filter(
-							(failure) => failure.employee_id !== employee.employee_id
-						)
-					);
+					clearGenerationFailure(employee.employee_id);
 					toast.success(data.message || `Payroll Slip generated for ${name}.`);
 				} catch (err) {
 					setError(err.message || 'Failed to generate the Payroll Slip');
@@ -985,16 +1032,6 @@ function PayrollRun() {
 					</>
 				) : null}
 			</section>
-
-			<div id="payroll-draft-review">
-				<PayrollDraftReview
-					staleEmployees={staleEmployees}
-					generationFailures={generationFailures}
-					onRegenerate={regenerateSlip}
-					regeneratingEmployeeId={regeneratingEmployeeId}
-					regenerateDisabled={isLocked || regenerateMutation.isPending}
-				/>
-			</div>
 		</>
 	);
 
@@ -1096,8 +1133,10 @@ function PayrollRun() {
 					</div>
 					<div className="flex flex-wrap items-center gap-2">
 						<button
-							onClick={generateSlips}
-							disabled={generateMutation.isPending || isFinalized}
+							onClick={() => setGenerateDialogOpen(true)}
+							disabled={
+								generateDialogBusy || generateMutation.isPending || isFinalized
+							}
 							title={
 								isFinalized
 									? 'The month is locked by its finalized Payroll Run'
@@ -1260,6 +1299,27 @@ function PayrollRun() {
 						</div>
 						<div className="text-xs text-muted-foreground">Payment</div>
 					</div>
+				</div>
+
+				<div id="payroll-draft-review">
+					<PayrollDraftReview
+						staleEmployees={staleEmployees}
+						generationFailures={generationFailures}
+						generationSummary={
+							activeGenerationOutcome
+								? {
+										created: activeGenerationOutcome.created,
+										skipped: activeGenerationOutcome.skipped,
+										failed: activeGenerationOutcome.failed,
+										monthLabel: formatMonth(month),
+										streamLabel,
+									}
+								: null
+						}
+						onRegenerate={regenerateSlip}
+						regeneratingEmployeeId={regeneratingEmployeeId}
+						regenerateDisabled={isLocked || regenerateMutation.isPending}
+					/>
 				</div>
 
 				<PayrollTabs
@@ -1529,7 +1589,24 @@ function PayrollRun() {
 																	{formatCurrency(slip.mlwf)}
 																</td>
 																<td className="px-3 py-3 text-right text-red-600">
-																	{formatCurrency(slip.tds)}
+																	<div>{formatCurrency(slip.tds)}</div>
+																	{(() => {
+																		const rounding = tdsRoundingDetail(slip);
+																		if (
+																			!rounding ||
+																			Math.abs(
+																				rounding.unrounded - rounding.applied
+																			) < 0.005
+																		) {
+																			return null;
+																		}
+																		return (
+																			<div className="text-[11px] font-normal text-muted-foreground">
+																				calculated{' '}
+																				{formatCurrency(rounding.unrounded)}
+																			</div>
+																		);
+																	})()}
 																</td>
 																<td className="px-3 py-3 text-right text-red-600">
 																	{formatCurrency(slip.retention)}
@@ -1761,6 +1838,22 @@ function PayrollRun() {
 						},
 					]}
 				/>
+				{generateDialogOpen && (
+					<PayrollGenerateDialog
+						open
+						monthLabel={formatMonth(month)}
+						stream={stream}
+						streamLabel={streamLabel}
+						candidates={bonusCandidates}
+						busy={generateDialogBusy || generateMutation.isPending}
+						onCancel={() => {
+							if (!generateDialogBusy && !generateMutation.isPending) {
+								setGenerateDialogOpen(false);
+							}
+						}}
+						onConfirm={generateSlips}
+					/>
+				)}
 				{pendingConfirm?.payment && (
 					<PayrollPaymentConfirmation
 						{...pendingConfirm.payment}

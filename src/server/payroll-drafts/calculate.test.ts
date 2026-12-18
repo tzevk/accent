@@ -481,8 +481,8 @@ describe('calculatePayrollDraft — hourly basis', () => {
 				days: monthDays('2026-02'),
 			})
 		);
-		// Regular pay 192h x ₹50 = ₹9,600 <= ₹21,000 ceiling: ESI
-		// employee 0.75% = ₹72, employer 3.25% = ₹312 on that wage.
+		// Salary sheet: ESI is 0.75% / 3.25% of gross paid (₹9,600 →
+		// employee ₹72, employer ₹312), rounded to whole rupees.
 		expect(esiDraft.status).toBe('ready');
 		expect(esiDraft.slip).toMatchObject({
 			esic_employee: 72,
@@ -493,9 +493,11 @@ describe('calculatePayrollDraft — hourly basis', () => {
 		expect(
 			esiDraft.calculation_snapshot?.statutory_evidence.esic
 		).toMatchObject({
-			wage_paid: 9600,
-			wage_full: 9600,
-			covered: true,
+			basis: 'gross',
+			wage_base: 9600,
+			employee_rate: 0.75,
+			employer_rate: 3.25,
+			rounded: 'nearest_rupee',
 		});
 	});
 
@@ -769,7 +771,7 @@ describe('calculatePayrollDraft — allowances, recoveries and adjustments', () 
 });
 
 describe('calculatePayrollDraft — statutory seam', () => {
-	it('prices PF from the recorded Basic+DA wage base and PT from earnings, and ESIC only within its ceiling', () => {
+	it('prices PF from the recorded Basic+DA wage base, PT from earnings, and ESIC on gross paid', () => {
 		const draft = calculatePayrollDraft(
 			baseInput({
 				profile: {
@@ -822,22 +824,22 @@ describe('calculatePayrollDraft — statutory seam', () => {
 		// Pinned upstream India Payroll expectations (Feb 2026):
 		// PF wage is recorded Basic+DA ₹18,900 capped at the pre-revision
 		// ₹15,000 ceiling: employee and employer PF are both 12% = ₹1,800
-		// (employer total rounded once). ESI is levied on the Basic+DA wage,
-		// not gross earnings: ₹18,900 ≤ ₹21,000, so employee 0.75% = ₹141.75
-		// and employer 3.25% = ₹614.25 even though earnings are ₹31,500.
+		// (employer total rounded once). The October 2026 salary sheet
+		// prices ESI at 0.75% / 3.25% of gross paid ₹31,500: employee
+		// ₹236, employer ₹1,024 (both rounded to whole rupees).
 		// Maharashtra PT in February above ₹10,000 is ₹300, not ₹200.
 		// Employer contributions never reduce net pay.
 		expect(draft.slip).toMatchObject({
 			pf_employee: 1800,
-			esic_employee: 141.75,
+			esic_employee: 236,
 			pt: 300,
-			total_deductions: 2241.75,
-			net_pay: 29258.25,
+			total_deductions: 2336,
+			net_pay: 29164,
 			pf_employer: 1800,
-			esic_employer: 614.25,
+			esic_employer: 1024,
 			pf_admin: 75,
 			edli: 75,
-			total_employer_contributions: 2564.25,
+			total_employer_contributions: 2974,
 		});
 		expect(draft.calculation_snapshot?.statutory).toMatchObject({
 			pf_employee: 1800,
@@ -883,22 +885,23 @@ describe('calculatePayrollDraft — statutory seam', () => {
 
 		// PF wage base is the recorded Basic ₹9,000 (no DA recorded):
 		// employee and employer PF are 12% = ₹1,080 — not 12% of the
-		// ₹12,000 earnings. ESI is levied on that same wage (₹9,000):
-		// employee 0.75% = ₹67.50, employer 3.25% = ₹292.50. PT prices
-		// from earnings: February Maharashtra above ₹10,000 is ₹300.
-		// Gratuity stays on Basic: 4.81% of ₹9,000 rounded = ₹433.
+		// ₹12,000 earnings. ESI follows the sheet on gross paid ₹12,000:
+		// employee 0.75% = ₹90, employer 3.25% = ₹390, rounded to whole
+		// rupees. PT prices from earnings: February Maharashtra above
+		// ₹10,000 is ₹300. Gratuity stays on Basic: 4.81% of ₹9,000
+		// rounded = ₹433.
 		expect(draft.status).toBe('ready');
 		expect(draft.slip).toMatchObject({
 			pf_employee: 1080,
-			esic_employee: 67.5,
+			esic_employee: 90,
 			pt: 300,
-			total_deductions: 1447.5,
-			net_pay: 10552.5,
+			total_deductions: 1470,
+			net_pay: 10530,
 			pf_employer: 1080,
-			esic_employer: 292.5,
+			esic_employer: 390,
 			pf_admin: 45,
 			edli: 45,
-			total_employer_contributions: 1895.5,
+			total_employer_contributions: 1993,
 		});
 	});
 
@@ -1068,15 +1071,44 @@ describe('calculatePayrollDraft — statutory seam', () => {
 		);
 
 		expect(draft.status).toBe('ready');
-		expect(draft.slip?.tds).toBe(3150);
+		expect(draft.slip?.tds).toBe(3200);
 		expect(draft.calculation_snapshot?.income_tax).toMatchObject({
-			tds: 3150,
+			tds: 3200,
+			tds_unrounded: 3150,
+			tds_base: 31500,
+			tds_rounding: 'nearest_100',
 			tds_percentage: 10,
 			method: 'percentage',
 		});
 		expect(draft.calculation_snapshot?.income_tax.evidence_fingerprint).toEqual(
 			expect.any(String)
 		);
+	});
+
+	it('calculates percentage TDS on gross less bonus and rounds it to the nearest hundred', () => {
+		const draft = calculatePayrollDraft(
+			baseInput({
+				includeBonus: true,
+				profile: {
+					pay_basis: 'monthly',
+					monthly_earnings: 31500,
+					overtime_rate: 300,
+					bonus_applicable: 1,
+					bonus: 3224,
+					tds_percentage: 7.75,
+				},
+			})
+		);
+		expect(draft.status).toBe('ready');
+		expect(draft.slip?.total_earnings).toBe(34724);
+		expect(draft.slip?.tds).toBe(2400);
+		expect(draft.calculation_snapshot?.income_tax).toMatchObject({
+			method: 'percentage',
+			tds: 2400,
+			tds_unrounded: 2441.25,
+			tds_base: 31500,
+			tds_rounding: 'nearest_100',
+		});
 	});
 });
 
@@ -1375,7 +1407,9 @@ describe('calculatePayrollDraft — income tax evidence (#512)', () => {
 		);
 		expect(percentage.calculation_snapshot?.income_tax).toMatchObject({
 			method: 'percentage',
-			tds: 3150,
+			tds: 3200,
+			tds_unrounded: 3150,
+			tds_rounding: 'nearest_100',
 		});
 
 		const supplied = calculatePayrollDraft(
@@ -1653,19 +1687,19 @@ describe('calculatePayrollDraft — India statutory rules (#511 pinned)', () => 
 		});
 	});
 
-	it('blocks ESI only when missing disability evidence sits in the ceiling grey zone', () => {
-		const grey = basicWageDraft('2026-02', 23000, { esic_applicable: 1 });
-		expect(grey.status).toBe('blocked');
-		expect(grey.blockers).toEqual(
-			expect.arrayContaining([
-				expect.objectContaining({ code: 'esi_disability_evidence_missing' }),
-			])
-		);
+	it('prices ESIC on gross paid for every flagged employee, rounded to whole rupees without a ceiling', () => {
+		const draft = basicWageDraft('2026-02', 23000, { esic_applicable: 1 });
+		expect(draft.status).toBe('ready');
+		expect(draft.slip).toMatchObject({
+			esic_employee: 173,
+			esic_employer: 748,
+		});
 	});
 
-	it('levies ESI on the Basic+DA wage, not on gross earnings crossing the ceiling', () => {
-		// Upstream: Basic ₹15,000 + HRA ₹10,000 (gross ₹25,000) still pays
-		// ESI on ₹15,000: employee ₹112.50, employer ₹487.50.
+	it('levies ESI on gross paid, not the Basic+DA wage or a ceiling', () => {
+		// Salary sheet: Basic ₹15,000 + HRA ₹10,000 (gross ₹25,000)
+		// pays 0.75% employee = ₹187.50 -> ₹188 and 3.25% employer =
+		// ₹812.50 -> ₹813.
 		const draft = calculatePayrollDraft(
 			baseInput({
 				month: '2026-04-01',
@@ -1696,24 +1730,20 @@ describe('calculatePayrollDraft — India statutory rules (#511 pinned)', () => 
 			})
 		);
 		expect(draft.slip).toMatchObject({
-			esic_employee: 112.5,
-			esic_employer: 487.5,
-			net_pay: 24887.5,
+			esic_employee: 188,
+			esic_employer: 813,
+			net_pay: 24812,
 		});
 	});
 
-	it('treats the ESI ceiling as inclusive and raises it for a recorded person with disability', () => {
-		// Upstream get_esi_split: ₹21,000 covered, ₹21,001 not; disability
-		// ceiling is ₹25,000 inclusive (₹24,000 → ₹180 / ₹780).
+	it('applies the sheet ESIC rule above the former wage ceilings and ignores stored overrides', () => {
 		const atCeiling = basicWageDraft('2026-04', 21000, { esic_applicable: 1 });
-		expect(atCeiling.slip?.esic_employee).toBe(157.5);
-		// Explicit non-disabled evidence: ₹21,001 sits in the grey zone
-		// where missing disability evidence would block instead.
+		expect(atCeiling.slip?.esic_employee).toBe(158);
 		const above = basicWageDraft('2026-04', 21001, {
 			esic_applicable: 1,
 			is_person_with_disability: 0,
 		});
-		expect(above.slip?.esic_employee).toBe(0);
+		expect(above.slip?.esic_employee).toBe(158);
 		const disability = basicWageDraft('2026-04', 24000, {
 			esic_applicable: 1,
 			is_person_with_disability: 1,
@@ -1722,26 +1752,20 @@ describe('calculatePayrollDraft — India statutory rules (#511 pinned)', () => 
 			esic_employee: 180,
 			esic_employer: 780,
 		});
-	});
-
-	it('honors explicit ESIC overrides even above the computed coverage ceiling', () => {
-		const draft = basicWageDraft('2026-11', 90000, {
+		const override = basicWageDraft('2026-11', 90000, {
 			esic_applicable: 1,
 			is_person_with_disability: 0,
-			esic_employee: 675,
-			esic_employer: 2925,
+			esic_employee: 1,
+			esic_employer: 1,
 		});
-		expect(draft.status).toBe('ready');
-		expect(draft.slip).toMatchObject({
+		expect(override.status).toBe('ready');
+		expect(override.slip).toMatchObject({
 			esic_employee: 675,
 			esic_employer: 2925,
 		});
 	});
 
-	it('prices ESI from the explicit monthly basis and blocks only a genuinely missing wage base', () => {
-		// No Basic/DA heads: the prorated Monthly earnings are the ESI
-		// wage (₹31,500 > ₹21,000 ceiling, so uncovered at ₹0) rather
-		// than a silent zero base or a levy on gross earnings.
+	it('prices ESIC from gross monthly earnings and prices an explicit zero gross as zero', () => {
 		const priced = calculatePayrollDraft(
 			baseInput({
 				profile: {
@@ -1754,14 +1778,17 @@ describe('calculatePayrollDraft — India statutory rules (#511 pinned)', () => 
 			})
 		);
 		expect(priced.status).toBe('ready');
-		expect(priced.slip?.esic_employee).toBe(0);
+		expect(priced.slip?.esic_employee).toBe(236);
+		expect(priced.slip?.esic_employer).toBe(1024);
 		expect(priced.calculation_snapshot?.statutory_evidence.esic).toMatchObject({
-			wage_paid: 31500,
-			wage_full: 31500,
-			covered: false,
+			basis: 'gross',
+			wage_base: 31500,
+			employee_rate: 0.75,
+			employer_rate: 3.25,
+			rounded: 'nearest_rupee',
 		});
 
-		const missing = calculatePayrollDraft(
+		const zero = calculatePayrollDraft(
 			baseInput({
 				profile: {
 					pay_basis: 'monthly',
@@ -1780,18 +1807,21 @@ describe('calculatePayrollDraft — India statutory rules (#511 pinned)', () => 
 				],
 			})
 		);
-		expect(missing.status).toBe('blocked');
-		expect(missing.blockers).toEqual(
-			expect.arrayContaining([
-				expect.objectContaining({ code: 'esi_wage_base_missing' }),
-			])
-		);
+		expect(zero.status).toBe('ready');
+		expect(zero.slip?.esic_employee).toBe(0);
+		expect(
+			zero.blockers.some((blocker) => blocker.code === 'esi_wage_base_missing')
+		).toBe(false);
 	});
 
 	it('prices Maharashtra professional tax by slab, with ₹300 in February', () => {
 		// Upstream Maharashtra monthly slabs: ≤₹7,500 ₹0; ≤₹10,000 ₹175;
 		// above ₹10,000 ₹200, except February ₹300 (11×200 + 300 = ₹2,500 cap).
-		const ptDraft = (monthKey: string, earnings: number) =>
+		const ptDraft = (
+			monthKey: string,
+			earnings: number,
+			extra: Record<string, unknown> = {}
+		) =>
 			calculatePayrollDraft(
 				baseInput({
 					month: `${monthKey}-01`,
@@ -1804,6 +1834,7 @@ describe('calculatePayrollDraft — India statutory rules (#511 pinned)', () => 
 						employment_state: 'Maharashtra',
 						employee_gender: 'Male',
 						date_of_birth: '1990-01-01',
+						...extra,
 					},
 					monthlyComponents: [
 						{
@@ -1819,6 +1850,9 @@ describe('calculatePayrollDraft — India statutory rules (#511 pinned)', () => 
 		expect(ptDraft('2026-04', 10000).slip?.pt).toBe(175);
 		expect(ptDraft('2026-04', 10001).slip?.pt).toBe(200);
 		expect(ptDraft('2026-02', 31500).slip?.pt).toBe(300);
+		// A partial month below the ₹7,500 slab milestone pays no PT even
+		// when the profile still carries the full-month ₹200 amount.
+		expect(ptDraft('2026-10', 5936, { pt: 200 }).slip?.pt).toBe(0);
 	});
 
 	it('exempts Maharashtra women up to ₹25,000 and senior citizens from the recorded age, by period end', () => {
@@ -1860,7 +1894,7 @@ describe('calculatePayrollDraft — India statutory rules (#511 pinned)', () => 
 			ptDraft('2026-02', 25000, { employee_gender: 'Female' }).slip?.pt
 		).toBe(0);
 		expect(
-			ptDraft('2026-02', 25000.01, { employee_gender: 'Female' }).slip?.pt
+			ptDraft('2026-02', 25000.51, { employee_gender: 'Female' }).slip?.pt
 		).toBe(300);
 		expect(
 			ptDraft('2026-04', 20000, { date_of_birth: '1961-05-01' }).slip?.pt
@@ -2506,10 +2540,10 @@ describe('calculatePayrollDraft — office Contract monthly pay (#518)', () => {
 			})
 		);
 
-		// March 2026 has 26 working days; one absence prices
-		// ₹31,500 × 25/26 on the general monthly rule.
+		// March 2026 has 31 calendar days; one absence leaves 30 paid
+		// calendar days, so ₹31,500 × 30/31 rounds half-up to ₹30,484.
 		expect(march.status).toBe('ready');
-		expect(march.slip?.total_earnings).toBe(30288.46);
+		expect(march.slip?.total_earnings).toBe(30484);
 		expect(february.calculation_snapshot?.totals.total_earnings).toBe(31500);
 		expect(february.slip?.total_earnings).toBe(31500);
 	});

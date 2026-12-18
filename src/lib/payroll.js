@@ -148,6 +148,39 @@ const snapshotOf = (row) => {
 const componentEnabled = flagEnabled;
 
 /**
+ * The salary-sheet TDS rounding detail recorded on one slip: the applied
+ * deduction (`row.tds`) beside the unrounded percentage result it came
+ * from, its base (gross less bonus), and the rounding rule. Returns null
+ * for slips priced before the sheet rule or without a percentage TDS.
+ */
+export function tdsRoundingDetail(row) {
+	const snapshot = snapshotOf(row);
+	const tax = snapshot?.income_tax;
+	if (!tax || typeof tax !== 'object') return null;
+	const raw = tax.tds_unrounded;
+	if (raw === null || raw === undefined || raw === '') return null;
+	const unrounded = Number(raw);
+	const appliedRaw = row?.tds ?? tax.tds;
+	const applied = safeNum(appliedRaw);
+	if (!Number.isFinite(unrounded)) return null;
+	const baseRaw = tax.tds_base;
+	const base =
+		baseRaw === null || baseRaw === undefined || baseRaw === ''
+			? null
+			: Number(baseRaw);
+	return {
+		applied,
+		unrounded,
+		base: base !== null && Number.isFinite(base) ? base : null,
+		rounding: typeof tax.tds_rounding === 'string' ? tax.tds_rounding : null,
+		percentage:
+			tax.tds_percentage === null || tax.tds_percentage === undefined
+				? null
+				: Number(tax.tds_percentage),
+	};
+}
+
+/**
  * Every component of one recorded Payroll Slip, read the way every output
  * must read it (#513): the dashboard, the employee's own view, the individual
  * and bulk PDFs and the Excel sheet all reconcile to the slip's stored

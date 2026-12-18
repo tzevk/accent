@@ -53,7 +53,9 @@ import {
 	moneyOrNull,
 	moneyOrZero,
 	pctOf,
+	round0,
 	round2,
+	roundToNearest,
 	sub,
 	toNumber,
 } from '@/lib/money';
@@ -65,6 +67,7 @@ import {
 import { payTermsOf, type SalaryPayTerms } from '@/lib/salary-pay-terms';
 import {
 	calculateMonthlyPreview,
+	proratedBasicPlusDaForOvertime,
 	type MonthlyEarningComponentInput,
 	type MonthlyPayrollPreview,
 } from '@/server/payroll-monthly/calculate';
@@ -166,6 +169,16 @@ export interface PayrollDraftIncomeTax {
 	 * the saved draft stale (`income_tax_changed`); readers never reprice.
 	 */
 	evidence_fingerprint?: string | null;
+	/**
+	 * Salary-sheet percentage TDS keeps the calculated amount beside the
+	 * applied rounded deduction. `tds` is the applied amount (nearest
+	 * ₹100 for a flat percentage); `tds_unrounded` is the exact percentage
+	 * result and `tds_base` the earnings it was calculated on (gross less
+	 * bonus).
+	 */
+	tds_unrounded?: number | null;
+	tds_base?: number | null;
+	tds_rounding?: 'nearest_100' | null;
 }
 
 /**
@@ -891,6 +904,8 @@ export function incomeTaxEvidenceFingerprint(input: {
 			lines = [
 				`method=percentage`,
 				`tds_percentage=${moneyOrNull(rawRate) ?? String(rawRate)}`,
+				`tds_base=earnings_minus_bonus`,
+				`tds_rounding=nearest_100`,
 			];
 		} else if (input.evidence?.exempt === true && !input.evidence.taxSlabName) {
 			// A selected slab overrides the reviewed exemption (mirrors
@@ -940,6 +955,8 @@ interface IncomeTaxPricingInput {
 	salaryType: string | null;
 	month: string;
 	earningsBase: number;
+	/** Bonus excluded from the salary-sheet flat-percentage TDS base. */
+	bonusAmount?: number;
 	currentTaxableEarnings: number;
 	fullCycleTaxableEarnings: number;
 	paymentDaysShare: string | null;
@@ -994,9 +1011,18 @@ function calculateIncomeTax(input: IncomeTaxPricingInput): {
 				],
 			};
 		}
+		const base = sub(input.earningsBase, input.bonusAmount ?? 0);
+		const tdsBase = base.isNegative() ? 0 : round2(toNumber(base));
+		const tdsUnrounded = round2(toNumber(pctOf(tdsBase, rate, 2)));
 		return {
 			incomeTax: {
-				tds: round2(toNumber(pctOf(input.earningsBase, rate, 0))),
+				// Salary sheet: percentage TDS on gross less bonus, rounded
+				// half-up to the nearest ₹100. The unrounded entry stays
+				// recorded beside it for display.
+				tds: toNumber(roundToNearest(tdsUnrounded, 100)),
+				tds_unrounded: tdsUnrounded,
+				tds_base: tdsBase,
+				tds_rounding: 'nearest_100',
 				tds_percentage: rate,
 				method: 'percentage',
 				current_taxable_earnings: round2(input.currentTaxableEarnings),
@@ -1431,6 +1457,19 @@ export function calculatePayrollDraft(
 		effectiveMonthlyPreview = outcome.preview;
 	}
 
+	// The salary sheet prices monthly overtime on the month's prorated
+	// Basic+DA (the same components shown on the slip), not the full-month
+	// figure. For a full calendar month this is the recorded Basic+DA; for a
+	// partial month it follows the sheet's paid-days proration. Hourly and
+	// office-contract drafts keep their prior inputs.
+	const overtimeBasicPlusDa =
+		!isDeputation && payTerms.pay_basis === 'monthly' && !isOfficeContract
+			? proratedBasicPlusDaForOvertime(
+					effectiveMonthlyPreview,
+					basicPlusDaOf(profile)
+				)
+			: basicPlusDaOf(profile);
+
 	const overtimePreview = buildOvertimePreview({
 		month,
 		employee: input.employee_id
@@ -1442,7 +1481,7 @@ export function calculatePayrollDraft(
 			: null,
 		days: input.days,
 		payTerms,
-		basic_plus_da: basicPlusDaOf(profile),
+		basic_plus_da: overtimeBasicPlusDa,
 		agreement: {
 			state:
 				input.profile_id !== null &&
@@ -1704,14 +1743,15 @@ export function calculatePayrollDraft(
 	const allowanceTotal = round2(
 		toNumber(allowances.reduce((sum, item) => add(sum, item.amount), R(0)))
 	);
-	const totalEarnings = round2(
-		toNumber(
-			add(
-				previewEarnings,
-				payTerms.pay_basis === 'monthly' ? (overtimeAmount ?? 0) : 0,
-				allowanceTotal,
-				adjustmentsTotal
-			)
+	const bonus = allowances.find((item) => item.code === 'bonus')?.amount ?? 0;
+	// Salary sheet: gross is a whole-rupee total (ROUND(SUM(...), 0)),
+	// half-up, while component columns keep their recorded precision.
+	const totalEarnings = round0(
+		add(
+			previewEarnings,
+			payTerms.pay_basis === 'monthly' ? (overtimeAmount ?? 0) : 0,
+			allowanceTotal,
+			adjustmentsTotal
 		)
 	);
 
@@ -1804,7 +1844,8 @@ export function calculatePayrollDraft(
 				)
 			: totalEarnings;
 	// Office Contract tax spreading follows the same calendar coverage as
-	// its pay (#518); other monthly drafts keep the payment-days share.
+	// its pay (#518); other monthly drafts use the salary-sheet calendar
+	// paid-day share.
 	const paymentDaysShare = isDeputation
 		? null
 		: isOfficeContract && officeCoverage !== null
@@ -1813,11 +1854,11 @@ export function calculatePayrollDraft(
 					R(officeCoverage.daysInMonth)
 				).toString()
 			: payTerms.pay_basis === 'monthly' &&
-				  effectiveMonthlyPreview.total_working_days > 0 &&
-				  effectiveMonthlyPreview.payable_days !== null
+				  effectiveMonthlyPreview.days_in_month > 0 &&
+				  effectiveMonthlyPreview.calendar_payable_days !== null
 				? div(
-						R(effectiveMonthlyPreview.payable_days),
-						R(effectiveMonthlyPreview.total_working_days)
+						R(effectiveMonthlyPreview.calendar_payable_days),
+						R(effectiveMonthlyPreview.days_in_month)
 					).toString()
 				: null;
 
@@ -1826,6 +1867,7 @@ export function calculatePayrollDraft(
 		salaryType: input.salary_type ?? null,
 		month,
 		earningsBase: totalEarnings,
+		bonusAmount: bonus,
 		currentTaxableEarnings: totalEarnings,
 		fullCycleTaxableEarnings,
 		paymentDaysShare,
@@ -1881,7 +1923,6 @@ export function calculatePayrollDraft(
 		toNumber(add(totalEarnings, totalEmployerContributions))
 	);
 
-	const bonus = allowances.find((item) => item.code === 'bonus')?.amount ?? 0;
 	const incentive =
 		allowances.find((item) => item.code === 'incentive')?.amount ?? 0;
 	const otherAllowancesColumn = round2(

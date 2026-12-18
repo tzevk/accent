@@ -108,7 +108,7 @@ Worked time, counted in minutes, that HR time review accepts for pricing: Logged
 _Avoid_: Logged Hours (when meaning hours approved for pay), Billable hours, Submitted timesheet hours
 
 **Payable Days**:
-Working days inside the clipped employment window that count toward monthly earnings: present days, paid leave and the worked half of a half day count; unpaid leave, authored absence and the non-worked half of a half day do not. The denominator is the full month's working days on the applicable work calendar. A working day with no Attendance Record has no Payable Days (`null`) until attendance is recorded; low project hours alone never reduce Payable Days. Overtime minutes are not Payable Days.
+Calendar days inside the clipped employment window that count toward monthly earnings under the salary-sheet rule: present days, paid leave, the worked half of a half day, weekly offs and holidays count; unpaid leave, authored absence and the unpaid half of a half day do not. The denominator is the month's total calendar days (`Days Paid ÷ Total Days`). A working day with no Attendance Record has no Payable Days (`null`) until attendance is recorded; low project hours alone never reduce Payable Days. Overtime minutes are not Payable Days.
 _Avoid_: Present days (when meaning the payable denominator), Logged Hours, CTC days
 
 **Payroll Time Review**:

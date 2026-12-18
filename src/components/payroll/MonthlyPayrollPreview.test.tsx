@@ -15,21 +15,21 @@ const readyPreview = {
 	blockers: [],
 	pay_basis: 'monthly',
 	monthly_earnings_full: 31500,
-	monthly_earnings_prorated: 13891.3,
+	monthly_earnings_prorated: 12750,
 	components: [
 		{
 			code: 'basic',
 			label: 'Basic',
 			full_amount: 20000,
 			depends_on_payment_days: true,
-			prorated_amount: 8260.87,
+			prorated_amount: 7500,
 		},
 		{
 			code: 'hra',
 			label: 'HRA',
 			full_amount: 10000,
 			depends_on_payment_days: true,
-			prorated_amount: 4130.43,
+			prorated_amount: 3750,
 		},
 		{
 			code: 'transport',
@@ -45,6 +45,8 @@ const readyPreview = {
 		clip_start: '2026-02-16',
 		clip_end: '2026-02-28',
 	},
+	days_in_month: 28,
+	calendar_payable_days: 10.5,
 	total_working_days: 23,
 	employed_working_days: 12,
 	payable_days: 9.5,
@@ -116,13 +118,15 @@ describe('MonthlyPayrollPreview', () => {
 		});
 		expect(await screen.findByText('9.5')).toBeTruthy();
 		expect(screen.getByText('Basic')).toBeTruthy();
+		expect(screen.getByText('Paid days (calendar)')).toBeTruthy();
+		expect(screen.getByText('10.5')).toBeTruthy();
 		expect(
 			within(screen.getByText('Basic').closest('tr')!).getByText(
-				/Full amount × 9.5 payable days ÷ 23 working days/
+				/Full amount × 10.5 paid days ÷ 28 days in month/
 			)
 		).toBeTruthy();
 		expect(screen.getByText('HRA')).toBeTruthy();
-		expect(screen.getByText(/13,891/)).toBeTruthy();
+		expect(screen.getByText(/12,750/)).toBeTruthy();
 		expect(screen.getByText(/120 minutes/)).toBeTruthy();
 		expect(screen.getByText(/not included/i)).toBeTruthy();
 		expect(screen.getByText('Project time')).toBeTruthy();

@@ -4,11 +4,12 @@
  * on the admin payroll page.
  *
  * The numbers come from `GET /api/payroll/monthly-preview`
- * (`src/server/payroll-monthly`): payable days from the work calendar,
- * attendance and leave inside the employment window, and the dated
- * profile's explicit earning components prorated by payment days. This
- * component only lays those facts out — it never recalculates pay, prices
- * overtime (shown separately, #509), or writes a Payroll Slip.
+ * (`src/server/payroll-monthly`): payable calendar days from the salary
+ * sheet's `Days Paid / Total Days` rule, attendance and leave inside the
+ * employment window, and the dated profile's explicit earning components
+ * prorated by that paid-day share. This component only lays those facts
+ * out — it never recalculates pay, prices overtime (shown separately,
+ * #509), or writes a Payroll Slip.
  *
  * Office Contract monthly (#518) is the calendar exception: when the
  * payload carries `coverage.basis === 'calendar_days'`, amounts are
@@ -164,12 +165,13 @@ export function MonthlyPayrollPreview({
 									],
 								]
 							: [
-									['Working days', String(preview.total_working_days)],
+									['Days in month', String(preview.days_in_month)],
 									[
-										'Employed working days',
-										String(preview.employed_working_days),
+										'Paid days (calendar)',
+										dayText(preview.calendar_payable_days),
 									],
-									['Payable days', dayText(preview.payable_days)],
+									['Working days', String(preview.total_working_days)],
+									['Payable working days', dayText(preview.payable_days)],
 									['Paid leave days', String(preview.paid_leave_days)],
 									['Unpaid leave days', String(preview.unpaid_leave_days)],
 									['Absent days', String(preview.absent_days)],
@@ -229,8 +231,8 @@ export function MonthlyPayrollPreview({
 												: !component.depends_on_payment_days
 													? 'Fixed amount'
 													: component.prorated_amount === null
-														? 'Based on payable days'
-														: `Full amount × ${preview.payable_days} payable days ÷ ${preview.total_working_days} working days`}
+														? 'Based on paid days'
+														: `Full amount × ${preview.calendar_payable_days} paid days ÷ ${preview.days_in_month} days in month`}
 										</td>
 									</tr>
 								))}

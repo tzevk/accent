@@ -82,6 +82,43 @@ For each Timesheet day, the first eight hours (480 minutes) are regular. Every m
 
 Timesheets keep actual hours. Existing slips retain recorded amounts (ADR-0009). Regenerate affected drafts before finalizing.
 
+## Amendment: October 2026 salary sheet rules (2026-12-18)
+
+The client's October 2026 salary sheet is the source for the remaining
+calculation rules, alongside the Daily Overtime amendment above:
+
+- **Partial paid days.** Monthly proration uses the sheet's calendar-day
+  basis: `component × paid calendar days ÷ days in month`. Every employed
+  calendar day counts as paid except unpaid leave (`LWP`/`UL`), authored
+  absence (`A`) and the unpaid half of `HD`; weekly offs and holidays inside
+  employment remain paid. A partial month rounds each prorated component
+  half-up to whole rupees; a full month keeps its recorded component amount.
+- **Whole-rupee totals.** Gross/total earnings round half-up to whole
+  rupees, matching the sheet's `ROUND(SUM(...), 0)`. Component columns keep
+  their recorded precision.
+- **Monthly overtime base.** The sheet's overtime rate uses the month's
+  prorated `Basic + DA` (its `EPFWAGE`), not the full-month figure, still
+  divided by `days in month × 8` and rounded to whole rupees for the month.
+- **TDS.** Percentage TDS is calculated on gross less bonus. The raw
+  percentage result is preserved in the calculation snapshot
+  (`income_tax.tds_unrounded` with `tds_base` and `tds_rounding:
+  'nearest_100'`); the applied deduction and net pay use that result rounded
+  half-up to the nearest ₹100. Slip and company-sheet deduction details show
+  the rounded entry beside its unrounded calculation.
+- **ESIC.** When ESIC is applicable, employee ESIC is 0.75% of gross paid
+  and employer ESIC is 3.25% of gross paid, both rounded half-up to whole
+  rupees. The sheet charges every flagged employee, so the ₹21,000/₹25,000
+  wage ceiling, disability split and stored `esic_employee`/`esic_employer`
+  overrides no longer change the priced amount; the snapshot records the
+  gross basis.
+- **Bonus.** The stored bonus rule is unchanged. Generate exposes an explicit
+  bonus opt-in with per-employee selection (`include_bonus` and
+  `bonus_employee_ids`), so unselected employees receive no bonus.
+
+These rules apply to newly generated or regenerated drafts. Recorded slips
+remain immutable snapshots (ADR-0009); existing drafts must be regenerated
+explicitly to pick up the new rules.
+
 ## Consolidated branch addendum (2026-12-16)
 
 `integration/payroll` is the single branch for payroll work. Its Payroll Run

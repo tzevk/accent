@@ -68,7 +68,7 @@ There is no payroll import route in this subtree. The PDF and Excel downloads ar
 
 [generate/route.js](../../../../../../src/app/api/payroll/generate/route.js) has five modes: single `employee_id`, batch `employee_ids`, `all`, `preview`, and single explicit `regenerate: true` (#510).
 
-- All modes use `loadPayrollRunRoster` for membership and the covering Salary Profile, priced through [`payroll-drafts`](../../../server/payroll-drafts/README.md) from explicit Pay Basis terms — never CTC. Preview takes no write lock and marks nothing used.
+- All modes use `loadPayrollRunRoster` for membership and the covering Salary Profile, priced through [`payroll-drafts`](../../../server/payroll-drafts/README.md) from explicit Pay Basis terms — never CTC. Preview takes no write lock and marks nothing used. `include_bonus` prices configured bonus only for employees in `bonus_employee_ids` when present; the live readiness payload exposes stream-tagged `bonus_candidates` for the Generate dialog.
 - Write modes run in one transaction: lock/create the run, then call `generateMonthlyPayroll`, `generatePayrollSlipsBatch`, or `generatePayrollSlip` with that connection and run id. Blocked employees return in `results.failures` (`{employee_id, employee_name, message, code, reason}`) beside the legacy `results.errors`; valid colleagues still generate.
 - New slips persist `calculation_snapshot` v1. `regenerate: true` (single only) replaces an existing draft slip only after the replacement prices ready in the same transaction; paid slips refuse `payroll_slip_paid`.
 - A locked run returns `409` before pricing. A lock race maps `ER_LOCK_DEADLOCK` / `ER_LOCK_WAIT_TIMEOUT` to `409 payroll_run_busy`.
@@ -121,7 +121,7 @@ There is no payroll import route in this subtree. The PDF and Excel downloads ar
 
 ## Monthly preview
 
-[monthly-preview/route.ts](../../../../../../src/app/api/payroll/monthly-preview/route.ts) serves one employee/month from `@/server/payroll-monthly` under `payroll:read`: payable days from the work calendar and attendance/leave inside clipped employment, explicit earning components prorated by payment days, and named blockers (missing attendance, missing/conflicting pay terms, component mismatch). It writes nothing and prices no overtime (reported separately, #509); recorded slips keep their ADR-0010/ADR-0009 figures. Refusals carry stable codes (`invalid_input`, `invalid_month`, `employee_not_in_month_roster`).
+[monthly-preview/route.ts](../../../../../../src/app/api/payroll/monthly-preview/route.ts) serves one employee/month from `@/server/payroll-monthly` under `payroll:read`: salary-sheet paid calendar days (`calendar_payable_days` over `days_in_month`) from attendance/leave inside clipped employment, explicit earning components prorated on that share (partial months rounded to whole rupees), and named blockers (missing attendance, missing/conflicting pay terms, component mismatch). It writes nothing and prices no overtime (reported separately, #509; monthly overtime uses the prorated Basic+DA); recorded slips keep their ADR-0010/ADR-0009 figures. Refusals carry stable codes (`invalid_input`, `invalid_month`, `employee_not_in_month_roster`). Percentage TDS snapshots retain `tds_unrounded`, `tds_base` and `tds_rounding: 'nearest_100'` beside the applied rounded deduction.
 
 ## Income tax evidence
 

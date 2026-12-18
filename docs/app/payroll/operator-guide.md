@@ -25,27 +25,45 @@ Salary Type. Neither amount is inferred from
 CTC or a legacy amount; a missing term blocks that Employee's new slip by
 name, never a colleague's.
 
-- **Monthly basis:** each earning component with `depends_on_payment_days`
-  prorates as `amount × Payable Days ÷ total working days` for the full month
-  (Timesheet Report calendar: weekly offs + active holidays). Payable Days
-  count present days, paid leave and the worked half of a half day inside the
-  clipped employment window; unpaid leave, authored absence and the
-  non-worked half do not — each day counted once, so no second loss-of-pay
-  deduction follows. Low project time never reduces monthly earnings. A
-  working day inside employment with no Attendance Record has no Payable
-  Days (`null`) and blocks the draft until attendance is recorded — it is
-  never assumed present or absent.
-- **Hourly basis and Daily Overtime:** For each day, the first eight hours are regular and every minute past eight hours is payable overtime (no two-hour minimum). Never combine days to qualify. Hourly staff earn the explicit Hourly wage for regular and overtime minutes. Monthly staff use the client salary-sheet formula `2 × (Basic + DA) ÷ (days in month × 8)` per overtime hour, with the month's overtime amount rounded half-up to whole rupees (`ROUND(2 × (Basic+DA)/(Total Days×8) × OT Hours, 0)`), paid on top of monthly earnings. Missing Basic + DA evidence blocks that draft (`overtime_basic_da_missing`), never inferred from Monthly earnings. Preview day rows show paise reference amounts; the month total is the whole-rupee payable amount.
+- **Monthly basis (October 2026 salary-sheet rule):** each earning component
+  with `depends_on_payment_days` prorates as `amount × paid calendar days ÷
+  days in month` (for example `× 30 ÷ 31`). Every employed calendar day
+  counts, including weekly offs and holidays; unpaid leave (`LWP`/`UL`),
+  authored absence (`A`) and the unpaid half of a half day are removed.
+  Working-day present marks, paid leave and the worked half of a half day
+  count once from their Attendance Record, so no second loss-of-pay
+  deduction follows. A partial month rounds each prorated earning component
+  half-up to whole rupees; a full month keeps the recorded component amount.
+  Low project time never reduces monthly earnings. A working day inside
+  employment with no Attendance Record blocks the draft until attendance is
+  recorded — it is never assumed present or absent.
+- **Hourly basis and Daily Overtime:** For each day, the first eight hours are regular and every minute past eight hours is payable overtime (no two-hour minimum). Never combine days to qualify. Hourly staff earn the explicit Hourly wage for regular and overtime minutes. Monthly staff use the client salary-sheet formula `2 × (prorated Basic + DA) ÷ (days in month × 8)` per overtime hour, with the month's overtime amount rounded half-up to whole rupees, paid on top of monthly earnings. Missing Basic + DA evidence blocks that draft (`overtime_basic_da_missing`), never inferred from Monthly earnings. Preview day rows show paise reference amounts; the month total is the whole-rupee payable amount.
+- **Whole-rupee totals:** gross earnings are rounded half-up to whole rupees
+  like the salary sheet `ROUND(SUM(...), 0)`; component columns keep their
+  recorded precision.
+- **TDS:** percentage TDS is calculated on gross less bonus. The calculation
+  snapshot keeps the unrounded percentage result (`tds_unrounded`) beside
+  the applied deduction (`tds`), which is rounded half-up to the nearest
+  ₹100; the Payroll Slip and company-sheet deduction details show both.
+- **ESIC:** when ESIC is applicable, employee ESIC is 0.75% of gross paid
+  (including overtime, bonus and proration), rounded half-up to whole rupees,
+  and employer ESIC is 3.25% on the same gross. The sheet charges every
+  flagged employee, so the wage ceiling, disability split and stored ESIC
+  override amounts do not change the priced amount.
+- **Bonus selection:** Generate opens a dialog where HR explicitly opts in
+  and chooses the employees who receive their configured bonus; unselected
+  employees receive no bonus for that run.
 - **Time review first:** project Logged Hours minutes are accepted directly;
   attendance-fallback minutes and missing time price nothing until HR
   confirms them or records a **Confirmed Zero** (Payroll Time Review on the
   Timesheet Report page, #505). Changed inputs stale the confirmation.
   Totals stay unavailable while any day is blocked.
-- **Statutory amounts and income tax (#511/#512):** PF, ESI, Professional
-  Tax, Labour Welfare and income tax are calculated from recorded
-  eligibility and evidence on the Salary Profile (employment state, EPS
-  membership, exemptions, PF wage election) and, for tax, the HR opening
-  row / explicit TDS percentage / reviewed exemption for the Tax Period.
+- **Statutory amounts and income tax (#511/#512):** PF, Professional Tax,
+  Labour Welfare and income tax are calculated from recorded eligibility and
+  evidence on the Salary Profile (employment state, EPS membership,
+  exemptions, PF wage election) and, for tax, the HR opening row / explicit
+  TDS percentage / reviewed exemption for the Tax Period; ESIC follows the
+  gross-paid sheet rule above.
   Missing evidence blocks that draft by name; an explicit zero is evidence
   and prices. Employer contributions are recorded on the slip and never
   deducted from net pay. Accent generates no statutory filing files and

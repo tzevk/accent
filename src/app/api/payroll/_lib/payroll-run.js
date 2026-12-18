@@ -8,7 +8,7 @@
  * flow into the next month's run.
  */
 
-import { R, add, toNumber } from '@/lib/money';
+import { R, add, flagEnabled, moneyOrNull, toNumber } from '@/lib/money';
 import { hasDeputationStamp } from '@/lib/payroll-deputation';
 import { slipFigures } from '@/lib/payroll';
 import { withTransaction } from '@/utils/database';
@@ -18,6 +18,7 @@ import {
 	buildPayrollRunRosterReview,
 	loadFrozenPayrollRunRoster,
 	loadPayrollRunRoster,
+	payrollRunPayStream,
 } from '@/lib/payroll-run-roster';
 import {
 	PAY_TERMS_ISSUES,
@@ -529,6 +530,7 @@ export async function loadPayrollRunReadiness(db, period, run, slips) {
 				blockers: review.blockers,
 				stream_counts: review.stream_counts,
 				partial_month_count: review.partial_month_count,
+				bonus_candidates: [],
 			};
 		}
 
@@ -558,6 +560,7 @@ export async function loadPayrollRunReadiness(db, period, run, slips) {
 			blockers: [],
 			stream_counts: { payroll: 0, contract: 0, unresolved: 0 },
 			partial_month_count: 0,
+			bonus_candidates: [],
 		};
 	}
 
@@ -655,6 +658,25 @@ export async function loadPayrollRunReadiness(db, period, run, slips) {
 		slips
 	);
 
+	// Bonus selection is an explicit Generate option (#516 follow-up): list
+	// only employees whose covering agreement has a positive bonus and mark
+	// the pay stream so the Generate dialog can filter to the active tab.
+	const bonusCandidates = eligible.flatMap((member) => {
+		const profile = member.salary_profile;
+		if (!profile || !flagEnabled(profile.bonus_applicable)) return [];
+		const bonus = moneyOrNull(profile.bonus);
+		if (bonus === null || bonus <= 0) return [];
+		return [
+			{
+				employee_id: member.employee_id,
+				employee_code: member.employee_code,
+				name: member.name,
+				pay_stream: payrollRunPayStream(member.salary_type),
+				bonus,
+			},
+		];
+	});
+
 	return {
 		basis: 'live',
 		eligible_count: eligible.length,
@@ -678,6 +700,7 @@ export async function loadPayrollRunReadiness(db, period, run, slips) {
 			unexpectedSlipCount === 0 &&
 			staleEmployees.length === 0,
 		stale_employees: staleEmployees,
+		bonus_candidates: bonusCandidates,
 		roster: { ...review, blockers, basis: 'live' },
 		blockers,
 		stream_counts: review.stream_counts,

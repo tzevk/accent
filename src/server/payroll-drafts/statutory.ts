@@ -5,16 +5,21 @@
  * india_payroll/india_payroll/{epf,esi,professional_tax,lwf}.py and
  * their tests). Accent departures, intentional and documented here:
  *
- * - The PF/ESI wage (`pfWagePaid`/`pfWageFull`) is supplied by the
- *   caller: recorded Basic+DA for monthly agreements, or hourly regular
- *   pay / prorated Monthly earnings where no Basic+DA head exists
- *   (Accent has no Retaining Allowance earning head and no per-component
- *   statutory flag, so upstream's name heuristic has no Accent analogue).
- *   Amounts are the amounts actually paid; the full-cycle wage is used
- *   only to judge ESI coverage, as upstream does. The gratuity provision
- *   alone prices on `basicPaid` — prorated recorded Basic only, ₹0 when
- *   no Basic was recorded — never on the PF/ESI wage, so hourly regular
- *   pay cannot invent a Basic for it.
+ * - The PF wage (`pfWagePaid`/`pfWageFull`) is supplied by the caller:
+ *   recorded Basic+DA for monthly agreements, or hourly regular pay /
+ *   prorated Monthly earnings where no Basic+DA head exists (Accent has
+ *   no Retaining Allowance earning head and no per-component statutory
+ *   flag, so upstream's name heuristic has no Accent analogue).
+ *   Amounts are the amounts actually paid. The gratuity provision alone
+ *   prices on `basicPaid` — prorated recorded Basic only, ₹0 when no Basic
+ *   was recorded — never on the PF wage.
+ * - ESIC follows the October 2026 client salary sheet: when
+ *   `esic_applicable` is on, employee ESIC is 0.75% of gross paid
+ *   (including overtime, bonus and proration), rounded half-up to whole
+ *   rupees, with employer ESIC at 3.25% on the same gross. The sheet
+ *   applies ESIC to every flagged employee, so the ₹21,000/₹25,000 wage
+ *   ceiling, disability evidence and the stored `esic_employee`/
+ *   `esic_employer` overrides no longer change the priced amount.
  * - Professional tax for half-yearly/yearly states (Tamil Nadu, Kerala,
  *   Bihar) prices on cumulative period income across slips, which one
  *   monthly draft cannot know; those drafts block with
@@ -41,6 +46,7 @@ import {
 	moneyOrNull,
 	moneyOrZero,
 	pctOf,
+	round0,
 	round2,
 	toNumber,
 } from '@/lib/money';
@@ -95,10 +101,11 @@ export interface PayrollStatutoryEvidenceSnapshot extends StatutoryEvidence {
 		employer_eps: number;
 	} | null;
 	esic: {
-		wage_paid: number;
-		wage_full: number;
-		ceiling: number;
-		covered: boolean;
+		basis: 'gross';
+		wage_base: number;
+		employee_rate: number;
+		employer_rate: number;
+		rounded: 'nearest_rupee';
 	} | null;
 	pt: {
 		state: string | null;
@@ -605,30 +612,20 @@ function epfoRoundPct(amount: number, percent: number): number {
 
 /* ------------------------------------------------------------------ ESI */
 
-export const ESI_WAGE_CEILING = 21000;
-export const ESI_WAGE_CEILING_DISABILITY = 25000;
-
 /**
- * ESI split for a paid wage whose coverage is judged on the full-cycle
- * wage (upstream get_esi_split): LOP cannot pull a high earner in, and
- * a covered employee contributes only on the wage actually paid.
+ * October 2026 salary-sheet ESIC: a flat percentage of gross paid,
+ * rounded half-up to whole rupees. Every employee flagged ESIC-applicable
+ * is charged on this basis; the sheet carries no wage ceiling or
+ * disability split.
  */
-export function esiSplit(
-	wagePaid: number,
-	wageFull: number,
-	isPersonWithDisability: boolean
-): { covered: boolean; ceiling: number; employee: number; employer: number } {
-	const ceiling = isPersonWithDisability
-		? ESI_WAGE_CEILING_DISABILITY
-		: ESI_WAGE_CEILING;
-	if (wagePaid <= 0 || wageFull > ceiling) {
-		return { covered: false, ceiling, employee: 0, employer: 0 };
-	}
+export function sheetEsicSplit(grossPaid: number): {
+	employee: number;
+	employer: number;
+} {
+	const gross = R(grossPaid);
 	return {
-		covered: true,
-		ceiling,
-		employee: round2(toNumber(pctOf(wagePaid, 0.75, 2))),
-		employer: round2(toNumber(pctOf(wagePaid, 3.25, 2))),
+		employee: round0(gross.times('0.75').div(100)),
+		employer: round0(gross.times('3.25').div(100)),
 	};
 }
 
@@ -821,50 +818,17 @@ export function calculateBuiltInStatutory(input: {
 
 	/* ESI --------------------------------------------------------------- */
 	if (flagEnabled(profile.esic_applicable)) {
-		if (pfWageFull <= 0 && pfWagePaid <= 0) {
-			blockers.push({
-				code: 'esi_wage_base_missing',
-				message:
-					'ESIC is marked applicable but no priced wage base is recorded, so the ESI wage cannot be priced',
-				action:
-					'Record Basic/DA components or the agreed Monthly earnings on the Salary Profile (hourly agreements price ESI from regular pay), or supply the statutory result through the statutory seam.',
-			});
-		} else {
-			// Disability raises the coverage ceiling (₹21,000 → ₹25,000):
-			// missing evidence blocks only inside that grey zone, where
-			// the answer could change coverage.
-			if (
-				evidence.is_person_with_disability === null &&
-				pfWageFull > ESI_WAGE_CEILING &&
-				pfWageFull <= ESI_WAGE_CEILING_DISABILITY
-			) {
-				blockers.push({
-					code: 'esi_disability_evidence_missing',
-					message:
-						'ESIC is marked applicable and the full wage sits between the standard and disability ceilings, but disability status is not recorded, so ESI coverage cannot be priced',
-					action:
-						'Record whether the employee is a person with a disability on the Salary Profile (explicit yes or no).',
-				});
-			}
-			const split = esiSplit(
-				pfWagePaid,
-				pfWageFull,
-				evidence.is_person_with_disability === true
-			);
-			// An explicit HR override is evidence for its own field and wins
-			// even outside the computed coverage ceiling (for example a
-			// client-mandated ESIC deduction on a recorded profile).
-			statutory.esic_employee =
-				explicit('esic_employee') ?? (split.covered ? split.employee : 0);
-			statutory.esic_employer =
-				explicit('esic_employer') ?? (split.covered ? split.employer : 0);
-			snapshot.esic = {
-				wage_paid: round2(pfWagePaid),
-				wage_full: round2(pfWageFull),
-				ceiling: split.ceiling,
-				covered: split.covered,
-			};
-		}
+		const grossPaid = round2(earningsBase);
+		const split = sheetEsicSplit(grossPaid);
+		statutory.esic_employee = split.employee;
+		statutory.esic_employer = split.employer;
+		snapshot.esic = {
+			basis: 'gross',
+			wage_base: grossPaid,
+			employee_rate: 0.75,
+			employer_rate: 3.25,
+			rounded: 'nearest_rupee',
+		};
 	}
 
 	/* Professional tax --------------------------------------------------- */
@@ -878,38 +842,60 @@ export function calculateBuiltInStatutory(input: {
 				women_exempt: false,
 				senior_citizen_exempt: false,
 			};
-		} else if (overridePt !== null) {
-			statutory.pt = overridePt;
-			snapshot.pt = {
-				state: evidence.employment_state,
-				amount: overridePt,
-				women_exempt: false,
-				senior_citizen_exempt: false,
-			};
 		} else if (evidence.employment_state === null) {
-			blockers.push({
-				code: 'pt_state_missing',
-				message:
-					'Professional Tax is marked applicable but no employment state is recorded, so the applicable slab cannot be priced',
-				action:
-					'Record the employment state on the Salary Profile, or record a Professional Tax exemption.',
-			});
+			if (overridePt !== null) {
+				statutory.pt = overridePt;
+				snapshot.pt = {
+					state: evidence.employment_state,
+					amount: overridePt,
+					women_exempt: false,
+					senior_citizen_exempt: false,
+				};
+			} else {
+				blockers.push({
+					code: 'pt_state_missing',
+					message:
+						'Professional Tax is marked applicable but no employment state is recorded, so the applicable slab cannot be priced',
+					action:
+						'Record the employment state on the Salary Profile, or record a Professional Tax exemption.',
+				});
+			}
 		} else {
 			const stateConfig = PT_CONFIG[evidence.employment_state];
 			if (!stateConfig) {
-				blockers.push({
-					code: 'pt_state_unsupported',
-					message: `The Salary Profile records an employment state (${evidence.employment_state}) with no supported Professional Tax slab, so Professional Tax cannot be priced`,
-					action:
-						'Correct the employment state on the Salary Profile, or record a Professional Tax exemption if none applies.',
-				});
+				if (overridePt !== null) {
+					statutory.pt = overridePt;
+					snapshot.pt = {
+						state: evidence.employment_state,
+						amount: overridePt,
+						women_exempt: false,
+						senior_citizen_exempt: false,
+					};
+				} else {
+					blockers.push({
+						code: 'pt_state_unsupported',
+						message: `The Salary Profile records an employment state (${evidence.employment_state}) with no supported Professional Tax slab, so Professional Tax cannot be priced`,
+						action:
+							'Correct the employment state on the Salary Profile, or record a Professional Tax exemption if none applies.',
+					});
+				}
 			} else if (stateConfig.frequency !== 'monthly') {
-				blockers.push({
-					code: 'pt_periodic_evidence_missing',
-					message: `Professional Tax in ${evidence.employment_state} is ${stateConfig.frequency} on cumulative period income, so this month alone cannot price it`,
-					action:
-						'Supply the statutory result with cumulative period Professional Tax evidence, or record a Professional Tax exemption.',
-				});
+				if (overridePt !== null) {
+					statutory.pt = overridePt;
+					snapshot.pt = {
+						state: evidence.employment_state,
+						amount: overridePt,
+						women_exempt: false,
+						senior_citizen_exempt: false,
+					};
+				} else {
+					blockers.push({
+						code: 'pt_periodic_evidence_missing',
+						message: `Professional Tax in ${evidence.employment_state} is ${stateConfig.frequency} on cumulative period income, so this month alone cannot price it`,
+						action:
+							'Supply the statutory result with cumulative period Professional Tax evidence, or record a Professional Tax exemption.',
+					});
+				}
 			} else if (
 				(stateConfig.womenExemptionUpto !== undefined &&
 					earningsBase <= stateConfig.womenExemptionUpto &&

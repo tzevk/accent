@@ -5,24 +5,27 @@
  * This is the Frappe HR payment-days model applied to Accent inputs
  * (ADR-0039, ADR-0040; it departs from ADR-0010 for monthly-basis previews):
  *
- * - The denominator is the full month's working days on the applicable work
- *   calendar (the Timesheet Report day matrix: weekly offs and active
- *   holidays excluded).
- * - The numerator is payable days inside the clipped employment window:
- *   present days, paid leave and the worked half of a half day count;
- *   unpaid leave (`LWP`/`UL`), authored absence (`A`) and the non-worked
- *   half of a half day (`HD`) do not. Each day is counted once, from its
- *   authored Attendance Record — never from project minutes. Low Logged
- *   Hours alone never reduce monthly earnings, and no second loss-of-pay
- *   deduction is applied to time already priced elsewhere.
+ * - The denominator is the month's total calendar days, following the
+ *   client salary sheet's `Days Paid / Total Days` proration rule.
+ * - The numerator is payable calendar days inside the clipped employment
+ *   window: every employed calendar day counts, except unpaid leave
+ *   (`LWP`/`UL`), authored absence (`A`) and the unpaid half of `HD` on
+ *   working days. Working-day present (`P`/`OT`), paid leave and the worked
+ *   half of `HD` count once from their authored Attendance Record, never
+ *   from project minutes. Low Logged Hours alone never reduce monthly
+ *   earnings, and no second loss-of-pay deduction is applied to time
+ *   already priced elsewhere. Weekly offs and holidays inside employment
+ *   are paid days, as on the sheet.
  * - A working day inside employment with no Attendance Record is missing
  *   attendance: it blocks the preview instead of silently counting as a
  *   full payable day or as an absence.
  * - Each recurring earning component is prorated only when it depends on
- *   payment days, exactly as Frappe applies
- *   `amount × payment_days / total_working_days`; other components keep
- *   their full amount. Amounts round to two decimals per component
- *   (half-up), and the total is the sum of the rounded components.
+ *   payment days:
+ *   `amount × payable calendar days / days in month`. A partial month
+ *   rounds each prorated component half-up to whole rupees like the sheet;
+ *   a full month keeps the recorded component amount (to two decimals).
+ *   Other components keep their full amount, and the total is the sum of
+ *   the rounded components.
  * - Overtime is reported separately and never added here; pricing it is
  *   the hourly/overtime work (#509), so a missing overtime rate does not
  *   block monthly earnings.
@@ -33,8 +36,119 @@
  * those inputs; generation (#510) consumes this same output shape.
  */
 
-import { R, add, moneyOrNull, round2, toNumber } from '@/lib/money';
+import {
+	R,
+	add,
+	flagEnabled,
+	moneyOrNull,
+	round2,
+	roundR,
+	toNumber,
+} from '@/lib/money';
 import type { SalaryPayTerms } from '@/lib/salary-pay-terms';
+
+const EARNING_HEADS: ReadonlyArray<{
+	code: string;
+	label: string;
+	field: string;
+}> = [
+	{ code: 'basic', label: 'Basic', field: 'basic' },
+	{ code: 'da', label: 'DA', field: 'da' },
+	{ code: 'hra', label: 'HRA', field: 'hra' },
+	{ code: 'conveyance', label: 'Conveyance', field: 'conveyance' },
+	{ code: 'call_allowance', label: 'Call allowance', field: 'call_allowance' },
+	{
+		code: 'other_allowances',
+		label: 'Other allowances',
+		field: 'other_allowances',
+	},
+];
+
+/**
+ * The explicit recurring earning components recorded on one dated profile.
+ * Override heads are used only in manual-override mode; otherwise the
+ * agreed Monthly earnings amount is the single component. A legacy profile
+ * with neither yields no components — the core then blocks the preview
+ * instead of inventing an amount from CTC.
+ */
+export function monthlyEarningComponentsOf(
+	profile: Record<string, unknown> | null | undefined
+): MonthlyEarningComponentInput[] {
+	if (!profile) return [];
+	if (flagEnabled(profile.is_manual_override)) {
+		// Zero-only heads are DB defaults, not recorded components: an
+		// override recorded for TDS% alone (other_allowances 0.00) must
+		// not flip the basis to a sole zero head. Positive heads keep
+		// pricing as components (and mismatching totals keep blocking);
+		// with none recorded, the agreed Monthly earnings stand alone.
+		const components = EARNING_HEADS.flatMap((head) => {
+			const amount = moneyOrNull(profile[head.field]);
+			return amount === null || amount <= 0
+				? []
+				: [
+						{
+							code: head.code,
+							label: head.label,
+							amount,
+							depends_on_payment_days: true,
+						},
+					];
+		});
+		if (components.length > 0) return components;
+	}
+	const monthlyEarnings = moneyOrNull(profile.monthly_earnings);
+	if (monthlyEarnings === null) return [];
+	return [
+		{
+			code: 'monthly_earnings',
+			label: 'Monthly earnings',
+			amount: monthlyEarnings,
+			depends_on_payment_days: true,
+		},
+	];
+}
+
+/**
+ * Basic+DA used by the monthly salary-sheet overtime rate. The sheet
+ * prices overtime from the month's prorated Basic+DA components (the
+ * `EPFWAGE` on the October 2026 sheet), not the full-month figure. When
+ * component heads were not recorded, the combined Basic+DA evidence is
+ * prorated by the same calendar paid-day share. A blocked preview keeps
+ * the full recorded value so the existing time blocker stays the only
+ * named refusal.
+ */
+export function proratedBasicPlusDaForOvertime(
+	preview: MonthlyPayrollPreview,
+	fullBasicPlusDa: number | null
+): number | null {
+	const basic = preview.components.find(
+		(component) => component.code === 'basic'
+	);
+	const da = preview.components.find((component) => component.code === 'da');
+	if (basic || da) {
+		if (basic?.prorated_amount === null || da?.prorated_amount === null) {
+			return fullBasicPlusDa;
+		}
+		return round2(
+			toNumber(add(basic?.prorated_amount ?? 0, da?.prorated_amount ?? 0))
+		);
+	}
+	if (
+		fullBasicPlusDa !== null &&
+		preview.calendar_payable_days !== null &&
+		preview.days_in_month > 0 &&
+		preview.calendar_payable_days !== preview.days_in_month
+	) {
+		return toNumber(
+			roundR(
+				R(fullBasicPlusDa)
+					.times(preview.calendar_payable_days)
+					.div(preview.days_in_month)
+			)
+		);
+	}
+	return fullBasicPlusDa;
+}
 
 export type MonthlyPreviewDayType = 'working' | 'weekly_off' | 'holiday';
 
@@ -86,6 +200,10 @@ export interface MonthlyPayrollPreview {
 	/** Sum of the prorated components; null while blocked. */
 	monthly_earnings_prorated: number | null;
 	components: MonthlyEarningComponentPreview[];
+	/** Total calendar days in the payroll month (salary-sheet denominator). */
+	days_in_month: number;
+	/** Payable calendar days from the sheet's `Days Paid` rule; null while blocked. */
+	calendar_payable_days: number | null;
 	employment: {
 		start: string | null;
 		end: string | null;
@@ -175,6 +293,7 @@ export function calculateMonthlyPreview(
 		end: monthEnd,
 		dates: monthDates,
 	} = monthParts(input.month);
+	const daysInMonth = monthDates.length;
 	const blockers: MonthlyPreviewBlocker[] = [];
 
 	const employmentStart = input.employmentStart;
@@ -245,6 +364,7 @@ export function calculateMonthlyPreview(
 
 	let totalWorkingDays = 0;
 	let employedWorkingDays = 0;
+	let employedCalendarDays = 0;
 	let payableDays = 0;
 	let paidLeaveDays = 0;
 	let unpaidLeaveDays = 0;
@@ -264,6 +384,7 @@ export function calculateMonthlyPreview(
 			day.date >= clipStart &&
 			day.date <= clipEndDate;
 		if (!inClip) continue;
+		employedCalendarDays += 1;
 
 		const projectMinutes = day.project_minutes ?? null;
 		if (
@@ -440,20 +561,29 @@ export function calculateMonthlyPreview(
 		!datesInvalid &&
 		!outsideMonth;
 	const ready = blockers.length === 0;
+	// Working-day losses (absent days, unpaid leave and the unpaid half of
+	// HD) come off the calendar month's paid days. Weekly offs and holidays
+	// inside employment stay paid, matching the salary sheet's Days Paid.
+	const calendarPayableDays = dayEvidenceTrusted
+		? employedCalendarDays - (employedWorkingDays - payableDays)
+		: null;
 
 	let monthlyProrated: number | null = null;
-	if (ready) {
+	if (ready && calendarPayableDays !== null) {
 		let total = R(0);
+		const partialCalendar = calendarPayableDays !== daysInMonth;
 		for (const component of components) {
 			const prorated = component.depends_on_payment_days
-				? round2(
-						toNumber(
-							R(component.full_amount)
-								.times(R(payableDays))
-								.div(R(totalWorkingDays))
+				? partialCalendar
+					? toNumber(
+							roundR(
+								R(component.full_amount)
+									.times(R(calendarPayableDays))
+									.div(R(daysInMonth))
+							)
 						)
-					)
-				: component.full_amount;
+					: round2(component.full_amount)
+				: round2(component.full_amount);
 			component.prorated_amount = prorated;
 			total = add(total, prorated);
 		}
@@ -468,6 +598,8 @@ export function calculateMonthlyPreview(
 		monthly_earnings_full: monthlyFull === null ? null : round2(monthlyFull),
 		monthly_earnings_prorated: monthlyProrated,
 		components,
+		days_in_month: monthDates.length,
+		calendar_payable_days: dayEvidenceTrusted ? calendarPayableDays : null,
 		employment: {
 			start: employmentStart,
 			end: employmentEnd,

@@ -40,6 +40,24 @@ export const pctOf = (
 export const roundR = (v: Decimal.Value): Decimal =>
 	R(v).toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
 
+/** Round to whole rupees, half-up, as a JSON/DB number. */
+export const round0 = (v: Decimal.Value): number => toNumber(roundR(v));
+
+/**
+ * Round half-up to the nearest step (for example TDS to the nearest ₹100).
+ * Steps must be positive; zero stays zero.
+ */
+export const roundToNearest = (
+	v: Decimal.Value,
+	step: Decimal.Value = 100
+): Decimal => {
+	const size = R(step);
+	if (!size.isFinite() || size.isZero()) {
+		throw new RangeError('Rounding step must be a positive number');
+	}
+	return R(v).div(size).toDecimalPlaces(0, Decimal.ROUND_HALF_UP).times(size);
+};
+
 // ── Comparisons ─────────────────────────────────────────────────────
 
 export const gte = (a: Decimal.Value, b: Decimal.Value): boolean => R(a).gte(b);

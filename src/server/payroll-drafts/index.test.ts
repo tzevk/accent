@@ -214,7 +214,7 @@ describe('loadPayrollDraftCalculation', () => {
 		// 119 excess minutes are paid; the retired ₹900 Overtime rate is
 		// ignored in favour of ₹200/hour.
 		expect(draft.slip).toMatchObject({
-			total_earnings: 38796.67,
+			total_earnings: 38797,
 			hourly_rate: 200,
 			ot_rate: 200,
 			basis_hours: 193.9833,
