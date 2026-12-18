@@ -396,6 +396,7 @@ async function openAddForm() {
 	expect(workDate).toBeRequired();
 	expect(workDate).toHaveValue(TODAY);
 	expect(workDate).toHaveAttribute('max', TODAY);
+	expectWorkDatePreview(workDate, TODAY, '02/12/2026');
 	expect(
 		within(addRow).queryByLabelText('Work timing')
 	).not.toBeInTheDocument();
@@ -459,6 +460,12 @@ async function setEndpoint(user, label, hour, minute, meridiem) {
 		);
 	}
 	await user.click(picker.getByRole('button', { name: 'OK' }));
+}
+
+function expectWorkDatePreview(workDate, iso, preview) {
+	expect(workDate).toHaveAttribute('type', 'date');
+	expect(workDate).toHaveValue(iso);
+	expect(within(workDate.closest('tr')).getByText(preview)).toBeVisible();
 }
 
 describe('ProjectActivityAssignments Work Periods', () => {
@@ -2559,6 +2566,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		const workDate = within(editRow).getByLabelText('Work Date (IST)');
 		expect(workDate).toBeRequired();
 		expect(workDate).toHaveValue(TODAY);
+		expectWorkDatePreview(workDate, TODAY, '02/12/2026');
 		expect(within(editRow).getByLabelText('Status')).toHaveValue('In Progress');
 		await user.selectOptions(
 			within(editRow).getByLabelText('Status'),
@@ -2607,10 +2615,20 @@ describe('ProjectActivityAssignments Work Periods', () => {
 				name: 'Edit Work Period for Foundation Work',
 			})
 		);
-		expect(screen.getByLabelText('Work Date (IST)')).toHaveValue('2026-11-25');
-		fireEvent.change(screen.getByLabelText('Work Date (IST)'), {
-			target: { value: '2026-11-24' },
+		const workDate = screen.getByLabelText('Work Date (IST)');
+		expect(workDate).toHaveValue('2026-11-25');
+		expectWorkDatePreview(workDate, '2026-11-25', '25/11/2026');
+		fireEvent.change(workDate, {
+			target: { value: '2026-01-05' },
 		});
+		expect(screen.queryAllByText('25/11/2026', { exact: false })).toHaveLength(
+			0
+		);
+		expectWorkDatePreview(
+			screen.getByLabelText('Work Date (IST)'),
+			'2026-01-05',
+			'05/01/2026'
+		);
 		await setEndpoint(user, 'End Period', '12', '00', 'PM');
 		fireEvent.change(screen.getByLabelText('Quantity'), {
 			target: { value: '2' },
@@ -2622,10 +2640,10 @@ describe('ProjectActivityAssignments Work Periods', () => {
 			expect(apiPut).toHaveBeenCalledWith('/api/work-periods', {
 				id: 'wp-older-editable',
 				projectId: 1,
-				start: '2026-11-24T09:00',
-				end: '2026-11-24T12:00',
+				start: '2026-01-05T09:00',
+				end: '2026-01-05T12:00',
 				quantity: 2,
-				dateCompleted: '2026-11-24',
+				dateCompleted: '2026-01-05',
 				remarks: 'Older editable work',
 			});
 		});
@@ -2652,14 +2670,19 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		);
 		const table = activityTable();
 		const editRow = periodButton('Start Period', within(table)).closest('tr');
-		expect(within(editRow).getByLabelText('Work Date (IST)')).toHaveValue(
-			TODAY
-		);
+		const workDate = within(editRow).getByLabelText('Work Date (IST)');
+		expect(workDate).toHaveValue(TODAY);
+		expectWorkDatePreview(workDate, TODAY, '02/12/2026');
 		expect(within(editRow).getByText('Previous day')).toBeVisible();
-		fireEvent.change(within(editRow).getByLabelText('Work Date (IST)'), {
+		fireEvent.change(workDate, {
 			target: { value: '2026-11-29' },
 		});
 		expect(within(editRow).getByText('Previous day')).toBeVisible();
+		expectWorkDatePreview(
+			within(editRow).getByLabelText('Work Date (IST)'),
+			'2026-11-29',
+			'29/11/2026'
+		);
 
 		await user.click(screen.getByRole('button', { name: 'Save Work Period' }));
 
@@ -2699,14 +2722,19 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		);
 		const table = activityTable();
 		const editRow = periodButton('Start Period', within(table)).closest('tr');
-		expect(within(editRow).getByLabelText('Work Date (IST)')).toHaveValue(
-			'2026-11-25'
-		);
+		const workDate = within(editRow).getByLabelText('Work Date (IST)');
+		expect(workDate).toHaveValue('2026-11-25');
+		expectWorkDatePreview(workDate, '2026-11-25', '25/11/2026');
 		expect(within(editRow).getAllByText(/20 Nov 2026/)).toHaveLength(2);
-		fireEvent.change(within(editRow).getByLabelText('Work Date (IST)'), {
+		fireEvent.change(workDate, {
 			target: { value: '2026-11-26' },
 		});
 		expect(within(editRow).getAllByText(/21 Nov 2026/)).toHaveLength(2);
+		expectWorkDatePreview(
+			within(editRow).getByLabelText('Work Date (IST)'),
+			'2026-11-26',
+			'26/11/2026'
+		);
 
 		await user.click(screen.getByRole('button', { name: 'Save Work Period' }));
 
@@ -2804,17 +2832,22 @@ describe('ProjectActivityAssignments Work Periods', () => {
 	});
 
 	it.each([
-		['five', '2026-11-27'],
-		['six', '2026-11-26'],
+		['five', '2026-11-27', '27/11/2026'],
+		['six', '2026-11-26', '26/11/2026'],
 	])(
 		'saves a Work Period %s days ago on the chosen IST date',
-		async (_, workDate) => {
+		async (_, workDate, preview) => {
 			renderAssignments();
 			const user = await openAddForm();
 			await chooseAssembly(user);
 			fireEvent.change(screen.getByLabelText('Work Date (IST)'), {
 				target: { value: workDate },
 			});
+			expectWorkDatePreview(
+				screen.getByLabelText('Work Date (IST)'),
+				workDate,
+				preview
+			);
 			await setEndpoint(user, 'Start Period', '09', '00', 'AM');
 			await setEndpoint(user, 'End Period', '10', '30', 'AM');
 			fireEvent.change(screen.getByLabelText('Quantity'), {
@@ -2864,6 +2897,11 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		);
 		expect(apiPost).not.toHaveBeenCalled();
 		expect(screen.getByLabelText('Work Date (IST)')).toHaveValue('2026-12-03');
+		expectWorkDatePreview(
+			screen.getByLabelText('Work Date (IST)'),
+			'2026-12-03',
+			'03/12/2026'
+		);
 		expect(screen.getByLabelText('Activity Description')).toHaveValue(
 			'Future work'
 		);
@@ -2898,6 +2936,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		const workDate = screen.getByLabelText('Work Date (IST)');
 		expect(workDate).toHaveValue('2026-12-03');
 		expect(workDate).toHaveAttribute('max', '2026-12-03');
+		expectWorkDatePreview(workDate, '2026-12-03', '03/12/2026');
 	});
 
 	it('keeps an open draft on the date it was opened after IST midnight', async () => {
@@ -2910,6 +2949,11 @@ describe('ProjectActivityAssignments Work Periods', () => {
 			target: { value: 'Draft open at midnight' },
 		});
 		vi.setSystemTime(new Date('2026-12-02T18:30:00Z'));
+		expectWorkDatePreview(
+			screen.getByLabelText('Work Date (IST)'),
+			TODAY,
+			'02/12/2026'
+		);
 
 		await user.click(screen.getByRole('button', { name: 'Save Work Period' }));
 

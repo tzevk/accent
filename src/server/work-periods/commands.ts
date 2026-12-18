@@ -584,6 +584,37 @@ function matchesLegacyCatalog(
 	);
 }
 
+function matchesCombinedLegacyCatalog(
+	assignment: AssignmentRow,
+	catalog: CatalogSelection
+): boolean {
+	const activityName = catalog.activityName.trim();
+	const subActivityName = catalog.subActivityName.trim();
+	if (
+		catalog.catalogSubActivityId === null ||
+		!activityName ||
+		!subActivityName
+	) {
+		return false;
+	}
+	const catalogActivityId = text(assignment.catalog_activity_id);
+	const catalogSubActivityId = text(assignment.catalog_sub_activity_id);
+	return (
+		text(assignment.activity_id) !== '' &&
+		text(assignment.activity_id) !== catalog.catalogActivityId &&
+		(!catalogActivityId || catalogActivityId === catalog.catalogActivityId) &&
+		(!catalogSubActivityId ||
+			catalogSubActivityId === catalog.catalogSubActivityId) &&
+		compatibleDisciplineId(assignment.discipline_id, catalog) &&
+		sameLabel(assignment.discipline_name, catalog.disciplineName) &&
+		sameLabel(
+			assignment.activity_name,
+			`${activityName} - ${subActivityName}`
+		) &&
+		sameLabel(assignment.sub_activity_name, catalog.subActivityName)
+	);
+}
+
 async function persistMissingCatalogIdentity(
 	ddb: WorkPeriodDrizzleDb,
 	assignment: AssignmentRow,
@@ -627,7 +658,8 @@ async function findSelfAssignment(
 	userId: number,
 	employeeId: number,
 	projectId: number,
-	catalog: CatalogSelection
+	catalog: CatalogSelection,
+	blobActivity: Row | undefined
 ): Promise<AssignmentRow | null> {
 	const result = await ddb.execute(sql`
 		SELECT *
@@ -646,8 +678,18 @@ async function findSelfAssignment(
 	const legacy = candidates.filter((assignment) =>
 		matchesLegacyCatalog(assignment, catalog)
 	);
-	return legacy.length === 1
-		? persistMissingCatalogIdentity(ddb, legacy[0], catalog)
+	if (legacy.length === 1) {
+		return persistMissingCatalogIdentity(ddb, legacy[0], catalog);
+	}
+	const blobActivityId = blobActivity ? text(blobActivity.id) : '';
+	if (!blobActivityId) return null;
+	const combined = candidates.filter(
+		(assignment) =>
+			matchesCombinedLegacyCatalog(assignment, catalog) &&
+			text(assignment.activity_id) === blobActivityId
+	);
+	return combined.length === 1
+		? persistMissingCatalogIdentity(ddb, combined[0], catalog)
 		: null;
 }
 
@@ -777,14 +819,16 @@ async function resolveSelfAssignment(
 	lockedProject: LockedProject,
 	catalog: CatalogSelection
 ): Promise<{ assignment: AssignmentRow; projectBlob: string }> {
+	const activities = parseJsonArray(lockedProject.project_activities_list);
+	const blobActivity = findBlobActivity(activities, catalog);
 	const existing = await findSelfAssignment(
 		ddb,
 		options.actor.id,
 		options.employeeId as number,
 		options.projectId,
-		catalog
+		catalog,
+		blobActivity
 	);
-	const activities = parseJsonArray(lockedProject.project_activities_list);
 	if (existing) {
 		return {
 			assignment: existing,
@@ -792,7 +836,7 @@ async function resolveSelfAssignment(
 		};
 	}
 
-	let activity = findBlobActivity(activities, catalog);
+	let activity = blobActivity;
 	let projectBlob: string;
 	if (activity) {
 		if (!text(activity.discipline_id))
@@ -871,6 +915,22 @@ function effectiveAssignmentTotals(assignment: AssignmentRow) {
 	return { hours, quantity };
 }
 
+function preservesSplitActivityName(
+	activity: Row,
+	assignment: AssignmentRow
+): boolean {
+	const activityName = text(activity.activity_name).trim();
+	const subActivityName = text(activity.sub_activity_name).trim();
+	const assignmentSubActivityName = text(assignment.sub_activity_name).trim();
+	if (!activityName || !subActivityName || !assignmentSubActivityName) {
+		return false;
+	}
+	return (
+		sameLabel(assignmentSubActivityName, subActivityName) &&
+		sameLabel(assignment.activity_name, `${activityName} - ${subActivityName}`)
+	);
+}
+
 async function syncProjectAssignmentBlob(
 	ddb: WorkPeriodDrizzleDb,
 	projectId: number,
@@ -903,7 +963,9 @@ async function syncProjectAssignmentBlob(
 	activity.catalog_activity_id = assignment.catalog_activity_id;
 	activity.catalog_sub_activity_id = assignment.catalog_sub_activity_id;
 
-	activity.activity_name = assignment.activity_name;
+	if (!preservesSplitActivityName(activity, assignment)) {
+		activity.activity_name = assignment.activity_name;
+	}
 	activity.function_name = assignment.discipline_name || '';
 	activity.discipline = assignment.discipline_name || '';
 	activity.sub_activity_name = assignment.sub_activity_name || '';

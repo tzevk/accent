@@ -589,6 +589,17 @@ function formatDateLabel(value) {
 	});
 }
 
+/**
+ * Zero-padded day-first preview (DD/MM/YYYY) for a stored ISO calendar date.
+ * Reads the string directly so browser locale and timezone cannot reorder or
+ * shift the IST Work Date.
+ */
+function formatWorkDatePreview(value) {
+	if (typeof value !== 'string' || !IST_DATE_PATTERN.test(value)) return '';
+	const [year, month, day] = value.split('-');
+	return `${day}/${month}/${year}`;
+}
+
 function periodClock(endpoint) {
 	return endpoint?.slice(11, 16) ?? '';
 }
@@ -661,6 +672,72 @@ function PeriodTime({ endpoint, dateCompleted, showDate = true }) {
 					{hint}
 				</span>
 			)}
+		</>
+	);
+}
+
+/**
+ * Native Work Date input with an aria-hidden DD/MM/YYYY preview. The browser
+ * keeps ownership of keyboard segment editing, the calendar picker, `max`,
+ * disabled state, and validation; the preview reads the stored ISO calendar
+ * date directly with no Date parsing or timezone conversion.
+ */
+function WorkDateField({ id, value, max, disabled, onChange, className = '' }) {
+	const preview = formatWorkDatePreview(value);
+	const [showNative, setShowNative] = useState(false);
+	const pointerInteractionRef = useRef(false);
+
+	const handleChange = (event) => {
+		onChange(event);
+		if (pointerInteractionRef.current) event.currentTarget.blur();
+	};
+	const handlePointerDown = () => {
+		pointerInteractionRef.current = true;
+	};
+	const handleKeyDown = () => {
+		pointerInteractionRef.current = false;
+	};
+	const handleFocus = () => {
+		setShowNative(true);
+	};
+	const handleBlur = () => {
+		pointerInteractionRef.current = false;
+		setShowNative(false);
+	};
+
+	const showPreview = Boolean(preview) && !showNative;
+
+	return (
+		<>
+			<label htmlFor={id} className="sr-only">
+				Work Date (IST)
+			</label>
+			<span className="relative block w-full">
+				<input
+					id={id}
+					name="dateCompleted"
+					type="date"
+					required
+					max={max}
+					value={value}
+					disabled={disabled}
+					onChange={handleChange}
+					onPointerDown={handlePointerDown}
+					onFocus={handleFocus}
+					onBlur={handleBlur}
+					onKeyDown={handleKeyDown}
+					className={`block ${className}${showPreview ? ' [&::-webkit-datetime-edit]:text-transparent [&::-webkit-date-and-time-value]:text-transparent' : ''}`}
+				/>
+				{preview && (
+					<span
+						aria-hidden="true"
+						hidden={showNative}
+						className={`pointer-events-none absolute inset-y-px left-px right-5 items-center justify-center rounded-l-[3px] bg-background text-[0.6875rem] leading-none whitespace-nowrap tabular-nums text-foreground ${disabled ? 'opacity-50' : ''} ${showNative ? 'hidden' : 'flex'}`}
+					>
+						{preview}
+					</span>
+				)}
+			</span>
 		</>
 	);
 }
@@ -1469,32 +1546,26 @@ function ProjectActivityAssignmentsForUser({
 	};
 
 	/**
-	 * The Work Date is an IST calendar date, not an instant: a native date
+	 * The Work Date is an IST calendar date, not an instant: the native date
 	 * input keeps the wall-clock string the server stores, and `max` marks
 	 * future dates out of range for the picker. It defaults to the current IST
-	 * date when Add opens and then stays on the date the person chose.
+	 * date when Add opens and then stays on the date the person chose. A
+	 * day-first DD/MM/YYYY preview covers the browser-local segments until
+	 * focus or editing needs them, and returns when focus leaves.
 	 */
 	const renderWorkDate = (mode, value) => {
 		const id = `${formId}-${mode}-date`;
 		return (
-			<>
-				<label htmlFor={id} className="sr-only">
-					Work Date (IST)
-				</label>
-				<input
-					id={id}
-					name="dateCompleted"
-					type="date"
-					required
-					max={currentIstDate()}
-					value={value}
-					disabled={mutation.isPending}
-					onChange={(event) =>
-						updatePeriodField(mode, 'dateCompleted', event.target.value)
-					}
-					className={`${compactControlClass} text-center`}
-				/>
-			</>
+			<WorkDateField
+				id={id}
+				value={value}
+				max={currentIstDate()}
+				disabled={mutation.isPending}
+				onChange={(event) =>
+					updatePeriodField(mode, 'dateCompleted', event.target.value)
+				}
+				className={`${compactControlClass} text-center`}
+			/>
 		);
 	};
 
