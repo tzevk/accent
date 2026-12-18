@@ -264,7 +264,7 @@ export const FULL_SUITE_GROUPS: readonly E2EGroupDefinition[] = [
 	// groups whose fixtures share the Payroll population per month.
 	{
 		name: 'payroll-operations',
-		specs: [{ file: 'e2e/specs/payroll-operations.spec.ts', plannedLogins: 3 }],
+		specs: [{ file: 'e2e/specs/payroll-operations.spec.ts', plannedLogins: 4 }],
 	},
 	{
 		name: 'project-workspace',

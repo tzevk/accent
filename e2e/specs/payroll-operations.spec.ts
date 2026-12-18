@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import type { Connection, RowDataPacket } from 'mysql2/promise';
-import type { Page } from '@playwright/test';
+import type { BrowserContextOptions, Page } from '@playwright/test';
 import { test, expect } from '../support/test.ts';
 import ExcelJS from 'exceljs';
 import { signInThroughUi } from '../support/auth.ts';
@@ -70,6 +70,11 @@ const CLIENT_AMOUNT = 15_000;
 const CLIENT_MARGIN = 5_625;
 const RECEIPT_REFERENCE = 'E2E-DEP522-RECEIPT';
 const PAYOUT_REFERENCE = 'E2E-DEP522-PAYOUT';
+
+type SessionStorageState = Exclude<
+	BrowserContextOptions['storageState'],
+	string | undefined
+>;
 
 const currencyLabel = (value: number) =>
 	new Intl.NumberFormat('en-IN', {
@@ -593,12 +598,12 @@ async function arrangePartialOfficeContract(
 }
 
 // Actor: Payroll operator with payroll read/create/update (never super-admin),
-// plus a read-only payroll actor and, for deputation (#520), a project-staff
-// actor (Project Lead, no payroll permission) and an HR confirmer
-// (payroll:update over the same project scope) in separate browser contexts;
-// for the #522 tail, a Finance actor (projects:read scope all,
-// invoices:update, payroll:read) in its own context closes billing and
-// records the client receipt.
+// plus, for deputation (#520), a project-staff actor (Project Lead, no payroll
+// permission) and an HR confirmer (payroll:update over the same project scope)
+// in separate browser contexts; for the #522 tail, a Finance actor
+// (projects:read scope all, invoices:update, payroll:read) proves read-only
+// payroll access in its own context before closing billing and recording the
+// client receipt in the same saved session.
 // Starting state: One draft month holding a monthly-basis, an hourly-basis
 // and a CTC-only Employee (#510 generation fixture: explicit terms and
 // statutory/tax evidence recorded, valid time for every working day), plus
@@ -700,6 +705,10 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 			'payroll:read',
 		]);
 		await grantProjectScope(db, finance.userId, 'read');
+		if (finance === null) throw new Error('Finance actor did not seed.');
+		const depFinance: JourneyUser = finance;
+		let staffStorageState: SessionStorageState | null = null;
+		let staffLanding = '';
 		const staffContext = await browser.newContext();
 		try {
 			const staffPage = await staffContext.newPage();
@@ -741,6 +750,8 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 				report_id: null,
 				explicit_zero: false,
 			});
+			staffStorageState = await staffContext.storageState();
+			staffLanding = staffPage.url();
 		} finally {
 			await staffContext.close();
 		}
@@ -882,18 +893,18 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 			monthState.slips.every((slip) => slip.paymentStatus === 'pending')
 		).toBe(true);
 
-		// Permissions: the read-only actor may read readiness but every
-		// lifecycle write is refused before any state logic runs.
-		const readOnly = await createJourneyUser(
-			db,
-			`${namespace}-pay514-readonly`,
-			[],
-			{ admin: true }
-		);
-		const readOnlyContext = await browser.newContext();
+		// Permissions: Finance holds payroll:read but neither payroll:create
+		// nor payroll:update, so its signed-in session can read readiness while
+		// every lifecycle write is refused before any state logic runs. Saving
+		// the browser storage lets the #522 tail reopen the same session
+		// without spending another /api/login request.
+		let financeStorageState: SessionStorageState | null = null;
+		let financeLanding = '';
+		const financeReadContext = await browser.newContext();
 		try {
-			const readOnlyPage = await readOnlyContext.newPage();
-			await signInThroughUi(readOnlyPage, readOnly);
+			const readOnlyPage = await financeReadContext.newPage();
+			await signInThroughUi(readOnlyPage, depFinance);
+			financeLanding = readOnlyPage.url();
 			const readOnlyReadiness = await readOperationsReadiness(
 				readOnlyPage,
 				month
@@ -912,9 +923,9 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 				).status
 			).toBe(403);
 			expect((await postReopen(readOnlyPage, month)).status).toBe(403);
+			financeStorageState = await financeReadContext.storageState();
 		} finally {
-			await readOnlyContext.close();
-			await readOnly.dispose();
+			await financeReadContext.close();
 		}
 
 		// Resolve the blocker the HR way for this Employee: explicit
@@ -1059,13 +1070,15 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 		const depConfirmer: JourneyUser = confirmer;
 		let reportId = 0;
 		let unconfirmedFingerprint = '';
-		const recordContext = await browser.newContext();
+		if (staffStorageState === null) {
+			throw new Error('Project staff session was not captured.');
+		}
+		const recordContext = await browser.newContext({
+			storageState: staffStorageState,
+		});
 		try {
 			const recordPage = await recordContext.newPage();
-			await signInThroughUi(recordPage, {
-				username: projectFixture.username,
-				password: projectFixture.password,
-			});
+			await recordPage.goto(staffLanding);
 			const recorded = await postDeploymentOperation(recordPage, depProjectId, {
 				operation: 'record_hours',
 				deployment_id: depDeploymentId,
@@ -1381,17 +1394,17 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 		// Exports reconcile with the recorded regular slips before payment.
 		// The Company payroll sheet is the Payroll stream's format: the
 		// Office Contract member is proven in the Contract stream below.
-		await page.goto('/admin/payroll');
-		await expect(
-			page.getByRole('heading', { name: /^Payroll Run/ })
-		).toBeVisible();
-		await page.getByRole('tab', { name: 'Employees', exact: true }).click();
+		const runHeader = page.getByRole('heading', { name: /^Payroll Run/ });
 		const slipsRead = page.waitForResponse(
 			(response) =>
 				new URL(response.url()).pathname === '/api/payroll/slips' &&
-				new URL(response.url()).searchParams.get('month') === month
+				new URL(response.url()).searchParams.get('month') === month &&
+				new URL(response.url()).searchParams.get('salary_type') === 'payroll'
 		);
-		await page.getByLabel('Month:', { exact: true }).fill(fixture.monthSlug);
+		await page.goto(
+			`/admin/payroll?month=${fixture.monthSlug}&stream=payroll&view=employees`
+		);
+		await expect(runHeader).toBeVisible();
 		expect((await slipsRead).ok()).toBe(true);
 		const companySheet = page.getByRole('region', {
 			name: 'Company payroll sheet',
@@ -1657,23 +1670,10 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 			)
 		).toHaveLength(0);
 
-		// The month is not paid while any slip is pending, the ordinary
-		// operator gets no reopen control, and the API refuses reopen
-		// before payment state is even considered (super-admin only).
-		await page.goto('/admin/payroll');
-		const partialSlipsRead = page.waitForResponse(
-			(response) =>
-				new URL(response.url()).pathname === '/api/payroll/slips' &&
-				new URL(response.url()).searchParams.get('month') === month
-		);
-		await page.getByLabel('Month:', { exact: true }).fill(fixture.monthSlug);
-		expect((await partialSlipsRead).ok()).toBe(true);
-		const header = page.getByRole('heading', { name: /^Payroll Run/ });
-		await expect(header.getByText('Finalized', { exact: true })).toBeVisible();
-		await expect(header.getByText('Paid', { exact: true })).toHaveCount(0);
-		await expect(
-			page.getByRole('button', { name: 'Reopen', exact: true })
-		).toHaveCount(0);
+		// The API refuses reopen before payment state is even considered
+		// (super-admin only). The derived header and Overview state are read
+		// back after receipt below, when the same pending deputation slip still
+		// keeps the whole run unpaid.
 		const reopenPartial = await postReopen(page, month);
 		expect(reopenPartial.status).toBe(403);
 		expect(reopenPartial.body.error).toContain('super-admin');
@@ -1738,29 +1738,6 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 					audit.action === 'update'
 			)
 		).toHaveLength(0);
-		// The bulk payment ran through the API, so reload before reading
-		// the derived header state back off the page.
-		await page.goto('/admin/payroll');
-		const paidSlipsRead = page.waitForResponse(
-			(response) =>
-				new URL(response.url()).pathname === '/api/payroll/slips' &&
-				new URL(response.url()).searchParams.get('month') === month
-		);
-		await page.getByLabel('Month:', { exact: true }).fill(fixture.monthSlug);
-		expect((await paidSlipsRead).ok()).toBe(true);
-		// Whole-run truth: not Paid while the deputation slip awaits its
-		// separate payout, and the overview says regular payment is done.
-		await expect(header.getByText('Finalized', { exact: true })).toBeVisible();
-		await expect(header.getByText('Paid', { exact: true })).toHaveCount(0);
-		await page.getByRole('tab', { name: 'Overview', exact: true }).click();
-		await expect(
-			page.getByText('Regular payment complete.', { exact: true })
-		).toBeVisible();
-		await expect(
-			page.getByText(
-				/deputation pay awaits separate payment after client receipt/
-			)
-		).toBeVisible();
 
 		// After any payment the lock holds: repeat bulk payment changes
 		// nothing (and audits nothing), generation and finalization are
@@ -1792,19 +1769,23 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 		// client rate, Finance records the full receipt, and only then
 		// does HR's acknowledged payout pay the deputation slip. This
 		// runs before the agreement-edit section below reprices inputs.
-		if (finance === null || deputationSlipId === null) {
+		if (deputationSlipId === null) {
 			throw new Error('Deputation payout setup did not finish.');
 		}
-		const depFinance: JourneyUser = finance;
 		const workYear = Number(fixture.monthSlug.slice(0, 4));
 		const workMonth = Number(fixture.monthSlug.slice(5, 7));
 		const wrongMonthSlug = shiftMonthSlug(fixture.monthSlug, -1);
 		const receiptDate = `${shiftMonthSlug(fixture.monthSlug, 1)}-10`;
 		const payoutDate = `${shiftMonthSlug(fixture.monthSlug, 1)}-15`;
-		const financeContext = await browser.newContext();
+		if (financeStorageState === null) {
+			throw new Error('Finance session was not captured.');
+		}
+		const financeContext = await browser.newContext({
+			storageState: financeStorageState,
+		});
 		try {
 			const financePage = await financeContext.newPage();
-			await signInThroughUi(financePage, depFinance);
+			await financePage.goto(financeLanding);
 
 			// Finance reads the close-ready statement: 37.5 confirmed
 			// hours at the staff-set 400 client rate, against the 250
@@ -2120,23 +2101,13 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 			expect(unacknowledged.status).toBe(400);
 			expect(unacknowledged.body.code).toBe('acknowledgement_required');
 
-			// The proxy's API budget is per session (120/min), and this
-			// operator session has spent it on the journey above: the
-			// Accounting & Payment mount fires its reads in one burst,
-			// and the payout read came back 429. A fresh sign-in as the
-			// same operator gives the payout confirmation its own
-			// budget (the salary-profile journey's refresh pattern);
-			// the real limiter stays enabled.
-			await page.context().clearCookies();
-			await signInAsGenerationOperator(page, fixture);
-
 			// HR acknowledges and records through Accounting & Payment:
 			// the eligible list, the date/reference, the confirmation
 			// checkbox, then the record action — receipt alone posted
-			// nothing.
-			// Deep-link straight to the month's Accounting & Payment view
-			// (`?month=YYYY-MM` is the period picker's URL shape) instead
-			// of filling the month after mount and racing the slips read.
+			// nothing. Deep-link to the month's Overview first
+			// (`?month=YYYY-MM` is the period picker's URL shape) so the
+			// header and Overview state load once; all PayrollTabs panels
+			// stay mounted, so the payout list read fires on this mount.
 			const payoutListsRead = page.waitForResponse(
 				(response) =>
 					new URL(response.url()).pathname ===
@@ -2145,9 +2116,30 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 						`${fixture.monthSlug}-01`
 			);
 			await page.goto(
-				`/admin/payroll?month=${fixture.monthSlug}&stream=payroll&view=accounting`
+				`/admin/payroll?month=${fixture.monthSlug}&stream=payroll`
 			);
 			expect((await payoutListsRead).ok()).toBe(true);
+			// Whole-run truth before the separate payout: not Paid while the
+			// deputation slip is pending, no Reopen control for an ordinary
+			// operator, and the overview names the split payment streams.
+			await expect(
+				runHeader.getByText('Finalized', { exact: true })
+			).toBeVisible();
+			await expect(runHeader.getByText('Paid', { exact: true })).toHaveCount(0);
+			await expect(
+				page.getByRole('button', { name: 'Reopen', exact: true })
+			).toHaveCount(0);
+			await expect(
+				page.getByText('Regular payment complete.', { exact: true })
+			).toBeVisible();
+			await expect(
+				page.getByText(
+					/deputation pay awaits separate payment after client receipt/
+				)
+			).toBeVisible();
+			await page
+				.getByRole('tab', { name: 'Accounting & Payment', exact: true })
+				.click();
 			const payoutSection = page.getByRole('region', {
 				name: 'Deputation payout',
 				exact: true,
@@ -2299,11 +2291,9 @@ test('mixed roster publishes once, pays individually and in bulk, and stays lock
 				paid_count: 1,
 			});
 
-			// The whole run now reads Paid.
-			await page.goto(
-				`/admin/payroll?month=${fixture.monthSlug}&stream=payroll&view=accounting`
-			);
-			await expect(header.getByText('Paid', { exact: true })).toBeVisible();
+			// The payout's awaited refetch moves the same page's run summary to
+			// Paid; a fresh mount is not needed.
+			await expect(runHeader.getByText('Paid', { exact: true })).toBeVisible();
 		} finally {
 			await financeContext.close();
 		}
