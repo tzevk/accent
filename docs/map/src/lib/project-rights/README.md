@@ -39,6 +39,7 @@ The accepted decision is [ADR-0034](../../../../../docs/adr/0034-project-members
 - Activity assignment needs `assign` scope, `update` scope, super admin, or a lead whose policy keeps `project_activity` editable.
 - Clearing the final lead needs `assign` scope or super admin. Lead-only authority must name a replacement.
 - Commercial columns are protected separately from all work sections. They are returned only with an explicit field permission.
+- Legacy manhours wages (`rate_employee`, pre-rename `rate_company`, `salary_type`, and a month-grouped entry's bare `rate` inside `project_manhours_list`) are payroll data, not section data. `rights.payroll.read` (`payroll:read`) decides whether stored wages appear at all; `rights.payroll.update` (`payroll:update`) decides who may change them. The two are independent and neither is implied by a project grant, lead status, or the other action.
 - Financial document areas (`quotation`, `purchase_order`, `invoice`) are carried in the rights object. They do not open the workspace and do not reveal commercial amounts.
 
 ## Section and write boundaries
@@ -76,6 +77,7 @@ On failure the helper releases a connection it opened. On success it returns the
 - Do not read a legacy role such as `Project Manager` as lead. Normalize first.
 - Do not grant an explicit edit section without the `update` action in scope.
 - Do not read commercial amounts through a section map or a financial-document grant.
+- Do not expose legacy manhours wages through the `project_manhours_list` column allowlist: `filterProjectForRights` in `serialize.ts` deep-strips wage keys for readers without `payroll:read` (array and JSON-string shapes alike), and project-row manhours saves restore matched stored wages under lock in the `PUT` route instead of trusting the sanitized payload. A wage set or change without `payroll:update` rejects the whole save (`PROTECTED_FIELD`).
 - Do not change grants from `lead-access-review.ts`. It only selects suspicious update grants.
 - Do not import `server.ts` into a client policy path. `policy.ts`, `grants.ts`, `lead-policy.ts`, `sections.ts`, and `team.ts` are pure.
 - The migration tests import `drizzle/history/` `up` functions and run them against execution doubles. They prove idempotency and migration policy, not a live database.

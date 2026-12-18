@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect } from 'vitest';
 import {
+	CASH_VOUCHER_PRINT_LAYOUT,
 	lineItemTotalRs,
 	renderCashVoucherPrintDocument,
 	type CashVoucherPrintInput,
@@ -218,5 +219,77 @@ describe('renderCashVoucherPrintDocument', () => {
 		const html = renderCashVoucherPrintDocument(makeInput({ logoSrc: null }));
 		expect(html).not.toContain('<img');
 		expect(visibleText(html)).toContain('Accent');
+	});
+
+	it('prints the line rupees and paise columns separately and one currency total', () => {
+		const document = new DOMParser().parseFromString(
+			renderCashVoucherPrintDocument(makeInput()),
+			'text/html'
+		);
+		const cells = Array.from(
+			document.querySelectorAll('.voucher-table tbody tr:first-child td'),
+			(cell) => cell.textContent?.trim()
+		);
+		expect(cells[4]).toBe('1,000');
+		expect(cells[5]).toBe('25');
+		expect(document.querySelector('.total-row .total-value')?.textContent).toBe(
+			'₹1,500.50'
+		);
+	});
+
+	it('lays out the half-A4 voucher on the top half of an A4 portrait page', () => {
+		const html = renderCashVoucherPrintDocument(makeInput());
+		expect(html).toContain('@page { size: A4 portrait; margin: 4mm; }');
+		expect(html).toContain(
+			'The voucher prints on the top half of an A4 sheet at A5 landscape size.'
+		);
+
+		const layout = CASH_VOUCHER_PRINT_LAYOUT;
+		expect(layout.printableWidthMm).toBe(202);
+		expect(layout.printableHeightMm).toBe(289);
+		expect(layout.sheetWidthMm).toBe(202);
+		expect(layout.sheetHeightMm).toBe(144.5);
+		expect(layout.contentWidthMm).toBe(195);
+		expect(layout.contentHeightMm).toBe(138.5);
+		expect(
+			layout.headerColumnMm.reduce((sum, width) => sum + width, 0)
+		).toBeCloseTo(layout.contentWidthMm, 6);
+		expect(
+			layout.tableColumnMm.reduce((sum, width) => sum + width, 0)
+		).toBeCloseTo(layout.contentWidthMm, 6);
+		expect(
+			layout.tableHeadRowMm * 2 +
+				layout.minBodyRows * layout.bodyRowMm +
+				layout.totalRowMm
+		).toBeCloseTo(layout.tableHeightMm, 6);
+		expect(
+			layout.headerHeightMm +
+				layout.footerHeightMm +
+				layout.tableHeightMm +
+				layout.sectionGapMm * 2 +
+				(layout.sheetBorderMm + layout.sheetPaddingYMm) * 2
+		).toBeCloseTo(layout.sheetHeightMm, 6);
+	});
+
+	it('keeps the voucher frame in print and pads the words cell', () => {
+		const html = renderCashVoucherPrintDocument(makeInput());
+		const styles = /<style>([\s\S]*?)<\/style>/i.exec(html)?.[1] ?? '';
+		const printRules = styles.slice(styles.indexOf('@media print'));
+
+		expect(printRules).toContain('width: 202mm;');
+		expect(printRules).toContain('min-height: 144.5mm;');
+		expect(printRules).toContain('border: 0.5mm solid #171717;');
+		expect(printRules).not.toContain('border: 0;');
+		expect(styles).toContain(
+			'.total-row .words-cell {\n  padding: 0.9mm 1.6mm;'
+		);
+		expect(styles).not.toMatch(/\.voucher-table \{[^}]*overflow: hidden/);
+
+		const document = new DOMParser().parseFromString(html, 'text/html');
+		const wordsCell = document.querySelector('tfoot .words-cell');
+		expect(wordsCell?.textContent).toContain('Rs. (in Words)');
+		expect(wordsCell?.textContent).toContain(
+			'One Thousand Five Hundred Rupees and Fifty Paise Only'
+		);
 	});
 });

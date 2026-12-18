@@ -21,7 +21,7 @@ Every page route renders inside one shell: providers, the collapsible sidebar, a
 
 ## Shell composition
 
-- [layout.jsx](../../../../src/app/layout.jsx) mounts `QueryProvider`, `SessionProvider`, `SpellCheckProvider`, `TooltipProvider`, and `SidebarProvider` (`defaultOpen={false}`, `expandOnHover`).
+- [layout.jsx](../../../../src/app/layout.jsx) sets inherited spell checking on the body and mounts `QueryProvider`, `SessionProvider`, `TooltipProvider`, and `SidebarProvider` (`defaultOpen={false}`, `expandOnHover`).
 - The body renders `SkipToMainLink`, `Sidebar`, then `SidebarInset`: `AuthGate`, `ActivityTracker`, `AutoRefresh timeout={30000}`, and the page content in `.content-with-sidebar`. `Toaster` is themed through `--popover`, `--border`, `--primary`, and `--destructive`.
 - The sidebar and Navbar hide themselves on `/signin`; the root layout still wraps that route. `.content-with-sidebar` reserves the 64 px fixed-header band.
 - `AutoRefresh` is a slow-page guard, not a session refresh: it reloads the browser when the document has not reached `load` within 30 seconds, with a cancel panel in the last five seconds.

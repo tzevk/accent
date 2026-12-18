@@ -15,8 +15,10 @@ import {
 	summarizeSlipRows,
 	salaryIssueOf,
 	salaryIssueLabel,
+	payTermsIssueOf,
 	SALARY_ISSUE,
 } from '@/app/api/payroll/_lib/payroll-run';
+import { loadStalePayrollEmployees } from '@/server/payroll-drafts';
 import {
 	loadPayrollRunRoster,
 	savePayrollRunRoster,
@@ -51,10 +53,16 @@ const countLabel = (count, one, many) => `${count} ${count === 1 ? one : many}`;
  *  - employment-date issues that make a person's month ambiguous,
  *  - employees without a Salary Profile for the month,
  *  - competing Salary Profiles that make the month's salary ambiguous,
- *  - a Salary Profile with no usable explicit/legacy monthly CTC,
+ *  - a Salary Profile without explicit Pay Basis terms (#514; CTC is never
+ *    consulted, so a CTC-only agreement blocks here by name),
  *  - eligible employees with no Payroll Slip,
- *  - slips belonging to nobody the roster expects.
- * Every gap is named; none of them is silently dropped.
+ *  - slips belonging to nobody the roster expects,
+ *  - old or stale draft Payroll Slips (issue #510) whose recorded
+ *    calculation no longer matches the current terms/time evidence, or
+ *    that carry no calculation snapshot at all.
+ * Every gap is named; none of them is silently dropped. A stale draft is
+ * never finalized as it stands and never silently overwritten here either —
+ * HR regenerates that one employee's draft explicitly first.
  *
  * The whole write is one transaction holding `SELECT ... FOR UPDATE` on the
  * run row, then the shared sorted Employee locks and current salary reads, so
@@ -68,8 +76,9 @@ const countLabel = (count, one, many) => `${count} ${count === 1 ? one : many}`;
  *
  * Completeness separates employment-date review from salary readiness: a
  * missing covering agreement, competing covering agreements and an agreement
- * with no usable CTC are distinct refusals and are never reported as an
- * employment-date problem.
+ * without explicit Pay Basis terms are distinct refusals and are never
+ * reported as an employment-date problem. The whole roster is rechecked
+ * under the run lock across both pay streams — no stream filter exists here.
  */
 export async function POST(request) {
 	// RBAC check
@@ -145,17 +154,21 @@ export async function POST(request) {
 				const ambiguousSalaries = salaryReady.filter(
 					(member) => salaryIssueOf(member) === SALARY_ISSUE.AMBIGUOUS_PROFILE
 				);
-				// A covering agreement whose explicit/legacy CTC is missing or invalid.
-				const unpricedSalaries = salaryReady.filter((member) => {
+				// A covering agreement without explicit Pay Basis terms (#514):
+				// generation prices only Monthly earnings/Hourly wage, never
+				// CTC, so a CTC-only agreement cannot finalize. A terms-complete
+				// agreement is eligible even when its legacy CTC fields are empty.
+				const unpricedSalaries = salaryReady.filter(
+					(member) => payTermsIssueOf(member) !== null
+				);
+				const eligible = salaryReady.filter((member) => {
 					const issue = salaryIssueOf(member);
 					return (
-						issue === SALARY_ISSUE.MISSING_CTC ||
-						issue === SALARY_ISSUE.INVALID_CTC
+						issue !== SALARY_ISSUE.MISSING_PROFILE &&
+						issue !== SALARY_ISSUE.AMBIGUOUS_PROFILE &&
+						payTermsIssueOf(member) === null
 					);
 				});
-				const eligible = salaryReady.filter(
-					(member) => salaryIssueOf(member) === null
-				);
 
 				const slips = await findMonthSlips(db, period.month);
 				const slipEmployeeIds = new Set(
@@ -170,6 +183,18 @@ export async function POST(request) {
 				const unexpected = slips.filter(
 					(slip) => !rosterEmployeeIds.has(Number(slip.employee_id))
 				);
+				// Old or stale drafts (#510), rechecked here on the locked roster
+				// and the slips just read under the run lock — readiness is only
+				// a preflight, so a draft that went stale after the dashboard
+				// loaded still cannot finalize. The loader is the same one
+				// readiness uses, so both gates compare against the same
+				// current terms and time fingerprints.
+				const staleEmployees = await loadStalePayrollEmployees(
+					db,
+					period.month,
+					members,
+					slips
+				);
 
 				if (
 					eligible.length === 0 ||
@@ -178,7 +203,8 @@ export async function POST(request) {
 					ambiguousSalaries.length > 0 ||
 					unpricedSalaries.length > 0 ||
 					missing.length > 0 ||
-					unexpected.length > 0
+					unexpected.length > 0 ||
+					staleEmployees.length > 0
 				) {
 					const problems = [];
 					if (eligible.length === 0) {
@@ -230,11 +256,11 @@ export async function POST(request) {
 								unpricedSalaries.length,
 								'employee has',
 								'employees have'
-							)} a Salary Profile without a usable monthly CTC — ${unpricedSalaries
+							)} a Salary Profile without explicit Pay Basis terms — ${unpricedSalaries
 								.map(
 									(member) =>
 										`${member.name} (${member.employee_code}): ${salaryIssueLabel(
-											salaryIssueOf(member)
+											payTermsIssueOf(member)
 										)}`
 								)
 								.join(', ')}`
@@ -254,6 +280,20 @@ export async function POST(request) {
 										}): ${employmentIssueLabel(member.issue)}`
 								)
 								.join(', ')}`
+						);
+					}
+					if (staleEmployees.length > 0) {
+						problems.push(
+							`${countLabel(
+								staleEmployees.length,
+								'Payroll Slip is',
+								'Payroll Slips are'
+							)} old or stale and must be regenerated explicitly before finalizing — ${staleEmployees
+								.map(
+									(employee) =>
+										`${employee.employee_name}: ${employee.reason}`
+								)
+								.join('; ')}`
 						);
 					}
 					if (unexpected.length > 0) {
@@ -304,7 +344,7 @@ export async function POST(request) {
 									employee_id: member.employee_id,
 									employee_code: member.employee_code,
 									name: member.name,
-									reason: salaryIssueOf(member),
+									reason: payTermsIssueOf(member),
 								})
 							),
 							employees_needing_review: review.map((member) => ({
@@ -318,6 +358,11 @@ export async function POST(request) {
 								employee_id: slip.employee_id,
 								employee_code: slip.employee_code ?? null,
 								name: slip.name ?? null,
+							})),
+							stale_employees: staleEmployees.map((employee) => ({
+								employee_id: employee.employee_id,
+								employee_name: employee.employee_name,
+								reason: employee.reason,
 							})),
 						},
 					};

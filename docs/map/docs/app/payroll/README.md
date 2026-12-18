@@ -16,12 +16,13 @@ The [operator guide](../../../../../docs/app/payroll/operator-guide.md) is the c
 
 ## Current behavior
 
-- Gross is `Hourly Rate × Logged Hours`; the rate is `CTC ÷ Basis Hours` ([ADR-0010](../../../../../docs/adr/0010-hours-logged-pay-basis.md)). Attendance does not add a premium or subtract absence a second time.
+- New slips price explicit Pay Basis terms only ([ADR-0039](../../../../../docs/adr/0039-payroll-uses-agreed-pay-bases.md)/[ADR-0040](../../../../../docs/adr/0040-frappe-payroll-calculation-on-accent-data.md), #508–#510): monthly earnings prorated by Payable Days, or Hourly wage × regular Payable Hours plus Daily Overtime past 480 minutes/day — never inferred from CTC. Monthly overtime follows the 2026-12-17 client salary sheet: every minute past 480 is eligible, rate `2 × (Basic + DA) ÷ (days in month × 8)`, month amount rounded half-up to whole rupees; missing Basic + DA blocks `overtime_basic_da_missing`. Missing terms, unreviewed time, and missing statutory/tax evidence block only that Employee's draft by name (#511/#512). Gross = `Hourly Rate × Logged Hours` (rate `CTC ÷ Basis Hours`, [ADR-0010](../../../../../docs/adr/0010-hours-logged-pay-basis.md)) prices historical slips only, and attendance never subtracts absence a second time on either basis. Paid corrections are signed Payroll Adjustments priced once into a later slip (#515); readers show stored figures, February PT included, with no CTC or February repricing (#513).
 - A Payroll Slip is its recorded snapshot. Salary edits never regenerate or reprice it ([ADR-0009](../../../../../docs/adr/0009-payroll-slip-figures-are-the-snapshot.md)).
 - One run covers the month across both streams; finalization locks the month and freezes the validated roster and project allocations ([ADR-0008](../../../../../docs/adr/0008-payroll-run-lock-and-route-tree.md)). Reopen is super-admin-only and blocked while any slip is paid.
 - `employee_salary_profile` is canonical; `salary_structures` is a read-only period fallback ([ADR-0001](../../../../../docs/adr/0001-payroll-salary-profile-canonical.md)).
 - Salary changes use dated revisions and pre-use corrections under a permanent payroll-use ledger ([ADR-0036](../../../../../docs/adr/0036-effective-dated-salary-revisions.md)).
-- The operator guide's status banner is historical: it predates the Salary Profiles workspace now present in source (`src/components/salary-profiles/`, the salary commands, the admin routes, and `drizzle/history/20261115140000_salary_profile_revisions.ts`). Production deployment remains unverified.
+- The operator guide's status banner was refreshed 2026-12-13 for #503; its pre-#503 CTC-hours material is labelled historical. Production deployment remains unverified.
+
 - No repository evidence establishes whether the production migration or deployment ran. The rollout document explicitly claims none was performed or authorized.
 
 ## Boundaries and decisions

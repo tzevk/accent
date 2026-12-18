@@ -6,6 +6,11 @@ import {
 } from '@/lib/salary-ctc';
 import { R } from '@/lib/money';
 import {
+	salaryPayTermsMessage,
+	salaryPayTermsProblem,
+	type SalaryPayTermField,
+} from '@/lib/salary-pay-terms';
+import {
 	formatCurrency,
 	formatDate,
 	formatMonth,
@@ -44,6 +49,67 @@ export const SALARY_TYPE_OPTIONS = [
 	{ value: 'lumpsum', label: 'Lumpsum' },
 	{ value: 'custom', label: 'Custom (legacy)' },
 ] as const;
+
+export const PAY_BASIS_OPTIONS = [
+	{ value: '', label: 'Not recorded' },
+	{ value: 'monthly', label: 'Monthly earnings' },
+	{ value: 'hourly', label: 'Hourly wage' },
+] as const;
+
+/**
+ * Employment states with India statutory Professional Tax / Labour
+ * Welfare rules (#511). Keep in step with the server statutory config
+ * in src/server/payroll-drafts/statutory.ts.
+ */
+export const EMPLOYMENT_STATE_OPTIONS = [
+	{ value: '', label: 'Not recorded' },
+	{ value: 'Andhra Pradesh', label: 'Andhra Pradesh' },
+	{ value: 'Assam', label: 'Assam' },
+	{ value: 'Bihar', label: 'Bihar' },
+	{ value: 'Chandigarh', label: 'Chandigarh' },
+	{ value: 'Chhattisgarh', label: 'Chhattisgarh' },
+	{ value: 'Delhi', label: 'Delhi' },
+	{ value: 'Goa', label: 'Goa' },
+	{ value: 'Gujarat', label: 'Gujarat' },
+	{ value: 'Haryana', label: 'Haryana' },
+	{ value: 'Jharkhand', label: 'Jharkhand' },
+	{ value: 'Karnataka', label: 'Karnataka' },
+	{ value: 'Kerala', label: 'Kerala' },
+	{ value: 'Madhya Pradesh', label: 'Madhya Pradesh' },
+	{ value: 'Maharashtra', label: 'Maharashtra' },
+	{ value: 'Meghalaya', label: 'Meghalaya' },
+	{ value: 'Odisha', label: 'Odisha' },
+	{ value: 'Punjab', label: 'Punjab' },
+	{ value: 'Sikkim', label: 'Sikkim' },
+	{ value: 'Tamil Nadu', label: 'Tamil Nadu' },
+	{ value: 'Telangana', label: 'Telangana' },
+	{ value: 'Tripura', label: 'Tripura' },
+	{ value: 'West Bengal', label: 'West Bengal' },
+] as const;
+
+export const EMPLOYEE_GENDER_OPTIONS = [
+	{ value: '', label: 'Not recorded' },
+	{ value: 'Female', label: 'Female' },
+	{ value: 'Male', label: 'Male' },
+	{ value: 'Other', label: 'Other' },
+] as const;
+
+export const PF_WAGE_CEILING_OPTIONS = [
+	{ value: '', label: 'Statutory ceiling for the period' },
+	{ value: 'actual', label: 'Actual PF wage' },
+] as const;
+
+export const PAY_TERM_FIELD_LABELS: Record<SalaryPayTermField, string> = {
+	pay_basis: 'Pay Basis',
+	monthly_earnings: 'Monthly earnings',
+	hourly_wage: 'Hourly wage',
+};
+
+export const PAY_TERM_CORRECTIVE_ACTIONS: Record<SalaryPayTermField, string> = {
+	pay_basis: 'Choose Monthly earnings or Hourly wage in the agreement terms.',
+	monthly_earnings: 'Enter the agreed monthly earnings.',
+	hourly_wage: 'Enter the agreed hourly wage.',
+};
 
 export const DURATION_OPTIONS = [
 	{ value: 'monthly', label: 'Monthly' },
@@ -125,12 +191,14 @@ type DraftSalaryCommandInput = SalaryCommandInput & {
 
 export interface SalaryDraft {
 	salary_type: string;
+	pay_basis: string;
+	monthly_earnings: string;
+	hourly_wage: string;
 	effective_from: string;
 	employer_cost: string;
 	std_hours_per_day: string;
 	std_in_time: string;
 	std_out_time: string;
-	ot_multiplier: string;
 	std_working_days: string;
 	da_year: string;
 	other_allowances: string;
@@ -154,6 +222,14 @@ export interface SalaryDraft {
 	monthly_bonus: boolean;
 	incentive_applicable: boolean;
 	insurance_applicable: boolean;
+	employment_state: string;
+	employee_gender: string;
+	date_of_birth: string;
+	pf_wage_ceiling: string;
+	eps_member: boolean;
+	is_person_with_disability: boolean;
+	lwf_exempted: boolean;
+	pt_exempted: boolean;
 	overrides: Record<string, string>;
 }
 
@@ -264,6 +340,23 @@ export function salaryTypeLabel(value: string | null | undefined): string {
 	const raw = value ?? 'monthly';
 	const option = SALARY_TYPE_OPTIONS.find((item) => item.value === raw);
 	return option?.label ?? raw;
+}
+
+export function payBasisLabel(value: string | null | undefined): string {
+	const option = PAY_BASIS_OPTIONS.find((item) => item.value === (value ?? ''));
+	return option?.label ?? (value || 'Not recorded');
+}
+
+/** Missing recorded terms with the action that fills each one. */
+export function payTermMissingActions(
+	agreement: SalaryTimelineAgreementDto
+): Array<{ field: SalaryPayTermField; label: string; action: string }> {
+	const missing = agreement.pay_terms?.missing_fields ?? [];
+	return missing.map((field) => ({
+		field,
+		label: PAY_TERM_FIELD_LABELS[field],
+		action: PAY_TERM_CORRECTIVE_ACTIONS[field],
+	}));
 }
 
 export function durationLabel(value: string | null | undefined): string {
@@ -400,12 +493,14 @@ function overridesFromSettings(settings: Record<string, unknown>) {
 export function createEmptyDraft(startDate: string): SalaryDraft {
 	return {
 		salary_type: 'monthly',
+		pay_basis: '',
+		monthly_earnings: '',
+		hourly_wage: '',
 		effective_from: startDate,
 		employer_cost: '',
 		std_hours_per_day: '8',
 		std_in_time: '09:00',
 		std_out_time: '17:30',
-		ot_multiplier: '',
 		std_working_days: '',
 		da_year: '',
 		other_allowances: '',
@@ -429,6 +524,14 @@ export function createEmptyDraft(startDate: string): SalaryDraft {
 		monthly_bonus: false,
 		incentive_applicable: false,
 		insurance_applicable: false,
+		employment_state: '',
+		employee_gender: '',
+		date_of_birth: '',
+		pf_wage_ceiling: '',
+		eps_member: false,
+		is_person_with_disability: false,
+		lwf_exempted: false,
+		pt_exempted: false,
 		overrides: {},
 	};
 }
@@ -438,14 +541,28 @@ export function draftFromAgreement(
 ): SalaryDraft {
 	const settings = agreement.settings ?? {};
 	const storedType = textValue(settings.salary_type) || agreement.salary_type;
+	const terms = agreement.pay_terms;
+	const termText = (value: unknown) =>
+		value === null || value === undefined ? '' : String(value);
 	return {
 		salary_type: storedType || 'monthly',
+		pay_basis:
+			terms !== undefined
+				? (terms.pay_basis ?? '')
+				: textValue(settings.pay_basis),
+		monthly_earnings:
+			terms !== undefined
+				? termText(terms.monthly_earnings)
+				: textValue(settings.monthly_earnings),
+		hourly_wage:
+			terms !== undefined
+				? termText(terms.hourly_wage)
+				: textValue(settings.hourly_wage),
 		effective_from: datePart(agreement.effective_from),
 		employer_cost: textValue(settings.employer_cost),
 		std_hours_per_day: textValue(settings.std_hours_per_day),
 		std_in_time: timePart(settings.std_in_time),
 		std_out_time: timePart(settings.std_out_time),
-		ot_multiplier: textValue(settings.ot_multiplier),
 		std_working_days: textValue(settings.std_working_days),
 		da_year: textValue(settings.da_year),
 		other_allowances: textValue(settings.other_allowances),
@@ -469,6 +586,18 @@ export function draftFromAgreement(
 		monthly_bonus: enabledFlag(settings.monthly_bonus),
 		incentive_applicable: enabledFlag(settings.incentive_applicable),
 		insurance_applicable: enabledFlag(settings.insurance_applicable),
+		employment_state: textValue(settings.employment_state),
+		employee_gender: textValue(settings.employee_gender),
+		date_of_birth: datePart(settings.date_of_birth),
+		pf_wage_ceiling:
+			textValue(settings.pf_wage_ceiling) === 'actual' ||
+			enabledFlag(settings.contribute_on_actual_pf_wage)
+				? 'actual'
+				: '',
+		eps_member: enabledFlag(settings.eps_member),
+		is_person_with_disability: enabledFlag(settings.is_person_with_disability),
+		lwf_exempted: enabledFlag(settings.lwf_exempted),
+		pt_exempted: enabledFlag(settings.pt_exempted),
 		overrides: overridesFromSettings(settings),
 	};
 }
@@ -494,12 +623,14 @@ export function draftIsDirty(draft: SalaryDraft, base: SalaryDraft): boolean {
 
 const DRAFT_VALUE_KEYS = [
 	'salary_type',
+	'pay_basis',
+	'monthly_earnings',
+	'hourly_wage',
 	'effective_from',
 	'employer_cost',
 	'std_hours_per_day',
 	'std_in_time',
 	'std_out_time',
-	'ot_multiplier',
 	'std_working_days',
 	'da_year',
 	'other_allowances',
@@ -523,6 +654,14 @@ const DRAFT_VALUE_KEYS = [
 	'monthly_bonus',
 	'incentive_applicable',
 	'insurance_applicable',
+	'employment_state',
+	'employee_gender',
+	'date_of_birth',
+	'pf_wage_ceiling',
+	'eps_member',
+	'is_person_with_disability',
+	'lwf_exempted',
+	'pt_exempted',
 ] as const satisfies readonly Exclude<keyof SalaryDraft, 'overrides'>[];
 
 /**
@@ -606,6 +745,13 @@ const salaryDraftSchema = z.object({
 			? null
 			: 'Choose a supported Salary Type'
 	),
+	pay_basis: optionalTextField((value) =>
+		value === '' || value === 'monthly' || value === 'hourly'
+			? null
+			: 'Choose Monthly earnings or Hourly wage'
+	),
+	monthly_earnings: optionalMoney,
+	hourly_wage: optionalMoney,
 	effective_from: optionalTextField((value) =>
 		isCalendarDate(value) ? null : 'Choose the effective date'
 	),
@@ -646,14 +792,6 @@ const salaryDraftSchema = z.object({
 			? null
 			: 'Enter a time as HH:MM'
 	),
-	ot_multiplier: optionalTextField((value) =>
-		value.trim() === '' ||
-		(/^\d+(\.\d{1,2})?$/.test(value.trim()) &&
-			Number(value) >= 0.01 &&
-			Number(value) <= 99.99)
-			? null
-			: 'Enter a multiplier between 0.01 and 99.99'
-	),
 	std_working_days: optionalInteger(
 		1,
 		31,
@@ -683,6 +821,28 @@ const salaryDraftSchema = z.object({
 			? null
 			: 'Choose a valid contract end date'
 	),
+	employment_state: optionalTextField((value) =>
+		value.trim() === '' ||
+		EMPLOYMENT_STATE_OPTIONS.some((option) => option.value === value.trim())
+			? null
+			: 'Choose a supported employment state'
+	),
+	employee_gender: optionalTextField((value) =>
+		value.trim() === '' ||
+		EMPLOYEE_GENDER_OPTIONS.some((option) => option.value === value.trim())
+			? null
+			: 'Choose Female, Male or Other'
+	),
+	date_of_birth: optionalTextField((value) =>
+		value.trim() === '' || isCalendarDate(value.trim())
+			? null
+			: 'Choose a valid date of birth'
+	),
+	pf_wage_ceiling: optionalTextField((value) =>
+		value === '' || value === 'actual'
+			? null
+			: 'Choose the statutory ceiling or the actual PF wage'
+	),
 	overrides: z.record(z.string(), z.string()),
 });
 
@@ -702,6 +862,14 @@ export function validateSalaryDraft(
 			const key = String(issue.path[0] ?? 'form');
 			if (!errors[key]) errors[key] = issue.message;
 		}
+	}
+	const payTermsProblem = salaryPayTermsProblem({
+		pay_basis: draft.pay_basis || null,
+		monthly_earnings: draft.monthly_earnings,
+		hourly_wage: draft.hourly_wage,
+	});
+	if (payTermsProblem !== null && !errors[payTermsProblem.field]) {
+		errors[payTermsProblem.field] = salaryPayTermsMessage(payTermsProblem);
 	}
 	if (
 		operation === 'revise' &&
@@ -773,6 +941,27 @@ export function buildSalaryCommandInput({
 		input.salary_type = draft.salary_type;
 	}
 
+	const payBasis = clearedOptional(
+		draft.pay_basis,
+		baseDraft?.pay_basis,
+		operation
+	);
+	if (payBasis !== undefined) {
+		input.pay_basis =
+			payBasis === null ? null : (payBasis as 'monthly' | 'hourly');
+	}
+	const monthlyEarnings = clearedOptional(
+		draft.monthly_earnings,
+		baseDraft?.monthly_earnings,
+		operation
+	);
+	if (monthlyEarnings !== undefined) input.monthly_earnings = monthlyEarnings;
+	const hourlyWage = clearedOptional(
+		draft.hourly_wage,
+		baseDraft?.hourly_wage,
+		operation
+	);
+	if (hourlyWage !== undefined) input.hourly_wage = hourlyWage;
 	if (operation === 'create-initial' || operation === 'revise') {
 		input.effective_from = draft.effective_from;
 	} else if (
@@ -800,6 +989,39 @@ export function buildSalaryCommandInput({
 		if (creating || draft[key] !== baseDraft?.[key]) input[key] = draft[key];
 	}
 
+	const employmentState = clearedOptional(
+		draft.employment_state,
+		baseDraft?.employment_state,
+		operation
+	);
+	if (employmentState !== undefined) input.employment_state = employmentState;
+	const employeeGender = clearedOptional(
+		draft.employee_gender,
+		baseDraft?.employee_gender,
+		operation
+	);
+	if (employeeGender !== undefined) input.employee_gender = employeeGender;
+	const dateOfBirth = clearedOptional(
+		draft.date_of_birth,
+		baseDraft?.date_of_birth,
+		operation
+	);
+	if (dateOfBirth !== undefined) input.date_of_birth = dateOfBirth;
+	const pfWageCeiling = clearedOptional(
+		draft.pf_wage_ceiling,
+		baseDraft?.pf_wage_ceiling,
+		operation
+	);
+	if (pfWageCeiling !== undefined) input.pf_wage_ceiling = pfWageCeiling;
+	for (const key of [
+		'eps_member',
+		'is_person_with_disability',
+		'lwf_exempted',
+		'pt_exempted',
+	] as const) {
+		if (creating || draft[key] !== baseDraft?.[key]) input[key] = draft[key];
+	}
+
 	const inTime = clearedOptional(
 		draft.std_in_time,
 		baseDraft?.std_in_time,
@@ -812,12 +1034,6 @@ export function buildSalaryCommandInput({
 		operation
 	);
 	if (outTime !== undefined) input.std_out_time = outTime;
-	const otMultiplier = clearedOptional(
-		draft.ot_multiplier,
-		baseDraft?.ot_multiplier,
-		operation
-	);
-	if (otMultiplier !== undefined) input.ot_multiplier = otMultiplier;
 	const workingDays = clearedOptional(
 		draft.std_working_days,
 		baseDraft?.std_working_days,
@@ -928,7 +1144,14 @@ export interface SalaryReviewRow {
 	changed: boolean;
 }
 
-type ReviewKind = 'money' | 'number' | 'date' | 'boolean' | 'text' | 'type';
+type ReviewKind =
+	| 'money'
+	| 'number'
+	| 'date'
+	| 'boolean'
+	| 'text'
+	| 'type'
+	| 'basis';
 
 const REVIEW_FIELDS: ReadonlyArray<{
 	key: keyof SalaryDraft;
@@ -937,13 +1160,15 @@ const REVIEW_FIELDS: ReadonlyArray<{
 }> = [
 	{ key: 'effective_from', label: 'Effective from', kind: 'date' },
 	{ key: 'salary_type', label: 'Salary Type', kind: 'type' },
+	{ key: 'pay_basis', label: 'Pay Basis', kind: 'basis' },
+	{ key: 'monthly_earnings', label: 'Monthly earnings', kind: 'money' },
+	{ key: 'hourly_wage', label: 'Hourly wage', kind: 'money' },
 	{ key: 'employer_cost', label: 'Monthly CTC', kind: 'money' },
 	{ key: 'std_hours_per_day', label: 'Standard daily hours', kind: 'number' },
 	{ key: 'std_working_days', label: 'Standard working days', kind: 'number' },
 	{ key: 'other_allowances', label: 'Other allowances', kind: 'money' },
 	{ key: 'std_in_time', label: 'Standard in time', kind: 'text' },
 	{ key: 'std_out_time', label: 'Standard out time', kind: 'text' },
-	{ key: 'ot_multiplier', label: 'OT multiplier', kind: 'number' },
 	{ key: 'da_year', label: 'DA year', kind: 'number' },
 	{ key: 'pl_total', label: 'PL entitlement (days)', kind: 'number' },
 	{ key: 'loan_active', label: 'Loan deduction', kind: 'boolean' },
@@ -955,6 +1180,18 @@ const REVIEW_FIELDS: ReadonlyArray<{
 	{ key: 'advance_amount', label: 'Advance amount', kind: 'money' },
 	{ key: 'contract_duration', label: 'Contract duration', kind: 'text' },
 	{ key: 'contract_end_date', label: 'Contract end date', kind: 'date' },
+	{ key: 'employment_state', label: 'Employment state', kind: 'text' },
+	{ key: 'employee_gender', label: 'Gender', kind: 'text' },
+	{ key: 'date_of_birth', label: 'Date of birth', kind: 'date' },
+	{ key: 'pf_wage_ceiling', label: 'PF wage', kind: 'text' },
+	{ key: 'eps_member', label: 'EPS member', kind: 'boolean' },
+	{
+		key: 'is_person_with_disability',
+		label: 'Person with disability',
+		kind: 'boolean',
+	},
+	{ key: 'lwf_exempted', label: 'Labour Welfare exempt', kind: 'boolean' },
+	{ key: 'pt_exempted', label: 'Professional Tax exempt', kind: 'boolean' },
 	{ key: 'remarks', label: 'Remarks', kind: 'text' },
 	...APPLICABILITY_FIELDS.map(({ key, label }) => ({
 		key,
@@ -975,6 +1212,8 @@ function reviewValue(kind: ReviewKind, value: string | boolean): string {
 			return text === '' ? 'Not recorded' : displayDate(text);
 		case 'type':
 			return text === '' ? 'Not recorded' : salaryTypeLabel(text);
+		case 'basis':
+			return text === '' ? 'Not recorded' : payBasisLabel(text);
 		default:
 			return text === '' ? 'Not recorded' : text;
 	}

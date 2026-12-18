@@ -1,6 +1,6 @@
 'use client';
 
-import { Fragment, useCallback, useEffect, useState } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
 	ChevronLeftIcon,
@@ -68,6 +68,46 @@ const EMPLOYEE_TYPES = {
 
 const EMPLOYEE_TYPE_VALUES: readonly string[] = Object.values(EMPLOYEE_TYPES);
 
+type EmployeeHubMode = 'list' | 'add' | 'edit' | 'view';
+
+interface EmployeeDeepLink {
+	mode: 'edit' | 'view';
+	employeeId: string;
+}
+
+function readEmployeeDeepLink(search: string): EmployeeDeepLink | null {
+	const params = new URLSearchParams(search);
+	const editId = params.get('edit')?.trim();
+	if (editId) return { mode: 'edit', employeeId: editId };
+	const viewId = params.get('view')?.trim();
+	if (viewId) return { mode: 'view', employeeId: viewId };
+	return null;
+}
+
+/** Keep the open employee in the URL without adding history entries. */
+function replaceEmployeeUrl(
+	mode: EmployeeHubMode,
+	employeeId?: number | string
+) {
+	const url = new URL(window.location.href);
+	url.searchParams.delete('edit');
+	url.searchParams.delete('view');
+	if (mode === 'edit' && employeeId !== undefined && employeeId !== null) {
+		url.searchParams.set('edit', String(employeeId));
+	} else if (
+		mode === 'view' &&
+		employeeId !== undefined &&
+		employeeId !== null
+	) {
+		url.searchParams.set('view', String(employeeId));
+	}
+	window.history.replaceState(
+		window.history.state,
+		'',
+		`${url.pathname}${url.search}${url.hash}`
+	);
+}
+
 export default function EmployeeHub() {
 	const directory = useEmployeeDirectory();
 	const { setFilter, refresh, refreshAll } = directory;
@@ -79,7 +119,7 @@ export default function EmployeeHub() {
 	} = useSessionRBAC();
 	const canPayrollRead =
 		!rbacLoading && can(RESOURCES.PAYROLL, PERMISSIONS.READ);
-	const [mode, setMode] = useState<'list' | 'add' | 'edit' | 'view'>('list');
+	const [mode, setMode] = useState<EmployeeHubMode>('list');
 	const [actionMessage, setActionMessage] = useState('');
 	const [actionError, setActionError] = useState('');
 	const [expandedSalaryId, setExpandedSalaryId] = useState<
@@ -114,38 +154,89 @@ export default function EmployeeHub() {
 			await Promise.all([refresh(), refreshAll()]);
 			if (created) {
 				setActionMessage('Employee created successfully!');
+				replaceEmployeeUrl('list');
 				setMode('list');
 			}
 		},
 		[refresh, refreshAll]
 	);
 	const form = useEmployeeForm({ onSaved: handleSaved });
+	const formRef = useRef(form);
+	useEffect(() => {
+		formRef.current = form;
+	});
+	const restoredDeepLink = useRef(false);
+
+	useEffect(() => {
+		if (restoredDeepLink.current) return;
+		restoredDeepLink.current = true;
+		const target = readEmployeeDeepLink(window.location.search);
+		if (!target) return;
+		void (async () => {
+			try {
+				const payload = (await apiGet(
+					`/api/employees/${encodeURIComponent(target.employeeId)}`
+				)) as { success?: boolean; data?: EmployeeRecord; error?: string };
+				if (
+					readEmployeeDeepLink(window.location.search)?.employeeId !==
+					target.employeeId
+				) {
+					return;
+				}
+				const employee = payload?.success === false ? null : payload?.data;
+				if (!employee) {
+					replaceEmployeeUrl('list');
+					setActionError(payload?.error || 'Could not open that employee.');
+					return;
+				}
+				formRef.current.openEmployee(employee);
+				setMode(target.mode);
+			} catch (error) {
+				replaceEmployeeUrl('list');
+				setActionError(
+					(error as Error).message || 'Could not open that employee.'
+				);
+			}
+		})();
+	}, []);
 
 	const showList = () => {
+		replaceEmployeeUrl('list');
 		setMode('list');
 		form.startNewEmployee();
 	};
 	const openAdd = () => {
+		replaceEmployeeUrl('add');
 		form.startNewEmployee();
 		setActionMessage('');
 		setActionError('');
 		setMode('add');
 	};
 	const openEdit = (employee: EmployeeRecord) => {
+		replaceEmployeeUrl('edit', employee.id);
 		form.openEmployee(employee);
 		setActionMessage('');
 		setActionError('');
 		setMode('edit');
 	};
 	const openView = (employee: EmployeeRecord) => {
+		replaceEmployeeUrl('view', employee.id);
 		form.openEmployee(employee);
 		setActionMessage('');
 		setActionError('');
 		setMode('view');
 	};
 	const selectFromEditor = (employee: EmployeeRecord) => {
+		const nextMode = mode === 'view' ? 'view' : 'edit';
+		replaceEmployeeUrl(nextMode, employee.id);
 		form.openEmployee(employee);
-		setMode(mode === 'view' ? 'view' : 'edit');
+		setMode(nextMode);
+	};
+	const editSelectedEmployee = () => {
+		if (form.selectedEmployee) {
+			replaceEmployeeUrl('edit', form.selectedEmployee.id);
+		}
+		setMode('edit');
 	};
 	const deleteEmployee = async (employee: EmployeeRecord) => {
 		if (
@@ -220,7 +311,7 @@ export default function EmployeeHub() {
 							onSidebarSearchChange={directory.setSidebarSearch}
 							onSelectEmployee={selectFromEditor}
 							onBack={showList}
-							onEdit={() => setMode('edit')}
+							onEdit={editSelectedEmployee}
 							workplaces={directory.workplaces}
 						/>
 					) : (

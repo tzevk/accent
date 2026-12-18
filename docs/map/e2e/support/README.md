@@ -11,6 +11,8 @@
 | [auth.ts](../../../../e2e/support/auth.ts)                                     | Fills the real `/signin` form and waits for `/admin/dashboard` or `/user/dashboard`; there is no bypass                                                         |
 | [payroll-review-journey.ts](../../../../e2e/support/payroll-review-journey.ts) | Typed company-sheet projection assertions, column lookup, frozen identity-column layout, slip document text and a payroll-write request guard                   |
 | [salary-profile-journey.ts](../../../../e2e/support/salary-profile-journey.ts) | Salary directory/editor journey mechanics, command settle barrier, stale-editor conflict, generation, dirty-navigation proof and independent state expectations |
+| [payroll-generation-journey.ts](../../../../e2e/support/payroll-generation-journey.ts) | Signed-in generation/regeneration posts, concurrent retries and readiness reads for the #510 draft journey |
+| [payroll-operations-journey.ts](../../../../e2e/support/payroll-operations-journey.ts) | Stored-slip assertions for the run/payslip journeys: authored money columns plus the complete version-1 calculation snapshot and its seeded time evidence |
 
 ## Base test and runtime
 
@@ -46,6 +48,8 @@ The `db` fixture is one connection, not a pool. Salary readers keep queries sequ
 - proves the dirty guard twice: Browser Back uses the in-app Stay/Discard dialog, an in-app link uses one native `confirm`;
 - captures desktop/mobile screenshots under `runtime.artifactsDir` and asserts reading order plus no horizontal overflow;
 - supplies the exact persisted-state expectations used by `salary-profiles.spec.ts` and `salary-profile-access.spec.ts`.
+
+[payroll-operations-journey.ts](../../../../e2e/support/payroll-operations-journey.ts) supplies the persisted-slip expectation shared by `payroll-run.spec.ts` and `employee-payslip.spec.ts`: the recorded columns keep the authored money and payment state, and the version-1 snapshot carries the authored terms, statutory money and totals with one time-evidence day per fixture-month day. Fingerprint hashes are shape-checked, never pinned as literals.
 
 These helpers import production seams directly for command semantics (`@/lib/salary-profile-commands`, `@/lib/salary-profile-store`, `@/lib/salary-write-isolation`). They do not reimplement salary pricing or locking. The browser still calls the real routes.
 

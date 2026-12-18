@@ -38,6 +38,23 @@ import {
  *                        is null because original membership cannot be proven.
  * `can_finalize` is a preflight only; Finalize re-validates and names every
  * person behind a refusal.
+ *
+ * Issue #510: `readiness` also carries `stale_employees`
+ * (`[{ employee_id, employee_name, reason }]`) — saved drafts priced from
+ * older terms/time evidence, or with no calculation snapshot at all. A
+ * non-empty list blocks finalization (`can_finalize` is false) until each
+ * draft is regenerated explicitly; frozen and legacy runs report an empty
+ * list because their slips are locked history, never stale drafts.
+ *
+ * Issue #506: `readiness` also carries the whole-month roster review —
+ * `roster` (every expected employee in both pay streams with employment
+ * dates, partial-month flags and excluded employees), `blockers` (each
+ * blocker named for its employee with the corrective action),
+ * `stream_counts` and `partial_month_count`. There is no stream query
+ * parameter: the review always covers the whole month, so a stream filter
+ * elsewhere cannot hide a readiness problem. Frozen reviews come from the
+ * saved snapshot alone; legacy runs return an empty roster, never an
+ * invented membership.
  */
 export async function GET(request) {
 	// RBAC check
@@ -67,12 +84,24 @@ export async function GET(request) {
 		const run = await findPayrollRun(db, period);
 		const slips = await findMonthSlips(db, period.month);
 		const summary = summarizeSlipRows(slips, period.month);
-		const readiness = await loadPayrollRunReadiness(
+		const loadedReadiness = await loadPayrollRunReadiness(
 			db,
 			period,
 			run,
 			slips
 		);
+		// The stale list is part of every readiness basis (#510): a basis that
+		// predates it reads as "nothing stale", and any stale draft forces
+		// the preflight off even if a branch computed otherwise. Finalize
+		// re-checks under the run lock regardless.
+		const staleEmployees = loadedReadiness.stale_employees ?? [];
+		const readiness = {
+			...loadedReadiness,
+			stale_employees: staleEmployees,
+			can_finalize:
+				loadedReadiness.can_finalize === true &&
+				staleEmployees.length === 0,
+		};
 
 		return NextResponse.json({
 			success: true,

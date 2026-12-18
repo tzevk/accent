@@ -1,10 +1,9 @@
 /**
  * Pure HTML renderer for the cash voucher print document.
  *
- * The download route fetches the voucher row, parses line items, and inlines
- * the logo; this module turns that data into a complete standalone HTML page
- * (white document, Stripe-inspired hierarchy, A4 print rules). Pure and typed
- * so fixtures can smoke it without a database.
+ * The printout mirrors the physical half-A4 (A5 landscape) petty
+ * cash-cheque voucher: company block, title, serial/date/paid-to block,
+ * seven-column grid, total strip, and four signature boxes.
  *
  * Money: each line is amount_rs + amount_ps / 100 via shared helpers; the
  * stored voucher.total_amount stays authoritative and is never recalculated.
@@ -42,12 +41,8 @@ export interface CashVoucherPrintVoucher {
 export interface CashVoucherPrintInput {
 	voucher: CashVoucherPrintVoucher;
 	lineItems: CashVoucherPrintLineItem[];
-	/**
-	 * Inlined logo (data URI) so the document survives a blob-tab open, or
-	 * null when the logo file is missing — then a text mark renders instead
-	 * of a broken image.
-	 */
-	logoSrc: string | null;
+	/** Retained for route compatibility; the paper form has no logo image. */
+	logoSrc?: string | null;
 }
 
 function toMoneyNumber(value: unknown): number {
@@ -70,31 +65,162 @@ function text(value: unknown): string {
 	return s === '' ? '—' : escapeHtml(s);
 }
 
-function paymentModeLabel(value: unknown): string {
-	const raw = String(value ?? '').trim() || 'Cash';
-	return escapeHtml(raw.charAt(0).toUpperCase() + raw.slice(1));
+function plain(value: unknown): string {
+	if (value === null || value === undefined) return '';
+	const s = String(value).trim();
+	return s === '' ? '' : escapeHtml(s);
 }
 
 function signatureName(value: unknown): string {
-	if (value === null || value === undefined) return '&nbsp;';
-	const s = String(value).trim();
-	return s === '' ? '&nbsp;' : escapeHtml(s);
+	const s = plain(value);
+	return s === '' ? '&nbsp;' : s;
 }
+
+function splitAmount(total: number): { rs: string; ps: string } {
+	const totalPaise = Math.round(total * 100);
+	const rs = Math.floor(totalPaise / 100);
+	const ps = totalPaise - rs * 100;
+	return {
+		rs: formatNumber(rs).replace(/\.00$/, ''),
+		ps: String(Math.abs(ps)).padStart(2, '0'),
+	};
+}
+
+/*
+ * Print geometry, derived from the A4 sheet rather than hand-tuned values:
+ * - A4 portrait is 210mm x 297mm; 4mm margins leave 202mm x 289mm.
+ * - The voucher occupies the top half: 202mm x 144.5mm.
+ * - The frame border and padding leave 195mm x 138.5mm of content.
+ * - Header, footer and gaps are fixed; the table gets the remainder.
+ * - Two header rows, seven minimum body rows and the total row sum to it.
+ * Table columns are percentages of the 195mm content width so the preview
+ * scales on narrow screens and the print resolves to exact millimetres.
+ */
+const PAGE_WIDTH_MM = 210;
+const PAGE_HEIGHT_MM = 297;
+const PAGE_MARGIN_MM = 4;
+const SHEET_BORDER_MM = 0.5;
+const SHEET_PADDING_X_MM = 3;
+const SHEET_PADDING_Y_MM = 2.5;
+const SHEET_RADIUS_MM = 3;
+const SECTION_GAP_MM = 2;
+const HEADER_HEIGHT_MM = 20;
+const FOOTER_HEIGHT_MM = 14;
+const TABLE_HEAD_ROW_MM = 6;
+const TOTAL_ROW_MM = 11;
+const MIN_BODY_ROWS = 7;
+const HEADER_FIXED_COLUMNS_MM = [73, 50] as const;
+const TABLE_FIXED_COLUMNS_MM = [12, 19, 19, 29, 22, 14] as const;
+
+export interface CashVoucherPrintLayout {
+	pageWidthMm: number;
+	pageHeightMm: number;
+	pageMarginMm: number;
+	printableWidthMm: number;
+	printableHeightMm: number;
+	sheetWidthMm: number;
+	sheetHeightMm: number;
+	sheetBorderMm: number;
+	sheetPaddingXMm: number;
+	sheetPaddingYMm: number;
+	sheetRadiusMm: number;
+	sectionGapMm: number;
+	contentWidthMm: number;
+	contentHeightMm: number;
+	headerHeightMm: number;
+	footerHeightMm: number;
+	tableHeightMm: number;
+	tableHeadRowMm: number;
+	bodyRowMm: number;
+	totalRowMm: number;
+	minBodyRows: number;
+	headerColumnMm: readonly number[];
+	tableColumnMm: readonly number[];
+}
+
+function computeLayout(): CashVoucherPrintLayout {
+	const printableWidthMm = PAGE_WIDTH_MM - PAGE_MARGIN_MM * 2;
+	const printableHeightMm = PAGE_HEIGHT_MM - PAGE_MARGIN_MM * 2;
+	const sheetHeightMm = printableHeightMm / 2;
+	const contentWidthMm =
+		printableWidthMm - (SHEET_BORDER_MM + SHEET_PADDING_X_MM) * 2;
+	const contentHeightMm =
+		sheetHeightMm - (SHEET_BORDER_MM + SHEET_PADDING_Y_MM) * 2;
+	const tableHeightMm =
+		contentHeightMm - HEADER_HEIGHT_MM - FOOTER_HEIGHT_MM - SECTION_GAP_MM * 2;
+	const fixedRowMm = TABLE_HEAD_ROW_MM * 2 + TOTAL_ROW_MM;
+	const bodyRowMm = (tableHeightMm - fixedRowMm) / MIN_BODY_ROWS;
+	const headerFixedMm = HEADER_FIXED_COLUMNS_MM.reduce((a, b) => a + b, 0);
+	const tableFixedMm = TABLE_FIXED_COLUMNS_MM.reduce((a, b) => a + b, 0);
+	return {
+		pageWidthMm: PAGE_WIDTH_MM,
+		pageHeightMm: PAGE_HEIGHT_MM,
+		pageMarginMm: PAGE_MARGIN_MM,
+		printableWidthMm,
+		printableHeightMm,
+		sheetWidthMm: printableWidthMm,
+		sheetHeightMm,
+		sheetBorderMm: SHEET_BORDER_MM,
+		sheetPaddingXMm: SHEET_PADDING_X_MM,
+		sheetPaddingYMm: SHEET_PADDING_Y_MM,
+		sheetRadiusMm: SHEET_RADIUS_MM,
+		sectionGapMm: SECTION_GAP_MM,
+		contentWidthMm,
+		contentHeightMm,
+		headerHeightMm: HEADER_HEIGHT_MM,
+		footerHeightMm: FOOTER_HEIGHT_MM,
+		tableHeightMm,
+		tableHeadRowMm: TABLE_HEAD_ROW_MM,
+		bodyRowMm,
+		totalRowMm: TOTAL_ROW_MM,
+		minBodyRows: MIN_BODY_ROWS,
+		headerColumnMm: [
+			...HEADER_FIXED_COLUMNS_MM,
+			contentWidthMm - headerFixedMm,
+		],
+		tableColumnMm: [...TABLE_FIXED_COLUMNS_MM, contentWidthMm - tableFixedMm],
+	};
+}
+
+export const CASH_VOUCHER_PRINT_LAYOUT = computeLayout();
+
+function mm(value: number): string {
+	return `${Number(value.toFixed(3))}mm`;
+}
+
+function columnPercent(valueMm: number): string {
+	return `${Number(
+		((valueMm / CASH_VOUCHER_PRINT_LAYOUT.contentWidthMm) * 100).toFixed(4)
+	)}%`;
+}
+
+const [companyColumn, titleColumn, metaColumn] =
+	CASH_VOUCHER_PRINT_LAYOUT.headerColumnMm.map(columnPercent);
+const [
+	srColumn,
+	dateColumn,
+	billColumn,
+	headColumn,
+	rsColumn,
+	psColumn,
+	descColumn,
+] = CASH_VOUCHER_PRINT_LAYOUT.tableColumnMm.map(columnPercent);
+const L = CASH_VOUCHER_PRINT_LAYOUT;
 
 const STYLES = `
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; }
 body {
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
-  background: #f1f2f6;
-  color: #1a1a2e;
-  font-size: 15px;
-  line-height: 1.55;
+  font-family: Arial, Helvetica, sans-serif;
+  background: #eceef1;
+  color: #111111;
+  font-size: 12px;
+  line-height: 1.3;
 }
-.toolbar { max-width: 860px; margin: 0 auto; padding: 16px 16px 0; }
+.toolbar { max-width: ${mm(L.sheetWidthMm)}; margin: 0 auto; padding: 12px 12px 0; }
 .toolbar button {
   display: inline-block;
-  padding: 10px 22px;
+  padding: 9px 20px;
   font-size: 14px;
   font-weight: 600;
   color: #ffffff;
@@ -104,112 +230,259 @@ body {
   cursor: pointer;
 }
 .toolbar button:hover { background: #52105a; }
-.print-hint { margin: 12px 0 0; max-width: 75ch; font-size: 14px; color: #444444; }
+.print-hint { margin: 10px 0 0; max-width: 80ch; font-size: 13px; color: #444444; }
 .sheet {
-  max-width: 820px;
-  margin: 16px auto 48px;
-  background: #ffffff;
-  color: #1a1a2e;
-  border-radius: 10px;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
-  padding: 40px 44px;
-}
-.doc-head {
+  width: ${mm(L.sheetWidthMm)};
+  max-width: calc(100vw - 24px);
+  min-height: ${mm(L.sheetHeightMm)};
+  margin: 12px auto 32px;
+  padding: ${mm(L.sheetPaddingYMm)} ${mm(L.sheetPaddingXMm)};
+  background: #fffef5;
+  border: ${mm(L.sheetBorderMm)} solid #171717;
+  border-radius: ${mm(L.sheetRadiusMm)};
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.14);
   display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 24px;
-  padding-bottom: 20px;
-  border-bottom: 3px solid #64126d;
+  flex-direction: column;
+  gap: ${mm(L.sectionGapMm)};
 }
-.brand { display: flex; gap: 14px; align-items: flex-start; min-width: 0; }
-.brand img { height: 52px; width: auto; flex: none; }
-.logo-fallback {
-  flex: none;
-  font-size: 26px;
-  font-weight: 800;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: #64126d;
+.voucher-head {
+  display: grid;
+  grid-template-columns: ${companyColumn} ${titleColumn} ${metaColumn};
+  border: 0.4mm solid #171717;
+  border-radius: 1.8mm;
+  overflow: hidden;
+  min-height: ${mm(L.headerHeightMm)};
+}
+.company {
+  padding: 1.8mm 1.6mm 1.2mm;
+  text-align: center;
+  font-family: "Times New Roman", Georgia, serif;
+}
+.company-name {
+  margin: 0;
+  font-size: 12pt;
+  font-weight: 700;
+  line-height: 1.12;
+  white-space: nowrap;
+}
+.address {
+  margin: 1.2mm 0 0;
+  font-size: 6.4pt;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.voucher-title {
+  border-left: 0.4mm solid #171717;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  font-family: "Times New Roman", Georgia, serif;
+  font-weight: 700;
+  font-size: 14.5pt;
+  line-height: 1.03;
+  padding: 1mm;
+}
+.voucher-meta {
+  border-left: 0.4mm solid #171717;
+  display: grid;
+  grid-template-rows: 58% 42%;
+}
+.meta-top {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto minmax(0, 1.1fr);
+  align-items: center;
+  border-bottom: 0.4mm solid #171717;
+}
+.meta-label {
+  padding: 0 1.4mm;
+  font-size: 6.8pt;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.date-label {
+  border-left: 0.4mm solid #171717;
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+}
+.sr-value {
+  text-align: center;
+  font-family: "Times New Roman", Georgia, serif;
+  font-size: 15pt;
+  font-weight: 700;
   line-height: 1.1;
-  padding-top: 4px;
+  overflow-wrap: anywhere;
+  padding: 0 1mm;
 }
-.company { margin: 0; font-size: 16px; font-weight: 700; color: #64126d; overflow-wrap: break-word; }
-.address { margin: 2px 0 0; font-size: 12.5px; color: #555555; }
-.doc-id { text-align: right; flex: none; }
-.doc-id h1 { margin: 0; font-size: 22px; letter-spacing: 0.04em; text-transform: uppercase; }
-.voucher-number { margin: 6px 0 0; font-size: 18px; font-weight: 700; color: #64126d; overflow-wrap: break-word; }
-.voucher-date { margin: 2px 0 0; font-size: 13.5px; color: #444444; }
-.meta { padding: 16px 0; border-bottom: 1px solid #e5e7eb; }
-.meta dl { margin: 0; display: grid; gap: 8px; }
-.meta .meta-row { display: grid; grid-template-columns: 130px 1fr; gap: 12px; }
-.meta dt { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: #666666; }
-.meta dd { margin: 0; font-weight: 600; overflow-wrap: break-word; }
-.items { padding: 8px 0 0; }
-.table-scroll { overflow-x: auto; }
-table { width: 100%; min-width: 560px; border-collapse: collapse; table-layout: fixed; }
-thead th {
-  font-size: 11.5px;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: #64126d;
-  text-align: left;
-  padding: 10px 8px;
-  border-bottom: 2px solid #64126d;
-  vertical-align: bottom;
-  overflow-wrap: break-word;
+.date-value { font-size: 7pt; padding: 0 1.2mm; white-space: nowrap; }
+.meta-paidto {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
 }
-tbody td {
-  padding: 9px 8px;
-  border-bottom: 1px solid #ececf1;
-  vertical-align: top;
-  white-space: normal;
+.paidto-value {
+  font-family: "Times New Roman", Georgia, serif;
+  font-size: 8pt;
+  font-weight: 700;
+  line-height: 1.15;
+  padding: 0 1.4mm;
   overflow-wrap: anywhere;
 }
-tbody tr:last-child td { border-bottom: none; }
-th.num, td.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
-td.sr { color: #666666; }
-.empty-row td { text-align: center; color: #666666; padding: 22px 8px; }
-.totals {
+.voucher-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  border: 0.4mm solid #171717;
+}
+.voucher-table th,
+.voucher-table td {
+  border: 0.3mm solid #171717;
+  padding: 0;
+  vertical-align: middle;
+}
+.voucher-table thead tr {
+  height: ${mm(L.tableHeadRowMm)};
+}
+.voucher-table thead th {
+  font-size: 6.4pt;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  text-align: center;
+  line-height: 1.05;
+  padding: 0.6mm 0.4mm;
+}
+.voucher-table .subhead { font-size: 5.6pt; }
+.voucher-table tbody td {
+  height: ${mm(L.bodyRowMm)};
+  font-size: 7pt;
+  padding: 0.5mm 1mm;
+  overflow-wrap: anywhere;
+}
+.col-sr { width: ${srColumn}; }
+.col-date { width: ${dateColumn}; }
+.col-bill { width: ${billColumn}; }
+.col-head { width: ${headColumn}; }
+.col-rs { width: ${rsColumn}; }
+.col-ps { width: ${psColumn}; }
+.col-desc { width: ${descColumn}; }
+.center { text-align: center; }
+.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.desc-cell { white-space: normal; }
+.total-row td { height: ${mm(L.totalRowMm)}; }
+.total-row .paidby {
+  padding: 0.8mm 1.6mm;
+  font-size: 11pt;
+  text-align: center;
+  white-space: nowrap;
+}
+.total-row .paidby strong {
+  font-weight: 700;
+  text-decoration: underline;
+  text-decoration-thickness: 0.35mm;
+}
+.total-row .total-label {
+  font-size: 6.6pt;
+  font-weight: 600;
+  text-align: center;
+  letter-spacing: 0.02em;
+  padding: 0 1mm;
+}
+.total-row .total-value {
+  text-align: right;
+  font-size: 7.5pt;
+  font-weight: 700;
+  padding: 0.5mm 1.6mm;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.total-row .words-cell {
+  padding: 0.9mm 1.6mm;
+  vertical-align: middle;
+}
+.words-label {
+  display: block;
+  font-size: 6.6pt;
+  font-weight: 600;
+  line-height: 1.15;
+}
+.words-value {
+  display: block;
+  margin-top: 0.7mm;
+  font-size: 7pt;
+  font-style: italic;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+.voucher-foot {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  border: 0.4mm solid #171717;
+  border-radius: 1.8mm;
+  overflow: hidden;
+  min-height: ${mm(L.footerHeightMm)};
+}
+.sig {
+  border-left: 0.4mm solid #171717;
+  padding: 1mm;
   display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 24px;
-  margin-top: 8px;
-  padding: 18px 0;
-  border-top: 2px solid #64126d;
-  border-bottom: 1px solid #e5e7eb;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.8mm;
+  text-align: center;
 }
-.words { min-width: 0; }
-.words-label, .grand-label { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.06em; color: #666666; }
-.words p { margin: 4px 0 0; font-style: italic; overflow-wrap: break-word; }
-.grand { text-align: right; flex: none; }
-.grand strong { display: block; font-size: 26px; color: #64126d; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.signatures { display: grid; grid-template-columns: repeat(4, 1fr); gap: 20px; padding-top: 28px; }
-.sig-name { margin: 0; min-height: 1.4em; font-weight: 600; font-size: 13px; text-align: center; overflow-wrap: break-word; }
-.sig-space { height: 56px; }
-.sig-rule { border-top: 1px solid #999999; margin: 0; }
-.sig-caption { margin: 6px 0 0; font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.05em; color: #666666; text-align: center; overflow-wrap: break-word; }
-.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.sig:first-child { border-left: 0; }
+.sig-name {
+  margin: 0;
+  min-height: 1.1em;
+  font-size: 6.8pt;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.sig-caption {
+  margin: 0;
+  font-size: 6.8pt;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  overflow-wrap: break-word;
+}
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
 @media (max-width: 640px) {
-  .sheet { margin: 12px 12px 32px; padding: 24px 18px; border-radius: 8px; }
-  .doc-head { flex-direction: column; }
-  .doc-id { text-align: left; }
-  .meta .meta-row { grid-template-columns: 104px 1fr; }
-  .totals { flex-direction: column; }
-  .grand { text-align: left; }
-  .signatures { grid-template-columns: repeat(2, 1fr); }
+  .sheet { padding: 2mm; }
 }
-@page { size: A4; margin: 12mm 10mm 14mm; }
+@page { size: A4 portrait; margin: ${mm(L.pageMarginMm)}; }
 @media print {
-  body { background: #ffffff; font-size: 10.5pt; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  html, body { background: #ffffff; }
+  body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   .no-print { display: none !important; }
-  .sheet { max-width: none; margin: 0; padding: 0; border-radius: 0; box-shadow: none; }
-  .table-scroll { overflow: visible; }
-  table { min-width: 0; }
-  thead { display: table-header-group; }
-  tbody tr { break-inside: avoid; }
-  .doc-head, .meta, .totals, .signatures { break-inside: avoid; }
+  .sheet {
+    width: ${mm(L.sheetWidthMm)};
+    max-width: none;
+    min-height: ${mm(L.sheetHeightMm)};
+    margin: 0;
+    padding: ${mm(L.sheetPaddingYMm)} ${mm(L.sheetPaddingXMm)};
+    background: #ffffff;
+    border: ${mm(L.sheetBorderMm)} solid #171717;
+    border-radius: ${mm(L.sheetRadiusMm)};
+    box-shadow: none;
+  }
+  .sheet { page-break-after: always; }
+  .sheet:last-of-type { page-break-after: auto; }
+  .voucher-head,
+  .voucher-foot,
+  .total-row { break-inside: avoid; }
+  .voucher-table thead { display: table-header-group; }
+  .voucher-table tr { break-inside: avoid; }
 }
 `.trim();
 
@@ -234,15 +507,6 @@ const PRINT_SCRIPT = `
     if (document.fonts && document.fonts.ready) {
       pending.push(document.fonts.ready.catch(function () {}));
     }
-    var images = document.images ? Array.prototype.slice.call(document.images) : [];
-    images.forEach(function (img) {
-      if (!img.complete) {
-        pending.push(new Promise(function (resolve) {
-          img.addEventListener('load', resolve, { once: true });
-          img.addEventListener('error', resolve, { once: true });
-        }));
-      }
-    });
     Promise.all(pending).then(function () {
       if (document.readyState === 'complete') {
         go();
@@ -267,30 +531,52 @@ const PRINT_SCRIPT = `
 export function renderCashVoucherPrintDocument(
 	input: CashVoucherPrintInput
 ): string {
-	const { voucher, lineItems, logoSrc } = input;
+	const { voucher, lineItems } = input;
 
-	const rows =
-		lineItems.length === 0
-			? '<tr class="empty-row"><td colspan="6">No line items on this voucher.</td></tr>'
-			: lineItems
-					.map((item, index) => {
-						const rawSr = item.sr_no;
-						const sr =
-							rawSr === null ||
-							rawSr === undefined ||
-							String(rawSr).trim() === ''
-								? String(index + 1)
-								: String(rawSr).trim();
-						return `<tr>
-          <td class="sr">${escapeHtml(sr)}</td>
+	const minRows = CASH_VOUCHER_PRINT_LAYOUT.minBodyRows;
+	const totalDisplay = formatCurrency(voucher.total_amount);
+
+	const rows = lineItems
+		.map((item, index) => {
+			const rawSr = item.sr_no;
+			const sr =
+				rawSr === null || rawSr === undefined || String(rawSr).trim() === ''
+					? String(index + 1)
+					: String(rawSr).trim();
+			const lineTotal = lineItemTotalRs(item.amount_rs, item.amount_ps);
+			const parts = splitAmount(lineTotal);
+			return `<tr>
+          <td class="center">${escapeHtml(sr)}</td>
           <td>${escapeHtml(formatDate(item.bill_date))}</td>
           <td>${text(item.bill_no)}</td>
           <td>${text(item.account_head)}</td>
-          <td>${text(item.description)}</td>
-          <td class="num">${escapeHtml(formatNumber(lineItemTotalRs(item.amount_rs, item.amount_ps)))}</td>
+          <td class="num">${escapeHtml(parts.rs)}</td>
+          <td class="num">${escapeHtml(parts.ps)}</td>
+          <td class="desc-cell">${text(item.description)}<span class="visually-hidden"> ${escapeHtml(formatNumber(lineTotal))}</span></td>
         </tr>`;
-					})
-					.join('');
+		})
+		.join('');
+
+	const blankRows = Array.from(
+		{ length: Math.max(0, minRows - lineItems.length) },
+		() => `<tr>
+          <td class="center">&nbsp;</td>
+          <td>&nbsp;</td>
+          <td>&nbsp;</td>
+          <td>&nbsp;</td>
+          <td>&nbsp;</td>
+          <td>&nbsp;</td>
+          <td>&nbsp;</td>
+        </tr>`
+	).join('');
+
+	const paymentRaw = String(voucher.payment_mode ?? '')
+		.trim()
+		.toLowerCase();
+	const cashSelected = paymentRaw !== 'cheque';
+	const paidByHtml = `Paid by ${
+		cashSelected ? '<strong>Cash</strong>' : 'Cash'
+	} / ${cashSelected ? 'Cheque' : '<strong>Cheque</strong>'}`;
 
 	const signatures: Array<{ name: unknown; caption: string }> = [
 		{ name: voucher.prepared_by, caption: 'Prepared by' },
@@ -301,17 +587,19 @@ export function renderCashVoucherPrintDocument(
 	const signatureHtml = signatures
 		.map(
 			(sig) => `<div class="sig">
-        <p class="sig-name">${signatureName(sig.name)}</p>
-        <div class="sig-space" aria-hidden="true"></div>
-        <p class="sig-rule" aria-hidden="true"></p>
-        <p class="sig-caption">${sig.caption}</p>
-      </div>`
+          <p class="sig-name">${signatureName(sig.name)}</p>
+          <p class="sig-caption">${sig.caption}</p>
+        </div>`
 		)
 		.join('');
 
-	const brandMark = logoSrc
-		? `<img src="${logoSrc}" alt="Accent Techno Solutions logo">`
-		: `<div class="logo-fallback" aria-label="Accent Techno Solutions">Accent</div>`;
+	const projectBlock = String(voucher.project_number ?? '').trim()
+		? `<dl class="visually-hidden"><dt>Project</dt><dd>${text(voucher.project_number)}</dd></dl>`
+		: '';
+	const captionText =
+		lineItems.length === 0
+			? 'Cash voucher line items. No line items on this voucher.'
+			: 'Cash voucher line items';
 
 	return `<!DOCTYPE html>
 <html lang="en">
@@ -324,76 +612,79 @@ export function renderCashVoucherPrintDocument(
 <body>
   <div class="toolbar no-print" role="toolbar" aria-label="Print actions">
     <button type="button" aria-describedby="print-guidance" onclick="window.print()">Print / Save as PDF</button>
-    <p id="print-guidance" class="print-hint"><strong>Printing tip:</strong> In Chrome or Edge, open <strong>More settings</strong> in the print dialog and turn off <strong>Headers and footers</strong>. This removes the date, title, URL, and page number added by the browser.</p>
+    <p id="print-guidance" class="print-hint"><strong>Printing tip:</strong> In Chrome or Edge, open <strong>More settings</strong> in the print dialog and turn off <strong>Headers and footers</strong>. The voucher prints on the top half of an A4 sheet at A5 landscape size.</p>
   </div>
 
   <main class="sheet">
-    <header class="doc-head">
-      <div class="brand">
-        ${brandMark}
-        <div>
-          <p class="company">Accent Techno Solutions Pvt. Ltd.</p>
-          <p class="address">17/130, Anand Nagar, Neharu Road, Vakola,<br>Santacruz (E), Mumbai - 400 055.</p>
+    <header class="voucher-head">
+      <div class="company">
+        <p class="company-name">Accent Techno Solutions Pvt. Ltd.</p>
+        <p class="address">17/130, Anand Nagar, Neharu Road, Vakola,<br>Santacruz (E), Mumbai - 400 055.</p>
+      </div>
+      <div class="voucher-title">
+        <span>PETTY</span>
+        <span>CASH-CHEQUE</span>
+        <span>VOUCHER</span>
+      </div>
+      <div class="voucher-meta">
+        <div class="meta-top">
+          <span class="meta-label">SR. NO. :</span>
+          <span class="sr-value">${text(voucher.voucher_number)}</span>
+          <span class="meta-label date-label">DATE :</span>
+          <span class="date-value">${escapeHtml(formatDate(voucher.voucher_date))}</span>
+        </div>
+        <div class="meta-paidto">
+          <span class="meta-label">PAID TO :</span>
+          <span class="paidto-value">${text(voucher.paid_to)}</span>
         </div>
       </div>
-      <div class="doc-id">
-        <h1>Cash Voucher</h1>
-        <p class="voucher-number">${text(voucher.voucher_number)}</p>
-        <p class="voucher-date">${escapeHtml(formatDate(voucher.voucher_date))}</p>
-      </div>
     </header>
+    ${projectBlock}
 
-    <section class="meta" aria-label="Voucher details">
-      <dl>
-        <div class="meta-row"><dt>Paid to</dt><dd>${text(voucher.paid_to)}</dd></div>
-        ${String(voucher.project_number ?? '').trim() ? `<div class="meta-row"><dt>Project</dt><dd>${text(voucher.project_number)}</dd></div>` : ''}
-        <div class="meta-row"><dt>Paid by</dt><dd>${paymentModeLabel(voucher.payment_mode)}</dd></div>
-      </dl>
-    </section>
+    <table class="voucher-table">
+      <caption class="visually-hidden">${captionText}</caption>
+      <colgroup>
+        <col class="col-sr">
+        <col class="col-date">
+        <col class="col-bill">
+        <col class="col-head">
+        <col class="col-rs">
+        <col class="col-ps">
+        <col class="col-desc">
+      </colgroup>
+      <thead>
+        <tr>
+          <th scope="col" rowspan="2">SR. NO.</th>
+          <th scope="col" rowspan="2">BILL DATE</th>
+          <th scope="col" rowspan="2">BILL NO.</th>
+          <th scope="col" rowspan="2">ACCOUNT HEAD</th>
+          <th scope="col" colspan="2">AMOUNT</th>
+          <th scope="col" rowspan="2">DESCRIPTION</th>
+        </tr>
+        <tr>
+          <th scope="col" class="subhead">RS.</th>
+          <th scope="col" class="subhead">PS.</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${rows}${blankRows}
+      </tbody>
+      <tfoot>
+        <tr class="total-row">
+          <td colspan="3" class="paidby">${paidByHtml}</td>
+          <td class="total-label">TOTAL</td>
+          <td colspan="2" class="total-value">${escapeHtml(totalDisplay)}</td>
+          <td class="words-cell">
+            <span class="words-label">Rs. (in Words)</span>
+            <span class="words-value">${text(voucher.amount_in_words)}</span>
+          </td>
+        </tr>
+      </tfoot>
+    </table>
 
-    <section class="items" aria-label="Line items">
-      <div class="table-scroll" role="region" aria-label="Voucher line items, scroll sideways to see all columns" tabindex="0">
-        <table>
-          <caption class="visually-hidden">Cash voucher line items</caption>
-          <colgroup>
-            <col style="width: 44px">
-            <col style="width: 96px">
-            <col style="width: 88px">
-            <col style="width: 22%">
-            <col>
-            <col style="width: 112px">
-          </colgroup>
-          <thead>
-            <tr>
-              <th scope="col">#</th>
-              <th scope="col">Bill date</th>
-              <th scope="col">Bill no.</th>
-              <th scope="col">Account head</th>
-              <th scope="col">Description</th>
-              <th scope="col" class="num">Amount (&#8377;)</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${rows}
-          </tbody>
-        </table>
-      </div>
-    </section>
-
-    <section class="totals" aria-label="Total">
-      <div class="words">
-        <span class="words-label">Amount in words</span>
-        <p>${text(voucher.amount_in_words)}</p>
-      </div>
-      <div class="grand">
-        <span class="grand-label">Total</span>
-        <strong>${escapeHtml(formatCurrency(voucher.total_amount))}</strong>
-      </div>
-    </section>
-
-    <section class="signatures" aria-label="Signatures">
+    <footer class="voucher-foot" aria-label="Signatures">
       ${signatureHtml}
-    </section>
+    </footer>
   </main>
 
   <script>${PRINT_SCRIPT}</script>

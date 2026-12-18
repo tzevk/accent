@@ -32,3 +32,17 @@ Later master-data changes cannot add salary estimates to a finalized month.
 Real Logged Hours outside the saved roster remain visible with unknown cost and an explicit review notice.
 Legacy locked runs without a saved roster disclose that limitation; no backfill pretends to recover the original validated set.
 
+## Amendment: finalization rechecks stale drafts under the lock (2026-12-13, #503)
+
+Finalize now also rechecks, after taking the run lock and on the locked
+roster, old or stale draft slips (a saved calculation snapshot that no longer
+matches current terms, time, statutory or tax evidence, or carries no
+snapshot — #510), unresolved inputs and missing slips across both pay
+streams. Each gap is named by Employee and refuses finalization; a stale
+draft is never finalized as it stands and is never overwritten here — HR
+regenerates that Employee explicitly first. Payment remains dated recording
+per slip or for the whole month (Accent makes no bank transfers), and the
+existing rules stand unchanged: reopen is super-admin-only and refused once
+any slip is paid, so one payment locks the month against reopening.
+
+

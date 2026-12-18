@@ -22,6 +22,7 @@ import {
 	isSectionId,
 	type SectionId,
 } from './sections';
+import { MANHOURS_WAGE_FIELDS } from './serialize';
 
 export type SectionWriteErrorCode =
 	| 'UNKNOWN_SECTION'
@@ -235,6 +236,383 @@ export function workSectionCommercialViolations(): Array<{
 		}
 	}
 	return violations;
+}
+
+/**
+ * Legacy manhours wage handling for `project_manhours_list` saves.
+ *
+ * Project staff save this section from a read payload whose wage fields were
+ * stripped server-side, so an ordinary save arrives with those keys absent
+ * (or blanked by the form mapper). Two rules keep that save safe:
+ *
+ *  - Preservation: for a matched row, any wage field the incoming row does
+ *    not carry is restored from the stored row, under its original stored
+ *    key (`rate_company` stays `rate_company`). A sanitized read-save can
+ *    therefore never silently delete a wage.
+ *  - Hostile updates: an actor without `payroll:update` may not set a wage
+ *    on a new row or change one on a matched row. Echoing the stored value
+ *    back is allowed; anything else rejects the whole save.
+ *
+ * Matching is by stable row `id` first, then by position when the employee
+ * identity agrees, then by a unique employee identity. Month-grouped rows
+ * match the same way one level down under `entries`, whose bare `rate` maps
+ * to `rate_employee` when a row changes shape between storage and save.
+ * An explicit zero is a present wage; blank, null, and absent are missing.
+ */
+export function parseManhoursRows(value: unknown): unknown[] | null {
+	if (value === null || value === undefined) return [];
+	let parsed: unknown = value;
+	if (typeof value === 'string') {
+		if (value.trim() === '') return [];
+		try {
+			parsed = JSON.parse(value);
+		} catch {
+			return null;
+		}
+	}
+	if (!Array.isArray(parsed)) return null;
+	return parsed;
+}
+
+type WageSource = {
+	row: Record<string, unknown>;
+	wages: Record<string, unknown>;
+	entries: WageSource[];
+};
+
+function presentText(value: unknown): string | null {
+	if (value === null || value === undefined) return null;
+	const text = String(value).trim();
+	return text === '' ? null : text;
+}
+
+function isPresentWageValue(value: unknown): boolean {
+	return presentText(value) !== null;
+}
+
+function storedWages(row: Record<string, unknown>): Record<string, unknown> {
+	const wages: Record<string, unknown> = {};
+	for (const field of MANHOURS_WAGE_FIELDS) {
+		if (field in row && isPresentWageValue(row[field])) {
+			wages[field] = row[field];
+		}
+	}
+	return wages;
+}
+
+function rowIdentity(row: Record<string, unknown>) {
+	return {
+		id: presentText(row.id),
+		employeeId:
+			presentText(row.employee_id) ?? presentText(row.source_employee_id),
+		name:
+			presentText(row.employee_name)?.toLowerCase() ??
+			presentText(row.name)?.toLowerCase() ??
+			presentText(row.name_of_engineer_designer)?.toLowerCase() ??
+			null,
+	};
+}
+
+function toWageSource(value: unknown): WageSource | null {
+	const row = asValueRecord(value);
+	if (!row) return null;
+	const entries = Array.isArray(row.entries)
+		? row.entries
+				.map(toWageSource)
+				.filter((source): source is WageSource => source !== null)
+		: [];
+	return { row, wages: storedWages(row), entries };
+}
+
+function wageSourcesOf(rows: unknown[]): WageSource[] {
+	return rows
+		.map(toWageSource)
+		.filter((source): source is WageSource => source !== null);
+}
+
+/** Map the wage synonym between the annual and `entries` shapes. */
+function effectiveWages(
+	wages: Record<string, unknown>,
+	targetIsEntry: boolean
+): Record<string, unknown> {
+	const out = { ...wages };
+	if (targetIsEntry) {
+		if (
+			!isPresentWageValue(out.rate) &&
+			isPresentWageValue(out.rate_employee)
+		) {
+			out.rate = out.rate_employee;
+		}
+		if (!isPresentWageValue(out.rate) && isPresentWageValue(out.rate_company)) {
+			out.rate = out.rate_company;
+		}
+	} else if (
+		!isPresentWageValue(out.rate_employee) &&
+		isPresentWageValue(out.rate)
+	) {
+		out.rate_employee = out.rate;
+	}
+	return out;
+}
+
+function identityCompatible(
+	incoming: Record<string, unknown>,
+	source: WageSource
+): boolean {
+	const a = rowIdentity(incoming);
+	const b = rowIdentity(source.row);
+	if (a.employeeId && b.employeeId) {
+		if (a.employeeId !== b.employeeId) return false;
+		return !a.name || !b.name || a.name === b.name;
+	}
+	if (a.name && b.name) return a.name === b.name;
+	return true;
+}
+
+function findWageSource(
+	incoming: Record<string, unknown>,
+	index: number,
+	sources: WageSource[],
+	used: Set<WageSource>
+): WageSource | undefined {
+	const identity = rowIdentity(incoming);
+	if (identity.id) {
+		const byId = sources.find(
+			(source) =>
+				!used.has(source) && rowIdentity(source.row).id === identity.id
+		);
+		if (byId) return byId;
+	}
+	const atIndex = sources[index];
+	if (atIndex && !used.has(atIndex) && identityCompatible(incoming, atIndex)) {
+		return atIndex;
+	}
+	if (identity.employeeId) {
+		const byEmployee = sources.filter(
+			(source) =>
+				!used.has(source) &&
+				rowIdentity(source.row).employeeId === identity.employeeId
+		);
+		if (byEmployee.length === 1) return byEmployee[0];
+	}
+	if (identity.name) {
+		const byName = sources.filter(
+			(source) =>
+				!used.has(source) && rowIdentity(source.row).name === identity.name
+		);
+		if (byName.length === 1) return byName[0];
+	}
+	return undefined;
+}
+
+function findEntrySource(
+	entry: Record<string, unknown>,
+	index: number,
+	localSources: WageSource[],
+	allEntrySources: WageSource[],
+	used: Set<WageSource>
+): WageSource | undefined {
+	const local = findWageSource(entry, index, localSources, used);
+	if (local) return local;
+	const identity = rowIdentity(entry);
+	if (!identity.id) return undefined;
+	return allEntrySources.find(
+		(source) => !used.has(source) && rowIdentity(source.row).id === identity.id
+	);
+}
+
+/**
+ * Match one incoming top-level row to its stored source: a stored row, or —
+ * when the client converted the month-grouped shape to annual rows — the
+ * stored entry carrying the same stable id.
+ */
+function matchTopLevelSource(
+	row: Record<string, unknown>,
+	index: number,
+	sources: WageSource[],
+	allEntrySources: WageSource[],
+	usedRows: Set<WageSource>,
+	usedEntries: Set<WageSource>
+): WageSource | undefined {
+	const identity = rowIdentity(row);
+	if (identity.id) {
+		const byId = sources.find(
+			(source) =>
+				!usedRows.has(source) && rowIdentity(source.row).id === identity.id
+		);
+		if (byId) {
+			usedRows.add(byId);
+			return byId;
+		}
+		const byEntry = allEntrySources.find(
+			(source) =>
+				!usedEntries.has(source) && rowIdentity(source.row).id === identity.id
+		);
+		if (byEntry) {
+			usedEntries.add(byEntry);
+			return byEntry;
+		}
+	}
+	const byRow = findWageSource(row, index, sources, usedRows);
+	if (byRow) usedRows.add(byRow);
+	return byRow;
+}
+
+function numericWageValue(value: unknown): number {
+	if (typeof value === 'number') return value;
+	if (typeof value === 'string' && value.trim() !== '') return Number(value);
+	return NaN;
+}
+
+function wageValuesEqual(a: unknown, b: unknown): boolean {
+	const na = numericWageValue(a);
+	const nb = numericWageValue(b);
+	if (Number.isFinite(na) && Number.isFinite(nb)) return na === nb;
+	return String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
+}
+
+function wageViolationForRow(
+	row: Record<string, unknown>,
+	wages: Record<string, unknown>
+): SectionWriteFailure | null {
+	for (const field of MANHOURS_WAGE_FIELDS) {
+		if (!(field in row) || !isPresentWageValue(row[field])) continue;
+		if (!(field in wages)) {
+			return failure(
+				'PROTECTED_FIELD',
+				`"${field}" is a protected employee wage and cannot be set without payroll update permission`,
+				field
+			);
+		}
+		if (!wageValuesEqual(row[field], wages[field])) {
+			return failure(
+				'PROTECTED_FIELD',
+				`"${field}" is a protected employee wage and cannot be changed without payroll update permission`,
+				field
+			);
+		}
+	}
+	return null;
+}
+
+/**
+ * The first wage a non-payroll actor is trying to set or change, compared
+ * against the stored rows. Actors with `allowWageUpdate` (`payroll:update`)
+ * may change wages freely and never reach a violation.
+ */
+export function findManhoursWageViolation(
+	incomingValue: unknown,
+	storedValue: unknown,
+	options: { allowWageUpdate?: boolean } = {}
+): SectionWriteFailure | null {
+	if (options.allowWageUpdate) return null;
+	const incoming = parseManhoursRows(incomingValue);
+	if (!incoming) {
+		return failure(
+			'INVALID_VALUES',
+			'project_manhours_list must be a JSON array of rows'
+		);
+	}
+	const sources = wageSourcesOf(parseManhoursRows(storedValue) ?? []);
+	const allEntries = sources.flatMap((source) => source.entries);
+	const usedRows = new Set<WageSource>();
+	const usedEntries = new Set<WageSource>();
+
+	for (let index = 0; index < incoming.length; index += 1) {
+		const row = asValueRecord(incoming[index]);
+		if (!row) continue;
+		const source = matchTopLevelSource(
+			row,
+			index,
+			sources,
+			allEntries,
+			usedRows,
+			usedEntries
+		);
+		const violation = wageViolationForRow(
+			row,
+			effectiveWages(source?.wages ?? {}, false)
+		);
+		if (violation) return violation;
+		if (!Array.isArray(row.entries)) continue;
+		const localEntries = source?.entries ?? [];
+		for (let entryIndex = 0; entryIndex < row.entries.length; entryIndex += 1) {
+			const entry = asValueRecord(row.entries[entryIndex]);
+			if (!entry) continue;
+			const entrySource = findEntrySource(
+				entry,
+				entryIndex,
+				localEntries,
+				allEntries,
+				usedEntries
+			);
+			if (entrySource) usedEntries.add(entrySource);
+			const entryViolation = wageViolationForRow(
+				entry,
+				effectiveWages(entrySource?.wages ?? {}, true)
+			);
+			if (entryViolation) return entryViolation;
+		}
+	}
+	return null;
+}
+
+/**
+ * Incoming manhours rows with every wage field they did not carry restored
+ * from the matched stored row. Client rates, hours, and every other field
+ * pass through exactly as sent.
+ */
+export function preserveManhoursWages(
+	incomingValue: unknown,
+	storedValue: unknown
+): unknown[] {
+	const incoming = parseManhoursRows(incomingValue) ?? [];
+	const sources = wageSourcesOf(parseManhoursRows(storedValue) ?? []);
+	const allEntries = sources.flatMap((source) => source.entries);
+	const usedRows = new Set<WageSource>();
+	const usedEntries = new Set<WageSource>();
+
+	return incoming.map((value, index) => {
+		const row = asValueRecord(value);
+		if (!row) return value;
+		const source = matchTopLevelSource(
+			row,
+			index,
+			sources,
+			allEntries,
+			usedRows,
+			usedEntries
+		);
+		const merged: Record<string, unknown> = { ...row };
+		const wages = effectiveWages(source?.wages ?? {}, false);
+		for (const [field, wage] of Object.entries(wages)) {
+			if (!isPresentWageValue(merged[field])) merged[field] = wage;
+		}
+		if (Array.isArray(row.entries)) {
+			const localEntries = source?.entries ?? [];
+			merged.entries = row.entries.map((entryValue, entryIndex) => {
+				const entry = asValueRecord(entryValue);
+				if (!entry) return entryValue;
+				const entrySource = findEntrySource(
+					entry,
+					entryIndex,
+					localEntries,
+					allEntries,
+					usedEntries
+				);
+				if (entrySource) usedEntries.add(entrySource);
+				const entryWages = effectiveWages(entrySource?.wages ?? {}, true);
+				const mergedEntry: Record<string, unknown> = { ...entry };
+				for (const [field, wage] of Object.entries(entryWages)) {
+					if (!isPresentWageValue(mergedEntry[field])) {
+						mergedEntry[field] = wage;
+					}
+				}
+				return mergedEntry;
+			});
+		}
+		return merged;
+	});
 }
 
 export { COMMERCIAL_SECTION, COMMERCIAL_WRITE_COLUMNS };

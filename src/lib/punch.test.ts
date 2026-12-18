@@ -196,16 +196,13 @@ describe('deriveDayTimes', () => {
 });
 
 describe('deriveOvertime', () => {
-	it('derives hours past the 2h gate over an 8h day', () => {
-		// 09:00 → 19:30 = 10.5h; excess 2.5h > 2h gate → payable.
+	it('derives every hour past eight hours', () => {
+		// 09:00 → 19:30 = 10.5h; 2.5h past 8h.
 		expect(deriveOvertime('09:00', '19:30')).toBe(2.5);
-	});
-
-	it('drops excess at or below the 2h gate', () => {
-		// 09:00 → 19:00 = 10h; excess exactly 2h is not past the gate.
-		expect(deriveOvertime('09:00', '19:00')).toBe(0);
-		// 09:00 → 18:30 = 9.5h; excess 1.5h below the gate.
-		expect(deriveOvertime('09:00', '18:30')).toBe(0);
+		// 09:00 → 19:00 = 10h; 2h past 8h.
+		expect(deriveOvertime('09:00', '19:00')).toBe(2);
+		// 09:00 → 18:30 = 9.5h; 1.5h past 8h.
+		expect(deriveOvertime('09:00', '18:30')).toBe(1.5);
 	});
 
 	it('returns 0 without both times', () => {
@@ -214,8 +211,9 @@ describe('deriveOvertime', () => {
 		expect(deriveOvertime(null, null)).toBe(0);
 	});
 
-	it('returns 0 for a non-positive span', () => {
+	it('returns 0 for a non-positive span or exactly eight hours', () => {
 		expect(deriveOvertime('19:00', '09:00')).toBe(0);
 		expect(deriveOvertime('09:00', '09:00')).toBe(0);
+		expect(deriveOvertime('09:00', '17:00')).toBe(0);
 	});
 });

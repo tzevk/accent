@@ -5,7 +5,11 @@ import { cn } from '@/lib/cn';
 import {
 	APPLICABILITY_FIELDS,
 	DURATION_OPTIONS,
+	EMPLOYEE_GENDER_OPTIONS,
+	EMPLOYMENT_STATE_OPTIONS,
 	OVERRIDE_LABELS,
+	PAY_BASIS_OPTIONS,
+	PF_WAGE_CEILING_OPTIONS,
 	SALARY_TYPE_OPTIONS,
 	monthInputOf,
 	type SalaryDraft,
@@ -228,6 +232,7 @@ export function SalaryProfileFields({
 						id="salary-std-working-days"
 						label="Standard working days"
 						error={errors.std_working_days}
+						help="Reference only. Payroll uses the working-day calendar for each pay month."
 					>
 						<input
 							id="salary-std-working-days"
@@ -243,32 +248,8 @@ export function SalaryProfileFields({
 							aria-invalid={Boolean(errors.std_working_days)}
 							aria-describedby={describedBy(
 								'salary-std-working-days',
-								errors.std_working_days
-							)}
-							className={INPUT_CLASS}
-						/>
-					</FieldShell>
-
-					<FieldShell
-						id="salary-ot-multiplier"
-						label="OT multiplier"
-						error={errors.ot_multiplier}
-					>
-						<input
-							id="salary-ot-multiplier"
-							type="number"
-							min="0.01"
-							max="99.99"
-							step="0.01"
-							value={draft.ot_multiplier}
-							disabled={disabled}
-							onChange={(event) =>
-								onChange({ ot_multiplier: event.target.value })
-							}
-							aria-invalid={Boolean(errors.ot_multiplier)}
-							aria-describedby={describedBy(
-								'salary-ot-multiplier',
-								errors.ot_multiplier
+								errors.std_working_days,
+								'Reference only. Payroll uses the working-day calendar for each pay month.'
 							)}
 							className={INPUT_CLASS}
 						/>
@@ -343,6 +324,118 @@ export function SalaryProfileFields({
 
 			<fieldset className="min-w-0 border-t border-border pt-4 first:border-t-0 first:pt-0">
 				<legend className="mb-3 text-sm font-semibold text-foreground">
+					Pay terms
+				</legend>
+				<div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+					<FieldShell
+						id="salary-pay-basis"
+						label="Pay Basis"
+						error={errors.pay_basis}
+						help="Independent of Salary Type. Never worked out from CTC."
+					>
+						<select
+							id="salary-pay-basis"
+							value={draft.pay_basis}
+							disabled={disabled}
+							onChange={(event) => {
+								const value = event.target.value;
+								onChange({
+									pay_basis: value,
+									...(value === 'monthly' ? { hourly_wage: '' } : {}),
+									...(value === 'hourly' ? { monthly_earnings: '' } : {}),
+								});
+							}}
+							aria-invalid={Boolean(errors.pay_basis)}
+							aria-describedby={describedBy(
+								'salary-pay-basis',
+								errors.pay_basis,
+								'Independent of Salary Type. Never worked out from CTC.'
+							)}
+							className={INPUT_CLASS}
+						>
+							{PAY_BASIS_OPTIONS.map((option) => (
+								<option key={option.value || 'unset'} value={option.value}>
+									{option.label}
+								</option>
+							))}
+							{!PAY_BASIS_OPTIONS.some(
+								(option) => option.value === draft.pay_basis
+							) && (
+								<option value={draft.pay_basis}>
+									Stored basis: {draft.pay_basis} (unsupported)
+								</option>
+							)}
+						</select>
+					</FieldShell>
+
+					{draft.pay_basis === 'monthly' && (
+						<FieldShell
+							id="salary-monthly-earnings"
+							label="Monthly earnings"
+							error={errors.monthly_earnings}
+							help="Agreed earnings for a full payable month."
+						>
+							<input
+								id="salary-monthly-earnings"
+								type="number"
+								min="0"
+								step="0.01"
+								inputMode="decimal"
+								value={draft.monthly_earnings}
+								disabled={disabled}
+								onChange={(event) =>
+									onChange({ monthly_earnings: event.target.value })
+								}
+								aria-invalid={Boolean(errors.monthly_earnings)}
+								aria-describedby={describedBy(
+									'salary-monthly-earnings',
+									errors.monthly_earnings,
+									'Agreed earnings for a full payable month.'
+								)}
+								className={INPUT_CLASS}
+							/>
+						</FieldShell>
+					)}
+
+					{draft.pay_basis === 'hourly' && (
+						<FieldShell
+							id="salary-hourly-wage"
+							label="Hourly wage"
+							error={errors.hourly_wage}
+							help="Agreed wage per payable hour."
+						>
+							<input
+								id="salary-hourly-wage"
+								type="number"
+								min="0"
+								step="0.01"
+								inputMode="decimal"
+								value={draft.hourly_wage}
+								disabled={disabled}
+								onChange={(event) =>
+									onChange({ hourly_wage: event.target.value })
+								}
+								aria-invalid={Boolean(errors.hourly_wage)}
+								aria-describedby={describedBy(
+									'salary-hourly-wage',
+									errors.hourly_wage,
+									'Agreed wage per payable hour.'
+								)}
+								className={INPUT_CLASS}
+							/>
+						</FieldShell>
+					)}
+				</div>
+				{draft.pay_basis === '' && (
+					<p className="mt-3 text-xs text-muted-foreground">
+						No Pay Basis recorded. Choose Monthly earnings or Hourly wage to
+						record explicit pay terms; payroll never infers them from CTC.
+					</p>
+				)}
+			</fieldset>
+
+			<fieldset className="min-w-0 border-t border-border pt-4 first:border-t-0 first:pt-0">
+				<legend className="mb-3 text-sm font-semibold text-foreground">
 					Allowances and deductions
 				</legend>
 				<div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
@@ -394,7 +487,166 @@ export function SalaryProfileFields({
 							</label>
 						))}
 					</div>
+					{(draft.pt_applicable || draft.mlwf_applicable) &&
+						!draft.employment_state.trim() && (
+							<p
+								id="salary-employment-state-note"
+								role="status"
+								className="mt-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900"
+							>
+								Employment state is required for Professional Tax and MLWF.
+								Choose it under Statutory evidence (India).
+							</p>
+						)}
 				</fieldset>
+			</fieldset>
+
+			<fieldset className="min-w-0 border-t border-border pt-4">
+				<legend className="mb-1 text-sm font-semibold text-foreground">
+					Statutory evidence (India)
+				</legend>
+				<p className="mb-3 text-xs text-muted-foreground">
+					Recorded here so payroll prices PF, ESIC, Professional Tax and Labour
+					Welfare from evidence instead of guessing. Missing evidence blocks
+					only that employee&apos;s draft.
+				</p>
+				<div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+					<FieldShell
+						id="salary-employment-state"
+						label="Employment state"
+						error={errors.employment_state}
+						help="State for Professional Tax and Labour Welfare slabs."
+					>
+						<select
+							id="salary-employment-state"
+							value={draft.employment_state}
+							disabled={disabled}
+							onChange={(event) =>
+								onChange({ employment_state: event.target.value })
+							}
+							aria-invalid={Boolean(errors.employment_state)}
+							aria-describedby={describedBy(
+								'salary-employment-state',
+								errors.employment_state,
+								'State for Professional Tax and Labour Welfare slabs.'
+							)}
+							className={INPUT_CLASS}
+						>
+							{EMPLOYMENT_STATE_OPTIONS.map((option) => (
+								<option key={option.value} value={option.value}>
+									{option.label}
+								</option>
+							))}
+						</select>
+					</FieldShell>
+					<FieldShell
+						id="salary-employee-gender"
+						label="Gender"
+						error={errors.employee_gender}
+						help="Used only for the Maharashtra Professional Tax women exemption."
+					>
+						<select
+							id="salary-employee-gender"
+							value={draft.employee_gender}
+							disabled={disabled}
+							onChange={(event) =>
+								onChange({ employee_gender: event.target.value })
+							}
+							aria-invalid={Boolean(errors.employee_gender)}
+							aria-describedby={describedBy(
+								'salary-employee-gender',
+								errors.employee_gender,
+								'Used only for the Maharashtra Professional Tax women exemption.'
+							)}
+							className={INPUT_CLASS}
+						>
+							{EMPLOYEE_GENDER_OPTIONS.map((option) => (
+								<option key={option.value} value={option.value}>
+									{option.label}
+								</option>
+							))}
+						</select>
+					</FieldShell>
+					<FieldShell
+						id="salary-date-of-birth"
+						label="Date of birth"
+						error={errors.date_of_birth}
+						help="For senior-citizen Professional Tax exemption and EPS stopping at 58."
+					>
+						<input
+							id="salary-date-of-birth"
+							type="date"
+							value={draft.date_of_birth}
+							disabled={disabled}
+							onChange={(event) =>
+								onChange({ date_of_birth: event.target.value })
+							}
+							aria-invalid={Boolean(errors.date_of_birth)}
+							aria-describedby={describedBy(
+								'salary-date-of-birth',
+								errors.date_of_birth,
+								'For senior-citizen Professional Tax exemption and EPS stopping at 58.'
+							)}
+							className={INPUT_CLASS}
+						/>
+					</FieldShell>
+					<FieldShell
+						id="salary-pf-wage-ceiling"
+						label="PF wage"
+						error={errors.pf_wage_ceiling}
+						help="Statutory ceiling for the pay period, or the actual PF wage."
+					>
+						<select
+							id="salary-pf-wage-ceiling"
+							value={draft.pf_wage_ceiling}
+							disabled={disabled}
+							onChange={(event) =>
+								onChange({ pf_wage_ceiling: event.target.value })
+							}
+							aria-invalid={Boolean(errors.pf_wage_ceiling)}
+							aria-describedby={describedBy(
+								'salary-pf-wage-ceiling',
+								errors.pf_wage_ceiling,
+								'Statutory ceiling for the pay period, or the actual PF wage.'
+							)}
+							className={INPUT_CLASS}
+						>
+							{PF_WAGE_CEILING_OPTIONS.map((option) => (
+								<option key={option.value} value={option.value}>
+									{option.label}
+								</option>
+							))}
+						</select>
+					</FieldShell>
+				</div>
+				<div className="mt-1 flex flex-wrap gap-x-6">
+					{(
+						[
+							['eps_member', 'EPS member'],
+							[
+								'is_person_with_disability',
+								'Person with disability (higher ESIC ceiling)',
+							],
+							['lwf_exempted', 'Labour Welfare exempt'],
+							['pt_exempted', 'Professional Tax exempt'],
+						] as const
+					).map(([key, label]) => (
+						<label
+							key={key}
+							className="inline-flex min-h-10 items-center gap-2 text-sm"
+						>
+							<input
+								type="checkbox"
+								name={key}
+								checked={draft[key]}
+								disabled={disabled}
+								onChange={(event) => onChange({ [key]: event.target.checked })}
+								className={CHECK_CLASS}
+							/>
+							{label}
+						</label>
+					))}
+				</div>
 			</fieldset>
 
 			<fieldset className="min-w-0 border-t border-border pt-4">

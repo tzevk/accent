@@ -9,8 +9,7 @@ import ExcelJS from 'exceljs';
 import { sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/mysql2';
 import {
-	FEBRUARY_PT,
-	isFebruaryMonth,
+	recordedSlipComponents,
 	resolveScheduledDA,
 	slipFigures,
 } from '@/lib/payroll';
@@ -195,29 +194,6 @@ export async function GET(request) {
 			console.log('DA schedule fetch for export skipped:', daErr.message);
 		}
 
-		// Loan and advance instructions come from the same recorded/confirmed
-		// period-effective canonical agreement as the slip's salary context. A
-		// later/current profile never supplies an earlier month's deduction; when
-		// the context cannot establish them, the slip's stored columns stand.
-		const loanAdvanceBySlip = new Map();
-		for (const slip of slips) {
-			const context = slip.salary_context;
-			const profile =
-				context && context.agreement_source === 'employee_salary_profile'
-					? context.profile
-					: null;
-			loanAdvanceBySlip.set(slip.id, {
-				loan:
-					profile && profile.loan_active
-						? safeNum(profile.loan_amount_per_month)
-						: 0,
-				advance:
-					profile && profile.advance_active
-						? safeNum(profile.advance_amount)
-						: 0,
-			});
-		}
-
 		const workbook = new ExcelJS.Workbook();
 		workbook.creator = 'Accent CRM';
 		workbook.created = new Date();
@@ -226,7 +202,9 @@ export async function GET(request) {
 		const isContractExport = salaryType === 'contract';
 
 		// Total columns: contract is simple, payroll has full breakdown
-		const totalCols = isContractExport ? 5 : 36;
+		// (36 money/identity columns plus other deductions, the signed
+		// adjustment, employer contribution/cost and LWF — #513).
+		const totalCols = isContractExport ? 5 : 41;
 		// For columns > 26, use AA, AB, etc.
 		const getColLetter = (n) => {
 			let s = '';
@@ -381,7 +359,7 @@ export async function GET(request) {
 				'Full Name',
 				'Position',
 				'Contract Amount',
-				'TDS Deduction (10%)',
+				'TDS Deduction',
 				'In-Hand CTC',
 			];
 
@@ -402,9 +380,16 @@ export async function GET(request) {
 				sumInHand = 0;
 
 			slips.forEach((slip, index) => {
-				const contractAmount = safeNum(slip.gross || slip.total_earnings);
+				// The recorded components (#513): contract amount is the slip's
+				// stored earnings total and in-hand is its stored net after
+				// every deduction — never the contractual gross column, and
+				// never gross minus TDS alone.
+				const components = recordedSlipComponents(slip, {
+					figures: slipFigures(slip, { scheduledDA }),
+				});
+				const contractAmount = components.gross;
 				const tds = safeNum(slip.tds);
-				const inHandCTC = contractAmount - tds;
+				const inHandCTC = components.net;
 				sumContract += contractAmount;
 				sumTds += tds;
 				sumInHand += inHandCTC;
@@ -488,6 +473,16 @@ export async function GET(request) {
 				'TOTAL DEDUCTION',
 				// Net (36)
 				'NET PAY',
+				// Recorded extras (37-41, #513)
+				'OTHER DEDUCTIONS',
+				'ADJUSTMENTS',
+				'EMPLOYER CONTRIBUTION',
+				'EMPLOYER COST',
+				'LWF',
+				// Recorded basis earnings (#509): explicit numeric columns
+				// for the lines that have no industry head (42-43).
+				'HOURLY REGULAR PAY',
+				'MONTHLY EARNINGS',
 			];
 
 			// Row 6: Headers
@@ -553,60 +548,49 @@ export async function GET(request) {
 				// this sheet cannot split one slip two ways. The rest of the money
 				// rows are the slip's own stored columns for that same reason.
 				const slipMoney = slipFigures(slip, { scheduledDA });
-				const basicFull = slipMoney.basic;
-				const daFull = slipMoney.da;
-				const basicPlusDa = slipMoney.basicPlusDa;
-				const hraFull = safeNum(slip.hra);
-				const conveyanceFull = safeNum(slip.conveyance);
-				const callAllowanceFull = safeNum(slip.call_allowance);
-				const otherAllowancesFull = safeNum(slip.other_allowances);
-				const bonusFull = safeNum(slip.bonus);
-				const incentive = safeNum(slip.incentive);
-				const paidHoliday = safeNum(slip.paid_holiday);
-				const otRateFull = safeNum(slip.ot_rate);
-
-				// Basic/DA split should match salary structure + Manage Schedule exactly
-				const basic = basicFull;
-				const da = daFull;
-				const hra = hraFull;
-				const conveyance = conveyanceFull;
-				const callAllowance = callAllowanceFull;
-				const otherAllowances = otherAllowancesFull;
-				const bonus = bonusFull;
-				const otRate = otRateFull;
-				// Gross = the slip's own earnings: Basic+DA plus the allowance
-				// columns, exactly as the Payroll Slip stores them.
-				const gross =
-					basicPlusDa +
-					hra +
-					conveyance +
-					callAllowance +
-					otherAllowances +
-					paidHoliday +
-					bonus +
-					otRate +
-					incentive;
-
-				// Deductions read the slip's snapshot for the same reason.
-				const pfEmployee = safeNum(slip.pf_employee);
-				const esicEmployee = safeNum(slip.esic_employee);
-				// PT is a flat FEBRUARY_PT in February (src/lib/payroll.js).
-				const isFebruary = isFebruaryMonth(month);
-				const pt = isFebruary ? FEBRUARY_PT : safeNum(slip.pt);
-				const empLoanAdvance = loanAdvanceBySlip.get(slip.id) || {
-					loan: 0,
-					advance: 0,
-				};
-				const loan = empLoanAdvance.loan || safeNum(slip.loan);
-				const advance = empLoanAdvance.advance || safeNum(slip.advance);
-				const retention = safeNum(slip.retention);
-				// MLWF: deduct only in June and December, but keep configured value in profile.
-				const mlwf = monthNum === 6 || monthNum === 12 ? safeNum(slip.mlwf) : 0;
-				// Recalculate total_deductions from pro-rated components
-				const baseDeductions =
-					pfEmployee + esicEmployee + pt + mlwf + retention;
-				const totalDeductions = baseDeductions + loan + advance;
-				const netPay = gross - totalDeductions;
+				// Every money column reads the one recorded-components derivation
+				// (#513) — the slip's stored columns and snapshot, the snapshot
+				// overtime amount and recoveries split, the signed adjustment
+				// and employer costs. This sheet
+				// never recomputes a total the slip did not record: TDS is
+				// inside total deductions, MLWF/LWF are the stored amounts in
+				// every month, and loan/advance come from the recorded
+				// snapshot/context behind the slip, never a current profile.
+				const components = recordedSlipComponents(slip, {
+					figures: slipMoney,
+				});
+				const byCode = new Map(
+					components.earnings
+						.concat(components.deductions)
+						.map((row) => [row.code, row.amount])
+				);
+				const basic = slipMoney.basic;
+				const da = slipMoney.da;
+				const hra = byCode.get('hra');
+				const conveyance = byCode.get('conveyance');
+				const callAllowance = byCode.get('call_allowance');
+				const otherAllowances = byCode.get('other_allowances');
+				const bonus = byCode.get('bonus');
+				const incentive = byCode.get('incentive');
+				const paidHoliday = byCode.get('paid_holiday');
+				const otRate = components.overtimeAmount;
+				const gross = components.gross;
+				const pfEmployee = byCode.get('pf_employee');
+				const esicEmployee = byCode.get('esic_employee');
+				const pt = components.pt;
+				const loan = components.loanRecovery;
+				const advance = components.advanceDeduction;
+				const retention = byCode.get('retention');
+				const mlwf = byCode.get('mlwf');
+				const lwf = byCode.get('lwf');
+				const hourlyRegularPay = byCode.get('hourly_regular') ?? 0;
+				const monthlyEarningsLine = byCode.get('monthly_earnings') ?? 0;
+				const otherDeductions = components.otherDeductions;
+				const adjustmentAmount = components.adjustmentAmount;
+				const employerContribution = components.totalEmployerContributions;
+				const employerCost = components.employerCost;
+				const totalDeductions = components.deductionsTotal;
+				const netPay = components.net;
 				const otHours = safeNum(slip.overtime_hours);
 
 				const row = sheet.getRow(7 + idx);
@@ -648,6 +632,13 @@ export async function GET(request) {
 					mlwf,
 					totalDeductions,
 					netPay,
+					otherDeductions,
+					adjustmentAmount,
+					employerContribution,
+					employerCost,
+					lwf,
+					hourlyRegularPay,
+					monthlyEarningsLine,
 				];
 
 				// Accumulate totals for numeric columns (8..36 = index 7..35)
@@ -679,6 +670,13 @@ export async function GET(request) {
 				totals[33] += mlwf;
 				totals[34] += totalDeductions;
 				totals[35] += netPay;
+				totals[36] += otherDeductions;
+				totals[37] += adjustmentAmount;
+				totals[38] += employerContribution;
+				totals[39] += employerCost;
+				totals[40] += lwf;
+				totals[41] += hourlyRegularPay;
+				totals[42] += monthlyEarningsLine;
 
 				// Apply styles per cell
 				for (let c = 1; c <= colCount; c++) {
@@ -717,7 +715,8 @@ export async function GET(request) {
 			// Column widths
 			[
 				6, 12, 22, 16, 15, 20, 15, 10, 10, 10, 10, 8, 8, 10, 8, 12, 10, 10, 16,
-				14, 14, 14, 10, 8, 10, 14, 14, 10, 14, 10, 10, 10, 12, 10, 14, 14,
+				14, 14, 14, 10, 8, 10, 14, 14, 10, 14, 10, 10, 10, 12, 10, 14, 14, 16,
+				14, 20, 14, 10, 18, 18,
 			].forEach((w, i) => {
 				sheet.getColumn(i + 1).width = w;
 			});

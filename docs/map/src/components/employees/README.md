@@ -19,7 +19,8 @@ Salary editing is not here; the Salary Profiles workspace owns it.
 
 - The form boundary comes from `useEmployeeForm`. The editor does not own field state; it calls `updateField`, `saveEmployee`, `uploadPhoto`, and the attendance methods.
 - `readOnly` is true in view mode or when `profileLocked` is set. Edit mode offers a Lock/Unlock control; a locked profile disables the fieldset and save button.
-- Leaving a non-attendance section in edit mode triggers `autoSaveEmployee`. Leaving the attendance section does not autosave.
+- The `Attendance & Exit` section renders `EmployeeFields` (biometric/device/attendance IDs, Exit Date, Exit Reason) above the monthly `AttendancePanel`, so existing employees can edit their exit date; Add mode shows the fields without the summary.
+- Leaving any section in edit mode triggers `autoSaveEmployee`, including `Attendance & Exit`.
 - `EmployeeFields` keeps master-data distinctions: Employee Type is only a directory category. The Salary Type of the covering agreement decides payroll or contract pay.
 - `system_role_id` also writes `role` and `system_role_name`. Status writes `employment_status`. Present Address writes both `present_address` and `address`.
 - The role and company selects retain an unknown stored value as an extra option instead of silently dropping it.

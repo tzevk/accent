@@ -14,7 +14,7 @@
 import ExcelJS from 'exceljs';
 import type { TimesheetData, TsDay } from './data-source';
 import { monthLabel } from './data-source';
-import { capProjectDays } from '@/lib/timesheet-cap';
+import { capProjectDays, timesheetHourRows } from '@/lib/timesheet-cap';
 
 const BRAND_PURPLE = 'FF7F2487';
 const BRAND_PURPLE_LIGHT = 'FFF3E5F5';
@@ -101,12 +101,6 @@ function setFont(
 	cell.font = { name: 'Calibri', bold, size, color: { argb: color }, italic };
 }
 
-function fmtHours(v: number): string {
-	// 8 → "8", 2.5 → "2.5", 0 → "0"
-	const rounded = Math.round(v * 100) / 100;
-	return Number.isInteger(rounded) ? String(rounded) : String(rounded);
-}
-
 /** Day cells store hours as a fraction of a day so hh:mm formats to "08:00". */
 const DAY_CELL_NUMFMT = 'hh:mm';
 /** Totals store the same fraction; [h]:mm:ss formats 7 days to "168:00:00". */
@@ -124,9 +118,9 @@ function isBlueColumn(day: TsDay): boolean {
 	return day.day_type !== 'working';
 }
 
-/** Hours → fraction of a day (8 → 0.3333) so hh:mm formats to "08:00". */
+/** Keep the full day fraction: rounding it to four decimals loses seconds. */
 function hoursToDays(hours: number): number {
-	return Math.round((hours / 24) * 10000) / 10000;
+	return hours / 24;
 }
 
 function sanitizeName(name: string): string {
@@ -361,112 +355,42 @@ export function buildWorkbook(data: TimesheetData): ExcelJS.Workbook {
 		cursor++;
 	}
 
-	// ── Daily Man Hours row (project log, or attendance-derived) ──────
-	const manHoursLabel = ws.getCell(`A${cursor}`);
-	manHoursLabel.value =
-		data.hours.source === 'project'
-			? 'Daily Man Hours (Project Log)'
-			: 'Daily Man Hours';
-	setFont(manHoursLabel, { bold: true, size: 10 });
-	thinBorder(manHoursLabel, {
-		left: true,
-		right: true,
-		top: true,
-		bottom: true,
-	});
-	data.days.forEach((day: TsDay, i: number) => {
-		const col = i + 2;
-		const cell = ws.getCell(cursor, col);
-		const h = data.hours.daily[day.date] ?? 0;
-		if (h > 0) {
-			cell.value = hoursToDays(h);
-			cell.numFmt = DAY_CELL_NUMFMT;
-			setFont(cell, { size: 9, color: 'FF374151' });
-		} else {
-			cell.value = '';
-		}
-		if (isBlueColumn(day)) setFill(cell, BLUE);
-		cell.alignment = { horizontal: 'center', vertical: 'middle' };
-		thinBorder(cell, { left: true, right: true, top: true, bottom: true });
-	});
-	const manHoursTotalCell = ws.getCell(cursor, totalCol);
-	manHoursTotalCell.value = hoursToDays(data.hours.normal);
-	manHoursTotalCell.numFmt = TOTAL_NUMFMT;
-	setFont(manHoursTotalCell, { bold: true, size: 10 });
-	manHoursTotalCell.alignment = { horizontal: 'center' };
-	thinBorder(manHoursTotalCell, {
-		left: true,
-		right: true,
-		top: true,
-		bottom: true,
-	});
-	cursor++;
-
-	// ── Overtime hours row ────────────────────────────────────────────
-	ws.getCell(`A${cursor}`).value = 'Overtime Hours';
-	setFont(ws.getCell(`A${cursor}`), { bold: true, size: 10 });
-	thinBorder(ws.getCell(`A${cursor}`), {
-		left: true,
-		right: true,
-		top: true,
-		bottom: true,
-	});
-	data.days.forEach((day: TsDay, i: number) => {
-		const col = i + 2;
-		const cell = ws.getCell(cursor, col);
-		const otHours = data.hours.overtime_daily[day.date] ?? 0;
-		if (otHours > 0) {
-			cell.value = hoursToDays(otHours);
-			cell.numFmt = DAY_CELL_NUMFMT;
-			setFont(cell, { size: 9, color: 'FF1D4ED8' });
-		} else {
-			cell.value = '';
-		}
-		if (isBlueColumn(day)) setFill(cell, BLUE);
-		cell.alignment = { horizontal: 'center', vertical: 'middle' };
-		thinBorder(cell, { left: true, right: true, top: true, bottom: true });
-	});
-	const otCell = ws.getCell(cursor, totalCol);
-	otCell.value = hoursToDays(data.hours.overtime);
-	otCell.numFmt = TOTAL_NUMFMT;
-	setFont(otCell, { bold: true, size: 10, color: 'FF1D4ED8' });
-	otCell.alignment = { horizontal: 'center' };
-	thinBorder(otCell, { left: true, right: true, top: true, bottom: true });
-	cursor++;
-
-	// ── Totals rows ───────────────────────────────────────────────────
-	const totalsStartRow = cursor;
-	const totalRows: [string, number, boolean][] = [
-		['Sub-Total Of Normal Hours', data.hours.normal, false],
-		['Sub-Total Of Over Time Hours', data.hours.overtime, false],
-		['Total Monthly Hours', data.hours.total, true],
-	];
-	totalRows.forEach(([label, value, isGrand], idx) => {
-		const r = totalsStartRow + idx;
-		ws.mergeCells(`A${r}:${colLetter(totalCol - 1)}${r}`);
-		const labelCell = ws.getCell(`A${r}`);
-		labelCell.value = label;
-		setFont(labelCell, {
-			bold: isGrand,
-			size: 10,
-			color: isGrand ? BRAND_PURPLE : 'FF374151',
+	for (const row of timesheetHourRows(data.hours)) {
+		const label = ws.getCell(cursor, 1);
+		label.value = row.label;
+		setFont(label, { bold: true, size: 10 });
+		thinBorder(label, { left: true, right: true, top: true, bottom: true });
+		data.days.forEach((day, i) => {
+			const cell = ws.getCell(cursor, i + 2);
+			const hours = row.daily(day.date);
+			cell.value = hours ? hoursToDays(hours) : '';
+			cell.numFmt = hours >= 24 ? '[h]:mm' : DAY_CELL_NUMFMT;
+			setFont(cell, { size: 9, bold: !!row.combined });
+			if (isBlueColumn(day)) setFill(cell, BLUE);
+			cell.alignment = { horizontal: 'center', vertical: 'middle' };
+			thinBorder(cell, { left: true, right: true, top: true, bottom: true });
 		});
-		labelCell.alignment = { horizontal: 'right', vertical: 'middle' };
-		if (isGrand) setFill(labelCell, BRAND_PURPLE_LIGHT);
-
-		const valueCell = ws.getCell(r, totalCol);
-		valueCell.value = hoursToDays(value);
-		valueCell.numFmt = TOTAL_NUMFMT;
-		setFont(valueCell, {
-			bold: true,
-			size: 10,
-			color: isGrand ? BRAND_PURPLE : 'FF374151',
-		});
-		valueCell.alignment = { horizontal: 'center', vertical: 'middle' };
-		if (isGrand) setFill(valueCell, BRAND_PURPLE_LIGHT);
-		thinBorder(valueCell, { left: true, right: true, top: true, bottom: true });
-	});
-	const summaryRow = totalsStartRow + 3;
+		const total = ws.getCell(cursor, totalCol);
+		total.value = hoursToDays(row.total);
+		total.numFmt = TOTAL_NUMFMT;
+		setFont(total, { bold: true, size: 10 });
+		total.alignment = { horizontal: 'center' };
+		thinBorder(total, { left: true, right: true, top: true, bottom: true });
+		cursor++;
+	}
+	ws.mergeCells(`A${cursor}:${colLetter(totalCol - 1)}${cursor}`);
+	const monthlyLabel = ws.getCell(cursor, 1);
+	monthlyLabel.value = 'Total Monthly Hours';
+	monthlyLabel.alignment = { horizontal: 'right', vertical: 'middle' };
+	const monthlyValue = ws.getCell(cursor, totalCol);
+	monthlyValue.value = hoursToDays(data.hours.total);
+	monthlyValue.numFmt = TOTAL_NUMFMT;
+	for (const cell of [monthlyLabel, monthlyValue]) {
+		setFont(cell, { bold: true, size: 10, color: BRAND_PURPLE });
+		setFill(cell, BRAND_PURPLE_LIGHT);
+		thinBorder(cell, { left: true, right: true, top: true, bottom: true });
+	}
+	const summaryRow = cursor + 1;
 
 	// ── Day-type summary strip ────────────────────────────────────────
 	ws.mergeCells(`A${summaryRow}:${lastLetter}${summaryRow}`);
@@ -510,11 +434,10 @@ export function buildWorkbook(data: TimesheetData): ExcelJS.Workbook {
 	ws.mergeCells(`A${noteRow}:${lastLetter}${noteRow}`);
 	const noteCell = ws.getCell(noteRow, 1);
 	noteCell.value =
-		`Note: Per day working hours is ${fmtHours(data.settings.standard_working_hours)}:00 hours (excluding lunch). ` +
+		`Standard day: ${data.settings.standard_working_hours} hours (excluding lunch). ` +
 		(data.hours.source === 'project'
-			? `Hours are from the project activity log for ${monthLabel(data.month)}. `
-			: `Generated from employee attendance records for ${monthLabel(data.month)}. `) +
-		'Overtime hours are from attendance records.';
+			? `Project time above the daily standard is overtime for ${monthLabel(data.month)}.`
+			: `Hours and overtime are from attendance records for ${monthLabel(data.month)}.`);
 	setFont(noteCell, { size: 9, italic: true, color: 'FF6B7280' });
 	noteCell.alignment = { horizontal: 'left', vertical: 'middle' };
 

@@ -9,7 +9,7 @@ This is the root of the documentation map. The repository mirror stops here: [do
 | Area                 | Purpose                                                                                                           | Guide                                   |
 | -------------------- | ----------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
 | Root index and audit | The published guide index and the dated security audit                                                            | this page                               |
-| `adr/`               | 37 accepted decision records, including amendments and unimplemented designs                                      | [adr/](adr/README.md)                   |
+| `adr/`               | 39 accepted decision records, including amendments and unimplemented designs                                      | [adr/](adr/README.md)                   |
 | `agents/`            | Contributor workflow: domain reading, issue tracker, local database, reliability checks, triage, verification map | [agents/](agents/README.md)             |
 | `app/`               | Product guides and feature contracts for Leads, Payroll, Projects, Reports, and Tickets                           | [app/](app/README.md)                   |
 | `explanations/`      | System references, dated audits, change logs, and external research                                               | [explanations/](explanations/README.md) |
@@ -50,8 +50,9 @@ Local notes, scratch records, and reference assets are outside the published can
 
 ## Current-versus-historical traps
 
-- [ADR-0038](../../adr/0038-timesheets-use-recorded-work-periods.md) is marked "accepted" and the docs index calls it "not implemented", yet `work_periods`, `src/app/api/work-periods/route.ts`, and Playwright coverage exist. Trust the current source and [activity-daily-entries](../../explanations/activity-daily-entries.md).
-- Payroll docs dated 2026-11-16 predate the Salary Profiles workspace now present in source: components, commands, admin routes, and migration. Production deployment remains unverified.
+- [ADR-0038](../../adr/0038-timesheets-use-recorded-work-periods.md) is accepted and implemented in current source (`work_periods`, `src/app/api/work-periods/route.ts`, Playwright coverage); see also [activity-daily-entries](../../explanations/activity-daily-entries.md).
+- The payroll operator guide was refreshed 2026-12-13 for #503; its pre-#503 CTC-hours section is labelled historical. Production deployment remains unverified.
+
 - Statements that the Playwright harness was removed describe 2026-10-10. A minimal harness was restored and is live.
 - Many documents cite `migrations/*.js`; active migrations now live under `drizzle/`. Treat the old paths as historical provenance, not current locations.
 - The Lead Audit design and implementation describe a five-view dashboard. The current page is one Lead outcomes list; the older server operations survive.

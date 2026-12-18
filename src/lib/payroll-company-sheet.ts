@@ -21,7 +21,8 @@ import {
 	UNPAID_CODES,
 	type AttendanceDayInput,
 } from '@/lib/attendance-summary';
-import { normalizedSlipFigures } from '@/lib/payroll';
+import { normalizedSlipFigures, tdsRoundingDetail } from '@/lib/payroll';
+import { formatCurrency } from '@/lib/format';
 import { add, isZero, sub, toNumber } from '@/lib/money';
 import {
 	normalizePayrollRunMonth,
@@ -146,6 +147,8 @@ export interface CompanySheetSlipInput {
 	readonly esic_employee?: number | string | null;
 	readonly pt?: number | string | null;
 	readonly tds?: number | string | null;
+	/** Recorded calculation snapshot, used only to show raw TDS beside the rounded entry. */
+	readonly calculation_snapshot?: unknown;
 	readonly retention?: number | string | null;
 	readonly mlwf?: number | string | null;
 	readonly lwf?: number | string | null;
@@ -1104,6 +1107,12 @@ function deductionDetails(slip: CompanySheetSlipInput): {
 	readonly hasCombinedOther: boolean;
 } {
 	const otherDeductions = readAmount(slip.other_deductions);
+	const tdsRounding = tdsRoundingDetail(slip);
+	const tdsNote =
+		tdsRounding !== null &&
+		Math.abs(tdsRounding.unrounded - tdsRounding.applied) >= 0.005
+			? `Calculated ${formatCurrency(tdsRounding.unrounded)} before rounding to the nearest ₹100.`
+			: undefined;
 	const details = [
 		deductionDetail(
 			'pf_employee',
@@ -1122,7 +1131,8 @@ function deductionDetails(slip: CompanySheetSlipInput): {
 			'tax_deducted_at_source',
 			'Tax Deducted at Source',
 			slip.tds,
-			true
+			true,
+			tdsNote
 		),
 		deductionDetail(
 			'retention_amount',

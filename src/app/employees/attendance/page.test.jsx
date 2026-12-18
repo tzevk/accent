@@ -179,19 +179,21 @@ describe('attendance page punch defaults (ADR-0007)', () => {
 		expect(screen.queryByTitle(/10: Present/)).not.toBeInTheDocument();
 	});
 
-	it('labels overtime as gate-filtered Payable OT with threshold visible', async () => {
+	it('labels overtime as Payable OT with the salary-sheet formula visible', async () => {
 		render(<AttendancePage />);
 
-		const header = await screen.findByText('Payable OT (>2h)');
+		const header = await screen.findByText('Payable OT');
 		expect(header).toBeInTheDocument();
 		expect(header.closest('th')).toHaveAttribute(
 			'title',
-			expect.stringMatching(/past 2h/i)
+			expect.stringMatching(/2 × \(Basic \+ DA\)/)
 		);
 		expect(
-			await screen.findByText(/gate-filtered.*past 2h/i)
+			await screen.findByText(/OT amount = 2 × \(Basic \+ DA\)/)
 		).toBeInTheDocument();
-		expect(screen.queryByText(/OT Amount/i)).not.toBeInTheDocument();
+		expect(
+			screen.queryByRole('columnheader', { name: /OT Amount/i })
+		).not.toBeInTheDocument();
 	});
 
 	it('folds approval-introduced EL/UL/OT codes into summary counts', async () => {

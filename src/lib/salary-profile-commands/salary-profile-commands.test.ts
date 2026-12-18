@@ -31,6 +31,8 @@ interface FakeState {
 	canonical: Row[];
 	legacy: Row[];
 	use: Row[];
+	/** Rows of the closed-billing join read: project_id/work_year/work_month/month. */
+	billingClosed: Row[];
 	attendance: Row[];
 	audit: Array<{
 		entityType: string;
@@ -92,6 +94,7 @@ function createState(overrides: Partial<FakeState> = {}): FakeState {
 		canonical: [unusedAgreement()],
 		legacy: [],
 		use: [],
+		billingClosed: [],
 		attendance: [],
 		audit: [],
 		updates: [],
@@ -236,6 +239,9 @@ function fakeDb(state: FakeState) {
 			}
 			if (text.includes('FROM salary_structures')) {
 				return [state.legacy, undefined];
+			}
+			if (text.includes('client_billing_closes')) {
+				return [state.billingClosed, undefined];
 			}
 			if (text.includes('FROM employee_salary_payroll_use')) {
 				return [state.use, undefined];
@@ -1487,5 +1493,682 @@ describe('salary timeline read (#437)', () => {
 		if (invalid.ok) throw new Error('expected invalid month');
 		expect(invalid.status).toBe(400);
 		expect(invalid.code).toBe('invalid_input');
+	});
+});
+
+describe('salary pay terms — explicit Pay Basis (#504)', () => {
+	it('saves a monthly basis independently of Salary Type', async () => {
+		const state = createState({
+			canonical: [unusedAgreement({ hourly_rate: '125.00' })],
+		});
+
+		const outcome = await runSalaryCommand(
+			fakeDb(state),
+			{
+				...correctionInput,
+				salary_type: 'hourly',
+				pay_basis: 'monthly',
+				monthly_earnings: 40000,
+			},
+			{ actorId: 9, now: NOW }
+		);
+
+		expect(outcome.ok).toBe(true);
+		if (!outcome.ok) throw new Error(outcome.message);
+		expect(state.canonical[0].salary_type).toBe('hourly');
+		expect(state.canonical[0].pay_basis).toBe('monthly');
+		expect(Number(state.canonical[0].monthly_earnings)).toBe(40000);
+		expect(state.canonical[0].hourly_wage ?? null).toBeNull();
+		// The wage is never worked out from CTC or the legacy hourly rate.
+		expect(state.canonical[0].hourly_rate).toBe('125.00');
+		expect(state.audit[0].newValues?.pay_basis).toBe('monthly');
+	});
+
+	it('saves an hourly basis with an explicit hourly wage', async () => {
+		const state = createState();
+
+		const outcome = await runSalaryCommand(
+			fakeDb(state),
+			{
+				...correctionInput,
+				salary_type: 'monthly',
+				pay_basis: 'hourly',
+				hourly_wage: 200,
+			},
+			{ actorId: 9, now: NOW }
+		);
+
+		expect(outcome.ok).toBe(true);
+		if (!outcome.ok) throw new Error(outcome.message);
+		expect(state.canonical[0].pay_basis).toBe('hourly');
+		expect(Number(state.canonical[0].hourly_wage)).toBe(200);
+		expect(state.canonical[0].monthly_earnings ?? null).toBeNull();
+	});
+
+	it('rejects a chosen basis without its amount and writes nothing', async () => {
+		const state = createState();
+
+		const outcome = await runSalaryCommand(
+			fakeDb(state),
+			{ ...correctionInput, pay_basis: 'monthly' },
+			{ actorId: 9, now: NOW }
+		);
+
+		expect(outcome.ok).toBe(false);
+		if (outcome.ok) throw new Error('expected invalid input');
+		expect(outcome.code).toBe('invalid_input');
+		expect(outcome.details).toMatchObject({ field: 'monthly_earnings' });
+		expect(state.updates).toHaveLength(0);
+		expect(state.audit).toHaveLength(0);
+	});
+
+	it('rejects an agreed amount recorded without a Pay Basis', async () => {
+		const state = createState();
+
+		const outcome = await runSalaryCommand(
+			fakeDb(state),
+			{ ...correctionInput, hourly_wage: 200 },
+			{ actorId: 9, now: NOW }
+		);
+
+		expect(outcome.ok).toBe(false);
+		if (outcome.ok) throw new Error('expected invalid input');
+		expect(outcome.details).toMatchObject({ field: 'pay_basis' });
+		expect(state.updates).toHaveLength(0);
+	});
+
+	it('rejects the amount belonging to the other basis', async () => {
+		const state = createState();
+
+		const outcome = await runSalaryCommand(
+			fakeDb(state),
+			{
+				...correctionInput,
+				pay_basis: 'hourly',
+				hourly_wage: 200,
+				monthly_earnings: 40000,
+			},
+			{ actorId: 9, now: NOW }
+		);
+
+		expect(outcome.ok).toBe(false);
+		if (outcome.ok) throw new Error('expected invalid input');
+		expect(outcome.details).toMatchObject({ field: 'monthly_earnings' });
+		expect(state.updates).toHaveLength(0);
+	});
+
+	it('rejects an unsupported Pay Basis value', async () => {
+		const state = createState();
+
+		const outcome = await runSalaryCommand(
+			fakeDb(state),
+			{
+				...correctionInput,
+				pay_basis: 'weekly',
+				hourly_wage: 200,
+			} as unknown as typeof correctionInput,
+			{ actorId: 9, now: NOW }
+		);
+
+		expect(outcome.ok).toBe(false);
+		if (outcome.ok) throw new Error('expected invalid input');
+		expect(outcome.code).toBe('invalid_input');
+		expect(state.updates).toHaveLength(0);
+	});
+
+	it('leaves legacy agreements without pay terms instead of inferring them from CTC', async () => {
+		const state = createState({
+			canonical: [unusedAgreement({ hourly_rate: '125.00' })],
+		});
+
+		const outcome = await runSalaryCommand(fakeDb(state), correctionInput, {
+			actorId: 9,
+			now: NOW,
+		});
+
+		expect(outcome.ok).toBe(true);
+		if (!outcome.ok) throw new Error(outcome.message);
+		expect(state.canonical[0].pay_basis ?? null).toBeNull();
+		expect(state.canonical[0].monthly_earnings ?? null).toBeNull();
+		expect(state.canonical[0].hourly_wage ?? null).toBeNull();
+		expect(state.canonical[0].hourly_rate).toBe('125.00');
+	});
+
+	it('switching basis clears the inactive amount only on an explicit clear', async () => {
+		const state = createState({
+			canonical: [
+				unusedAgreement({
+					pay_basis: 'monthly',
+					monthly_earnings: '40000.00',
+				}),
+			],
+		});
+
+		const outcome = await runSalaryCommand(
+			fakeDb(state),
+			{
+				...correctionInput,
+				pay_basis: 'hourly',
+				hourly_wage: 250,
+				monthly_earnings: null,
+			},
+			{ actorId: 9, now: NOW }
+		);
+
+		expect(outcome.ok).toBe(true);
+		if (!outcome.ok) throw new Error(outcome.message);
+		expect(state.canonical[0].pay_basis).toBe('hourly');
+		expect(Number(state.canonical[0].hourly_wage)).toBe(250);
+		expect(state.canonical[0].monthly_earnings ?? null).toBeNull();
+	});
+
+	it('copies pay terms into a dated revision without the retired overtime rate', async () => {
+		const state = createState({
+			canonical: [
+				unusedAgreement({
+					pay_basis: 'monthly',
+					monthly_earnings: '40000.00',
+					overtime_rate: '300.00',
+				}),
+			],
+		});
+
+		const outcome = await runSalaryCommand(
+			fakeDb(state),
+			{
+				operation: 'revise',
+				employee_id: EMPLOYEE_ID,
+				agreement_id: AGREEMENT_ID,
+				expected_timeline_version: 4,
+				effective_from: '2026-12-01',
+				salary_type: 'monthly',
+				employer_cost: 30000,
+				std_hours_per_day: 8,
+			},
+			{ actorId: 9, now: NOW }
+		);
+
+		expect(outcome.ok).toBe(true);
+		if (!outcome.ok) throw new Error(outcome.message);
+		const revision = state.canonical.find(
+			(row) => row.effective_from === '2026-12-01'
+		);
+		expect(revision?.pay_basis).toBe('monthly');
+		expect(Number(revision?.monthly_earnings)).toBe(40000);
+		expect(revision?.hourly_wage ?? null).toBeNull();
+		expect(revision?.overtime_rate ?? null).toBeNull();
+	});
+
+	it('still refuses pay-term changes on an agreement payroll already used', async () => {
+		const state = createState({
+			use: [salaryUseRow()],
+			canonical: [
+				unusedAgreement({
+					pay_basis: 'monthly',
+					monthly_earnings: '40000.00',
+					overtime_rate: '300.00',
+				}),
+			],
+		});
+
+		const outcome = await runSalaryCommand(
+			fakeDb(state),
+			{
+				...correctionInput,
+				pay_basis: 'hourly',
+				hourly_wage: 250,
+				monthly_earnings: null,
+			},
+			{ actorId: 9, now: NOW }
+		);
+
+		expect(outcome.ok).toBe(false);
+		if (outcome.ok) throw new Error('expected a used conflict');
+		expect(outcome.code).toBe('used');
+		expect(state.updates).toHaveLength(0);
+		expect(state.canonical[0].pay_basis).toBe('monthly');
+	});
+
+	it('refuses retired overtime settings and writes nothing', async () => {
+		const rateState = createState();
+		const rate = await runSalaryCommand(
+			fakeDb(rateState),
+			{
+				...correctionInput,
+				overtime_rate: 300,
+			} as unknown as typeof correctionInput,
+			{ actorId: 9, now: NOW }
+		);
+		expect(rate.ok).toBe(false);
+		if (rate.ok) throw new Error('expected invalid input');
+		expect(rate.code).toBe('invalid_input');
+		expect(rate.message).toContain('overtime_rate');
+		expect(rateState.updates).toHaveLength(0);
+
+		const multiplierState = createState();
+		const multiplier = await runSalaryCommand(
+			fakeDb(multiplierState),
+			{
+				...correctionInput,
+				ot_multiplier: 1.5,
+			} as unknown as typeof correctionInput,
+			{ actorId: 9, now: NOW }
+		);
+		expect(multiplier.ok).toBe(false);
+		if (multiplier.ok) throw new Error('expected invalid input');
+		expect(multiplier.code).toBe('invalid_input');
+		expect(multiplier.message).toContain('ot_multiplier');
+		expect(multiplierState.updates).toHaveLength(0);
+	});
+
+	it('projects complete, legacy and partly-missing pay terms on the timeline read', async () => {
+		const state = createState({
+			canonical: [
+				unusedAgreement({
+					id: 70,
+					effective_from: '2026-09-01',
+					effective_to: '2026-09-30',
+				}),
+				unusedAgreement({
+					pay_basis: 'hourly',
+					hourly_wage: '200.00',
+					overtime_rate: '300.00',
+				}),
+				unusedAgreement({
+					id: 72,
+					effective_from: '2026-12-01',
+					pay_basis: 'monthly',
+				}),
+			],
+		});
+
+		const result = await readSalaryTimeline(fakeDb(state), EMPLOYEE_ID, {
+			serverDate: NOW,
+			month: '2026-11',
+			permissions: { update: true, delete: true },
+		});
+		expect(result.ok).toBe(true);
+		if (!result.ok) throw new Error(result.message);
+		const byId = new Map(
+			result.timeline.agreements.map((agreement) => [
+				agreement.agreement_id,
+				agreement,
+			])
+		);
+		expect(byId.get(AGREEMENT_ID)?.pay_terms).toEqual({
+			pay_basis: 'hourly',
+			monthly_earnings: null,
+			hourly_wage: 200,
+			overtime_rate: null,
+			legacy: false,
+			complete: true,
+			missing_fields: [],
+			conflicting_fields: [],
+		});
+		expect(byId.get(70)?.pay_terms).toMatchObject({
+			pay_basis: null,
+			monthly_earnings: null,
+			hourly_wage: null,
+			overtime_rate: null,
+			legacy: true,
+			complete: false,
+			missing_fields: ['pay_basis'],
+		});
+		expect(byId.get(72)?.pay_terms).toMatchObject({
+			pay_basis: 'monthly',
+			complete: false,
+			missing_fields: ['monthly_earnings'],
+		});
+	});
+});
+
+describe('salary statutory evidence — India rules (#511)', () => {
+	it('saves the recorded statutory evidence HR uses to resolve blockers', async () => {
+		const state = createState();
+
+		const outcome = await runSalaryCommand(
+			fakeDb(state),
+			{
+				...correctionInput,
+				employment_state: 'Maharashtra',
+				employee_gender: 'Female',
+				date_of_birth: '1961-05-01',
+				eps_member: 1,
+				is_person_with_disability: 1,
+				lwf_exempted: 1,
+				pf_wage_ceiling: 'actual',
+			},
+			{ actorId: 9, now: NOW }
+		);
+
+		expect(outcome.ok).toBe(true);
+		if (!outcome.ok) throw new Error(outcome.message);
+		expect(state.canonical[0].employment_state).toBe('Maharashtra');
+		expect(state.canonical[0].employee_gender).toBe('Female');
+		expect(String(state.canonical[0].date_of_birth)).toContain('1961-05-01');
+		expect(Number(state.canonical[0].eps_member)).toBe(1);
+		expect(Number(state.canonical[0].is_person_with_disability)).toBe(1);
+		expect(Number(state.canonical[0].lwf_exempted)).toBe(1);
+		expect(Number(state.canonical[0].contribute_on_actual_pf_wage)).toBe(1);
+		expect(state.canonical[0].pf_wage_ceiling).toBeUndefined();
+		expect(state.audit[0].newValues?.employment_state).toBe('Maharashtra');
+	});
+
+	it('rejects an unsupported PF wage ceiling and an invalid date of birth without writing', async () => {
+		const badCeiling = createState();
+		const ceilingOutcome = await runSalaryCommand(
+			fakeDb(badCeiling),
+			{ ...correctionInput, pf_wage_ceiling: '20000' },
+			{ actorId: 9, now: NOW }
+		);
+		expect(ceilingOutcome.ok).toBe(false);
+		if (ceilingOutcome.ok) throw new Error('expected invalid input');
+		expect(ceilingOutcome.code).toBe('invalid_input');
+		expect(badCeiling.updates).toHaveLength(0);
+
+		const badDate = createState();
+		const dateOutcome = await runSalaryCommand(
+			fakeDb(badDate),
+			{ ...correctionInput, date_of_birth: 'not-a-date' },
+			{ actorId: 9, now: NOW }
+		);
+		expect(dateOutcome.ok).toBe(false);
+		if (dateOutcome.ok) throw new Error('expected invalid input');
+		expect(dateOutcome.code).toBe('invalid_input');
+		expect(badDate.updates).toHaveLength(0);
+	});
+
+	it('copies statutory evidence into a dated revision', async () => {
+		const state = createState({
+			canonical: [
+				unusedAgreement({
+					employment_state: 'Maharashtra',
+					employee_gender: 'Female',
+					date_of_birth: '1961-05-01',
+					eps_member: 1,
+					contribute_on_actual_pf_wage: 1,
+				}),
+			],
+		});
+
+		const outcome = await runSalaryCommand(
+			fakeDb(state),
+			{
+				operation: 'revise',
+				employee_id: EMPLOYEE_ID,
+				agreement_id: AGREEMENT_ID,
+				expected_timeline_version: 4,
+				effective_from: '2026-12-01',
+				salary_type: 'monthly',
+				employer_cost: 30000,
+				std_hours_per_day: 8,
+			},
+			{ actorId: 9, now: NOW }
+		);
+
+		expect(outcome.ok).toBe(true);
+		if (!outcome.ok) throw new Error(outcome.message);
+		const revision = state.canonical.find(
+			(row) => row.effective_from === '2026-12-01'
+		);
+		expect(revision?.employment_state).toBe('Maharashtra');
+		expect(revision?.employee_gender).toBe('Female');
+		expect(Number(revision?.eps_member)).toBe(1);
+		expect(Number(revision?.contribute_on_actual_pf_wage)).toBe(1);
+		expect(revision?.pf_wage_ceiling).toBeUndefined();
+	});
+});
+
+describe('salary Contract-to-Payroll conversion (#518)', () => {
+	const contractAgreement = (overrides: Row = {}): Row =>
+		unusedAgreement({
+			salary_type: 'contract',
+			pay_basis: 'monthly',
+			monthly_earnings: '31500.00',
+			...overrides,
+		});
+
+	it('revises a Contract agreement to Payroll from the first of a month, preserving the predecessor', async () => {
+		const state = createState({
+			canonical: [contractAgreement()],
+			use: [salaryUseRow({ month: '2026-11-01' })],
+		});
+
+		const outcome = await runSalaryCommand(
+			fakeDb(state),
+			{
+				operation: 'revise',
+				employee_id: EMPLOYEE_ID,
+				agreement_id: AGREEMENT_ID,
+				expected_timeline_version: 4,
+				effective_from: '2026-12-01',
+				salary_type: 'monthly',
+				employer_cost: 31500,
+				std_hours_per_day: 8,
+			},
+			{ actorId: 9, now: NOW }
+		);
+
+		expect(outcome.ok).toBe(true);
+		if (!outcome.ok) throw new Error(outcome.message);
+		const predecessor = state.canonical.find(
+			(row) => Number(row.id) === AGREEMENT_ID
+		);
+		const successor = state.canonical.find(
+			(row) => row.effective_from === '2026-12-01'
+		);
+		// The November Contract agreement keeps its stream and terms; its
+		// recorded coverage ends the day before the conversion takes effect.
+		expect(predecessor?.salary_type).toBe('contract');
+		expect(predecessor?.effective_to).toBe('2026-11-30');
+		expect(String(predecessor?.monthly_earnings)).toBe('31500.00');
+		expect(successor?.salary_type).toBe('monthly');
+		expect(state.audit[0].action).toBe('revise');
+	});
+
+	it('rejects a mid-month Contract-to-Payroll revision without writing', async () => {
+		const state = createState({ canonical: [contractAgreement()] });
+
+		const outcome = await runSalaryCommand(
+			fakeDb(state),
+			{
+				operation: 'revise',
+				employee_id: EMPLOYEE_ID,
+				agreement_id: AGREEMENT_ID,
+				expected_timeline_version: 4,
+				effective_from: '2026-12-15',
+				salary_type: 'monthly',
+				employer_cost: 31500,
+				std_hours_per_day: 8,
+			},
+			{ actorId: 9, now: NOW }
+		);
+
+		expect(outcome.ok).toBe(false);
+		if (outcome.ok) throw new Error('expected mid-month conversion conflict');
+		expect(outcome.code).toBe('invalid_input');
+		expect(outcome.message).toContain('first day of a month');
+		expect(state.inserts).toHaveLength(0);
+		expect(state.audit).toHaveLength(0);
+		expect(state.canonical).toHaveLength(1);
+	});
+
+	it('rejects an in-place correction converting a mid-month Contract agreement to Payroll', async () => {
+		const state = createState({
+			canonical: [contractAgreement({ effective_from: '2026-11-15' })],
+		});
+
+		const outcome = await runSalaryCommand(
+			fakeDb(state),
+			{
+				operation: 'correct',
+				employee_id: EMPLOYEE_ID,
+				agreement_id: AGREEMENT_ID,
+				expected_timeline_version: 4,
+				effective_from: '2026-11-15',
+				salary_type: 'monthly',
+				employer_cost: 31500,
+				std_hours_per_day: 8,
+				pay_basis: 'monthly',
+				monthly_earnings: 31500,
+			},
+			{ actorId: 9, now: NOW }
+		);
+
+		expect(outcome.ok).toBe(false);
+		if (outcome.ok) throw new Error('expected mid-month conversion conflict');
+		expect(outcome.code).toBe('invalid_input');
+		expect(outcome.message).toContain('first day of a month');
+		expect(state.updates).toHaveLength(0);
+		expect(state.audit).toHaveLength(0);
+		expect(state.canonical[0].salary_type).toBe('contract');
+	});
+});
+
+describe('salary command core — billing-closed deputation periods (#521)', () => {
+	const closedMonth = (overrides: Row = {}): Row => ({
+		project_id: 10,
+		work_year: 2026,
+		work_month: 11,
+		month: '2026-11-01',
+		...overrides,
+	});
+
+	it('refuses an in-place wage correction covering a billing-closed deployed month', async () => {
+		// Billing closed first: no payroll use exists yet, but the November
+		// agreement is the one covering the closed deputation month, so
+		// correcting its wage would reprice the closed period.
+		const state = createState({ billingClosed: [closedMonth()] });
+
+		const outcome = await runSalaryCommand(
+			fakeDb(state),
+			{ ...correctionInput, pay_basis: 'hourly', hourly_wage: 950 },
+			{ actorId: 9, now: NOW }
+		);
+
+		expect(outcome.ok).toBe(false);
+		if (outcome.ok) throw new Error('expected billing-closed conflict');
+		expect(outcome.code).toBe('protected');
+		expect(outcome.details).toMatchObject({
+			reason: 'billing_closed',
+			month: '2026-11-01',
+			project_id: 10,
+		});
+		expect(state.updates).toHaveLength(0);
+		expect(state.inserts).toHaveLength(0);
+		expect(state.audit).toHaveLength(0);
+		expect(Number(state.canonical[0].employer_cost)).toBe(26000);
+	});
+
+	it('refuses a wage revision taking effect in a billing-closed month', async () => {
+		const state = createState({
+			billingClosed: [closedMonth({ work_month: 12, month: '2026-12-01' })],
+		});
+
+		const outcome = await runSalaryCommand(
+			fakeDb(state),
+			{
+				operation: 'revise',
+				employee_id: EMPLOYEE_ID,
+				agreement_id: AGREEMENT_ID,
+				expected_timeline_version: 4,
+				effective_from: '2026-12-01',
+				salary_type: 'monthly',
+				employer_cost: 30000,
+				std_hours_per_day: 8,
+				pay_basis: 'hourly',
+				hourly_wage: 1100,
+			},
+			{ actorId: 9, now: NOW }
+		);
+
+		expect(outcome.ok).toBe(false);
+		if (outcome.ok) throw new Error('expected billing-closed conflict');
+		expect(outcome.code).toBe('protected');
+		expect(outcome.details).toMatchObject({
+			reason: 'billing_closed',
+			month: '2026-12-01',
+		});
+		expect(state.inserts).toHaveLength(0);
+		expect(state.audit).toHaveLength(0);
+		expect(state.canonical).toHaveLength(1);
+	});
+
+	it('still corrects a later agreement when only an earlier deployed month is billing-closed', async () => {
+		// No false positive: November billing is closed, but the December
+		// scheduled agreement does not cover November, so correcting it
+		// cannot affect the closed period.
+		const state = createState({
+			canonical: [
+				unusedAgreement({
+					effective_from: '2026-11-01',
+					effective_to: '2026-11-30',
+				}),
+				unusedAgreement({
+					id: 72,
+					effective_from: '2026-12-01',
+					effective_to: null,
+					employer_cost: '30000.00',
+				}),
+			],
+			billingClosed: [closedMonth()],
+		});
+
+		const outcome = await runSalaryCommand(
+			fakeDb(state),
+			{
+				...correctionInput,
+				agreement_id: 72,
+				effective_from: '2026-12-01',
+				employer_cost: 32000,
+			},
+			{ actorId: 9, now: NOW }
+		);
+
+		expect(outcome.ok).toBe(true);
+		if (!outcome.ok) throw new Error(outcome.message);
+		expect(outcome.agreement_id).toBe(72);
+		const corrected = state.canonical.find((row) => Number(row.id) === 72);
+		const november = state.canonical.find(
+			(row) => Number(row.id) === AGREEMENT_ID
+		);
+		expect(Number(corrected?.employer_cost)).toBe(32000);
+		expect(Number(november?.employer_cost)).toBe(26000);
+		expect(november?.effective_to).toBe('2026-11-30');
+	});
+
+	it('still revises from the month after a billing-closed month', async () => {
+		// No false positive: the revision starts 2026-12-01, after the
+		// closed November month it must not reprice; November keeps the
+		// predecessor agreement and its recorded end.
+		const state = createState({ billingClosed: [closedMonth()] });
+
+		const outcome = await runSalaryCommand(
+			fakeDb(state),
+			{
+				operation: 'revise',
+				employee_id: EMPLOYEE_ID,
+				agreement_id: AGREEMENT_ID,
+				expected_timeline_version: 4,
+				effective_from: '2026-12-01',
+				salary_type: 'monthly',
+				employer_cost: 30000,
+				std_hours_per_day: 8,
+				pay_basis: 'hourly',
+				hourly_wage: 1100,
+			},
+			{ actorId: 9, now: NOW }
+		);
+
+		expect(outcome.ok).toBe(true);
+		if (!outcome.ok) throw new Error(outcome.message);
+		expect(outcome.agreement_id).toBe(101);
+		const predecessor = state.canonical.find(
+			(row) => Number(row.id) === AGREEMENT_ID
+		);
+		expect(predecessor?.effective_to).toBe('2026-11-30');
+		expect(Number(predecessor?.employer_cost)).toBe(26000);
+		const successor = state.canonical.find((row) => Number(row.id) === 101);
+		expect(Number(successor?.hourly_wage)).toBe(1100);
 	});
 });

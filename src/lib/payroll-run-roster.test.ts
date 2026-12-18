@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+	buildFrozenPayrollRunRosterReview,
 	buildPayrollRunRoster,
+	buildPayrollRunRosterReview,
 	freezePayrollRunMembers,
+	payrollRunPayStream,
 	loadFrozenPayrollRunRoster,
 	loadPayrollRunRoster,
 	normalizePayrollRunMonth,
@@ -44,6 +47,8 @@ function profile(
 		is_active: 1,
 		gross_salary: 30_000,
 		salary_type: 'monthly',
+		pay_basis: 'monthly',
+		monthly_earnings: 30_000,
 		...overrides,
 	};
 }
@@ -443,6 +448,27 @@ describe('Salary Profile selection', () => {
 		expect(member.salary_ctc_source).toBe('gross_salary');
 	});
 
+	it('includes a Deputation employee without an agreement as missing-profile', () => {
+		const roster = build({
+			employees: [
+				employee({
+					id: 77,
+					employee_id: 'EMP-077',
+					name: 'Deputed Person',
+					employee_type: 'Deputation',
+					joining_date: '2026-01-01',
+				}),
+			],
+		});
+
+		expect(roster.members).toHaveLength(1);
+		expect(roster.members[0]).toMatchObject({
+			employee_id: 77,
+			name: 'Deputed Person',
+			salary_issue: 'salary_profile_missing',
+		});
+	});
+
 	it('does not let a future agreement fill an uncovered historical anchor', () => {
 		const member = onlyMember(
 			build({
@@ -492,6 +518,56 @@ describe('Salary Profile selection', () => {
 		expect(member.salary_profile).not.toBeNull();
 		expect(member.salary_issue).toBe('salary_ctc_missing');
 		expect(member.salary_ctc_source).toBe('none');
+		// Explicit terms price the month even when legacy CTC fields are empty:
+		// the CTC issue stays disclosed for cost reporting, but pay-terms
+		// readiness is complete (#514).
+		expect(member.pay_terms_issue).toBeNull();
+	});
+
+	it('reports a CTC-only agreement as missing explicit Pay Basis terms (#514)', () => {
+		const member = onlyMember(
+			build({
+				employees: [employee()],
+				canonical_profiles: [
+					profile({
+						pay_basis: null,
+						monthly_earnings: null,
+						hourly_wage: null,
+					}),
+				],
+			})
+		);
+
+		expect(member.salary_issue).toBeNull();
+		expect(member.pay_terms_issue).toBe('pay_basis_missing');
+	});
+
+	it('names the missing explicit amount and conflicting terms per basis (#514)', () => {
+		const monthly = onlyMember(
+			build({
+				employees: [employee()],
+				canonical_profiles: [profile({ monthly_earnings: null })],
+			})
+		);
+		expect(monthly.pay_terms_issue).toBe('monthly_earnings_missing');
+
+		const hourly = onlyMember(
+			build({
+				employees: [employee()],
+				canonical_profiles: [
+					profile({ pay_basis: 'hourly', monthly_earnings: null }),
+				],
+			})
+		);
+		expect(hourly.pay_terms_issue).toBe('hourly_wage_missing');
+
+		const conflicting = onlyMember(
+			build({
+				employees: [employee()],
+				canonical_profiles: [profile({ hourly_wage: 200 })],
+			})
+		);
+		expect(conflicting.pay_terms_issue).toBe('pay_basis_conflicting');
 	});
 
 	it('reports an invalid canonical CTC instead of falling through to legacy gross', () => {
@@ -760,7 +836,21 @@ describe('freezePayrollRunMembers', () => {
 		);
 	});
 
-	it('refuses a covering agreement with no usable CTC, not as an employment problem', () => {
+	it('refuses a covering agreement without explicit pay terms, not as an employment problem (#514)', () => {
+		const roster = build({
+			employees: [employee()],
+			canonical_profiles: [
+				profile({ pay_basis: null, monthly_earnings: null, hourly_wage: null }),
+			],
+		});
+
+		expect(() => freezePayrollRunMembers(roster)).toThrow(
+			/Asha Rao \(EMP-1\).*without explicit pay terms/s
+		);
+		expect(() => freezePayrollRunMembers(roster)).not.toThrow(/employment/i);
+	});
+
+	it('freezes an explicit-terms agreement even when its legacy CTC fields are empty (#514)', () => {
 		const roster = build({
 			employees: [employee()],
 			canonical_profiles: [
@@ -768,10 +858,7 @@ describe('freezePayrollRunMembers', () => {
 			],
 		});
 
-		expect(() => freezePayrollRunMembers(roster)).toThrow(
-			/Asha Rao \(EMP-1\).*no monthly CTC/s
-		);
-		expect(() => freezePayrollRunMembers(roster)).not.toThrow(/employment/i);
+		expect(() => freezePayrollRunMembers(roster)).not.toThrow();
 	});
 });
 
@@ -1281,5 +1368,344 @@ describe('loadPayrollRunRoster', () => {
 			call.sql.includes('FROM logged_activity_assignments')
 		);
 		expect(assignmentCall?.params).toEqual([2, 2]);
+	});
+});
+
+describe('payroll run roster review (issue #506)', () => {
+	it('derives the pay stream from Salary Type, never Employee Type', () => {
+		expect(payrollRunPayStream('contract')).toBe('contract');
+		expect(payrollRunPayStream('Contract')).toBe('contract');
+		expect(payrollRunPayStream('monthly')).toBe('payroll');
+		expect(payrollRunPayStream('hourly')).toBe('payroll');
+		expect(payrollRunPayStream(null)).toBe('unresolved');
+	});
+
+	it('shows mixed streams, joining and leaving partial months in one whole-month review', () => {
+		const built = build({
+			employees: [
+				employee({ id: 1, employee_id: 'EMP-1', name: 'Asha Rao' }),
+				employee({
+					id: 2,
+					employee_id: 'EMP-2',
+					name: 'Ravi Kumar',
+					// Employee Type says Payroll; the contract Salary Type decides.
+					employee_type: 'Payroll',
+					joining_date: '2026-10-12',
+				}),
+				employee({
+					id: 3,
+					employee_id: 'EMP-3',
+					name: 'Meera Nair',
+					// Employee Type says Contract; the monthly Salary Type decides.
+					employee_type: 'Contract',
+					joining_date: '2020-01-01',
+					exit_date: '2026-10-18',
+					status: 'inactive',
+				}),
+			],
+			canonical_profiles: [
+				profile({ id: 10, employee_id: 1 }),
+				profile({
+					id: 20,
+					employee_id: 2,
+					salary_type: 'contract',
+					effective_from: '2026-10-01',
+				}),
+				profile({ id: 30, employee_id: 3 }),
+			],
+		});
+
+		const review = buildPayrollRunRosterReview(built, [1]);
+		const byId = new Map(review.members.map((m) => [m.employee_id, m]));
+
+		expect(review.stream_counts).toEqual({
+			payroll: 2,
+			contract: 1,
+			unresolved: 0,
+		});
+		expect(review.partial_month_count).toBe(2);
+		expect(byId.get(1)).toMatchObject({
+			pay_stream: 'payroll',
+			partial_month: false,
+			joined_in_month: false,
+			left_in_month: false,
+			employment_start: '2026-01-05',
+			has_slip: true,
+			blockers: [],
+		});
+		expect(byId.get(2)).toMatchObject({
+			pay_stream: 'contract',
+			salary_type: 'contract',
+			partial_month: true,
+			joined_in_month: true,
+			left_in_month: false,
+			employment_start: '2026-10-12',
+			has_slip: false,
+		});
+		expect(byId.get(3)).toMatchObject({
+			pay_stream: 'payroll',
+			partial_month: true,
+			joined_in_month: false,
+			left_in_month: true,
+			employment_end: '2026-10-18',
+		});
+		// Ready members without a slip are named; the slipped member is not.
+		expect(review.blockers.map((b) => `${b.name}:${b.code}`)).toEqual([
+			'Ravi Kumar:missing_slip',
+			'Meera Nair:missing_slip',
+		]);
+		expect(review.blockers[0].action).toMatch(/Generate a Payroll Slip/);
+	});
+
+	it('names missing and conflicting agreements with corrective actions across both streams', () => {
+		const built = build({
+			employees: [
+				employee({ id: 1, employee_id: 'EMP-1', name: 'Asha Rao' }),
+				employee({
+					id: 2,
+					employee_id: 'EMP-2',
+					name: 'Kabir Shah',
+					employee_type: 'Contract',
+				}),
+				employee({
+					id: 3,
+					employee_id: 'EMP-3',
+					name: 'Tara Menon',
+					employee_type: 'Contract',
+				}),
+			],
+			canonical_profiles: [
+				profile({ id: 10, employee_id: 1 }),
+				profile({ id: 11, employee_id: 1, effective_from: '2026-04-01' }),
+				profile({
+					id: 30,
+					employee_id: 3,
+					salary_type: 'contract',
+					effective_from: '2026-01-01',
+				}),
+			],
+		});
+
+		const review = buildPayrollRunRosterReview(built, []);
+		const blockerFor = (name: string) =>
+			review.blockers.filter((b) => b.name === name);
+
+		expect(review.stream_counts).toEqual({
+			payroll: 0,
+			contract: 1,
+			unresolved: 2,
+		});
+		// Ambiguous (Payroll-side) agreement: no stream is claimed, ids named.
+		expect(blockerFor('Asha Rao')).toMatchObject([
+			{
+				code: 'salary_profile_ambiguous',
+				pay_stream: 'unresolved',
+			},
+		]);
+		expect(blockerFor('Asha Rao')[0].message).toContain('10, 11');
+		expect(blockerFor('Asha Rao')[0].action).toMatch(/exactly one/);
+		// Missing agreement: named, with the corrective action, never hidden
+		// behind an Unresolved stream or the other stream's filter.
+		expect(blockerFor('Kabir Shah')).toMatchObject([
+			{ code: 'salary_profile_missing', pay_stream: 'unresolved' },
+		]);
+		expect(blockerFor('Kabir Shah')[0].action).toMatch(/Salary Profile/);
+		expect(blockerFor('Kabir Shah')[0].action).toMatch(/2026-10-01/);
+		// The ready Contract member appears in the same whole-month list.
+		expect(blockerFor('Tara Menon')).toMatchObject([
+			{ code: 'missing_slip', pay_stream: 'contract' },
+		]);
+	});
+
+	it('names unpriced agreements by Salary Profile id with corrective actions', () => {
+		const built = build({
+			employees: [
+				employee({ id: 1, employee_id: 'EMP-1', name: 'Asha Rao' }),
+				employee({
+					id: 2,
+					employee_id: 'EMP-2',
+					name: 'Ravi Kumar',
+					employee_type: 'Contract',
+				}),
+			],
+			canonical_profiles: [
+				profile({
+					id: 10,
+					employee_id: 1,
+					employer_cost: null,
+					gross_salary: null,
+					gross: null,
+					pay_basis: null,
+					monthly_earnings: null,
+					hourly_wage: null,
+				}),
+				profile({
+					id: 20,
+					employee_id: 2,
+					salary_type: 'contract',
+					employer_cost: -1,
+					monthly_earnings: null,
+				}),
+			],
+		});
+
+		const review = buildPayrollRunRosterReview(built, [1, 2]);
+
+		expect(review.members[0]).toMatchObject({
+			pay_stream: 'payroll',
+			profile_id: 10,
+		});
+		// #514: payroll readiness names the missing explicit Pay Basis terms,
+		// never the legacy CTC fields generation no longer consults.
+		expect(review.blockers).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					name: 'Asha Rao',
+					code: 'pay_basis_missing',
+				}),
+				expect.objectContaining({
+					name: 'Ravi Kumar',
+					code: 'monthly_earnings_missing',
+					pay_stream: 'contract',
+				}),
+			])
+		);
+		expect(
+			review.blockers.find((b) => b.code === 'pay_basis_missing')?.action
+		).toContain('Salary Profile 10');
+		expect(
+			review.blockers.find((b) => b.code === 'monthly_earnings_missing')?.action
+		).toContain('Salary Profile 20');
+	});
+
+	it('names employment-date problems with corrective actions and does not also demand a slip', () => {
+		const missingDates = build({
+			employees: [employee({ joining_date: null, hire_date: null })],
+			canonical_profiles: [profile()],
+		});
+		const missingReview = buildPayrollRunRosterReview(missingDates, []);
+		expect(missingReview.blockers.map((b) => b.code)).toEqual([
+			'employment_dates_missing',
+		]);
+		expect(missingReview.blockers[0].action).toMatch(/joining/i);
+
+		const inverted = build({
+			employees: [
+				employee({ joining_date: '2026-10-20', exit_date: '2026-10-01' }),
+			],
+			canonical_profiles: [profile()],
+		});
+		const invertedReview = buildPayrollRunRosterReview(inverted, []);
+		expect(invertedReview.blockers.map((b) => b.code)).toContain(
+			'employment_dates_invalid'
+		);
+
+		const workOutside = build({
+			employees: [employee({ joining_date: '2026-10-10' })],
+			canonical_profiles: [profile()],
+			assignments: [assignment()],
+		});
+		const workReview = buildPayrollRunRosterReview(workOutside, []);
+		expect(workReview.blockers.map((b) => b.code)).toContain(
+			'work_outside_employment'
+		);
+		expect(workReview.blockers[0].action).toMatch(/Logged Hours/);
+	});
+
+	it('names the missing exit date on an inactive employee with a known start', () => {
+		const roster = build({
+			employees: [
+				employee({
+					status: 'inactive',
+					joining_date: '2026-10-01',
+					exit_date: null,
+				}),
+			],
+			canonical_profiles: [profile()],
+		});
+
+		const review = buildPayrollRunRosterReview(roster, []);
+
+		expect(review.blockers).toEqual([
+			expect.objectContaining({
+				code: 'employment_dates_missing',
+				message: 'Employment end date is missing',
+			}),
+		]);
+		expect(review.blockers[0].action).toMatch(/exit date/i);
+	});
+
+	it('reviews a frozen roster from the snapshot alone, preserving dates and streams', () => {
+		const built = build({
+			employees: [
+				employee({ id: 1, employee_id: 'EMP-1', name: 'Asha Rao' }),
+				employee({
+					id: 2,
+					employee_id: 'EMP-2',
+					name: 'Ravi Kumar',
+					employee_type: 'Contract',
+					joining_date: '2026-10-12',
+				}),
+			],
+			canonical_profiles: [
+				profile({ id: 10, employee_id: 1 }),
+				profile({
+					id: 20,
+					employee_id: 2,
+					salary_type: 'contract',
+					effective_from: '2026-10-01',
+				}),
+			],
+		});
+		const frozen = {
+			run_id: 7,
+			month: '2026-10-01',
+			version: 2,
+			frozen_at: '2026-11-01 09:00:00',
+			members: freezePayrollRunMembers(built),
+		};
+
+		const review = buildFrozenPayrollRunRosterReview(frozen, [2]);
+		const byId = new Map(review.members.map((m) => [m.employee_id, m]));
+
+		expect(review.stream_counts).toEqual({
+			payroll: 1,
+			contract: 1,
+			unresolved: 0,
+		});
+		expect(byId.get(2)).toMatchObject({
+			name: 'Ravi Kumar',
+			pay_stream: 'contract',
+			salary_type: 'contract',
+			profile_id: 20,
+			employment_start: '2026-10-12',
+			partial_month: true,
+			joined_in_month: true,
+			has_slip: true,
+			blockers: [],
+		});
+		// Frozen review carries no mutable Salary Profile money.
+		expect(byId.get(2)).not.toHaveProperty('salary_profile');
+		expect(byId.get(1)?.blockers).toMatchObject([{ code: 'missing_slip' }]);
+
+		// A later live roster that would exclude Ravi cannot rewrite history:
+		// the frozen review is built only from the snapshot above.
+		const liveLater = build({
+			employees: [
+				employee({
+					id: 2,
+					employee_id: 'EMP-2',
+					name: 'Ravi Kumar',
+					joining_date: '2026-11-03',
+				}),
+			],
+			canonical_profiles: [
+				profile({ id: 20, employee_id: 2, effective_from: '2026-10-01' }),
+			],
+		});
+		expect(liveLater.members).toEqual([]);
+		expect(buildFrozenPayrollRunRosterReview(frozen, [2]).members).toEqual(
+			review.members
+		);
 	});
 });

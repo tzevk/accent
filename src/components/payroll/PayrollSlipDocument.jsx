@@ -1,5 +1,16 @@
 import { formatDateNumeric, formatMonth } from '@/lib/format';
-import { normalizedSlipFigures } from '@/lib/payroll';
+import {
+	normalizedSlipFigures,
+	recordedSlipComponents,
+	slipAbsentDaysLabel,
+	tdsRoundingDetail,
+} from '@/lib/payroll';
+
+/** A recorded component amount at two decimals; zero/absent prints blank. */
+const slipAmount = (v) => {
+	const n = Number(v);
+	return Number.isFinite(n) && n !== 0 ? n.toFixed(2) : '';
+};
 
 /**
  * What the document says when the slip's salary history cannot establish a
@@ -26,25 +37,38 @@ export default function PayrollSlipDocument({ slip }) {
 	// GROSS / DEDUCTION / NET come from the shared derivation, so this document
 	// prints the numbers the slips listing and the PDFs report. The cells used to
 	// print the stored DECIMAL strings, so keep two decimals to hold the same
-	// characters on screen.
-	const { gross, deductions, net } = normalizedSlipFigures(slip);
+	// characters on screen. Every component row below reads the one recorded-
+	// components derivation (#513): stored PT verbatim, the snapshot's
+	// overtime amount and recoveries split, the signed adjustment
+	// line, and employer costs — the figures the PDFs and Excel print.
+	const figures = normalizedSlipFigures(slip);
+	const components = recordedSlipComponents(slip, { figures });
+	const { gross, deductionsTotal: deductions, net } = components;
+	const tdsRounding = tdsRoundingDetail(slip);
+	const lwfAmount = components.deductions.find((d) => d.code === 'lwf')?.amount;
+	// Recorded basis earnings (#509): hourly regular pay / single-component
+	// monthly earnings have no industry head column, so the document prints
+	// the recorded-components line itself.
+	const basisEarning = (code) =>
+		components.earnings.find((row) => row.code === code);
+	const hourlyRegular = basisEarning('hourly_regular');
+	const monthlyEarningsLine = basisEarning('monthly_earnings');
 	const salaryNotice = SALARY_CONTEXT_NOTICE[slip.salary_context?.state] ?? '';
 
 	return (
 		<div
-			className="border-2 rounded overflow-hidden"
+			className="min-w-[740px] overflow-hidden rounded-md border-2 bg-[#ffffff] text-[#17121a] [color-scheme:light] [overflow-wrap:anywhere] print:min-w-0"
 			style={{ borderColor: '#64126D' }}
 		>
 			{/* Company Header Banner */}
 			<div
 				className="flex items-center"
 				style={{
-					background:
-						'linear-gradient(135deg, #64126D 0%, #86288F 50%, #86288F 100%)',
+					background: '#64126D',
 					padding: '14px 20px',
 				}}
 			>
-				<div className="w-[80px] mr-4 bg-white rounded-md p-1.5">
+				<div className="w-[80px] mr-4 bg-[#ffffff] rounded-md p-1.5">
 					<img
 						src="/accent-logo.png"
 						alt="Accent Logo"
@@ -52,7 +76,7 @@ export default function PayrollSlipDocument({ slip }) {
 					/>
 				</div>
 				<div className="flex-1 text-center">
-					<h1 className="text-[20px] font-extrabold text-white tracking-wide">
+					<h1 className="text-[20px] font-extrabold text-white">
 						ACCENT TECHNO SOLUTIONS PVT LTD
 					</h1>
 					<p className="text-[10px] text-purple-200 font-medium leading-relaxed">
@@ -69,9 +93,9 @@ export default function PayrollSlipDocument({ slip }) {
 
 			{/* Month Title Bar */}
 			<div
-				className="px-3 py-1.5 font-bold text-center text-xs tracking-wide"
+				className="px-3 py-1.5 font-bold text-center text-xs"
 				style={{
-					background: 'linear-gradient(90deg, #f3e5f5, #e1bee7, #f3e5f5)',
+					background: '#f3e5f5',
 					color: '#64126D',
 					borderBottom: '2px solid #64126D',
 				}}
@@ -94,7 +118,7 @@ export default function PayrollSlipDocument({ slip }) {
 			)}
 
 			{/* Employee Info Table */}
-			<table className="w-full border-collapse text-[11px]">
+			<table className="w-full border-collapse text-xs">
 				<colgroup>
 					<col style={{ width: '12%' }} />
 					<col style={{ width: '15%' }} />
@@ -118,7 +142,7 @@ export default function PayrollSlipDocument({ slip }) {
 							NAME :
 						</td>
 						<td
-							className="px-2 py-1.5 bg-white"
+							className="px-2 py-1.5 bg-[#ffffff]"
 							style={{ border: '1px solid #d8b4fe' }}
 						>
 							{slip.employee_name || ''}
@@ -134,7 +158,7 @@ export default function PayrollSlipDocument({ slip }) {
 							DESIGNATION :
 						</td>
 						<td
-							className="px-2 py-1.5 bg-white"
+							className="px-2 py-1.5 bg-[#ffffff]"
 							style={{ border: '1px solid #d8b4fe' }}
 						>
 							{slip.designation || slip.position || ''}
@@ -150,7 +174,7 @@ export default function PayrollSlipDocument({ slip }) {
 							TOTAL DAYS :
 						</td>
 						<td
-							className="px-2 py-1.5 bg-white"
+							className="px-2 py-1.5 bg-[#ffffff]"
 							style={{ border: '1px solid #d8b4fe' }}
 						>
 							{slip.standard_working_days || ''}
@@ -166,7 +190,7 @@ export default function PayrollSlipDocument({ slip }) {
 							TOTAL PAID LEAVES :
 						</td>
 						<td
-							className="px-2 py-1.5 bg-white"
+							className="px-2 py-1.5 bg-[#ffffff]"
 							style={{ border: '1px solid #d8b4fe' }}
 						>
 							{slip.pl_total || 21}
@@ -184,7 +208,7 @@ export default function PayrollSlipDocument({ slip }) {
 							DEPARTMENT :
 						</td>
 						<td
-							className="px-2 py-1.5 bg-white"
+							className="px-2 py-1.5 bg-[#ffffff]"
 							style={{ border: '1px solid #d8b4fe' }}
 						>
 							{slip.department || ''}
@@ -200,7 +224,7 @@ export default function PayrollSlipDocument({ slip }) {
 							DATE OF JOINING :
 						</td>
 						<td
-							className="px-2 py-1.5 bg-white"
+							className="px-2 py-1.5 bg-[#ffffff]"
 							style={{ border: '1px solid #d8b4fe' }}
 						>
 							{slip.joining_date ? formatDateNumeric(slip.joining_date) : ''}
@@ -216,7 +240,7 @@ export default function PayrollSlipDocument({ slip }) {
 							PRESENT DAYS :
 						</td>
 						<td
-							className="px-2 py-1.5 bg-white"
+							className="px-2 py-1.5 bg-[#ffffff]"
 							style={{ border: '1px solid #d8b4fe' }}
 						>
 							{slip.payable_days || ''}
@@ -232,7 +256,7 @@ export default function PayrollSlipDocument({ slip }) {
 							PL USED :
 						</td>
 						<td
-							className="px-2 py-1.5 bg-white"
+							className="px-2 py-1.5 bg-[#ffffff]"
 							style={{ border: '1px solid #d8b4fe' }}
 						>
 							{slip.pl_used || 0}
@@ -250,7 +274,7 @@ export default function PayrollSlipDocument({ slip }) {
 							PF NUMBER :
 						</td>
 						<td
-							className="px-2 py-1.5 bg-white"
+							className="px-2 py-1.5 bg-[#ffffff]"
 							style={{ border: '1px solid #d8b4fe' }}
 						>
 							{slip.pf_number || ''}
@@ -266,7 +290,7 @@ export default function PayrollSlipDocument({ slip }) {
 							ESIC NUMBER :
 						</td>
 						<td
-							className="px-2 py-1.5 bg-white"
+							className="px-2 py-1.5 bg-[#ffffff]"
 							style={{ border: '1px solid #d8b4fe' }}
 						>
 							{slip.esic_number || ''}
@@ -282,15 +306,10 @@ export default function PayrollSlipDocument({ slip }) {
 							ABSENT DAYS :
 						</td>
 						<td
-							className="px-2 py-1.5 bg-white"
+							className="px-2 py-1.5 bg-[#ffffff]"
 							style={{ border: '1px solid #d8b4fe' }}
 						>
-							{slip.standard_working_days && slip.payable_days
-								? (
-										parseFloat(slip.standard_working_days) -
-										parseFloat(slip.payable_days)
-									).toFixed(1)
-								: slip.lop_days || '0.0'}
+							{slipAbsentDaysLabel(slip)}
 						</td>
 						<td
 							className="px-2 py-1.5 font-bold text-[10px]"
@@ -303,7 +322,7 @@ export default function PayrollSlipDocument({ slip }) {
 							BALANCE :
 						</td>
 						<td
-							className="px-2 py-1.5 bg-white"
+							className="px-2 py-1.5 bg-[#ffffff]"
 							style={{ border: '1px solid #d8b4fe' }}
 						>
 							{slip.pl_balance ?? 21 - (slip.pl_used || 0)}
@@ -321,7 +340,7 @@ export default function PayrollSlipDocument({ slip }) {
 							UAN NUMBER :
 						</td>
 						<td
-							className="px-2 py-1.5 bg-white"
+							className="px-2 py-1.5 bg-[#ffffff]"
 							style={{ border: '1px solid #d8b4fe' }}
 						>
 							{slip.uan_number || ''}
@@ -337,7 +356,7 @@ export default function PayrollSlipDocument({ slip }) {
 							PAN NO :
 						</td>
 						<td
-							className="px-2 py-1.5 bg-white"
+							className="px-2 py-1.5 bg-[#ffffff]"
 							style={{ border: '1px solid #d8b4fe' }}
 						>
 							{slip.pan_number || ''}
@@ -353,7 +372,7 @@ export default function PayrollSlipDocument({ slip }) {
 							PAYMENT MODE :
 						</td>
 						<td
-							className="px-2 py-1.5 bg-white"
+							className="px-2 py-1.5 bg-[#ffffff]"
 							style={{ border: '1px solid #d8b4fe' }}
 							colSpan={3}
 						>
@@ -373,7 +392,7 @@ export default function PayrollSlipDocument({ slip }) {
 							CTC :
 						</td>
 						<td
-							className="px-2 py-1.5 bg-white"
+							className="px-2 py-1.5 bg-[#ffffff]"
 							style={{ border: '1px solid #d8b4fe' }}
 						>
 							{slip.ctc_used || ''}
@@ -389,7 +408,7 @@ export default function PayrollSlipDocument({ slip }) {
 							BASIS HOURS :
 						</td>
 						<td
-							className="px-2 py-1.5 bg-white"
+							className="px-2 py-1.5 bg-[#ffffff]"
 							style={{ border: '1px solid #d8b4fe' }}
 						>
 							{slip.basis_hours || ''}
@@ -405,7 +424,7 @@ export default function PayrollSlipDocument({ slip }) {
 							HOURS LOGGED :
 						</td>
 						<td
-							className="px-2 py-1.5 bg-white"
+							className="px-2 py-1.5 bg-[#ffffff]"
 							style={{ border: '1px solid #d8b4fe' }}
 						>
 							{slip.logged_hours || ''}
@@ -421,7 +440,7 @@ export default function PayrollSlipDocument({ slip }) {
 							HOURLY RATE :
 						</td>
 						<td
-							className="px-2 py-1.5 bg-white"
+							className="px-2 py-1.5 bg-[#ffffff]"
 							style={{ border: '1px solid #d8b4fe' }}
 						>
 							{slip.hourly_rate || ''}
@@ -431,7 +450,7 @@ export default function PayrollSlipDocument({ slip }) {
 			</table>
 
 			{/* Earnings & Deductions Table */}
-			<table className="w-full border-collapse text-[11px]">
+			<table className="w-full border-collapse text-xs">
 				<colgroup>
 					<col style={{ width: '25%' }} />
 					<col style={{ width: '12.5%' }} />
@@ -446,31 +465,31 @@ export default function PayrollSlipDocument({ slip }) {
 						}}
 					>
 						<th
-							className="px-2 py-1.5 text-white text-[11px] tracking-wide"
+							className="px-2 py-1.5 text-white text-xs"
 							style={{ border: '1px solid #a855f7' }}
 						>
 							DESCRIPTION
 						</th>
 						<th
-							className="px-2 py-1.5 text-white text-[11px] tracking-wide"
+							className="px-2 py-1.5 text-white text-xs"
 							style={{ border: '1px solid #a855f7' }}
 						>
 							GROSS
 						</th>
 						<th
-							className="px-2 py-1.5 text-white text-[11px] tracking-wide"
+							className="px-2 py-1.5 text-white text-xs"
 							style={{ border: '1px solid #a855f7' }}
 						>
 							EARNING
 						</th>
 						<th
-							className="px-2 py-1.5 text-white text-[11px] tracking-wide"
+							className="px-2 py-1.5 text-white text-xs"
 							style={{ border: '1px solid #a855f7' }}
 						>
 							DESCRIPTION
 						</th>
 						<th
-							className="px-2 py-1.5 text-white text-[11px] tracking-wide"
+							className="px-2 py-1.5 text-white text-xs"
 							style={{ border: '1px solid #a855f7' }}
 						>
 							AMOUNT
@@ -478,6 +497,96 @@ export default function PayrollSlipDocument({ slip }) {
 					</tr>
 				</thead>
 				<tbody>
+					{hourlyRegular ? (
+						<tr>
+							<td
+								className="px-2 py-1"
+								style={{
+									border: '1px solid #e9d5ff',
+									background: '#f0fdf4',
+								}}
+							>
+								HOURLY REGULAR PAY
+							</td>
+							<td
+								className="px-2 py-1 text-right font-mono"
+								style={{
+									border: '1px solid #e9d5ff',
+									background: '#f0fdf4',
+								}}
+							>
+								{slipAmount(hourlyRegular.amount)}
+							</td>
+							<td
+								className="px-2 py-1 text-right font-mono"
+								style={{
+									border: '1px solid #e9d5ff',
+									background: '#f0fdf4',
+								}}
+							>
+								{slipAmount(hourlyRegular.amount)}
+							</td>
+							<td
+								className="px-2 py-1"
+								style={{
+									border: '1px solid #e9d5ff',
+									background: '#fef2f2',
+								}}
+							/>
+							<td
+								className="px-2 py-1 text-right font-mono"
+								style={{
+									border: '1px solid #e9d5ff',
+									background: '#fef2f2',
+								}}
+							/>
+						</tr>
+					) : null}
+					{monthlyEarningsLine ? (
+						<tr>
+							<td
+								className="px-2 py-1"
+								style={{
+									border: '1px solid #e9d5ff',
+									background: '#f0fdf4',
+								}}
+							>
+								MONTHLY EARNINGS
+							</td>
+							<td
+								className="px-2 py-1 text-right font-mono"
+								style={{
+									border: '1px solid #e9d5ff',
+									background: '#f0fdf4',
+								}}
+							>
+								{slipAmount(monthlyEarningsLine.amount)}
+							</td>
+							<td
+								className="px-2 py-1 text-right font-mono"
+								style={{
+									border: '1px solid #e9d5ff',
+									background: '#f0fdf4',
+								}}
+							>
+								{slipAmount(monthlyEarningsLine.amount)}
+							</td>
+							<td
+								className="px-2 py-1"
+								style={{
+									border: '1px solid #e9d5ff',
+									background: '#fef2f2',
+								}}
+							/>
+							<td
+								className="px-2 py-1 text-right font-mono"
+								style={{
+									border: '1px solid #e9d5ff',
+									background: '#fef2f2',
+								}}
+							/>
+						</tr>
+					) : null}
 					<tr>
 						<td
 							className="px-2 py-1"
@@ -616,7 +725,7 @@ export default function PayrollSlipDocument({ slip }) {
 								background: '#fef2f2',
 							}}
 						>
-							{slip.pt || ''}
+							{slipAmount(components.pt)}
 						</td>
 					</tr>
 					<tr>
@@ -663,7 +772,7 @@ export default function PayrollSlipDocument({ slip }) {
 								background: '#fff1f2',
 							}}
 						>
-							{slip.loan || ''}
+							{slipAmount(components.loanRecovery)}
 						</td>
 					</tr>
 					<tr>
@@ -710,7 +819,7 @@ export default function PayrollSlipDocument({ slip }) {
 								background: '#fef2f2',
 							}}
 						>
-							{slip.advance || ''}
+							{slipAmount(components.advanceDeduction)}
 						</td>
 					</tr>
 					<tr>
@@ -757,7 +866,14 @@ export default function PayrollSlipDocument({ slip }) {
 								background: '#fff1f2',
 							}}
 						>
-							{slip.tds || ''}
+							<div>{slip.tds || ''}</div>
+							{tdsRounding !== null &&
+								Math.abs(tdsRounding.unrounded - tdsRounding.applied) >=
+									0.005 && (
+									<div className="text-[8px] font-normal text-[#6b7280]">
+										calc {tdsRounding.unrounded.toFixed(2)}
+									</div>
+								)}
 						</td>
 					</tr>
 					<tr>
@@ -871,7 +987,7 @@ export default function PayrollSlipDocument({ slip }) {
 								background: '#f0fdf4',
 							}}
 						>
-							{slip.ot_rate || ''}
+							{slipAmount(components.overtimeAmount)}
 						</td>
 						<td
 							className="px-2 py-1 text-right font-mono"
@@ -880,7 +996,7 @@ export default function PayrollSlipDocument({ slip }) {
 								background: '#f0fdf4',
 							}}
 						>
-							{slip.ot_rate || ''}
+							{slipAmount(components.overtimeAmount)}
 						</td>
 						<td
 							className="px-2 py-1"
@@ -939,6 +1055,94 @@ export default function PayrollSlipDocument({ slip }) {
 								background: '#fff1f2',
 							}}
 						></td>
+					</tr>
+					<tr>
+						<td
+							className="px-2 py-1"
+							style={{
+								border: '1px solid #e9d5ff',
+								background: '#f0fdf4',
+							}}
+						>
+							ADJUSTMENTS
+						</td>
+						<td
+							className="px-2 py-1 text-right font-mono"
+							style={{
+								border: '1px solid #e9d5ff',
+								background: '#f0fdf4',
+							}}
+						>
+							{slipAmount(components.adjustmentAmount)}
+						</td>
+						<td
+							className="px-2 py-1 text-right font-mono"
+							style={{
+								border: '1px solid #e9d5ff',
+								background: '#f0fdf4',
+							}}
+						>
+							{slipAmount(components.adjustmentAmount)}
+						</td>
+						<td
+							className="px-2 py-1"
+							style={{
+								border: '1px solid #e9d5ff',
+								background: '#fef2f2',
+							}}
+						>
+							LABOUR WELFARE FUND
+						</td>
+						<td
+							className="px-2 py-1 text-right font-mono"
+							style={{
+								border: '1px solid #e9d5ff',
+								background: '#fef2f2',
+							}}
+						>
+							{slipAmount(lwfAmount)}
+						</td>
+					</tr>
+					<tr>
+						<td
+							className="px-2 py-1"
+							style={{
+								border: '1px solid #e9d5ff',
+								background: '#ecfdf5',
+							}}
+						></td>
+						<td
+							className="px-2 py-1 text-right font-mono"
+							style={{
+								border: '1px solid #e9d5ff',
+								background: '#ecfdf5',
+							}}
+						></td>
+						<td
+							className="px-2 py-1 text-right font-mono"
+							style={{
+								border: '1px solid #e9d5ff',
+								background: '#ecfdf5',
+							}}
+						></td>
+						<td
+							className="px-2 py-1"
+							style={{
+								border: '1px solid #e9d5ff',
+								background: '#fff1f2',
+							}}
+						>
+							OTHER DEDUCTIONS
+						</td>
+						<td
+							className="px-2 py-1 text-right font-mono"
+							style={{
+								border: '1px solid #e9d5ff',
+								background: '#fff1f2',
+							}}
+						>
+							{slipAmount(components.otherDeductions)}
+						</td>
 					</tr>
 					{/* Totals Row */}
 					<tr
@@ -1005,7 +1209,7 @@ export default function PayrollSlipDocument({ slip }) {
 							colSpan={3}
 						></td>
 						<td
-							className="px-2 py-2 text-white font-extrabold text-[12px] tracking-wide"
+							className="px-2 py-2 text-white font-extrabold text-[12px]"
 							style={{ border: '1px solid #a855f7' }}
 						>
 							NET SALARY PAYABLE
@@ -1015,6 +1219,58 @@ export default function PayrollSlipDocument({ slip }) {
 							style={{ border: '1px solid #a855f7' }}
 						>
 							{net.toFixed(2)}
+						</td>
+					</tr>
+				</tbody>
+			</table>
+
+			{/* Employer costs row — recorded employer contributions and cost. */}
+			<table className="w-full border-collapse text-xs">
+				<tbody>
+					<tr
+						style={{
+							background: 'linear-gradient(135deg, #64126D, #86288F)',
+						}}
+					>
+						<td
+							className="px-2 py-1.5 text-white"
+							style={{ border: '1px solid #a855f7' }}
+							colSpan={3}
+						></td>
+						<td
+							className="px-2 py-1.5 text-white font-bold text-xs"
+							style={{ border: '1px solid #a855f7' }}
+						>
+							EMPLOYER CONTRIBUTION
+						</td>
+						<td
+							className="px-2 py-1.5 text-right text-white font-bold text-[12px] font-mono"
+							style={{ border: '1px solid #a855f7' }}
+						>
+							{slipAmount(components.totalEmployerContributions)}
+						</td>
+					</tr>
+					<tr
+						style={{
+							background: 'linear-gradient(135deg, #64126D, #86288F)',
+						}}
+					>
+						<td
+							className="px-2 py-1.5 text-white"
+							style={{ border: '1px solid #a855f7' }}
+							colSpan={3}
+						></td>
+						<td
+							className="px-2 py-1.5 text-white font-bold text-xs"
+							style={{ border: '1px solid #a855f7' }}
+						>
+							EMPLOYER COST
+						</td>
+						<td
+							className="px-2 py-1.5 text-right text-white font-bold text-[12px] font-mono"
+							style={{ border: '1px solid #a855f7' }}
+						>
+							{slipAmount(components.employerCost)}
 						</td>
 					</tr>
 				</tbody>

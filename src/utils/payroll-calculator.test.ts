@@ -8,10 +8,20 @@ vi.mock('@/utils/database', () => ({
 vi.mock('@/lib/payroll-run-roster', () => ({
 	loadPayrollRunRoster: vi.fn(),
 	loadFrozenPayrollRunRoster: vi.fn(),
+	// payroll-run.js imports the roster-review builders; this suite never calls
+	// them, but the module must still load under this mock.
+	buildPayrollRunRosterReview: vi.fn(),
+	buildFrozenPayrollRunRosterReview: vi.fn(),
 }));
 vi.mock('@/lib/salary-profile-store', () => ({
 	lockSalaryEmployees: vi.fn(),
 	recordSalaryAgreementUse: vi.fn(),
+}));
+vi.mock('@/server/payroll-time', () => ({
+	loadPayrollTime: vi.fn(),
+}));
+vi.mock('@/server/client-deployments', () => ({
+	readClientDeploymentForMonth: vi.fn(),
 }));
 
 // Static imports after mock
@@ -21,6 +31,8 @@ import {
 	lockSalaryEmployees,
 	recordSalaryAgreementUse,
 } from '@/lib/salary-profile-store';
+import { loadPayrollTime } from '@/server/payroll-time';
+import { readClientDeploymentForMonth } from '@/server/client-deployments';
 import {
 	PayrollGenerationError,
 	calculateEmployeePayroll,
@@ -30,8 +42,78 @@ import {
 	generatePayrollSlipsBatch,
 	getEffectivePayrollSchedule,
 	payrollGenerationRefusal,
+	payrollToParams,
 } from '@/utils/payroll-calculator';
 import PAYROLL_CONFIG from '@/utils/payroll-config';
+
+/**
+ * Classified payroll time for a whole month: Sundays are weekly offs and
+ * every working day carries 480 project minutes with a present mark, the
+ * same evidence the Timesheet Report loader returns for a reviewed month.
+ */
+function syntheticPayrollTime(
+	month: string,
+	overridesByDate: Record<string, Record<string, unknown>> = {}
+) {
+	const monthKey = month.slice(0, 7);
+	const [year, monthNumber] = monthKey.split('-').map(Number);
+	const lastDay = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
+	const days = Array.from({ length: lastDay }, (_, index) => {
+		const date = `${monthKey}-${String(index + 1).padStart(2, '0')}`;
+		const weekday = new Date(
+			Date.UTC(year, monthNumber - 1, index + 1)
+		).getUTCDay();
+		const working = weekday !== 0;
+		return {
+			date,
+			weekday: String(weekday),
+			day_type: working ? 'working' : 'weekly_off',
+			attendance_status: working ? 'P' : null,
+			leave_days: 0,
+			source: working ? 'project' : 'non_working',
+			minutes: working ? 480 : 0,
+			candidate_minutes: null,
+			regular_minutes: working ? 480 : 0,
+			overtime_minutes: 0,
+			evidence: {
+				attendance: null,
+				projects: working
+					? [
+							{
+								project_code: 'P1',
+								project_name: 'Project',
+								activity_name: 'Work',
+								minutes: 480,
+							},
+						]
+					: [],
+				employment_start: null,
+				employment_end: null,
+			},
+			confirmation: null,
+			confirmation_state: 'none',
+			blocker: null,
+			input_fingerprint: `fp-${date}`,
+			...(overridesByDate[date] ?? {}),
+		};
+	});
+	return {
+		month: monthKey,
+		days,
+		employment: { start: '2026-01-01', end: null, invalid: false },
+		blockers: [],
+	};
+}
+
+beforeEach(() => {
+	vi.mocked(loadPayrollTime).mockImplementation(
+		async (_employeeId: unknown, month: string) => syntheticPayrollTime(month)
+	);
+	// No Client Deployment by default (#520): regular generation tests price
+	// as regular months, and the read never reaches the db doubles below,
+	// whose `query` spy would otherwise record it as a slip insert.
+	vi.mocked(readClientDeploymentForMonth).mockResolvedValue(null);
+});
 
 /**
  * Every generation write path takes the shared Employee mutex before reading
@@ -95,6 +177,8 @@ function makeProfile(gross: number, overrides: Record<string, unknown> = {}) {
 		monthly_bonus: 0,
 		incentive_applicable: 0,
 		insurance_applicable: 0,
+		// Explicit zero TDS decision (#512): missing evidence blocks drafts.
+		tds_percentage: 0,
 		// No saved breakdown — falls back to percentage calc
 		basic: null,
 		da: null,
@@ -322,53 +406,19 @@ describe('getEffectivePayrollSchedule DA resolution (canonical Component Rates o
 	});
 });
 
-describe('calculateEmployeePayroll — hours-based pay', () => {
+describe('calculateEmployeePayroll — explicit monthly terms (#510)', () => {
 	beforeEach(() => {
 		vi.mocked(dbConnect).mockReset();
 		vi.mocked(loadPayrollRunRoster).mockReset();
 	});
 
-	/** DB stub routing by SQL so call order never matters. */
-	function payrollDb() {
-		return {
-			executed: [] as string[],
-			execute: vi.fn(async (sql: string) => {
-				if (sql.includes('FROM logged_activity_assignments')) {
-					return [
-						[
-							{
-								employee_id: null,
-								user_employee_id: 7,
-								user_email: null,
-								user_username: null,
-								daily_entries: JSON.stringify([
-									{ date: '2026-06-01', hours: 8 },
-									{ date: '2026-06-15', hours: 4 },
-									// Another month's entry never counts.
-									{ date: '2026-05-30', hours: 8 },
-								]),
-							},
-							{
-								// Nothing links this row to a pay agreement — dropped.
-								employee_id: null,
-								user_employee_id: null,
-								user_email: 'ghost@example.com',
-								user_username: null,
-								daily_entries: JSON.stringify([
-									{ date: '2026-06-02', hours: 8 },
-								]),
-							},
-						],
-						undefined,
-					];
-				}
-				return [[], undefined];
-			}),
-			release: vi.fn(),
-		};
-	}
+	const payrollDb = () => ({
+		execute: vi.fn(async () => [[], undefined]),
+		query: vi.fn(async () => [[], undefined]),
+		release: vi.fn(),
+	});
 
-	it('prices the month from the logged assignment hours and the roster profile', async () => {
+	it('prices the agreed monthly earnings from the roster profile, never CTC', async () => {
 		const db = payrollDb();
 		vi.mocked(dbConnect).mockResolvedValue(db as never);
 		vi.mocked(loadPayrollRunRoster).mockResolvedValue({
@@ -384,7 +434,10 @@ describe('calculateEmployeePayroll — hours-based pay', () => {
 					profile_date: '2026-06-01',
 					salary_profile: {
 						...makeProfile(20_000),
-						employer_cost: 26_000,
+						pay_basis: 'monthly',
+						monthly_earnings: 26_000,
+						overtime_rate: 300,
+						employer_cost: 99_000,
 					},
 					profile_source: 'employee_salary_profile',
 					profile_id: 3,
@@ -397,13 +450,72 @@ describe('calculateEmployeePayroll — hours-based pay', () => {
 
 		const payroll = await calculateEmployeePayroll(7, '2026-06-01');
 
-		// June 2026 has 26 working days (Sundays excluded) → 208 payable hours.
-		expect(payroll?.basis_hours).toBe(208);
-		expect(payroll?.ctc_used).toBe(26_000);
-		expect(payroll?.hourly_rate).toBe(125);
-		expect(payroll?.logged_hours).toBe(12);
-		expect(payroll?.gross).toBe(1_500);
-		expect(payroll?.total_earnings).toBe(1_500);
+		// June 2026: every working day present, so the full agreed monthly
+		// earnings price regardless of project-minute volume or CTC.
+		expect(payroll?.ctc_used).toBe(0);
+		expect(payroll?.basis_hours).toBe(0);
+		expect(payroll?.hourly_rate).toBe(0);
+		expect(payroll?.logged_hours).toBe(208);
+		expect(payroll?.total_earnings).toBe(26_000);
+		expect(payroll?.net_pay).toBe(26_000);
+		expect(payroll?.calculation_snapshot).toMatchObject({
+			version: 1,
+			pay_basis: 'monthly',
+			pay_terms: { monthly_earnings: 26_000 },
+		});
+	});
+
+	it('throws the named blockers when the draft cannot be priced', async () => {
+		const db = payrollDb();
+		vi.mocked(dbConnect).mockResolvedValue(db as never);
+		vi.mocked(loadPayrollTime).mockImplementation(
+			async (_employeeId: unknown, month: string) =>
+				syntheticPayrollTime(month, {
+					'2026-06-02': {
+						source: 'attendance_fallback',
+						minutes: null,
+						candidate_minutes: 480,
+						blocker: {
+							code: 'fallback_unconfirmed',
+							message: 'Fallback minutes need HR confirmation',
+						},
+					},
+				})
+		);
+		vi.mocked(loadPayrollRunRoster).mockResolvedValue({
+			month: '2026-06-01',
+			members: [
+				{
+					employee_id: 7,
+					employee_code: 'EMP007',
+					name: 'Asha Rao',
+					employee_type: 'Payroll',
+					employment_start: '2026-01-01',
+					employment_end: null,
+					profile_date: '2026-06-01',
+					salary_profile: {
+						pay_basis: 'monthly',
+						monthly_earnings: 26_000,
+						overtime_rate: 300,
+						tds_percentage: 0,
+					},
+					profile_source: 'employee_salary_profile',
+					profile_id: 3,
+					salary_type: 'monthly',
+					issue: null,
+				},
+			],
+			excluded: [],
+		} as never);
+
+		await expect(
+			calculateEmployeePayroll(7, '2026-06-01')
+		).rejects.toMatchObject({
+			code: 'payroll_draft_blocked',
+			status: 422,
+			employeeId: 7,
+			blockers: [expect.objectContaining({ code: 'fallback_unconfirmed' })],
+		});
 	});
 
 	it('returns null for an employee the roster does not cover', async () => {
@@ -419,7 +531,39 @@ describe('calculateEmployeePayroll — hours-based pay', () => {
 	});
 });
 
+describe('payrollToParams — recorded zeros are persisted verbatim (#510)', () => {
+	it('keeps recorded zero payable/standard days and PL balance instead of rewriting defaults', () => {
+		const params = payrollToParams({
+			month: '2026-02-01',
+			employee_id: 7,
+			attendance: { standard_working_days: 0, payable_days: 0 },
+			pl_total: 0,
+			pl_balance: 0,
+		});
+		// Slip insert column order: standard_working_days, payable_days,
+		// pl_total, pl_balance.
+		expect(params[37]).toBe(0);
+		expect(params[41]).toBe(0);
+		expect(params[46]).toBe(0);
+		expect(params[48]).toBe(0);
+	});
+
+	it('falls back to defaults only when the values are absent', () => {
+		const params = payrollToParams({ month: '2026-02-01', employee_id: 7 });
+		expect(params[37]).toBe(26);
+		expect(params[41]).toBe(26);
+		expect(params[46]).toBe(21);
+		expect(params[48]).toBe(21);
+	});
+});
+
 describe('payrollGenerationRefusal — one eligibility rule for every generation path', () => {
+	const explicitProfile = {
+		...makeProfile(30_000),
+		pay_basis: 'monthly',
+		monthly_earnings: 30_000,
+		overtime_rate: 300,
+	};
 	const member = (overrides: Record<string, unknown> = {}) => ({
 		employee_id: 7,
 		employee_code: 'EMP007',
@@ -428,7 +572,7 @@ describe('payrollGenerationRefusal — one eligibility rule for every generation
 		employment_start: '2026-01-01',
 		employment_end: null,
 		profile_date: '2026-08-01',
-		salary_profile: makeProfile(30_000),
+		salary_profile: explicitProfile,
 		profile_source: 'employee_salary_profile',
 		profile_id: 3,
 		salary_type: 'monthly',
@@ -499,49 +643,83 @@ describe('payrollGenerationRefusal — one eligibility rule for every generation
 		expect(refusal?.message).toContain('3, 5');
 	});
 
-	it('refuses an agreement with no CTC instead of pricing it as zero', () => {
+	it('refuses a CTC-only agreement instead of pricing pay from CTC', () => {
 		const refusal = payrollGenerationRefusal(
 			member({
-				salary_profile: makeProfile(0, {
-					gross_salary: null,
-					employer_cost: null,
-				}),
-				salary_issue: 'salary_ctc_missing',
-			}),
-			7,
-			'2026-08-01'
-		);
-		expect(refusal).toMatchObject({
-			status: 422,
-			code: 'payroll_ctc_missing',
-			reviewReason: 'salary_ctc_missing',
-		});
-		expect(refusal?.message).toMatch(/no monthly CTC/i);
-	});
-
-	it('refuses a present-but-invalid CTC separately from missing', () => {
-		const refusal = payrollGenerationRefusal(
-			member({
-				salary_profile: { employer_cost: -1 },
-				salary_issue: 'salary_ctc_invalid',
-			}),
-			7,
-			'2026-08-01'
-		);
-		expect(refusal).toMatchObject({
-			status: 422,
-			code: 'payroll_ctc_invalid',
-			reviewReason: 'salary_ctc_invalid',
-		});
-		expect(refusal?.message).toMatch(/CTC is invalid/i);
-	});
-
-	it('allows an explicitly zero canonical CTC', () => {
-		const refusal = payrollGenerationRefusal(
-			member({
-				salary_profile: { employer_cost: 0 },
+				salary_profile: makeProfile(30_000),
 				salary_issue: null,
-				salary_ctc_source: 'employer_cost',
+			}),
+			7,
+			'2026-08-01'
+		);
+		expect(refusal).toMatchObject({
+			status: 422,
+			code: 'pay_basis_missing',
+			reviewReason: 'pay_basis_missing',
+		});
+		expect(refusal?.message).toMatch(/never infers pay from CTC/i);
+	});
+
+	it('allows explicit terms even when the legacy CTC fields are empty', () => {
+		const refusal = payrollGenerationRefusal(
+			member({
+				salary_profile: {
+					pay_basis: 'monthly',
+					monthly_earnings: 30_000,
+					overtime_rate: 300,
+					employer_cost: null,
+					gross_salary: null,
+				},
+				salary_issue: 'salary_ctc_missing',
+				salary_ctc_source: 'none',
+			}),
+			7,
+			'2026-08-01'
+		);
+		expect(refusal).toBeNull();
+	});
+
+	it('refuses conflicting pay terms and a basis without its amount', () => {
+		const conflicting = payrollGenerationRefusal(
+			member({
+				salary_profile: {
+					pay_basis: 'monthly',
+					monthly_earnings: 30_000,
+					hourly_wage: 200,
+					overtime_rate: 300,
+				},
+			}),
+			7,
+			'2026-08-01'
+		);
+		expect(conflicting).toMatchObject({
+			status: 422,
+			code: 'pay_basis_conflicting',
+		});
+		expect(conflicting?.message).toMatch(/conflicting pay terms.*hourly_wage/i);
+
+		const missingHourly = payrollGenerationRefusal(
+			member({
+				salary_profile: { pay_basis: 'hourly', overtime_rate: 300 },
+			}),
+			7,
+			'2026-08-01'
+		);
+		expect(missingHourly).toMatchObject({
+			status: 422,
+			code: 'hourly_wage_missing',
+			reviewReason: 'hourly_wage_missing',
+		});
+	});
+
+	it('allows an explicitly zero monthly earnings amount', () => {
+		const refusal = payrollGenerationRefusal(
+			member({
+				salary_profile: {
+					pay_basis: 'monthly',
+					monthly_earnings: 0,
+					overtime_rate: 0,
+				},
 			}),
 			7,
 			'2026-08-01'
@@ -568,7 +746,12 @@ describe('payroll generation — the shared roster is the only population', () =
 		employment_start: '2026-01-01',
 		employment_end: null,
 		profile_date: '2026-08-01',
-		salary_profile: makeProfile(30_000),
+		salary_profile: {
+			...makeProfile(30_000),
+			pay_basis: 'monthly',
+			monthly_earnings: 30_000,
+			overtime_rate: 300,
+		},
 		profile_source: 'employee_salary_profile',
 		profile_id: employeeId,
 		salary_type: 'monthly',
@@ -618,8 +801,15 @@ describe('payroll generation — the shared roster is the only population', () =
 					employment_end: '2026-08-15',
 					employee_type: 'Contract',
 					salary_type: 'contract',
+					salary_profile: {
+						pay_basis: 'monthly',
+						monthly_earnings: 30_000,
+						overtime_rate: 300,
+						// Explicit zero income-tax evidence for the contract stream.
+						tds_percentage: 0,
+					},
 				}),
-				// Payroll/Contract candidates with gaps never generate; Finalize names them.
+				// Payroll/Contract candidates with gaps never generate here; the run names them as failures.
 				member(13, { salary_profile: null }),
 				member(14, {
 					employment_start: null,
@@ -637,12 +827,26 @@ describe('payroll generation — the shared roster is the only population', () =
 			{ db: db as never }
 		);
 
+		// Every in-scope member is accounted for: the leaver generates, the
+		// existing slip skips, and both gap members are named failures.
 		expect(results).toMatchObject({
-			total: 2,
+			total: 4,
 			success: 1,
-			failed: 0,
+			failed: 2,
 			skipped: 1,
 		});
+		expect(results.failures).toEqual([
+			expect.objectContaining({
+				employee_id: 13,
+				employee_name: 'Employee 13',
+				code: 'payroll_profile_missing',
+			}),
+			expect.objectContaining({
+				employee_id: 14,
+				employee_name: 'Employee 14',
+				code: 'payroll_employment_review',
+			}),
+		]);
 		expect(inserted).toHaveLength(1);
 		// SLIP_INSERT_COLUMNS: month first, employee_id second.
 		expect(inserted[0][1]).toBe(12);
@@ -674,6 +878,12 @@ describe('payroll generation — the shared roster is the only population', () =
 
 		expect(results.success).toBe(1);
 		expect(results.failed).toBe(1);
+		expect(results.failures[0]).toMatchObject({
+			employee_id: 99,
+			employee_name: null,
+			code: 'payroll_member_not_found',
+			reason: 'payroll_member_not_found',
+		});
 		expect(results.errors[0]).toMatchObject({
 			employee_id: 99,
 			reason: 'payroll_member_not_found',
@@ -755,43 +965,87 @@ describe('payroll generation — locked terms, recorded provenance and durable u
 		employment_start: '2026-01-01',
 		employment_end: null,
 		profile_date: '2026-08-01',
-		salary_profile: { employer_cost: 30_000 },
+		salary_profile: {
+			pay_basis: 'monthly',
+			monthly_earnings: 30_000,
+			overtime_rate: 300,
+			is_manual_override: 0,
+			pf_applicable: 0,
+			esic_applicable: 0,
+			pt_applicable: 0,
+			mlwf_applicable: 0,
+			retention_applicable: 0,
+			insurance_applicable: 0,
+			other_allowances: 0,
+			tds_percentage: 0,
+		},
 		profile_source: 'employee_salary_profile',
 		profile_id: employeeId,
 		salary_type: 'monthly',
 		salary_issue: null,
 		salary_conflict_ids: [],
-		salary_ctc_source: 'employer_cost',
+		salary_ctc_source: 'none',
 		issue: null,
 		...overrides,
 	});
 
-	/** One connection for the slip writes, holiday reads and existing-slip check. */
+	/** One traced pending payroll adjustment row (#515). */
+	const pendingAdjustment = (overrides: Record<string, unknown> = {}) => ({
+		id: 41,
+		original_slip_id: 99,
+		target_month: '2026-08-01',
+		amount: '1000.00',
+		reason: 'July overtime missed',
+		created_by: 9,
+		...overrides,
+	});
+
+	/** One connection for the slip writes and existing-slip checks. */
 	function generationDb(
 		existingSlipIds: number[] = [],
-		attendanceRows: unknown[] = []
+		existingPaymentStatus = 'pending',
+		pendingAdjustments: Array<Record<string, unknown>> = []
 	) {
 		const inserted: Array<{ sql: string; params: unknown[] }> = [];
+		const deleted: unknown[][] = [];
+		const adjustmentUpdates: Array<{ sql: string; params: unknown[] }> = [];
 		const db = {
 			execute: vi.fn(async (sql: string, params: unknown[] = []) => {
 				const text = String(sql);
+				if (text.includes('DELETE FROM payroll_slips')) {
+					deleted.push(params);
+					return [{ affectedRows: 1 }, undefined];
+				}
 				if (text.includes('INSERT INTO payroll_slips')) {
 					inserted.push({ sql: text, params });
 					return [{ insertId: inserted.length, affectedRows: 1 }, undefined];
+				}
+				if (text.includes('UPDATE payroll_adjustments')) {
+					adjustmentUpdates.push({ sql: text, params });
+					return [{ affectedRows: 1 }, undefined];
+				}
+				if (text.includes('FROM payroll_adjustments')) {
+					return [pendingAdjustments, undefined];
+				}
+				if (text.includes('SELECT id, employee_id FROM payroll_slips')) {
+					return [
+						inserted.map((entry, index) => ({
+							id: index + 1,
+							employee_id: entry.params[1],
+						})),
+						undefined,
+					];
 				}
 				if (text.includes('FROM payroll_slips')) {
 					return [
 						existingSlipIds.map((employee_id) => ({
 							id: employee_id + 100,
 							employee_id,
+							payment_status: existingPaymentStatus,
 						})),
 						undefined,
 					];
 				}
-				if (text.includes('FROM employee_attendance')) {
-					return [attendanceRows, undefined];
-				}
-				if (text.includes('FROM payroll_schedules')) return [[], undefined];
 				return [[], undefined];
 			}),
 			query: vi.fn(async (sql: string, params: unknown[] = []) => {
@@ -800,7 +1054,7 @@ describe('payroll generation — locked terms, recorded provenance and durable u
 			}),
 			release: vi.fn(),
 		};
-		return { db, inserted };
+		return { db, inserted, deleted, adjustmentUpdates };
 	}
 
 	/** Map one generated slip's parameter list back to its column names. */
@@ -840,12 +1094,23 @@ describe('payroll generation — locked terms, recorded provenance and durable u
 			vi.mocked(lockSalaryEmployees).mock.invocationCallOrder[0]
 		).toBeLessThan(vi.mocked(loadPayrollRunRoster).mock.invocationCallOrder[0]);
 		expect(inserted).toHaveLength(1);
-		expect(slipValues(inserted[0])).toMatchObject({
+		const written = slipValues(inserted[0]);
+		expect(written).toMatchObject({
 			month: '2026-08-01',
 			employee_id: 7,
 			salary_profile_id: 7,
 			salary_profile_source: 'employee_salary_profile',
 			salary_type: 'monthly',
+			total_earnings: 30_000,
+			net_pay: 30_000,
+		});
+		// The version-1 calculation snapshot travels with the slip row.
+		expect(JSON.parse(String(written.calculation_snapshot))).toMatchObject({
+			version: 1,
+			pay_basis: 'monthly',
+			salary_profile: { id: 7, source: 'employee_salary_profile' },
+			pay_terms: { monthly_earnings: 30_000 },
+			totals: { total_earnings: 30_000, net_pay: 30_000 },
 		});
 		// Source-qualified agreement/month use on the caller's transaction, so
 		// the insert and the protection commit or roll back together.
@@ -863,18 +1128,17 @@ describe('payroll generation — locked terms, recorded provenance and durable u
 		);
 	});
 
-	it('records application leave fractions on the slip without double-counting an unpaid HD half', async () => {
-		const { db, inserted } = generationDb(
-			[],
-			[
-				{ employee_id: 7, status: 'CL', leave_days: '0.50' },
-				{ employee_id: 7, status: 'PL', leave_days: '1.00' },
-				{ employee_id: 7, status: 'UL', leave_days: '0.50' },
-				// Application-backed unpaid half day: its .5 is LWP, not a second deduction.
-				{ employee_id: 7, status: 'HD', leave_days: '0.50' },
-				// Historical HD: null keeps the original half-day deduction.
-				{ employee_id: 7, status: 'HD', leave_days: null },
-			]
+	it('prorates monthly earnings by payable days without double-counting leave', async () => {
+		const { db, inserted } = generationDb();
+		vi.mocked(loadPayrollTime).mockImplementation(
+			async (_employeeId: unknown, month: string) =>
+				syntheticPayrollTime(month, {
+					'2026-08-03': { attendance_status: 'CL', leave_days: 0.5 },
+					'2026-08-04': { attendance_status: 'PL', leave_days: 1 },
+					'2026-08-05': { attendance_status: 'UL', leave_days: 0.5 },
+					'2026-08-06': { attendance_status: 'HD', leave_days: 0.5 },
+					'2026-08-07': { attendance_status: 'HD', leave_days: 0 },
+				})
 		);
 		vi.mocked(loadPayrollRunRoster).mockResolvedValue({
 			month: '2026-08-01',
@@ -886,26 +1150,29 @@ describe('payroll generation — locked terms, recorded provenance and durable u
 
 		expect(inserted).toHaveLength(1);
 		const slip = slipValues(inserted[0]);
-		const standardDays = Number(slip.standard_working_days);
-		// Paid CL .5 + PL 1 + the two HD present halves.
-		expect(slip.days_present).toBe(2.5);
+		// August 2026 has 26 working days. Payable: 21 present + CL 1 + PL 1
+		// + UL half 0.5 + two HD halves 0.5 each = 24.5.
+		expect(slip.standard_working_days).toBe(26);
+		expect(slip.payable_days).toBe(24.5);
 		expect(slip.days_leave).toBe(1.5);
-		// UL .5 + the application HD .5; the historical HD is not LWP.
-		expect(slip.days_absent).toBe(1);
-		expect(slip.lop_days).toBe(1);
-		// Days absent already deducts the application HD; only the historical HD
-		// half is deducted through the half-day path, so neither counts twice.
-		expect(slip.payable_days).toBeCloseTo(standardDays - 1.5);
+		// UL 0.5 + each HD unpaid half 0.5, counted once.
+		expect(slip.days_absent).toBe(1.5);
+		expect(slip.lop_days).toBe(1.5);
+		// August 2026 has 31 calendar days; working-day losses leave 29.5
+		// paid calendar days. ₹30,000 × 29.5 / 31 = 28548.39 → whole-rupee
+		// partial-month rounding = ₹28,548.
+		expect(slip.total_earnings).toBe(28548);
 	});
 
-	it('records the same leave fractions from the batch attendance read', async () => {
-		const { db, inserted } = generationDb(
-			[],
-			[
-				{ employee_id: 8, status: 'SL', leave_days: '0.50' },
-				{ employee_id: 8, status: 'LWP', leave_days: '1.00' },
-				{ employee_id: 8, status: 'HD', leave_days: '0.50' },
-			]
+	it('records the same payable-day proration from batch generation', async () => {
+		const { db, inserted } = generationDb();
+		vi.mocked(loadPayrollTime).mockImplementation(
+			async (_employeeId: unknown, month: string) =>
+				syntheticPayrollTime(month, {
+					'2026-08-03': { attendance_status: 'SL', leave_days: 0.5 },
+					'2026-08-04': { attendance_status: 'LWP', leave_days: 1 },
+					'2026-08-05': { attendance_status: 'HD', leave_days: 0.5 },
+				})
 		);
 		vi.mocked(loadPayrollRunRoster).mockResolvedValue({
 			month: '2026-08-01',
@@ -919,13 +1186,12 @@ describe('payroll generation — locked terms, recorded provenance and durable u
 
 		expect(inserted).toHaveLength(1);
 		const slip = slipValues(inserted[0]);
-		const standardDays = Number(slip.standard_working_days);
-		expect(slip.days_present).toBe(1);
+		// Payable: 23 present + SL 1 + LWP 0 + HD half 0.5 = 24.5 of 26.
+		expect(slip.payable_days).toBe(24.5);
 		expect(slip.days_leave).toBe(0.5);
-		// LWP 1 + the application HD .5; the HD half is deducted once.
 		expect(slip.days_absent).toBe(1.5);
 		expect(slip.lop_days).toBe(1.5);
-		expect(slip.payable_days).toBeCloseTo(standardDays - 1.5);
+		expect(slip.total_earnings).toBe(28548);
 	});
 
 	it('locks the candidate population before pricing an all-employee run and records use only for new slips', async () => {
@@ -992,7 +1258,7 @@ describe('payroll generation — locked terms, recorded provenance and durable u
 		).toEqual([7, 8]);
 	});
 
-	it('refuses a batch member with missing CTC with a distinct reason and writes nothing', async () => {
+	it('refuses a CTC-only batch member by name and writes nothing for them', async () => {
 		const { db, inserted } = generationDb();
 		vi.mocked(loadPayrollRunRoster).mockResolvedValue({
 			month: '2026-08-01',
@@ -1002,36 +1268,49 @@ describe('payroll generation — locked terms, recorded provenance and durable u
 					salary_issue: 'salary_ctc_missing',
 					salary_ctc_source: 'none',
 				}),
+				member(8),
 			],
 			excluded: [],
 		} as never);
 
 		const results = await generatePayrollSlipsBatch(
-			[7],
+			[7, 8],
 			'2026-08-01',
 			false,
 			null,
 			{ db: db as never }
 		);
 
-		expect(results).toMatchObject({ success: 0, failed: 1 });
+		expect(results).toMatchObject({ success: 1, failed: 1 });
+		expect(results.failures[0]).toMatchObject({
+			employee_id: 7,
+			employee_name: 'Employee 7',
+			code: 'pay_basis_missing',
+			reason: 'pay_basis_missing',
+		});
+		expect(results.failures[0].message).toMatch(/never infers pay from CTC/i);
 		expect(results.errors[0]).toMatchObject({
 			employee_id: 7,
-			reason: 'payroll_ctc_missing',
-			review_reason: 'salary_ctc_missing',
+			reason: 'pay_basis_missing',
 		});
-		expect(inserted).toHaveLength(0);
-		expect(recordSalaryAgreementUse).not.toHaveBeenCalled();
+		expect(inserted).toHaveLength(1);
+		expect(slipValues(inserted[0]).employee_id).toBe(8);
+		expect(recordSalaryAgreementUse).toHaveBeenCalledTimes(1);
 	});
 
-	it('prices an explicitly zero canonical CTC and marks it used', async () => {
+	it('prices an explicitly zero monthly earnings amount and marks it used', async () => {
 		const { db, inserted } = generationDb();
 		vi.mocked(loadPayrollRunRoster).mockResolvedValue({
 			month: '2026-08-01',
 			members: [
 				member(7, {
-					salary_profile: { employer_cost: 0 },
-					salary_ctc_source: 'employer_cost',
+					salary_profile: {
+						pay_basis: 'monthly',
+						monthly_earnings: 0,
+						overtime_rate: 0,
+						is_manual_override: 0,
+						tds_percentage: 0,
+					},
 				}),
 			],
 			excluded: [],
@@ -1040,7 +1319,12 @@ describe('payroll generation — locked terms, recorded provenance and durable u
 		await generatePayrollSlip(7, '2026-08-01', { db: db as never });
 
 		expect(inserted).toHaveLength(1);
-		expect(Number(slipValues(inserted[0]).ctc_used)).toBe(0);
+		const written = slipValues(inserted[0]);
+		expect(Number(written.ctc_used)).toBe(0);
+		expect(Number(written.total_earnings)).toBe(0);
+		expect(
+			JSON.parse(String(written.calculation_snapshot)).pay_terms
+		).toMatchObject({ monthly_earnings: 0 });
 		expect(recordSalaryAgreementUse).toHaveBeenCalledWith(
 			db,
 			expect.objectContaining({
@@ -1083,6 +1367,87 @@ describe('payroll generation — locked terms, recorded provenance and durable u
 		expect(recordSalaryAgreementUse).not.toHaveBeenCalled();
 	});
 
+	it('explicitly regenerates a draft slip once the replacement prices ready', async () => {
+		const { db, inserted, deleted } = generationDb([7]);
+		vi.mocked(loadPayrollRunRoster).mockResolvedValue({
+			month: '2026-08-01',
+			members: [member(7)],
+			excluded: [],
+		} as never);
+
+		const slip = await generatePayrollSlip(7, '2026-08-01', {
+			db: db as never,
+			regenerate: true,
+		});
+
+		expect(slip.regenerated).toBe(true);
+		// The old slip (id 107 in this fixture) is deleted and replaced in
+		// the same transaction, then the new agreement use is recorded.
+		expect(deleted).toEqual([[107]]);
+		expect(inserted).toHaveLength(1);
+		expect(slipValues(inserted[0]).total_earnings).toBe(30_000);
+		expect(recordSalaryAgreementUse).toHaveBeenCalledTimes(1);
+	});
+
+	it('preserves the existing slip when explicit regeneration is blocked', async () => {
+		const { db, inserted, deleted } = generationDb([7]);
+		vi.mocked(loadPayrollTime).mockImplementation(
+			async (_employeeId: unknown, month: string) =>
+				syntheticPayrollTime(month, {
+					'2026-08-03': {
+						source: 'attendance_fallback',
+						minutes: null,
+						candidate_minutes: 480,
+						blocker: {
+							code: 'fallback_unconfirmed',
+							message: 'Fallback minutes need HR confirmation',
+						},
+					},
+				})
+		);
+		vi.mocked(loadPayrollRunRoster).mockResolvedValue({
+			month: '2026-08-01',
+			members: [member(7)],
+			excluded: [],
+		} as never);
+
+		await expect(
+			generatePayrollSlip(7, '2026-08-01', {
+				db: db as never,
+				regenerate: true,
+			})
+		).rejects.toMatchObject({
+			code: 'payroll_draft_blocked',
+			status: 422,
+			blockers: [expect.objectContaining({ code: 'fallback_unconfirmed' })],
+		});
+		// Nothing was deleted or inserted: the saved draft survives intact.
+		expect(deleted).toEqual([]);
+		expect(inserted).toHaveLength(0);
+		expect(recordSalaryAgreementUse).not.toHaveBeenCalled();
+	});
+
+	it('refuses to regenerate a paid slip', async () => {
+		const { db, inserted, deleted } = generationDb([7], 'paid');
+		vi.mocked(loadPayrollRunRoster).mockResolvedValue({
+			month: '2026-08-01',
+			members: [member(7)],
+			excluded: [],
+		} as never);
+
+		await expect(
+			generatePayrollSlip(7, '2026-08-01', {
+				db: db as never,
+				regenerate: true,
+			})
+		).rejects.toMatchObject({
+			code: 'payroll_slip_paid',
+			status: 422,
+		});
+		expect(deleted).toEqual([]);
+		expect(inserted).toHaveLength(0);
+	});
+
 	it('propagates a failed use write so the same transaction rolls the slip back', async () => {
 		const { db, inserted } = generationDb();
 		vi.mocked(loadPayrollRunRoster).mockResolvedValue({
@@ -1101,7 +1466,7 @@ describe('payroll generation — locked terms, recorded provenance and durable u
 		expect(inserted).toHaveLength(1);
 	});
 
-	it('never prices a roster member with missing CTC during an all-employee run', async () => {
+	it('names a CTC-only roster member as a failure during an all-employee run', async () => {
 		const { db, inserted } = generationDb();
 		vi.mocked(loadPayrollRunRoster).mockResolvedValue({
 			month: '2026-08-01',
@@ -1124,7 +1489,14 @@ describe('payroll generation — locked terms, recorded provenance and durable u
 			{ db: db as never }
 		);
 
-		expect(results).toMatchObject({ total: 1, success: 1, failed: 0 });
+		expect(results).toMatchObject({ total: 2, success: 1, failed: 1 });
+		expect(results.failures).toEqual([
+			expect.objectContaining({
+				employee_id: 8,
+				employee_name: 'Employee 8',
+				code: 'pay_basis_missing',
+			}),
+		]);
 		expect(inserted).toHaveLength(1);
 		expect(slipValues(inserted[0]).employee_id).toBe(7);
 		expect(recordSalaryAgreementUse).toHaveBeenCalledTimes(1);
@@ -1151,6 +1523,139 @@ describe('payroll generation — locked terms, recorded provenance and durable u
 			})
 		).rejects.toThrow('use evidence write failed');
 		expect(inserted).toHaveLength(1);
+	});
+
+	it('applies a pending traced adjustment once and marks it applied to the new slip (#515)', async () => {
+		const { db, inserted, adjustmentUpdates } = generationDb([], 'pending', [
+			pendingAdjustment(),
+		]);
+		vi.mocked(loadPayrollRunRoster).mockResolvedValue({
+			month: '2026-08-01',
+			members: [member(7)],
+			excluded: [],
+		} as never);
+
+		await generatePayrollSlip(7, '2026-08-01', { db: db as never });
+
+		expect(inserted).toHaveLength(1);
+		const written = slipValues(inserted[0]);
+		expect(written).toMatchObject({
+			adjustment_amount: 1000,
+			total_earnings: 31000,
+			net_pay: 31000,
+		});
+		expect(JSON.parse(String(written.calculation_snapshot))).toMatchObject({
+			adjustments: [
+				{
+					adjustment_id: 41,
+					original_slip_id: 99,
+					amount: 1000,
+					reason: 'July overtime missed',
+					created_by: 9,
+				},
+			],
+			totals: { adjustment_amount: 1000 },
+		});
+		// Marked applied to the inserted slip (id 1) on the same connection,
+		// so a later failure rolls the marking back with the slip.
+		expect(adjustmentUpdates).toHaveLength(1);
+		expect(adjustmentUpdates[0].sql).toContain('applied_slip_id = ?');
+		expect(adjustmentUpdates[0].params).toEqual([1, 41]);
+	});
+
+	it('detaches then re-applies adjustments across explicit regeneration without duplicating them (#515)', async () => {
+		const { db, inserted, deleted, adjustmentUpdates } = generationDb(
+			[7],
+			'pending',
+			[pendingAdjustment({ amount: '-500.00' })]
+		);
+		vi.mocked(loadPayrollRunRoster).mockResolvedValue({
+			month: '2026-08-01',
+			members: [member(7)],
+			excluded: [],
+		} as never);
+
+		await generatePayrollSlip(7, '2026-08-01', {
+			db: db as never,
+			regenerate: true,
+		});
+
+		expect(deleted).toEqual([[107]]);
+		const written = slipValues(inserted[0]);
+		expect(written).toMatchObject({
+			adjustment_amount: -500,
+			total_earnings: 29500,
+		});
+		// Detached from the replaced slip first, then re-applied once to the
+		// replacement: priced exactly once in the surviving slip.
+		expect(adjustmentUpdates).toHaveLength(2);
+		expect(adjustmentUpdates[0].sql).toContain('applied_slip_id = NULL');
+		expect(adjustmentUpdates[0].params).toEqual([107]);
+		expect(adjustmentUpdates[1].params).toEqual([1, 41]);
+	});
+
+	it('issues the adjustment marking on the generation transaction so a use failure rolls it back with the slip (#515)', async () => {
+		const { db, inserted, adjustmentUpdates } = generationDb([], 'pending', [
+			pendingAdjustment(),
+		]);
+		vi.mocked(loadPayrollRunRoster).mockResolvedValue({
+			month: '2026-08-01',
+			members: [member(7)],
+			excluded: [],
+		} as never);
+		vi.mocked(recordSalaryAgreementUse).mockRejectedValueOnce(
+			new Error('use evidence write failed')
+		);
+
+		await expect(
+			generatePayrollSlip(7, '2026-08-01', { db: db as never })
+		).rejects.toThrow('use evidence write failed');
+		// Insert and marking both ran on this connection before the failure;
+		// the caller's transaction removes them together.
+		expect(inserted).toHaveLength(1);
+		expect(adjustmentUpdates).toHaveLength(1);
+		expect(adjustmentUpdates[0].params).toEqual([1, 41]);
+	});
+
+	it('marks pending adjustments applied for batch and all-employee generation (#515)', async () => {
+		const batch = generationDb([], 'pending', [pendingAdjustment()]);
+		vi.mocked(loadPayrollRunRoster).mockResolvedValue({
+			month: '2026-08-01',
+			members: [member(7)],
+			excluded: [],
+		} as never);
+
+		await generatePayrollSlipsBatch([7], '2026-08-01', false, null, {
+			db: batch.db as never,
+		});
+
+		expect(slipValues(batch.inserted[0])).toMatchObject({
+			adjustment_amount: 1000,
+			total_earnings: 31000,
+		});
+		expect(batch.adjustmentUpdates[0].params).toEqual([1, 41]);
+
+		const monthly = generationDb([], 'pending', [pendingAdjustment()]);
+		vi.mocked(loadPayrollRunRoster).mockResolvedValue({
+			month: '2026-08-01',
+			members: [member(7)],
+			excluded: [],
+		} as never);
+
+		const results = await generateMonthlyPayroll(
+			'2026-08-01',
+			null,
+			false,
+			null,
+			{ db: monthly.db as never }
+		);
+
+		expect(results).toMatchObject({ success: 1, failed: 0 });
+		expect(slipValues(monthly.inserted[0])).toMatchObject({
+			adjustment_amount: 1000,
+			total_earnings: 31000,
+		});
+		expect(monthly.adjustmentUpdates[0].params).toEqual([1, 41]);
 	});
 
 	it('aborts a batch instead of committing a slip it could not protect', async () => {

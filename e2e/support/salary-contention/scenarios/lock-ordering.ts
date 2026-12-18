@@ -19,6 +19,7 @@ import {
 	readUseRows,
 	runCommittedCommand,
 	runSalaryCommandOn,
+	snapshotMonthlyEarnings,
 } from '../commands.ts';
 import {
 	beginContentionTransaction,
@@ -26,7 +27,12 @@ import {
 	observeLockWait,
 	withContentionConnections,
 } from '../database.ts';
-import { addMonths, allocateDraftRun, commandDate } from '../fixture.ts';
+import {
+	addMonths,
+	allocateDraftRun,
+	commandDate,
+	seedContentionTimeEvidence,
+} from '../fixture.ts';
 import {
 	abandonTransactions,
 	commandContext,
@@ -47,6 +53,7 @@ export async function runCorrectionBeforeGeneration(
 			const runId = fixture.runIds[0];
 			const agreementStart = addMonths(month, -2);
 			const now = commandDate(agreementStart);
+			await seedContentionTimeEvidence(setup, fixture, month);
 
 			const initial = await createInitialAgreement(db, fixture, {
 				effectiveFrom: agreementStart,
@@ -74,6 +81,7 @@ export async function runCorrectionBeforeGeneration(
 								agreement_id: initial.agreement_id,
 								expected_timeline_version: 1,
 								employer_cost: 45_000,
+								monthly_earnings: 45_000,
 								std_hours_per_day: 8,
 							},
 							commandContext(fixture, now)
@@ -126,13 +134,16 @@ export async function runCorrectionBeforeGeneration(
 			// Read committed state through the harness's independent connection.
 			const slip = await readSlipForMonth(db, fixture.employeeId, month);
 			expect(slip).not.toBeNull();
-			expect(Number(slip?.ctc_used)).toBe(45_000);
+			expect(Number(slip?.ctc_used)).toBe(0);
+			expect(slip?.calculationSnapshot?.version).toBe(1);
+			expect(snapshotMonthlyEarnings(slip)).toBe(45_000);
 			expect(Number(slip?.salary_profile_id)).toBe(initial.agreement_id);
 			expect(slip?.salary_profile_source).toBe('employee_salary_profile');
 			expect(slip?.salary_type).toBe('monthly');
 
 			const agreement = await readAgreement(db, initial.agreement_id);
 			expect(Number(agreement?.employer_cost)).toBe(45_000);
+			expect(Number(agreement?.tds_percentage ?? -1)).toBe(0);
 
 			const uses = await readUseRows(db, fixture.employeeId);
 			expect(uses).toHaveLength(1);
@@ -172,6 +183,7 @@ export async function runGenerationBeforeCorrection(
 			const runId = fixture.runIds[0];
 			const agreementStart = addMonths(month, -2);
 			const now = commandDate(agreementStart);
+			await seedContentionTimeEvidence(setup, fixture, month);
 
 			const initial = await createInitialAgreement(db, fixture, {
 				effectiveFrom: agreementStart,
@@ -249,11 +261,18 @@ export async function runGenerationBeforeCorrection(
 
 			const slip = await readSlipForMonth(db, fixture.employeeId, month);
 			expect(slip).not.toBeNull();
-			expect(Number(slip?.ctc_used)).toBe(30_000);
+			expect(Number(slip?.ctc_used)).toBe(0);
+			expect(snapshotMonthlyEarnings(slip)).toBe(30_000);
 			expect(Number(slip?.salary_profile_id)).toBe(initial.agreement_id);
 			expect(
 				Number((await readAgreement(db, initial.agreement_id))?.employer_cost)
 			).toBe(30_000);
+			expect(
+				Number(
+					(await readAgreement(db, initial.agreement_id))
+						?.tds_percentage ?? -1
+				)
+			).toBe(0);
 
 			const uses = await readUseRows(db, fixture.employeeId);
 			expect(uses).toHaveLength(1);

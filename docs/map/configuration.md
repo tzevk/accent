@@ -20,7 +20,7 @@ Root files connect application runtime, tooling, deployment, and documentation. 
 | [vercel.json](../../vercel.json), [.vercelignore](../../.vercelignore)                                                 | Ticket-email cron declaration and deployment exclusions. Operational tooling is not deployed with the app.                         |
 | [.gitattributes](../../.gitattributes), [.gitignore](../../.gitignore)                                                 | Migration byte stability and local/generated/private file boundaries.                                                              |
 | [.env.example](../../.env.example)                                                                                     | Variable names grouped by consumer, with example or optional settings. It is not operational configuration.                        |
-| [opencode.json](../../opencode.json), [.mcp.json](../../.mcp.json)                                                     | Agent tool connections, including database tooling. Tool availability does not authorize an operational write.                     |
+| [opencode.json](../../opencode.json)                                                                                   | Agent tool connections, including database tooling. Tool availability does not authorize an operational write.                     |
 
 ## Runtime workarounds
 

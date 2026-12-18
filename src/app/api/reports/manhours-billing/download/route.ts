@@ -2,8 +2,14 @@
  * GET /api/reports/manhours-billing/download
  *
  * Server-side Excel export for the Manhours Billing report. Same RBAC gate
- * and query contract as the JSON route. Uses exceljs (in next.config.ts
- * serverExternalPackages, server-only).
+ * and query contract as the JSON route: super admins, or users holding
+ * BOTH the report gate (reports:read, or the `project_activities` report
+ * field permission) AND payroll:read, because the workbook carries the
+ * same salary-derived rates, evidence and margin as the JSON payload.
+ * The gate runs before any fetch or workbook build. Non-super-admins
+ * must also be able to open the concrete project (requireProjectAccess,
+ * canonical row identity); super admins keep the full legacy export.
+ * Uses exceljs (in next.config.ts serverExternalPackages, server-only).
  */
 
 import { NextResponse } from 'next/server';
@@ -11,6 +17,11 @@ import { getCurrentUser } from '@/utils/api-permissions';
 import { hasPermission } from '@/utils/rbac';
 import { RESOURCES, PERMISSIONS } from '@/utils/permissions';
 import { hasProjectActivitiesFieldPermission } from '@/utils/report-permissions';
+import {
+	loadLeadPolicy,
+	projectAccessDeniedResponse,
+	requireProjectAccess,
+} from '@/lib/project-rights';
 import {
 	fetchBillingData,
 	fetchAnnualBillingData,
@@ -25,6 +36,43 @@ import {
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
+
+/** Canonical billing identity of an authorized projects row. */
+function canonicalProjectId(project: Record<string, unknown>): number | null {
+	for (const column of ['project_id', 'id'] as const) {
+		const value = Number(project[column]);
+		if (Number.isInteger(value) && value > 0) return value;
+	}
+	return null;
+}
+
+/**
+ * Authorize one concrete project and normalize the request identifier to
+ * the authorized row's canonical billing identity. The generic denial
+ * keeps existence undisclosed. The access connection is released here
+ * since fetchers use the pool.
+ */
+async function authorizeProject(
+	request: Request,
+	projectId: number
+): Promise<{ projectId: number } | { response: Response }> {
+	const access = await requireProjectAccess(request, projectId, {
+		getLeadPolicy: loadLeadPolicy,
+	});
+	if ('response' in access) return access;
+	const canonical = canonicalProjectId(access.project);
+	if (access.ownsDb) {
+		try {
+			access.db?.release?.();
+		} catch (error) {
+			console.warn('Manhours billing export access release failed:', error);
+		}
+	}
+	if (canonical === null) {
+		return { response: projectAccessDeniedResponse() };
+	}
+	return { projectId: canonical };
+}
 
 export async function GET(request: Request) {
 	try {
@@ -44,8 +92,16 @@ export async function GET(request: Request) {
 			PERMISSIONS.READ
 		);
 		const hasFieldPermission = hasProjectActivitiesFieldPermission(user);
+		const hasPayrollPermission = hasPermission(
+			user,
+			RESOURCES.PAYROLL,
+			PERMISSIONS.READ
+		);
 
-		if (!isSuperAdmin && !hasReportsPermission && !hasFieldPermission) {
+		if (
+			!isSuperAdmin &&
+			!((hasReportsPermission || hasFieldPermission) && hasPayrollPermission)
+		) {
 			return NextResponse.json(
 				{
 					success: false,
@@ -78,7 +134,13 @@ export async function GET(request: Request) {
 				);
 			}
 
-			const data = await fetchAnnualBillingData(projectId, fyYear);
+			let scopedProjectId = projectId;
+			if (!isSuperAdmin) {
+				const auth = await authorizeProject(request, projectId);
+				if ('response' in auth) return auth.response;
+				scopedProjectId = auth.projectId;
+			}
+			const data = await fetchAnnualBillingData(scopedProjectId, fyYear);
 			if (!data) {
 				return NextResponse.json(
 					{ success: false, error: 'Project not found' },
@@ -105,7 +167,13 @@ export async function GET(request: Request) {
 			);
 		}
 
-		const data = await fetchBillingData(projectId, month);
+		let scopedProjectId = projectId;
+		if (!isSuperAdmin) {
+			const auth = await authorizeProject(request, projectId);
+			if ('response' in auth) return auth.response;
+			scopedProjectId = auth.projectId;
+		}
+		const data = await fetchBillingData(scopedProjectId, month);
 		if (!data) {
 			return NextResponse.json(
 				{ success: false, error: 'Project not found' },

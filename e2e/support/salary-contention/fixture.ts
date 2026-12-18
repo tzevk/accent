@@ -14,6 +14,7 @@ import type {
 	RowDataPacket,
 } from 'mysql2/promise';
 import { fitIdentifier } from '../../../scripts/e2e/contracts.ts';
+import { seedPayrollTimeEvidence } from '../../fixtures/payroll-generation.ts';
 
 const FIXTURE_YEARS = [2026, 2027, 2028, 2029, 2030, 2031] as const;
 const FIXTURE_MONTHS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as const;
@@ -207,6 +208,23 @@ export async function allocateDraftRun(
 	);
 }
 
+/**
+ * Seed ready time evidence for the fixture Employee in one allocated month:
+ * Present attendance plus 8h project Daily Entries per working day, so draft
+ * generation can price explicit terms (#510) instead of blocking on time.
+ */
+export async function seedContentionTimeEvidence(
+	connection: Connection,
+	fixture: SalaryContentionFixture,
+	month: string
+): Promise<void> {
+	await seedPayrollTimeEvidence(connection, {
+		employeeId: fixture.employeeId,
+		userId: fixture.actorId,
+		monthDate: month,
+	});
+}
+
 /** Insert the read-only legacy agreement used by the onboarding invariant. */
 export async function insertLegacyAgreement(
 	connection: Connection,
@@ -289,6 +307,18 @@ export async function cleanupSalaryContentionFixture(
 	fixture.triggerNames.length = 0;
 
 	const statements: Array<[string, number[]]> = [
+		[
+			'DELETE FROM payroll_time_reviews WHERE employee_id = ?',
+			[fixture.employeeId],
+		],
+		[
+			'DELETE FROM user_activity_assignments WHERE employee_id = ?',
+			[fixture.employeeId],
+		],
+		[
+			'DELETE FROM employee_attendance WHERE employee_id = ?',
+			[fixture.employeeId],
+		],
 		[
 			'DELETE FROM employee_salary_payroll_use WHERE employee_id = ?',
 			[fixture.employeeId],

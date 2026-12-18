@@ -19,6 +19,7 @@ import {
 } from '@/hooks/useSalaryProfiles';
 import { SalaryProfileFields } from '@/components/salary-profiles/SalaryProfileFields';
 import { SalaryProfileHistory } from '@/components/salary-profiles/SalaryProfileHistory';
+import Modal from '@/components/ui/modal';
 import { useUnsavedNavigationGuard } from '@/components/salary-profiles/useUnsavedNavigationGuard';
 import {
 	UNSAVED_SALARY_MESSAGE,
@@ -191,7 +192,6 @@ export function SalaryProfileEditor({
 	const [cancelValidation, setCancelValidation] = useState('');
 	const [cancelError, setCancelError] = useState('');
 	const formRef = useRef<HTMLDivElement>(null);
-	const reviewRef = useRef<HTMLElement>(null);
 	const termsHeadingRef = useRef<HTMLHeadingElement>(null);
 
 	const timelineQuery = useSalaryProfileTimeline(
@@ -234,10 +234,6 @@ export function SalaryProfileEditor({
 	const leaveReturnFocusRef = useRef<HTMLElement | null>(null);
 
 	useUnsavedSalaryGuard(isDirty, UNSAVED_SALARY_MESSAGE, leaveGuard.leaveFor);
-
-	useEffect(() => {
-		if (reviewing) reviewRef.current?.focus();
-	}, [reviewing]);
 
 	useEffect(() => {
 		if (leaveGuard.promptOpen) {
@@ -408,6 +404,12 @@ export function SalaryProfileEditor({
 		}
 		setReviewing(true);
 	}, [draft, editing, reviewLocked]);
+
+	const closeReview = useCallback(() => {
+		if (busy || reloading) return;
+		setReviewing(false);
+		setSubmitError(null);
+	}, [busy, reloading]);
 
 	const successMessage = useCallback((operation: SalaryOperation) => {
 		switch (operation) {
@@ -692,6 +694,13 @@ export function SalaryProfileEditor({
 			: editing?.operation === 'revise'
 				? 'Review salary revision'
 				: 'Review salary correction';
+	const saveLabel = busy
+		? 'Saving…'
+		: editing?.operation === 'create-initial'
+			? 'Save new agreement'
+			: editing?.operation === 'revise'
+				? 'Save revision'
+				: 'Save correction';
 	const rows = editing && draft ? reviewRows(editing.baseDraft, draft) : [];
 	const hasChanges =
 		!editing || editing.operation !== 'correct' || isDirty || rows.length > 0;
@@ -758,6 +767,46 @@ export function SalaryProfileEditor({
 			});
 		}
 	}
+
+	const submitErrorAlert = submitError ? (
+		<div
+			role="alert"
+			className="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800"
+		>
+			<p className="font-semibold">
+				{submitError.code === 'stale_version'
+					? 'This salary timeline changed since you opened it.'
+					: submitError.code === 'used' || submitError.code === 'protected'
+						? 'Payroll use protects these terms.'
+						: submitError.code === 'ambiguous_history'
+							? 'Prior payroll use is ambiguous.'
+							: submitError.code === 'action_unavailable'
+								? 'This action is no longer available on the latest timeline.'
+								: submitError.code === 'reload_failed'
+									? 'The latest salary terms could not be loaded.'
+									: 'The salary change was not saved.'}
+			</p>
+			<p className="mt-1">{submitError.message}</p>
+			{submitError.details?.actual_version !== undefined && (
+				<p className="mt-1 text-xs">
+					Expected version {String(submitError.details?.expected_version ?? '')}
+					, latest version {String(submitError.details?.actual_version)}.
+				</p>
+			)}
+			<p className="mt-1 text-xs">
+				Your entered values are kept. Nothing was overwritten.
+			</p>
+			<button
+				type="button"
+				disabled={busy || reloading}
+				onClick={() => void reloadLatest()}
+				className="mt-2 inline-flex min-h-10 items-center gap-2 rounded-lg border border-red-300 bg-card px-3 py-1.5 text-sm font-medium text-red-700 hover:bg-red-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-50"
+			>
+				<ArrowPathIcon className="h-4 w-4" />
+				{reloading ? 'Reloading…' : 'Reload latest terms'}
+			</button>
+		</div>
+	) : null;
 
 	return (
 		<div className="w-full px-4 py-6 sm:px-6 lg:px-8">
@@ -1092,165 +1141,7 @@ export function SalaryProfileEditor({
 							/>
 						)}
 
-						{submitError && (
-							<div
-								role="alert"
-								className="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800"
-							>
-								<p className="font-semibold">
-									{submitError.code === 'stale_version'
-										? 'This salary timeline changed since you opened it.'
-										: submitError.code === 'used' ||
-											  submitError.code === 'protected'
-											? 'Payroll use protects these terms.'
-											: submitError.code === 'ambiguous_history'
-												? 'Prior payroll use is ambiguous.'
-												: submitError.code === 'action_unavailable'
-													? 'This action is no longer available on the latest timeline.'
-													: submitError.code === 'reload_failed'
-														? 'The latest salary terms could not be loaded.'
-														: 'The salary change was not saved.'}
-								</p>
-								<p className="mt-1">{submitError.message}</p>
-								{submitError.details?.actual_version !== undefined && (
-									<p className="mt-1 text-xs">
-										Expected version{' '}
-										{String(submitError.details?.expected_version ?? '')},
-										latest version {String(submitError.details?.actual_version)}
-										.
-									</p>
-								)}
-								<p className="mt-1 text-xs">
-									Your entered values are kept. Nothing was overwritten.
-								</p>
-								<button
-									type="button"
-									disabled={busy || reloading}
-									onClick={() => void reloadLatest()}
-									className="mt-2 inline-flex min-h-10 items-center gap-2 rounded-lg border border-red-300 bg-card px-3 py-1.5 text-sm font-medium text-red-700 hover:bg-red-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-50"
-								>
-									<ArrowPathIcon className="h-4 w-4" />
-									{reloading ? 'Reloading…' : 'Reload latest terms'}
-								</button>
-							</div>
-						)}
-
-						{editing && (
-							<div className="mt-4 border-t border-border pt-4">
-								{reviewing ? (
-									<section
-										ref={reviewRef}
-										tabIndex={-1}
-										role="region"
-										aria-label={reviewLabel}
-										className="rounded-xl border border-primary/30 bg-primary/5 p-4 focus:outline-none focus:ring-2 focus:ring-ring"
-									>
-										<h3 className="text-base font-semibold text-foreground">
-											{reviewLabel}
-										</h3>
-										<p className="mt-1 text-sm text-foreground">
-											{operationCopy(editing.operation, editing.agreementId)}
-										</p>
-										{editing.operation === 'revise' && activeDraft && (
-											<p className="mt-1 text-sm font-medium text-primary">
-												The previous agreement ends the day before{' '}
-												{displayMonth(activeDraft.effective_from)} and the new
-												terms start on{' '}
-												{displayMonth(activeDraft.effective_from)}.
-											</p>
-										)}
-										{rows.length === 0 ? (
-											<p className="mt-2 text-sm text-muted-foreground">
-												No terms changed. Update a value before saving.
-											</p>
-										) : (
-											<dl className="mt-3 space-y-2">
-												{rows.map((row) => (
-													<div
-														key={row.label}
-														className="grid grid-cols-1 gap-x-3 gap-y-1 border-b border-primary/15 pb-2 sm:grid-cols-3"
-													>
-														<dt className="min-w-0 break-words text-sm font-medium text-foreground">
-															{row.label}
-														</dt>
-														<dd className="min-w-0 break-words text-sm text-muted-foreground">
-															<span className="font-semibold text-muted-foreground">
-																Before:
-															</span>{' '}
-															{row.before}
-														</dd>
-														<dd className="min-w-0 break-words text-sm text-foreground">
-															<span className="font-semibold text-muted-foreground">
-																After:
-															</span>{' '}
-															{row.after}
-														</dd>
-													</div>
-												))}
-											</dl>
-										)}
-										<div className="mt-4 flex flex-wrap gap-2">
-											<button
-												type="button"
-												disabled={busy || reloading || !hasChanges}
-												onClick={() => void save()}
-												className={PRIMARY_BUTTON}
-											>
-												{busy
-													? 'Saving…'
-													: editing.operation === 'create-initial'
-														? 'Save new agreement'
-														: editing.operation === 'revise'
-															? 'Save revision'
-															: 'Save correction'}
-											</button>
-											<button
-												type="button"
-												disabled={busy || reloading}
-												onClick={() => {
-													setReviewing(false);
-													setSubmitError(null);
-												}}
-												className={SECONDARY_BUTTON}
-											>
-												Back to terms
-											</button>
-										</div>
-									</section>
-								) : (
-									<div className="flex flex-wrap items-center justify-end gap-2">
-										<button
-											type="button"
-											disabled={reviewLocked}
-											onClick={() => {
-												if (!isDirty) {
-													resetEditing();
-													return;
-												}
-												if (window.confirm(UNSAVED_SALARY_MESSAGE)) {
-													resetEditing();
-												}
-											}}
-											className={SECONDARY_BUTTON}
-										>
-											Discard changes
-										</button>
-										<button
-											type="button"
-											disabled={reviewLocked}
-											onClick={requestReview}
-											className={PRIMARY_BUTTON}
-										>
-											{editing.operation === 'create-initial'
-												? 'Review new agreement'
-												: editing.operation === 'revise'
-													? 'Review revision'
-													: 'Review correction'}
-										</button>
-									</div>
-								)}
-							</div>
-						)}
+						{!reviewing && submitErrorAlert}
 					</section>
 				</div>
 
@@ -1277,6 +1168,117 @@ export function SalaryProfileEditor({
 					</section>
 				)}
 			</div>
+
+			<Modal
+				open={reviewing && Boolean(editing)}
+				onClose={closeReview}
+				title={reviewLabel}
+				size="lg"
+				dismissible={!busy && !reloading}
+				footer={
+					<>
+						<button
+							type="button"
+							disabled={busy || reloading}
+							onClick={closeReview}
+							className={SECONDARY_BUTTON}
+						>
+							Back to terms
+						</button>
+						<button
+							type="button"
+							disabled={busy || reloading || !hasChanges}
+							onClick={() => void save()}
+							className={PRIMARY_BUTTON}
+						>
+							{saveLabel}
+						</button>
+					</>
+				}
+			>
+				{editing && (
+					<section role="region" aria-label={reviewLabel}>
+						{submitErrorAlert}
+						<p className="text-sm text-foreground">
+							{operationCopy(editing.operation, editing.agreementId)}
+						</p>
+						{editing.operation === 'revise' && activeDraft && (
+							<p className="mt-1 text-sm font-medium text-primary">
+								The previous agreement ends the day before{' '}
+								{displayMonth(activeDraft.effective_from)} and the new terms
+								start on {displayMonth(activeDraft.effective_from)}.
+							</p>
+						)}
+						{rows.length === 0 ? (
+							<p className="mt-2 text-sm text-muted-foreground">
+								No terms changed. Update a value before saving.
+							</p>
+						) : (
+							<dl className="mt-3 space-y-2">
+								{rows.map((row) => (
+									<div
+										key={row.label}
+										className="grid grid-cols-1 gap-x-3 gap-y-1 border-b border-border pb-2 sm:grid-cols-3"
+									>
+										<dt className="min-w-0 break-words text-sm font-medium text-foreground">
+											{row.label}
+										</dt>
+										<dd className="min-w-0 break-words text-sm text-muted-foreground">
+											<span className="font-semibold text-muted-foreground">
+												Before:
+											</span>{' '}
+											{row.before}
+										</dd>
+										<dd className="min-w-0 break-words text-sm text-foreground">
+											<span className="font-semibold text-muted-foreground">
+												After:
+											</span>{' '}
+											{row.after}
+										</dd>
+									</div>
+								))}
+							</dl>
+						)}
+					</section>
+				)}
+			</Modal>
+
+			{editing && (
+				<div className="sticky bottom-0 z-10 -mx-4 mt-4 border-t border-border bg-card px-4 py-3 sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8">
+					<div className="flex flex-wrap items-center justify-end gap-2">
+						{!reviewing && (
+							<button
+								type="button"
+								disabled={reviewLocked}
+								onClick={() => {
+									if (!isDirty) {
+										resetEditing();
+										return;
+									}
+									if (window.confirm(UNSAVED_SALARY_MESSAGE)) {
+										resetEditing();
+									}
+								}}
+								className={SECONDARY_BUTTON}
+							>
+								Discard changes
+							</button>
+						)}
+						<button
+							type="button"
+							disabled={reviewLocked}
+							onClick={requestReview}
+							className={PRIMARY_BUTTON}
+						>
+							{editing.operation === 'create-initial'
+								? 'Review new agreement'
+								: editing.operation === 'revise'
+									? 'Review revision'
+									: 'Review correction'}
+						</button>
+					</div>
+				</div>
+			)}
 		</div>
 	);
 }

@@ -19,6 +19,7 @@ import {
 	readUseRows,
 	recordFinalizationUseOn,
 	runCommittedCommand,
+	snapshotMonthlyEarnings,
 } from '../commands.ts';
 import {
 	beginContentionTransaction,
@@ -31,6 +32,7 @@ import {
 	commandDate,
 	insertLegacyAgreement,
 	readLegacyAgreement,
+	seedContentionTimeEvidence,
 } from '../fixture.ts';
 import {
 	commandContext,
@@ -51,6 +53,7 @@ export async function runSlipDeletionReopen(
 			const runId = fixture.runIds[0];
 			const agreementStart = addMonths(month, -2);
 			const now = commandDate(agreementStart);
+			await seedContentionTimeEvidence(setup, fixture, month);
 
 			const initial = await createInitialAgreement(db, fixture, {
 				effectiveFrom: agreementStart,
@@ -91,6 +94,7 @@ export async function runSlipDeletionReopen(
 
 			const slip = await readSlipForMonth(db, fixture.employeeId, month);
 			expect(slip).not.toBeNull();
+			expect(snapshotMonthlyEarnings(slip)).toBe(30_000);
 			await deleteDraftSlip(db, Number(slip?.id));
 			await finalizeThenReopenRun(db, runId, month, fixture.actorId);
 
@@ -140,6 +144,7 @@ export async function runSlipDeletionReopen(
 			const agreements = await readAgreements(db, fixture.employeeId);
 			expect(agreements).toHaveLength(1);
 			expect(Number(agreements[0]?.employer_cost)).toBe(30_000);
+			expect(Number(agreements[0]?.tds_percentage ?? -1)).toBe(0);
 			expect(agreements[0]?.effective_to).toBeNull();
 			expect(
 				(await readSalaryAudits(db, fixture.employeeId)).map(
@@ -180,6 +185,7 @@ export async function runLegacyOnboarding(
 					employer_cost: 28_000,
 					std_hours_per_day: 8,
 					salary_type: 'monthly',
+					tds_percentage: 0,
 				},
 				commandContext(fixture, now)
 			);
@@ -199,6 +205,7 @@ export async function runLegacyOnboarding(
 						employer_cost: 28_000,
 						std_hours_per_day: 8,
 						salary_type: 'monthly',
+						tds_percentage: 0,
 					},
 					commandContext(fixture, now)
 				)
@@ -208,6 +215,7 @@ export async function runLegacyOnboarding(
 			const agreement = await readAgreement(db, created.agreement_id);
 			expect(agreement?.effective_from).toBe(month);
 			expect(Number(agreement?.employer_cost)).toBe(28_000);
+			expect(Number(agreement?.tds_percentage ?? -1)).toBe(0);
 			const legacy = await readLegacyAgreement(db, fixture.employeeId);
 			expect(Number(legacy?.id)).toBe(legacyId);
 			expect(Number(legacy?.is_active)).toBe(1);

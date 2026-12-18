@@ -36,11 +36,13 @@ import {
 	isEligibleAgreement,
 	LEGACY_REFERENCE_FIELDS,
 	LIVE_USAGE_FIELDS,
+	RETIRED_OVERTIME_FIELDS,
 	monthOf,
 	parseEffectiveFrom,
 	parseProvidedSettings,
 	positiveInteger,
 	readCommandState,
+	resolveProvidedPayTerms,
 	selectingIds,
 	serverPayrollDate,
 	sortAgreements,
@@ -153,6 +155,24 @@ function parseCommandInput(
 					'invalid_input',
 					400,
 					`${field} is live attendance usage and is read-only`
+				),
+			};
+		}
+	}
+	for (const field of RETIRED_OVERTIME_FIELDS) {
+		const raw = record[field];
+		if (
+			Object.hasOwn(record, field) &&
+			raw !== undefined &&
+			raw !== null &&
+			String(raw).trim() !== ''
+		) {
+			return {
+				ok: false,
+				failure: sqlFailure(
+					'invalid_input',
+					400,
+					`${field} is no longer an agreement setting; overtime pay follows the daily overtime rule`
 				),
 			};
 		}
@@ -327,6 +347,45 @@ function positiveIntegerOrZero(value: unknown): number | null {
 		return Number.isInteger(number) && number >= 0 ? number : null;
 	}
 	return null;
+}
+
+/** Normalized Salary Type of a stored agreement row, when recorded. */
+function storedSalaryType(row: SalaryProfileRow): string | null {
+	const value = row.salary_type;
+	if (typeof value !== 'string') return null;
+	const text = value.trim().toLowerCase();
+	return text === '' ? null : text;
+}
+
+/**
+ * A Contract-to-Payroll conversion is a dated revision of the pay stream:
+ * it may only take effect on the first day of a month (#518), whether it
+ * arrives as a new revision or as an in-place correction of an unused
+ * agreement. Other Salary Type corrections keep their existing rules.
+ */
+function isContractToPayrollConversion(
+	target: SalaryProfileRow,
+	salaryType: string | null
+): boolean {
+	return (
+		salaryType !== null &&
+		salaryType.trim().toLowerCase() !== 'contract' &&
+		storedSalaryType(target) === 'contract'
+	);
+}
+
+function contractConversionFailure(): SalaryCommandFailure {
+	return sqlFailure(
+		'invalid_input',
+		400,
+		'A Contract-to-Payroll conversion must take effect on the first day of a month'
+	);
+}
+
+/** True when a YYYY-MM-DD date falls after the first day of its month. */
+function isMidMonthDateText(value: string): boolean {
+	const match = /^(\d{4}-\d{2})-(\d{2})$/.exec(value.trim());
+	return match !== null && match[2] !== '01';
 }
 
 function staleFailure(expected: number, actual: number): SalaryCommandFailure {
@@ -659,6 +718,127 @@ function postUseFailure(
 	);
 }
 
+/**
+ * A month whose deputation billing already closed for a project this
+ * Employee is deployed to (#521, ADR 0041): project key plus the close's
+ * first-of-month date. Read with a plain same-transaction query over the
+ * caller's connection — no import of the billing module (it imports
+ * locking seams from the client-deployments module, never the reverse).
+ */
+interface ClosedBillingMonth {
+	projectId: number;
+	monthDate: string;
+}
+
+async function readClosedBillingMonths(
+	db: SalaryCommandDb,
+	employeeId: number
+): Promise<ClosedBillingMonth[]> {
+	const [rows] = await db.execute(
+		`SELECT c.project_id, c.work_year, c.work_month, c.month
+     FROM client_deployments d
+     JOIN client_billing_closes c
+       ON c.project_id = d.project_id AND c.isDelete = 0
+      AND c.month BETWEEN d.start_month
+                      AND COALESCE(d.end_month, '9999-12-01')
+     WHERE d.employee_id = ? AND d.isDelete = 0
+     ORDER BY c.work_year ASC, c.work_month ASC, c.project_id ASC`,
+		[employeeId]
+	);
+	const months: ClosedBillingMonth[] = [];
+	const seen = new Set<string>();
+	for (const row of asRows(rows)) {
+		const projectId = positiveInteger(row.project_id);
+		const rawMonth = row.month;
+		let monthDate: string | null = null;
+		if (rawMonth instanceof Date) {
+			monthDate = formatDate(rawMonth);
+		} else if (typeof rawMonth === 'string' && rawMonth.trim() !== '') {
+			monthDate = rawMonth.trim().slice(0, 10);
+		}
+		const year = positiveInteger(row.work_year);
+		const month = positiveInteger(row.work_month);
+		const date =
+			monthDate ??
+			(year !== null && month !== null
+				? `${year}-${String(month).padStart(2, '0')}-01`
+				: null);
+		if (projectId === null || date === null) continue;
+		const key = `${projectId}|${date}`;
+		if (seen.has(key)) continue;
+		seen.add(key);
+		months.push({ projectId, monthDate: date });
+	}
+	return months;
+}
+
+/** True when a `coverageSignature` selects the touched agreement. */
+function coverageSelects(signature: string, agreementId: number): boolean {
+	const separator = signature.indexOf(':');
+	if (separator < 0) return false;
+	return signature
+		.slice(separator + 1)
+		.split(',')
+		.some((id) => id === String(agreementId));
+}
+
+/**
+ * A wage change must not reprice a billing-closed deputation month, just
+ * as payroll use protects its months: the first close (payroll or billing)
+ * freezes the month. This refuses only when the command actually touches
+ * the closed month — it changes which agreement covers that month, or the
+ * touched agreement is the one covering it before/after (in-place terms
+ * change). An untouched closed month never blocks the command.
+ *
+ * Locking: `readCommandState` already holds the Employee lock, and no
+ * Payroll Run or project lock is taken here — taking the project row after
+ * the Employee lock would invert billing close's run -> project ->
+ * employee order. Billing close holds the Employee lock before inserting
+ * its close row, so under the caller's READ COMMITTED transaction this
+ * plain read either sees a committed close or the close cannot commit
+ * until this command's transaction ends.
+ */
+async function billingClosedFailure(
+	db: SalaryCommandDb,
+	state: SalaryCommandState,
+	postCanonical: readonly SalaryProfileRow[],
+	touchedAgreementId: number,
+	employeeId: number,
+	now: string
+): Promise<SalaryCommandFailure | null> {
+	const closed = await readClosedBillingMonths(db, employeeId);
+	for (const { projectId, monthDate } of closed) {
+		const anchor = salaryMonthAnchor(monthDate, state.employeeStart);
+		const before = coverageSignature(
+			state.canonical,
+			anchor,
+			'employee_salary_profile',
+			employeeId,
+			now
+		);
+		const after = coverageSignature(
+			postCanonical,
+			anchor,
+			'employee_salary_profile',
+			employeeId,
+			now
+		);
+		if (
+			before !== after ||
+			coverageSelects(before, touchedAgreementId) ||
+			coverageSelects(after, touchedAgreementId)
+		) {
+			return sqlFailure(
+				'protected',
+				409,
+				'Client billing already closed this deputation month; a wage change cannot affect a closed billing period',
+				{ reason: 'billing_closed', month: monthDate, project_id: projectId }
+			);
+		}
+	}
+	return null;
+}
+
 /** The proposed period must resolve to exactly the row this command writes. */
 function periodResolutionFailure(
 	postCanonical: readonly SalaryProfileRow[],
@@ -975,6 +1155,9 @@ async function createInitial(
 	if (settings.da_year === undefined) {
 		settings.da_year = Number(now.slice(0, 4));
 	}
+	const payTerms = resolveProvidedPayTerms(settings, null);
+	if (!payTerms.ok) return payTerms.failure;
+	Object.assign(settings, payTerms.values);
 	const newRow: SalaryProfileRow = {
 		id: tempId,
 		employee_id: employeeId,
@@ -995,6 +1178,15 @@ async function createInitial(
 	postCanonical.push(newRow);
 	const useFailure = postUseFailure(state, postCanonical, employeeId, now);
 	if (useFailure !== null) return useFailure;
+	const billingFailure = await billingClosedFailure(
+		db,
+		state,
+		postCanonical,
+		tempId,
+		employeeId,
+		now
+	);
+	if (billingFailure !== null) return billingFailure;
 	const periodFailure = periodResolutionFailure(
 		postCanonical,
 		start,
@@ -1097,6 +1289,10 @@ async function correctUnused(
 	const ambiguousFailure = ambiguousCandidateFailure(state, agreementId);
 	if (ambiguousFailure !== null) return ambiguousFailure;
 
+	const payTerms = resolveProvidedPayTerms(command.settings, target);
+	if (!payTerms.ok) return payTerms.failure;
+	const settings: Values = { ...command.settings, ...payTerms.values };
+
 	const parsed = parseEffectiveFrom(command.effectiveFrom ?? targetStart, true);
 	if (parsed === null) {
 		return sqlFailure(
@@ -1112,6 +1308,12 @@ async function correctUnused(
 			400,
 			'effective_from cannot precede the employment start date'
 		);
+	}
+	if (
+		isContractToPayrollConversion(target, command.salaryType) &&
+		parsed.midMonth
+	) {
+		return contractConversionFailure();
 	}
 	if (parsed.midMonth && start !== targetStart) {
 		const earliest = eligibleRows(state.canonical)[0];
@@ -1184,7 +1386,7 @@ async function correctUnused(
 			: planRange(state.canonical, agreementId, start, agreementId);
 	const updatedRow: SalaryProfileRow = {
 		...target,
-		...command.settings,
+		...settings,
 		employer_cost: command.ctc,
 		std_hours_per_day: command.hours,
 		effective_from: start,
@@ -1198,6 +1400,15 @@ async function correctUnused(
 	);
 	const useFailure = postUseFailure(state, postCanonical, employeeId, now);
 	if (useFailure !== null) return useFailure;
+	const billingFailure = await billingClosedFailure(
+		db,
+		state,
+		postCanonical,
+		agreementId,
+		employeeId,
+		now
+	);
+	if (billingFailure !== null) return billingFailure;
 	const periodFailure = periodResolutionFailure(
 		postCanonical,
 		start,
@@ -1208,7 +1419,7 @@ async function correctUnused(
 	if (periodFailure !== null) return periodFailure;
 
 	const values: Values = {
-		...command.settings,
+		...settings,
 		employer_cost: command.ctcText,
 		std_hours_per_day: command.hours,
 		effective_from: start,
@@ -1276,6 +1487,13 @@ async function createRevision(
 		now
 	);
 	if (overlapFailure !== null) return overlapFailure;
+	if (
+		isContractToPayrollConversion(target, command.salaryType) &&
+		command.effectiveFrom !== null &&
+		isMidMonthDateText(command.effectiveFrom)
+	) {
+		return contractConversionFailure();
+	}
 	const eligible = eligibleRows(state.canonical);
 	const parsed = parseEffectiveFrom(command.effectiveFrom, false);
 	if (parsed === null) {
@@ -1342,6 +1560,9 @@ async function createRevision(
 	}
 
 	const settings = copiedSettings(target, command.settings);
+	const payTerms = resolveProvidedPayTerms(settings, null);
+	if (!payTerms.ok) return payTerms.failure;
+	Object.assign(settings, payTerms.values);
 	const tempId = maxAgreementId(state.canonical) + 1;
 	const salaryType =
 		command.salaryType ?? textValue(target.salary_type) ?? 'monthly';
@@ -1363,6 +1584,15 @@ async function createRevision(
 	postCanonical.push(newRow);
 	const useFailure = postUseFailure(state, postCanonical, employeeId, now);
 	if (useFailure !== null) return useFailure;
+	const billingFailure = await billingClosedFailure(
+		db,
+		state,
+		postCanonical,
+		tempId,
+		employeeId,
+		now
+	);
+	if (billingFailure !== null) return billingFailure;
 	const periodFailure = periodResolutionFailure(
 		postCanonical,
 		start,
@@ -1497,6 +1727,15 @@ async function cancelScheduled(
 	);
 	const useFailure = postUseFailure(state, postCanonical, employeeId, now);
 	if (useFailure !== null) return useFailure;
+	const billingFailure = await billingClosedFailure(
+		db,
+		state,
+		postCanonical,
+		agreementId,
+		employeeId,
+		now
+	);
+	if (billingFailure !== null) return billingFailure;
 
 	const [result] = await db.execute(
 		`UPDATE employee_salary_profile

@@ -861,7 +861,7 @@ describe('employment boundaries', () => {
 });
 
 describe('overtime and live attendance', () => {
-	it('counts OT status once as Present and applies the payability gate to OT hours only', () => {
+	it('counts OT status once as Present and includes every recorded OT hour', () => {
 		const result = build({
 			attendance: {
 				state: 'loaded',
@@ -880,11 +880,11 @@ describe('overtime and live attendance', () => {
 			present: 27.5,
 			absent: 0.5,
 			days_paid: 27.5,
-			ot_hours: 11.5,
+			ot_hours: 15.5,
 		});
 		expect(result.rows[0].cells.ot_hours).toEqual({
 			state: 'number',
-			value: 11.5,
+			value: 15.5,
 		});
 		expect(result.rows[0].cells.ot_rate).toEqual({
 			state: 'not_available',

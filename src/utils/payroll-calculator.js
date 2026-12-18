@@ -1,8 +1,11 @@
 /**
  * Payroll Calculator Utility
  * ---------------------------
- * Uses frozen PAYROLL_CONFIG to calculate all salary components
- * Integrates with core payroll tables:
+ * Generation (#510) prices drafts through `@/server/payroll-drafts` from
+ * the explicit Pay Basis terms on the dated Salary Profile and the
+ * classified payroll-time previews; CTC is never a pay fallback. The
+ * legacy pure `calculatePayroll`/`computePayroll` boundary below remains
+ * for Salary Profile previews and tests. Integrates with core tables:
  *  - payroll_schedules (Component Rates, incl. DA)
  *  - employee_salary_profile
  *  - payroll_slips
@@ -16,9 +19,13 @@ import {
 	calculatePayroll,
 	normalizeSalaryProfile,
 } from './payroll-calculation';
-import { sumLoggedHoursForMonth } from '@/lib/logged-hours';
-import { resolveLoggedHoursEmployeeId } from '@/lib/logged-hours-source';
 import { loadPayrollRunRoster } from '@/lib/payroll-run-roster';
+import {
+	PAY_TERMS_ISSUES,
+	payTermsIssueOfTerms,
+	payTermsOf,
+} from '@/lib/salary-pay-terms';
+import { loadPayrollDraftCalculation } from '@/server/payroll-drafts';
 import {
 	lockSalaryEmployees,
 	recordSalaryAgreementUse,
@@ -26,7 +33,6 @@ import {
 import {
 	withPayrollRunWriteLock,
 	salaryIssueOf,
-	salaryIssueLabel,
 	SALARY_ISSUE,
 } from '@/app/api/payroll/_lib/payroll-run';
 
@@ -501,7 +507,45 @@ export class PayrollGenerationError extends Error {
 		this.code = options.code ?? 'payroll_generation_refused';
 		this.reviewReason = options.reviewReason ?? null;
 		this.employeeId = options.employeeId ?? null;
+		// Named draft blockers ({code,message,action}) when a calculation
+		// seam refused this employee; null for plain eligibility refusals.
+		this.blockers = options.blockers ?? null;
 	}
+}
+
+/** One per-employee generation failure, the shape every write mode returns. */
+function generationFailure({
+	employee_id,
+	employee_name,
+	code,
+	message,
+	blockers = null,
+}) {
+	const failure = {
+		employee_id,
+		employee_name: employee_name ?? null,
+		message,
+		code,
+		reason: code,
+	};
+	if (blockers) failure.blockers = blockers;
+	return failure;
+}
+
+/** Push a failure plus its legacy `errors[]` mirror onto a results object. */
+function recordFailure(results, failure) {
+	results.failures.push(failure);
+	results.errors.push({
+		...failure,
+		name: failure.employee_name,
+		error: failure.message,
+	});
+	results.failed += 1;
+}
+
+/** `#511/#512/#515` seams may be a plain value or a per-employee function. */
+function perEmployeeSeamValue(value, employeeId) {
+	return typeof value === 'function' ? value(employeeId) : (value ?? null);
 }
 
 /** One roster member by employees.id, or null when they are not on it. */
@@ -518,10 +562,14 @@ function findRosterMember(roster, employeeId) {
  * can. Single, batch and preview generation all use this same check so none of
  * them can write a slip the shared eligibility rules exclude.
  *
- * Salary readiness is distinct from employment dates: no covering agreement,
- * competing covering agreements, a missing CTC and an invalid CTC are four
- * different refusals. An explicit zero CTC is resolved, never treated as
- * missing.
+ * Salary readiness is distinct from employment dates: no covering agreement
+ * and competing covering agreements are different refusals. Pay is priced
+ * only from the explicit Pay Basis terms on the covering agreement
+ * (#504/#510): a missing or conflicting basis, or a missing basis amount,
+ * refuses by name. CTC is never consulted here — an agreement with CTC but
+ * no explicit terms blocks, and an explicit-terms agreement generates even
+ * when its legacy CTC fields are empty. An explicit zero amount is
+ * recorded terms, never treated as missing.
  */
 export function payrollGenerationRefusal(member, employeeId, month) {
 	const who = member?.name
@@ -580,26 +628,6 @@ export function payrollGenerationRefusal(member, employeeId, month) {
 		);
 	}
 
-	if (
-		salaryIssue === SALARY_ISSUE.MISSING_CTC ||
-		salaryIssue === SALARY_ISSUE.INVALID_CTC
-	) {
-		const missing = salaryIssue === SALARY_ISSUE.MISSING_CTC;
-		return new PayrollGenerationError(
-			`${who} cannot be paid for ${month}: ${salaryIssueLabel(salaryIssue)}. ${
-				missing
-					? 'Enter an explicit monthly CTC (zero is valid).'
-					: 'Correct the invalid monthly CTC.'
-			}`,
-			{
-				status: 422,
-				code: missing ? 'payroll_ctc_missing' : 'payroll_ctc_invalid',
-				reviewReason: salaryIssue,
-				employeeId,
-			}
-		);
-	}
-
 	if (!member.salary_profile) {
 		return new PayrollGenerationError(
 			`No active salary profile found for ${who}. Please set up salary structure first.`,
@@ -620,30 +648,77 @@ export function payrollGenerationRefusal(member, employeeId, month) {
 		);
 	}
 
+	// The one pay-terms issue switch lives in `salary-pay-terms`; this
+	// caller only maps its code to the generation refusal shape.
+	const terms = payTermsOf(member.salary_profile);
+	const issue = payTermsIssueOfTerms(terms);
+	if (issue === PAY_TERMS_ISSUES.PAY_BASIS_CONFLICTING) {
+		return new PayrollGenerationError(
+			`${who} cannot be paid for ${month}: the Salary Profile records conflicting pay terms (${terms.conflicting_fields.join(', ')}). Correct the Salary Profile terms so only the chosen Pay Basis amount is recorded.`,
+			{
+				status: 422,
+				code: 'pay_basis_conflicting',
+				reviewReason: 'conflicting_pay_terms',
+				employeeId,
+			}
+		);
+	}
+	if (issue === PAY_TERMS_ISSUES.PAY_BASIS_MISSING) {
+		return new PayrollGenerationError(
+			`${who} cannot be paid for ${month}: the dated Salary Profile has no explicit Pay Basis. Record Monthly earnings or Hourly wage on the Salary Profile; payroll never infers pay from CTC.`,
+			{
+				status: 422,
+				code: 'pay_basis_missing',
+				reviewReason: 'pay_basis_missing',
+				employeeId,
+			}
+		);
+	}
+	if (issue === PAY_TERMS_ISSUES.MONTHLY_EARNINGS_MISSING) {
+		return new PayrollGenerationError(
+			`${who} cannot be paid for ${month}: the monthly Salary Profile has no explicit Monthly earnings amount. Enter the agreed Monthly earnings on the dated Salary Profile.`,
+			{
+				status: 422,
+				code: 'monthly_earnings_missing',
+				reviewReason: 'monthly_earnings_missing',
+				employeeId,
+			}
+		);
+	}
+	if (issue === PAY_TERMS_ISSUES.HOURLY_WAGE_MISSING) {
+		return new PayrollGenerationError(
+			`${who} cannot be paid for ${month}: the hourly Salary Profile has no explicit Hourly wage amount. Enter the agreed Hourly wage on the dated Salary Profile.`,
+			{
+				status: 422,
+				code: 'hourly_wage_missing',
+				reviewReason: 'hourly_wage_missing',
+				employeeId,
+			}
+		);
+	}
+
 	return null;
 }
 
 /**
- * Calculate complete payroll breakdown for an employee.
- * Links the Salary Profile with the month's attendance calendar and the
- * hours logged in Project Activity Assignments: Gross is the CTC apportioned
- * over the month's payable hours and paid at the hours actually logged.
+ * Price one employee's payroll draft through the #510 calculation seam
+ * (`loadPayrollDraftCalculation`): the roster-selected dated profile's
+ * explicit terms combined with the classified payroll-time previews.
  *
- * The profile is the one the shared monthly roster selected at
+ * The profile/member is the one the shared monthly roster selected at
  * max(month start, employment start); callers inside a transaction pass their
- * connection (and may pass the already-loaded roster) so reads see the roster
- * that will be frozen. No profile argument means the roster is loaded here.
+ * connection (and may pass the already-loaded roster/member) so reads see
+ * the roster that will be frozen. Returns the draft result
+ * (`{status, blockers, slip, calculation_snapshot}`), or null when the
+ * roster does not cover the employee or no profile is selected — the
+ * eligibility refusals belong to `payrollGenerationRefusal`.
+ *
  * @param {number} employeeId - Employee ID
- * @param {Date} month - Payroll month (YYYY-MM-01 format)
- * @param {object} options - Optional settings
- * @param {object} options.db - Existing connection (owned by the caller)
- * @param {object} options.roster - Already-loaded PayrollRunRoster
- * @param {object} options.salaryProfile - Roster-selected profile
- * @param {boolean} options.include_bonus - Whether to include bonus (default: false)
- * @param {number} options.loggedHours - Override the month's logged hours (preview/tests)
- * @returns {Promise<object>} Complete payroll breakdown, or null without a profile
+ * @param {string} month - Payroll month (YYYY-MM-01 format)
+ * @param {object} options - `db`, `roster`, `member`, `salaryProfile`,
+ *   `include_bonus`, plus the `statutory`/`incomeTax`/`adjustments` seams
  */
-export async function calculateEmployeePayroll(
+export async function calculateEmployeePayrollDraft(
 	employeeId,
 	month,
 	options = {}
@@ -654,34 +729,26 @@ export async function calculateEmployeePayroll(
 	const db = options.db || (await dbConnect());
 
 	try {
-		let profile = options.salaryProfile ?? null;
-		if (!profile) {
+		let member = options.member ?? null;
+		if (!member) {
 			const roster = options.roster || (await loadPayrollRunRoster(db, month));
-			const member = findRosterMember(roster, employeeId);
-			profile = member && !member.issue ? member.salary_profile : null;
+			member = findRosterMember(roster, employeeId);
 		}
+		const profile = options.salaryProfile ?? member?.salary_profile ?? null;
+		if (!member || !profile || member.issue) return null;
 
-		if (!profile) return null;
-
-		const [payrollSchedule, attendance, loggedHours] = await Promise.all([
-			options.payrollSchedule ||
-				options.schedule ||
-				getEffectivePayrollSchedule(month, db),
-			options.attendance || getEmployeeAttendance(employeeId, month, db),
-			options.loggedHours !== undefined
-				? options.loggedHours
-				: getEmployeeLoggedHours(employeeId, month, db),
-		]);
-
-		return computePayroll(
-			employeeId,
+		return await loadPayrollDraftCalculation(
+			db,
+			{ ...member, salary_profile: profile },
 			month,
-			profile,
-			undefined,
-			{ ...attendance, loggedHours: Number(loggedHours) || 0 },
-			includeBonus,
-			payrollSchedule,
-			options.overrides || options.manualOverrides || {}
+			{
+				includeBonus,
+				statutory: perEmployeeSeamValue(options.statutory, employeeId),
+				incomeTax: perEmployeeSeamValue(options.incomeTax, employeeId),
+				// Null when no seam value was supplied: the loader resolves
+				// the traced pending adjustments from the database (#515).
+				adjustments: perEmployeeSeamValue(options.adjustments, employeeId),
+			}
 		);
 	} finally {
 		if (ownsConnection) {
@@ -692,6 +759,37 @@ export async function calculateEmployeePayroll(
 			}
 		}
 	}
+}
+
+/**
+ * Calculate the complete payroll breakdown for an employee: the priced
+ * draft slip fields, or null without a roster profile. A draft blocked by
+ * named terms/time/statutory evidence throws `PayrollGenerationError`
+ * (`payroll_draft_blocked`) carrying every blocker, so preview and
+ * generation refuse identically instead of pricing a partial month.
+ */
+export async function calculateEmployeePayroll(
+	employeeId,
+	month,
+	options = {}
+) {
+	const draft = await calculateEmployeePayrollDraft(employeeId, month, options);
+	if (!draft) return null;
+	if (draft.status === 'blocked' || !draft.slip) {
+		const first = draft.blockers[0] ?? null;
+		throw new PayrollGenerationError(
+			first?.message ??
+				`Payroll for employee ${employeeId} cannot be generated for ${month}.`,
+			{
+				status: 422,
+				code: 'payroll_draft_blocked',
+				reviewReason: first?.code ?? null,
+				employeeId: Number(employeeId),
+				blockers: draft.blockers,
+			}
+		);
+	}
+	return draft.slip;
 }
 
 // Helper to convert undefined to null
@@ -762,6 +860,14 @@ const SLIP_INSERT_COLUMNS = [
 	'salary_profile_id',
 	'salary_profile_source',
 	'salary_type',
+	// Signed sum of the traced adjustments priced into this slip (#515),
+	// already inside gross/total_earnings above — never added again by
+	// readers. 0 on slips generated before the column existed.
+	'adjustment_amount',
+	// Version-1 calculation snapshot (#510): terms, time evidence,
+	// components and totals this slip was priced from. NULL on slips
+	// generated before the column existed — never backfilled.
+	'calculation_snapshot',
 ];
 
 const SLIP_PLACEHOLDER = `(${SLIP_INSERT_COLUMNS.map(() => '?').join(', ')})`;
@@ -770,7 +876,7 @@ const INSERT_SLIP_SQL = `INSERT INTO payroll_slips (
   ${SLIP_INSERT_COLUMNS.join(', ')}
 ) VALUES ${SLIP_PLACEHOLDER}`;
 
-function payrollToParams(payroll, member = null) {
+export function payrollToParams(payroll, member = null) {
 	return [
 		payroll.month,
 		payroll.employee_id,
@@ -809,23 +915,27 @@ function payrollToParams(payroll, member = null) {
 		n(payroll.edli) || 0,
 		n(payroll.total_employer_contributions) || 0,
 		n(payroll.employer_cost) || 0,
-		n(payroll.attendance?.standard_working_days) || 26,
+		n(payroll.attendance?.standard_working_days) ?? 26,
 		n(payroll.attendance?.days_present) || 0,
 		n(payroll.attendance?.days_absent) || 0,
 		n(payroll.attendance?.days_leave) || 0,
-		n(payroll.attendance?.payable_days) || 26,
+		n(payroll.attendance?.payable_days) ?? 26,
 		n(payroll.attendance?.lop_days) || 0,
 		n(payroll.lop_deduction) || 0,
 		n(payroll.attendance?.overtime_hours) || 0,
 		n(payroll.full_month?.gross) || 0,
-		n(payroll.pl_total) || 21,
+		n(payroll.pl_total) ?? 21,
 		n(payroll.pl_used) || 0,
-		n(payroll.pl_balance) || 21,
+		n(payroll.pl_balance) ?? 21,
 		payroll.payment_status || 'pending',
 		payroll.remarks || null,
 		n(member?.profile_id),
 		member?.profile_source ?? null,
 		member?.salary_type ?? null,
+		n(payroll.adjustment_amount) || 0,
+		payroll.calculation_snapshot
+			? JSON.stringify(payroll.calculation_snapshot)
+			: null,
 	];
 }
 
@@ -853,6 +963,38 @@ async function loadLockedEmployeeRoster(db, month, employeeIds) {
 		employeeIds: scope,
 		forUpdate: true,
 	});
+}
+
+/** Traced adjustment ids priced into one draft slip (#515), ascending. */
+function adjustmentIdsOf(payroll) {
+	const items = payroll?.calculation_snapshot?.adjustments;
+	if (!Array.isArray(items)) return [];
+	return items
+		.map((item) => Number(item?.adjustment_id))
+		.filter((id) => Number.isInteger(id) && id > 0)
+		.sort((left, right) => left - right);
+}
+
+/**
+ * Mark the adjustments priced into one inserted slip as applied to it, on
+ * the same connection and transaction as the insert (#515). The
+ * `applied_slip_id IS NULL` guard keeps a retry from re-marking a row
+ * another slip already consumed; a failure here rolls the slip back with
+ * the marking. Untraced seam items carry no id and mark nothing.
+ */
+async function markAdjustmentsApplied(db, payroll, slipId) {
+	const ids = adjustmentIdsOf(payroll);
+	const targetId = Number(slipId);
+	if (ids.length === 0 || !Number.isInteger(targetId) || targetId <= 0) {
+		return;
+	}
+	const placeholders = ids.map(() => '?').join(', ');
+	await db.execute(
+		`UPDATE payroll_adjustments
+		    SET applied_slip_id = ?, applied_at = CURRENT_TIMESTAMP
+		  WHERE id IN (${placeholders}) AND applied_slip_id IS NULL`,
+		[targetId, ...ids]
+	);
 }
 
 /**
@@ -884,11 +1026,19 @@ async function recordGenerationUse(db, member, month, options = {}) {
  * employee is refused with a named reason rather than written as a slip.
  * Callers inside a transaction pass `options.db` so the insert and the roster
  * read share the run row lock.
+ *
+ * Explicit regeneration (`options.regenerate`, #510) is the only overwrite:
+ * the replacement draft is priced first, and only a ready draft deletes the
+ * existing draft slip and inserts its replacement in the same transaction —
+ * a blocked regeneration rolls back with the old slip intact. A paid slip
+ * is never regenerated. Without `regenerate`, an existing slip still
+ * conflicts exactly as before.
  * @param {number} employeeId - Employee ID
  * @param {Date} month - Payroll month (YYYY-MM-01 format)
  * @param {object} options - Existing connection / bonus options; `payrollRunId`
- *   and `actorId` are recorded on the durable use evidence
- * @returns {Promise<object>} Generated payroll slip
+ *   and `actorId` are recorded on the durable use evidence; `regenerate`
+ *   requests explicit replacement of an existing draft slip
+ * @returns {Promise<object>} Generated payroll slip (`regenerated` flags a replacement)
  */
 export async function generatePayrollSlip(employeeId, month, options = {}) {
 	// Called without the route's transaction: own the month's write lock here so
@@ -918,27 +1068,51 @@ export async function generatePayrollSlip(employeeId, month, options = {}) {
 	const refusal = payrollGenerationRefusal(member, requestedId, month);
 	if (refusal) throw refusal;
 
-	// An existing slip is never repriced and never re-used by a later generate.
-	// Report the same conflict the insert's unique key would, without reading
-	// the agreement terms a second time.
+	// An existing slip is never repriced by an ordinary generate. Explicit
+	// regeneration replaces it only after the new draft prices ready, and
+	// never when the saved slip is paid.
+	const regenerate = options.regenerate === true;
 	const [existingSlips] = await db.execute(
-		`SELECT id FROM payroll_slips WHERE month = ? AND employee_id = ? LIMIT 1`,
+		`SELECT id, payment_status FROM payroll_slips WHERE month = ? AND employee_id = ? LIMIT 1`,
 		[roster.month, requestedId]
 	);
-	if (existingSlips.length > 0) {
+	const existingSlip = existingSlips[0] || null;
+	if (existingSlip && !regenerate) {
 		throw new Error(
 			`Payroll slip already exists for employee ${requestedId} for month ${month}`
 		);
 	}
+	if (existingSlip && existingSlip.payment_status === 'paid') {
+		throw new PayrollGenerationError(
+			`Payroll slip for employee ${requestedId} for month ${month} is already paid, so it cannot be regenerated.`,
+			{
+				status: 422,
+				code: 'payroll_slip_paid',
+				employeeId: requestedId,
+			}
+		);
+	}
+	// Explicit regeneration re-prices the adjustments the old slip consumed:
+	// detach them first (same transaction — a blocked regeneration rolls
+	// the detach back with everything else) so the loader reads them as
+	// pending again and the replacement slip carries each exactly once.
+	if (existingSlip && regenerate) {
+		await db.execute(
+			`UPDATE payroll_adjustments
+			    SET applied_slip_id = NULL, applied_at = NULL
+			  WHERE applied_slip_id = ?`,
+			[existingSlip.id]
+		);
+	}
 
-	const payroll = await calculateEmployeePayroll(requestedId, roster.month, {
+	const draft = await calculateEmployeePayrollDraft(requestedId, roster.month, {
 		...options,
 		db,
-		roster,
+		member,
 		salaryProfile: member.salary_profile,
 	});
 
-	if (!payroll) {
+	if (!draft) {
 		throw new PayrollGenerationError(
 			`No active salary profile found for employee ${requestedId}. Please set up salary structure first.`,
 			{
@@ -948,20 +1122,46 @@ export async function generatePayrollSlip(employeeId, month, options = {}) {
 			}
 		);
 	}
+	if (draft.status === 'blocked' || !draft.slip) {
+		const first = draft.blockers[0] ?? null;
+		throw new PayrollGenerationError(
+			first?.message ??
+				`Payroll for employee ${requestedId} cannot be generated for ${month}.`,
+			{
+				status: 422,
+				code: 'payroll_draft_blocked',
+				reviewReason: first?.code ?? null,
+				employeeId: requestedId,
+				blockers: draft.blockers,
+			}
+		);
+	}
+	const payroll = draft.slip;
+	const regenerated = Boolean(existingSlip && regenerate);
 
 	try {
+		if (regenerated) {
+			// Same transaction as the insert/use below: any later failure
+			// rolls the deletion back with the old slip intact.
+			await db.execute(`DELETE FROM payroll_slips WHERE id = ?`, [
+				existingSlip.id,
+			]);
+		}
 		const [result] = await db.execute(
 			INSERT_SLIP_SQL,
 			payrollToParams(payroll, member)
 		);
 
-		// Same transaction: a failure here rolls the slip back with the use row.
+		// Same transaction: consume the priced adjustments onto this slip,
+		// so a failure here rolls the slip, marking and use row back together.
+		await markAdjustmentsApplied(db, payroll, result.insertId);
 		await recordGenerationUse(db, member, roster.month, options);
 
 		return {
 			...payroll,
 			id: result.insertId,
 			created_at: new Date(),
+			regenerated,
 		};
 	} catch (error) {
 		if (error.code === 'ER_DUP_ENTRY') {
@@ -974,156 +1174,10 @@ export async function generatePayrollSlip(employeeId, month, options = {}) {
 	}
 }
 
-// ═══════════════════════════════════════════════════════════════════
-// BATCH HELPERS — fetch data for many employees in one DB round-trip
-// ═══════════════════════════════════════════════════════════════════
-
-/**
- * Fetch attendance records for a list of employee IDs for a given month
- * in a single query. Returns Map<employee_id, attendanceSummary>.
- * Integrates with holiday_master for accurate working days calculation.
- */
-async function batchGetAttendance(db, employeeIds, month) {
-	// Get actual working days from holiday_master
-	const workingDaysInfo = await getWorkingDaysForMonth(month, db);
-	const standardWorkingDays = workingDaysInfo.workingDays;
-
-	const defaultSummary = () => ({
-		standardWorkingDays,
-		daysPresent: standardWorkingDays,
-		daysAbsent: 0,
-		daysLeave: 0,
-		weeklyOff: workingDaysInfo.sundays,
-		holidays: workingDaysInfo.holidaysNotOnSunday,
-		halfDays: 0,
-		totalOvertimeHours: 0,
-		hasAttendanceData: false,
-		payableDays: standardWorkingDays,
-		lopDays: 0,
-		holidayList: workingDaysInfo.holidayList,
-	});
-
-	if (employeeIds.length === 0) return new Map();
-
-	const placeholders = employeeIds.map(() => '?').join(',');
-	const monthPrefix = month.substring(0, 7);
-
-	const [records] = await db.execute(
-		`SELECT employee_id, status, overtime_hours, is_weekly_off, leave_days
-     FROM employee_attendance
-     WHERE employee_id IN (${placeholders})
-       AND DATE_FORMAT(attendance_date, '%Y-%m') = ?`,
-		[...employeeIds, monthPrefix]
-	);
-
-	// Group by employee
-	const grouped = new Map();
-	for (const r of records) {
-		if (!grouped.has(r.employee_id)) grouped.set(r.employee_id, []);
-		grouped.get(r.employee_id).push(r);
-	}
-
-	const resultMap = new Map();
-
-	for (const empId of employeeIds) {
-		const empRecords = grouped.get(empId);
-		if (!empRecords || empRecords.length === 0) {
-			resultMap.set(empId, defaultSummary());
-			continue;
-		}
-
-		const counts = createAttendanceCounts();
-		for (const record of empRecords) addAttendanceRecord(counts, record);
-
-		resultMap.set(empId, {
-			standardWorkingDays,
-			daysPresent: counts.daysPresent,
-			daysAbsent: counts.daysAbsent,
-			daysLeave: counts.daysLeave,
-			weeklyOff: counts.weeklyOff + workingDaysInfo.sundays,
-			holidays: counts.holidays + workingDaysInfo.holidaysNotOnSunday,
-			halfDays: counts.halfDays,
-			totalOvertimeHours: counts.totalOvertimeHours,
-			hasAttendanceData: true,
-			// Payable days = standard working days - explicit absences - half day
-			// deductions. An application-backed unpaid HD already contributed its
-			// fraction to daysAbsent, so only a legacy HD is deducted again here.
-			payableDays:
-				standardWorkingDays - counts.daysAbsent - counts.legacyHalfDays * 0.5,
-			lopDays: counts.daysAbsent,
-			holidayList: workingDaysInfo.holidayList,
-		});
-	}
-
-	return resultMap;
-}
-
-/**
- * Logged project hours per employee for a payroll month. The effective
- * `daily_entries` projection includes legacy records and Work Period daily
- * attribution. The assignment's recorded employee id wins; otherwise ownership
- * comes from the linked account's `users.employee_id`. Display and login
- * identifiers never establish attribution. A month with no logged rows yields
- * 0 for that employee: hours alone decide pay.
- */
-async function batchGetLoggedHours(db, employeeIds, month) {
-	const wanted = new Set(
-		employeeIds.map((id) => Number(id)).filter((id) => Number.isFinite(id))
-	);
-	const totals = new Map();
-	if (wanted.size === 0) return totals;
-
-	const monthPrefix = String(month).substring(0, 7);
-	const [assignments] = await db.execute(
-		`SELECT uaa.employee_id, uaa.daily_entries,
-            u.employee_id AS user_employee_id
-     FROM logged_activity_assignments uaa
-     LEFT JOIN users u ON u.id = uaa.user_id AND u.isDelete = 0
-     WHERE uaa.status <> 'Cancelled'
-       AND uaa.daily_entries IS NOT NULL AND uaa.daily_entries NOT IN ('', '[]')`
-	);
-	if (assignments.length === 0) return totals;
-
-	for (const row of assignments) {
-		const employeeId = resolveLoggedHoursEmployeeId(row);
-		if (!employeeId || !wanted.has(employeeId)) continue;
-		const hours = sumLoggedHoursForMonth([row.daily_entries], monthPrefix);
-		if (hours > 0)
-			totals.set(employeeId, (totals.get(employeeId) || 0) + hours);
-	}
-
-	for (const [employeeId, hours] of totals) {
-		totals.set(employeeId, Math.round(hours * 100) / 100);
-	}
-	return totals;
-}
-
-/**
- * One employee's logged hours for a payroll month. Callers inside a
- * transaction pass their connection so the price reads the same snapshot.
- * The preview endpoint and single-slip generation price exactly what a
- * payroll run would.
- */
-async function getEmployeeLoggedHours(employeeId, month, existingDb = null) {
-	const db = existingDb || (await dbConnect());
-	const ownsConnection = !existingDb;
-	try {
-		const totals = await batchGetLoggedHours(db, [employeeId], month);
-		return totals.get(Number(employeeId)) || 0;
-	} finally {
-		if (ownsConnection) {
-			try {
-				db.release();
-			} catch (_) {
-				/* ignore */
-			}
-		}
-	}
-}
-
 /**
  * Compute payroll using the dependency-free calculation boundary. This is the
- * compatibility interface retained by existing server orchestration callers.
+ * retained compatibility interface for Salary Profile previews and tests;
+ * generation itself prices through the draft seam above (#510).
  */
 export function computePayroll(
 	employeeId,
@@ -1163,29 +1217,29 @@ export function computePayroll(
 
 /**
  * Generate payroll slips for the shared monthly roster.
- * OPTIMIZED: uses batch DB queries + multi-row inserts.
  *
- * Membership comes only from `loadPayrollRunRoster`: an eligible employee is
- * one whose employment window covers a day of the month and who has a Salary
- * Profile selected at max(month start, employment start) — which is what lets
- * a mid-month joiner in and still prices an established employee from the
- * first-of-month agreement. Candidates needing employment-date review, a
- * missing/ambiguous agreement or an unpriceable CTC are not written here;
- * Finalize names them instead.
+ * Membership comes only from `loadPayrollRunRoster`: an employee whose
+ * employment window covers a day of the month and who has a Salary Profile
+ * selected at max(month start, employment start). Every in-scope member is
+ * priced through the draft seam (#510) in ascending employee order; members
+ * blocked by employment dates, agreement gaps, explicit pay terms, time
+ * review or statutory evidence are named in `results.failures` while valid
+ * colleagues still generate — never silently dropped, never priced from CTC.
  *
  * The caller already holds the Payroll Run row lock. The loader establishes a
  * stable candidate population, locks those Employees ascending, and re-reads
  * their current terms `FOR UPDATE` before anything is priced. Each successful
  * slip insert records exact source-qualified agreement use on the same
- * connection; any failure rolls the whole batch back.
+ * connection; a use-evidence failure rolls the whole batch back.
  *
  * @param {string} month - Payroll month (YYYY-MM-01 format)
  * @param {string|null} salaryType - Optional salary type filter
  * @param {boolean} includeBonus - Add the configured bonus
  * @param {number[]|null} bonusEmployeeIds - Limit the bonus to these employees
  * @param {object} options - `db`: caller's transaction connection;
- *   `payrollRunId`/`actorId` are recorded on the durable use evidence
- * @returns {Promise<object>} Summary of generation results
+ *   `payrollRunId`/`actorId` are recorded on the durable use evidence;
+ *   `statutory`/`incomeTax`/`adjustmentsByEmployee` are the #511/#512/#515 seams
+ * @returns {Promise<object>} Summary of generation results, with per-employee failures
  */
 export async function generateMonthlyPayroll(
 	month,
@@ -1227,17 +1281,13 @@ export async function generateMonthlyPayroll(
 	// terms before pricing anything.
 	const roster = await loadPayrollRunRoster(db, month, { forUpdate: true });
 
-	// ── 1. Eligible roster members for this stream ──
+	// ── 1. Roster members in scope for this stream ──
 	// Stream membership lives on the selected Salary Profile, not on
 	// employees.employee_type, so both Payroll and Contract agreements are
-	// covered unless the caller filters one. A salary readiness issue (no
-	// agreement, competing agreements, missing/invalid CTC) is never priced as
-	// zero and never silently becomes a generated slip.
-	const employees = roster.members
-		.filter(
-			(member) =>
-				!member.issue && member.salary_profile && salaryIssueOf(member) === null
-		)
+	// covered unless the caller filters one. Members the stream filter
+	// excludes are out of scope; every other member is either priced, an
+	// existing-slip skip, or a named failure — total always accounts for all.
+	const scopedMembers = roster.members
 		.filter((member) => {
 			if (!filterBySalaryType) return true;
 			const memberType = member.salary_type
@@ -1250,12 +1300,9 @@ export async function generateMonthlyPayroll(
 				(memberType === null && salaryType === 'monthly')
 			);
 		})
-		.map((member) => ({
-			employee_id: member.employee_id,
-			name: member.name,
-		}));
+		.sort((left, right) => left.employee_id - right.employee_id);
 
-	if (employees.length === 0) {
+	if (scopedMembers.length === 0) {
 		return {
 			month: roster.month,
 			total: 0,
@@ -1263,15 +1310,13 @@ export async function generateMonthlyPayroll(
 			failed: 0,
 			skipped: 0,
 			errors: [],
+			failures: [],
 		};
 	}
 
-	const employeeIds = employees.map((e) => e.employee_id);
+	const employeeIds = scopedMembers.map((member) => member.employee_id);
 	const employeeNameMap = new Map(
-		employees.map((e) => [e.employee_id, e.name])
-	);
-	const memberMap = new Map(
-		roster.members.map((member) => [Number(member.employee_id), member])
+		scopedMembers.map((member) => [member.employee_id, member.name])
 	);
 
 	// ── 2. Check for existing slips (skip duplicates in bulk) ──
@@ -1280,84 +1325,101 @@ export async function generateMonthlyPayroll(
 		`SELECT employee_id FROM payroll_slips WHERE month = ? AND employee_id IN (${phExisting})`,
 		[roster.month, ...employeeIds]
 	);
-	const existingSet = new Set(existingSlips.map((r) => r.employee_id));
-	const newIds = employeeIds.filter((id) => !existingSet.has(id));
+	const existingSet = new Set(
+		existingSlips.map((row) => Number(row.employee_id))
+	);
 
 	const results = {
 		month: roster.month,
-		total: employees.length,
+		total: scopedMembers.length,
 		success: 0,
 		failed: 0,
 		skipped: existingSet.size,
 		errors: [],
+		failures: [],
 	};
 
-	if (newIds.length === 0) {
-		return results;
-	}
-
-	// ── 3. Batch-fetch effective schedules, attendance and logged hours ──
-	const payrollSchedule = await getEffectivePayrollSchedule(roster.month, db);
-	const attendanceMap = await batchGetAttendance(db, newIds, roster.month);
-	const hoursMap = await batchGetLoggedHours(db, newIds, roster.month);
-
-	// ── 4. Compute all payrolls in memory and batch-insert ──
+	// ── 3. Price every in-scope member through the draft seam ──
 	const BATCH_SIZE = 50;
 	const toInsert = [];
 
-	for (const empId of newIds) {
-		const member = memberMap.get(Number(empId));
-		const profile = member?.salary_profile;
-		if (!profile) {
-			results.failed++;
-			results.errors.push({
-				employee_id: empId,
-				name: employeeNameMap.get(empId),
-				error: `No active salary profile found for employee ${empId}`,
-			});
+	for (const member of scopedMembers) {
+		const empId = member.employee_id;
+		if (existingSet.has(Number(empId))) continue;
+
+		let refusal = null;
+		try {
+			refusal = payrollGenerationRefusal(member, empId, roster.month);
+		} catch (err) {
+			recordFailure(
+				results,
+				generationFailure({
+					employee_id: empId,
+					employee_name: member.name,
+					code: 'payroll_provenance_missing',
+					message: err.message,
+				})
+			);
 			continue;
 		}
-
-		const defaultAtt = {
-			standardWorkingDays: PAYROLL_CONFIG.STANDARD_WORKING_DAYS || 26,
-			daysPresent: PAYROLL_CONFIG.STANDARD_WORKING_DAYS || 26,
-			daysAbsent: 0,
-			daysLeave: 0,
-			weeklyOff: 0,
-			holidays: 0,
-			halfDays: 0,
-			totalOvertimeHours: 0,
-			hasAttendanceData: false,
-			payableDays: PAYROLL_CONFIG.STANDARD_WORKING_DAYS || 26,
-			lopDays: 0,
-		};
-		const attendance = {
-			...(attendanceMap.get(empId) || defaultAtt),
-			loggedHours: hoursMap.get(empId) || 0,
-		};
+		if (refusal) {
+			recordFailure(
+				results,
+				generationFailure({
+					employee_id: empId,
+					employee_name: member.name,
+					code: refusal.code,
+					message: refusal.message,
+				})
+			);
+			continue;
+		}
 
 		try {
 			// If bonusEmployeeIds is provided, only include bonus for those specific employees
 			const empIncludeBonus =
 				includeBonus &&
 				(bonusEmployeeIds === null || bonusEmployeeIds.includes(empId));
-			const payroll = computePayroll(
-				empId,
+			const draft = await loadPayrollDraftCalculation(
+				db,
+				member,
 				roster.month,
-				profile,
-				undefined,
-				attendance,
-				empIncludeBonus,
-				payrollSchedule
+				{
+					includeBonus: empIncludeBonus,
+					statutory: perEmployeeSeamValue(options.statutory, empId),
+					incomeTax: perEmployeeSeamValue(options.incomeTax, empId),
+					adjustments:
+						options.adjustmentsByEmployee?.[empId] ??
+						perEmployeeSeamValue(options.adjustments, empId),
+				}
 			);
-			toInsert.push({ payroll, member });
+			if (draft.status === 'blocked' || !draft.slip) {
+				const first = draft.blockers[0] ?? null;
+				recordFailure(
+					results,
+					generationFailure({
+						employee_id: empId,
+						employee_name: member.name,
+						code: first?.code ?? 'payroll_draft_blocked',
+						message:
+							first?.message ??
+							`Payroll for employee ${empId} cannot be generated for ${roster.month}.`,
+						blockers: draft.blockers,
+					})
+				);
+				continue;
+			}
+			toInsert.push({ payroll: draft.slip, member });
 		} catch (err) {
-			results.failed++;
-			results.errors.push({
-				employee_id: empId,
-				name: employeeNameMap.get(empId),
-				error: err.message,
-			});
+			recordFailure(
+				results,
+				generationFailure({
+					employee_id: empId,
+					employee_name: member.name,
+					code: err.code ?? 'payroll_generation_failed',
+					message: err.message,
+				})
+			);
 		}
 	}
 
@@ -1383,22 +1445,27 @@ export async function generateMonthlyPayroll(
 			// Fallback: insert one-by-one so partial success is recorded
 			for (const entry of batch) {
 				try {
-					await db.execute(
+					const [singleResult] = await db.execute(
 						INSERT_SLIP_SQL,
 						payrollToParams(entry.payroll, entry.member)
 					);
+					entry.slipId = singleResult?.insertId;
 					results.success++;
 					inserted.push(entry);
 				} catch (singleErr) {
 					if (singleErr.code === 'ER_DUP_ENTRY') {
 						results.skipped++;
 					} else {
-						results.failed++;
-						results.errors.push({
-							employee_id: entry.payroll.employee_id,
-							name: employeeNameMap.get(entry.payroll.employee_id),
-							error: singleErr.message,
-						});
+						recordFailure(
+							results,
+							generationFailure({
+								employee_id: entry.payroll.employee_id,
+								employee_name:
+									employeeNameMap.get(entry.payroll.employee_id) ?? null,
+								code: singleErr.code ?? 'payroll_generation_failed',
+								message: singleErr.message,
+							})
+						);
 					}
 				}
 			}
@@ -1411,6 +1478,40 @@ export async function generateMonthlyPayroll(
 	inserted.sort(
 		(left, right) => left.member.employee_id - right.member.employee_id
 	);
+
+	// Consume the traced adjustments each inserted slip priced (#515), on
+	// this same transaction. Multi-row inserts return no per-row id, so the
+	// inserted slips' ids are read back by employee for the marking; a
+	// one-by-one fallback already captured its id.
+	const entriesNeedingMarking = inserted.filter(
+		(entry) => adjustmentIdsOf(entry.payroll).length > 0
+	);
+	if (entriesNeedingMarking.length > 0) {
+		const missingIds = entriesNeedingMarking.filter(
+			(entry) => !(Number(entry.slipId) > 0)
+		);
+		if (missingIds.length > 0) {
+			const phIds = missingIds.map(() => '?').join(', ');
+			const [slipIdRows] = await db.execute(
+				`SELECT id, employee_id FROM payroll_slips
+				  WHERE month = ? AND employee_id IN (${phIds})`,
+				[roster.month, ...missingIds.map((entry) => entry.payroll.employee_id)]
+			);
+			const slipIdByEmployee = new Map(
+				(slipIdRows || []).map((row) => [
+					Number(row.employee_id),
+					Number(row.id),
+				])
+			);
+			for (const entry of missingIds) {
+				entry.slipId = slipIdByEmployee.get(Number(entry.payroll.employee_id));
+			}
+		}
+		for (const entry of entriesNeedingMarking) {
+			await markAdjustmentsApplied(db, entry.payroll, entry.slipId);
+		}
+	}
+
 	for (const entry of inserted) {
 		await recordGenerationUse(db, entry.member, roster.month, options);
 	}
@@ -1420,13 +1521,13 @@ export async function generateMonthlyPayroll(
 
 /**
  * Generate payroll slips for a list of specific employee IDs.
- * OPTIMIZED: batch-fetches data and inserts in bulk.
  *
  * Every requested id is checked against the shared monthly roster; an id that
  * is not eligible (or needs employment-date review, has a missing/ambiguous
- * agreement or an unpriceable CTC) is refused by name instead of being
- * written. This closes the single/batch path as a bypass around Generate's
- * roster.
+ * agreement, missing explicit pay terms, unreviewed time or unevidenced
+ * statutory inputs) is refused by name in `results.failures` instead of being
+ * written, while valid colleagues still generate. This closes the
+ * single/batch path as a bypass around Generate's roster.
  *
  * The caller holds the Payroll Run row lock; this takes the shared Employee
  * locks for exactly the requested ids, re-reads their current terms
@@ -1439,8 +1540,9 @@ export async function generateMonthlyPayroll(
  * @param {boolean} includeBonus - Add the configured bonus
  * @param {number[]|null} bonusEmployeeIds - Limit the bonus to these employees
  * @param {object} options - `db`: caller's transaction connection;
- *   `payrollRunId`/`actorId` are recorded on the durable use evidence
- * @returns {Promise<object>} Summary { success, failed, skipped, errors }
+ *   `payrollRunId`/`actorId` are recorded on the durable use evidence;
+ *   `statutory`/`incomeTax`/`adjustmentsByEmployee` are the #511/#512/#515 seams
+ * @returns {Promise<object>} Summary { success, failed, skipped, errors, failures }
  */
 export async function generatePayrollSlipsBatch(
 	employeeIds,
@@ -1450,7 +1552,7 @@ export async function generatePayrollSlipsBatch(
 	options = {}
 ) {
 	if (!employeeIds || employeeIds.length === 0) {
-		return { success: 0, failed: 0, skipped: 0, errors: [] };
+		return { success: 0, failed: 0, skipped: 0, errors: [], failures: [] };
 	}
 
 	// Called without the route's transaction: own the month's write lock here so
@@ -1510,33 +1612,50 @@ export async function generatePayrollSlipsBatch(
 		failed: 0,
 		skipped: existingSet.size,
 		errors: [],
+		failures: [],
 	};
 
-	// Validate before reading the month's attendance/hours, so an ineligible
-	// request cannot even be priced.
+	// Validate eligibility before pricing any time, so an ineligible request
+	// cannot even be priced. Valid requests are then priced ascending.
 	const pendingIds = [];
+	const seenRequested = new Set();
 	for (const employeeId of employeeIds) {
 		const empId = Number(employeeId);
+		const failureId = Number.isInteger(empId) && empId > 0 ? empId : employeeId;
+		if (Number.isInteger(empId) && empId > 0 && seenRequested.has(empId)) {
+			continue;
+		}
+		if (Number.isInteger(empId) && empId > 0) seenRequested.add(empId);
 		if (Number.isInteger(empId) && empId > 0 && existingSet.has(empId)) {
 			continue;
 		}
 
 		const member = memberMap.get(empId) || null;
-		const refusal = payrollGenerationRefusal(
-			member,
-			Number.isInteger(empId) && empId > 0 ? empId : employeeId,
-			rosterMonth
-		);
+		let refusal = null;
+		try {
+			refusal = payrollGenerationRefusal(member, failureId, rosterMonth);
+		} catch (err) {
+			recordFailure(
+				results,
+				generationFailure({
+					employee_id: failureId,
+					employee_name: member?.name ?? null,
+					code: 'payroll_provenance_missing',
+					message: err.message,
+				})
+			);
+			continue;
+		}
 		if (refusal) {
-			results.failed++;
-			results.errors.push({
-				employee_id: Number.isInteger(empId) && empId > 0 ? empId : employeeId,
-				name: member?.name,
-				employee_code: member?.employee_code,
-				reason: refusal.code,
-				review_reason: refusal.reviewReason,
-				error: refusal.message,
-			});
+			recordFailure(
+				results,
+				generationFailure({
+					employee_id: failureId,
+					employee_name: member?.name ?? null,
+					code: refusal.code,
+					message: refusal.message,
+				})
+			);
 			continue;
 		}
 		pendingIds.push(empId);
@@ -1546,74 +1665,72 @@ export async function generatePayrollSlipsBatch(
 		return results;
 	}
 
-	// The loader locked these Employees ascending; keep inserts and use
-	// evidence in that same order.
+	// The loader locked these Employees ascending; keep pricing, inserts and
+	// use evidence in that same order.
 	pendingIds.sort((left, right) => left - right);
-
-	// Batch-fetch effective schedules, attendance, and hours from the same
-	// locked transaction snapshot.
-	const payrollSchedule = await getEffectivePayrollSchedule(rosterMonth, db);
-	const attendanceMap = await batchGetAttendance(db, pendingIds, rosterMonth);
-	const hoursMap = await batchGetLoggedHours(db, pendingIds, rosterMonth);
 
 	for (const empId of pendingIds) {
 		const member = memberMap.get(empId);
-		const profile = member?.salary_profile;
-		if (!profile) {
-			// Refused above; kept as a guard against a roster changing mid-flight.
-			results.failed++;
-			results.errors.push({
-				employee_id: empId,
-				error: `No active salary profile found for employee ${empId}`,
-			});
-			continue;
-		}
-		const defaultAtt = {
-			standardWorkingDays: PAYROLL_CONFIG.STANDARD_WORKING_DAYS || 26,
-			daysPresent: PAYROLL_CONFIG.STANDARD_WORKING_DAYS || 26,
-			daysAbsent: 0,
-			daysLeave: 0,
-			weeklyOff: 0,
-			holidays: 0,
-			halfDays: 0,
-			totalOvertimeHours: 0,
-			hasAttendanceData: false,
-			payableDays: PAYROLL_CONFIG.STANDARD_WORKING_DAYS || 26,
-			lopDays: 0,
-		};
-		const attendance = {
-			...(attendanceMap.get(empId) || defaultAtt),
-			loggedHours: hoursMap.get(empId) || 0,
-		};
 
 		let payroll;
+		let insertedSlipId = null;
 		try {
 			// If bonusEmployeeIds is provided, only include bonus for those specific employees
 			const empIncludeBonus =
 				includeBonus &&
 				(bonusEmployeeIds === null || bonusEmployeeIds.includes(empId));
-			payroll = computePayroll(
-				empId,
-				rosterMonth,
-				profile,
-				undefined,
-				attendance,
-				empIncludeBonus,
-				payrollSchedule
+			const draft = await loadPayrollDraftCalculation(db, member, rosterMonth, {
+				includeBonus: empIncludeBonus,
+				statutory: perEmployeeSeamValue(options.statutory, empId),
+				incomeTax: perEmployeeSeamValue(options.incomeTax, empId),
+				adjustments:
+					options.adjustmentsByEmployee?.[empId] ??
+					perEmployeeSeamValue(options.adjustments, empId),
+			});
+			if (draft.status === 'blocked' || !draft.slip) {
+				const first = draft.blockers[0] ?? null;
+				recordFailure(
+					results,
+					generationFailure({
+						employee_id: empId,
+						employee_name: member?.name ?? null,
+						code: first?.code ?? 'payroll_draft_blocked',
+						message:
+							first?.message ??
+							`Payroll for employee ${empId} cannot be generated for ${rosterMonth}.`,
+						blockers: draft.blockers,
+					})
+				);
+				continue;
+			}
+			payroll = draft.slip;
+			const [insertResult] = await db.execute(
+				INSERT_SLIP_SQL,
+				payrollToParams(payroll, member)
 			);
-			await db.execute(INSERT_SLIP_SQL, payrollToParams(payroll, member));
+			insertedSlipId = insertResult?.insertId;
 		} catch (err) {
 			if (err.code === 'ER_DUP_ENTRY') results.skipped++;
 			else {
-				results.failed++;
-				results.errors.push({ employee_id: empId, error: err.message });
+				recordFailure(
+					results,
+					generationFailure({
+						employee_id: empId,
+						employee_name: member?.name ?? null,
+						code: err.code ?? 'payroll_generation_failed',
+						message: err.message,
+					})
+				);
 			}
 			continue;
 		}
 
 		results.success++;
-		// Same transaction as the insert: a failure here must abort the batch so
-		// neither the slip nor a partial protection set is committed.
+		// Same transaction as the insert: consume the priced adjustments and
+		// record the use evidence; either failure must abort the batch (outside
+		// the insert try above) so neither the slip nor a partial marking or
+		// protection set is committed.
+		await markAdjustmentsApplied(db, payroll, insertedSlipId);
 		await recordGenerationUse(db, member, rosterMonth, options);
 	}
 
@@ -1624,6 +1741,7 @@ const payrollCalculator = {
 	getEffectivePayrollSchedule,
 	getEmployeeAttendance,
 	calculateEmployeePayroll,
+	calculateEmployeePayrollDraft,
 	generatePayrollSlip,
 	generatePayrollSlipsBatch,
 	generateMonthlyPayroll,

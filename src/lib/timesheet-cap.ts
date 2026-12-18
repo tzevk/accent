@@ -18,6 +18,28 @@ export interface CapableProject {
 
 const DEFAULT_STANDARD_HOURS = 8;
 
+/** The grid and workbook both receive regular hours and excess separately. */
+export function timesheetHourRows(hours: {
+	daily: Record<string, number>;
+	overtime_daily: Record<string, number>;
+	normal: number;
+	overtime: number;
+	total: number;
+}) {
+	const regular = (date: string) => hours.daily[date] ?? 0;
+	const overtime = (date: string) => hours.overtime_daily[date] ?? 0;
+	return [
+		{ label: 'Regular Hours', daily: regular, total: hours.normal },
+		{ label: 'Overtime Hours', daily: overtime, total: hours.overtime },
+		{
+			label: 'Total Daily Man-Hours',
+			daily: (date: string) => regular(date) + overtime(date),
+			total: hours.total,
+			combined: true,
+		},
+	];
+}
+
 /**
  * Return new project objects whose `days` are capped so that, per day, the
  * rows sum to at most `standardHours` (default 8). When a day's logged
