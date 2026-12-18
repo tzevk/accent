@@ -8,6 +8,16 @@ import { BanknotesIcon, ArrowLeftIcon } from '@heroicons/react/24/outline';
 import { add, div } from '@/lib/money';
 import { numberToWords } from '@/lib/number-to-words';
 import CashVoucherForm, { hasLineItemData } from '../CashVoucherForm';
+import DevVoucherToggle from '../DevVoucherToggle';
+
+const DEV_FIXTURES_ENABLED = process.env.NODE_ENV === 'development';
+const DEV_DATA_MODES = [
+	{ value: 'demo', label: 'Demo' },
+	{ value: 'worst', label: 'Worst case' },
+	{ value: 'empty', label: 'Empty' },
+	{ value: 'one', label: 'One' },
+	{ value: 'thousand', label: '1,000 rows' },
+];
 
 // Total-only parsing: invalid input counts as 0, valid decimals pass through
 // to the money helpers. Raw line-item strings still persist untouched.
@@ -25,6 +35,7 @@ export default function NewCashVoucherPage() {
 	const [projects, setProjects] = useState([]);
 	const [descriptions, setDescriptions] = useState([]);
 	const [accountHeads, setAccountHeads] = useState([]);
+	const [devMode, setDevMode] = useState('demo');
 
 	// Form state
 	const [formData, setFormData] = useState({
@@ -55,6 +66,35 @@ export default function NewCashVoucherPage() {
 			description: '',
 		},
 	]);
+
+	useEffect(() => {
+		if (!DEV_FIXTURES_ENABLED) return;
+		const requested = new URLSearchParams(window.location.search).get('data');
+		if (requested && DEV_DATA_MODES.some((mode) => mode.value === requested)) {
+			setDevMode(requested);
+		}
+	}, []);
+
+	useEffect(() => {
+		if (!DEV_FIXTURES_ENABLED || authLoading || !user) return;
+		let cancelled = false;
+		import('../dev-fixtures')
+			.then(({ buildDevVoucherFixture }) => {
+				if (cancelled) return;
+				const fixture = buildDevVoucherFixture(devMode, {
+					preparedBy: user.full_name || user.username || '',
+					today: new Date().toISOString().slice(0, 10),
+				});
+				setFormData(fixture.formData);
+				setLineItems(fixture.lineItems);
+			})
+			.catch((error) => {
+				console.error('Error loading dev voucher fixture:', error);
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, [authLoading, user, devMode]);
 
 	// Fetch next voucher number and employees
 	useEffect(() => {
@@ -128,15 +168,19 @@ export default function NewCashVoucherPage() {
 		};
 
 		if (!authLoading && user) {
-			fetchVoucherNumber();
+			if (!DEV_FIXTURES_ENABLED) {
+				fetchVoucherNumber();
+			}
 			fetchEmployees();
 			fetchProjects();
 			fetchDescriptions();
 			fetchAccountHeads();
-			setFormData((prev) => ({
-				...prev,
-				prepared_by: user.full_name || user.username || '',
-			}));
+			if (!DEV_FIXTURES_ENABLED) {
+				setFormData((prev) => ({
+					...prev,
+					prepared_by: user.full_name || user.username || '',
+				}));
+			}
 		}
 	}, [authLoading, user]);
 
@@ -220,6 +264,14 @@ export default function NewCashVoucherPage() {
 		label: d.description_name,
 	}));
 
+	const handleDevModeChange = (mode) => {
+		if (!DEV_FIXTURES_ENABLED) return;
+		setDevMode(mode);
+		const url = new URL(window.location.href);
+		url.searchParams.set('data', mode);
+		window.history.replaceState(null, '', url);
+	};
+
 	if (authLoading) {
 		return (
 			<div className="min-h-screen bg-gradient-to-br from-gray-50 to-gray-100 flex">
@@ -264,6 +316,7 @@ export default function NewCashVoucherPage() {
 					</div>
 
 					<CashVoucherForm
+						key={DEV_FIXTURES_ENABLED ? devMode : undefined}
 						mode="new"
 						formData={formData}
 						setFormData={setFormData}
@@ -279,6 +332,13 @@ export default function NewCashVoucherPage() {
 					/>
 				</main>
 			</div>
+			{DEV_FIXTURES_ENABLED ? (
+				<DevVoucherToggle
+					options={DEV_DATA_MODES}
+					value={devMode}
+					onChange={handleDevModeChange}
+				/>
+			) : null}
 		</div>
 	);
 }
