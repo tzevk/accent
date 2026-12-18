@@ -35,7 +35,7 @@ export default function NewCashVoucherPage() {
 	const [projects, setProjects] = useState([]);
 	const [descriptions, setDescriptions] = useState([]);
 	const [accountHeads, setAccountHeads] = useState([]);
-	const [devMode, setDevMode] = useState('demo');
+	const [devMode, setDevMode] = useState('');
 
 	// Form state
 	const [formData, setFormData] = useState({
@@ -76,7 +76,7 @@ export default function NewCashVoucherPage() {
 	}, []);
 
 	useEffect(() => {
-		if (!DEV_FIXTURES_ENABLED || authLoading || !user) return;
+		if (!DEV_FIXTURES_ENABLED || authLoading || !user || !devMode) return;
 		let cancelled = false;
 		import('../dev-fixtures')
 			.then(({ buildDevVoucherFixture }) => {
@@ -168,14 +168,20 @@ export default function NewCashVoucherPage() {
 		};
 
 		if (!authLoading && user) {
-			if (!DEV_FIXTURES_ENABLED) {
+			const requested = DEV_FIXTURES_ENABLED
+				? new URLSearchParams(window.location.search).get('data')
+				: null;
+			const fixtureActive =
+				requested !== null &&
+				DEV_DATA_MODES.some((mode) => mode.value === requested);
+			if (!fixtureActive) {
 				fetchVoucherNumber();
 			}
 			fetchEmployees();
 			fetchProjects();
 			fetchDescriptions();
 			fetchAccountHeads();
-			if (!DEV_FIXTURES_ENABLED) {
+			if (!fixtureActive) {
 				setFormData((prev) => ({
 					...prev,
 					prepared_by: user.full_name || user.username || '',
