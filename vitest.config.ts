@@ -4,6 +4,9 @@ import path from 'path';
 import { availableParallelism } from 'node:os';
 
 export default defineConfig({
+	// Keep the --since-last-run results across dependency installs, which wipe
+	// node_modules/.vite. `.cache/` is ignored.
+	cacheDir: path.resolve(__dirname, '.cache/vitest'),
 	plugins: [react()],
 	test: {
 		environment: 'node',

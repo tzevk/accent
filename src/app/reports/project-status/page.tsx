@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
 import {
 	MagnifyingGlassIcon,
@@ -292,17 +293,17 @@ export default function ProjectStatusPage() {
 					<nav aria-label="Breadcrumb" className="text-xs text-gray-400 mb-0.5">
 						<ol className="flex flex-wrap items-center gap-1">
 							<li>
-								<a href="/dashboard" className="hover:text-gray-600">
+								<Link href="/dashboard" className="hover:text-gray-600">
 									Home
-								</a>
+								</Link>
 							</li>
 							<li aria-hidden="true">
 								<span className="mx-1 text-gray-300">/</span>
 							</li>
 							<li>
-								<a href="/reports" className="hover:text-gray-600">
+								<Link href="/reports" className="hover:text-gray-600">
 									Reports
-								</a>
+								</Link>
 							</li>
 							<li aria-hidden="true">
 								<span className="mx-1 text-gray-300">/</span>

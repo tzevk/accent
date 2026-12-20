@@ -43,7 +43,8 @@ Lint and formatting use the standalone Oxlint and Oxfmt CLIs. A global Vite+ ins
 
 | Check                                                     | Command or guide                                                  |
 | --------------------------------------------------------- | ----------------------------------------------------------------- |
-| Local pre-push: lint, affected tests, production build    | `npm run verify`                                                  |
+| Local pre-push: lint, affected tests                      | `npm run lint && npm run test:affected`                           |
+| Manual full local gate: lint, affected tests, build       | `npm run verify`                                                  |
 | Full local diagnostic: full lint, all unit tests, build   | `npm run verify:full`                                             |
 | Authenticated HTTP integration against disposable MariaDB | [`npm run test:integration` setup](docs/app/leads/integration.md) |
 | Browser journeys against disposable MariaDB               | [Playwright suite and CI workflow](e2e/README.md)                 |

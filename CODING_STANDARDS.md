@@ -132,7 +132,7 @@ Use the [verification map](docs/agents/verification-map.md) to find existing pro
 
 ### Local push gate
 
-- Husky runs `npm run verify` at pre-push and blocks the push if it fails. Run the same command manually for earlier feedback. It runs `npm run lint`, `npm run test:affected`, then `npm run build:prod`. Database integration and browser suites remain CI-owned.
+- Husky runs `npm run lint` and `npm run test:affected` at pre-push and blocks the push if either fails. A push whose changed files are all documentation (`docs/**` or a root-level `*.md`) skips both, matching the CI documentation-only rule. The production build stays in CI, which builds every runtime PR; run `npm run verify` manually for earlier build feedback or before merging a risky candidate. Database integration and browser suites remain CI-owned.
 - `npm run lint` runs Oxlint over the covered tree, including the route-authorization rule.
 - A separate route-comment check rejects attempts to suppress the authorization rule, including file-wide directives Oxlint would otherwise honor. Pre-commit checks only supplied staged filenames.
 - `npm run test:affected` runs `vitest run --since-last-run`. See [Vitest 5.1](https://vitest.dev/blog/vitest-5-1#run-only-affected-tests-with-since-last-run).
