@@ -127,17 +127,52 @@ export function formatDateTime(value, options = {}) {
 	return dateTimeFormatterIn(options.timeZone, options.hourCycle).format(d);
 }
 
-const dateNumericFormatter = new Intl.DateTimeFormat('en-IN');
+const dateNumericFormatter = new Intl.DateTimeFormat('en-IN', {
+	day: '2-digit',
+	month: '2-digit',
+	year: 'numeric',
+});
+
+const dateTimeNumericFormatter = new Intl.DateTimeFormat('en-IN', {
+	day: '2-digit',
+	month: '2-digit',
+	year: 'numeric',
+	hour: '2-digit',
+	minute: '2-digit',
+	hour12: true,
+});
+
+function numericDateParts(formatter, date) {
+	const parts = {};
+	for (const part of formatter.formatToParts(date)) {
+		parts[part.type] = part.value;
+	}
+	return parts;
+}
 
 /**
- * dd/mm/yyyy for the payroll documents, which render dates this way on both
- * the on-screen Payroll Slip and the generated PDF.
+ * dd/mm/yyyy for documents and surfaces that use day-first numeric dates.
  */
 export function formatDateNumeric(value) {
 	if (!value) return '—';
 	const d = value instanceof Date ? value : new Date(value);
 	if (Number.isNaN(d.getTime())) return '—';
-	return dateNumericFormatter.format(d);
+	const { day, month, year } = numericDateParts(dateNumericFormatter, d);
+	return `${day}/${month}/${year}`;
+}
+
+/**
+ * dd/mm/yyyy, hh:mm am/pm for timestamps shown beside day-first dates.
+ */
+export function formatDateTimeNumeric(value) {
+	if (!value) return '—';
+	const d = value instanceof Date ? value : new Date(value);
+	if (Number.isNaN(d.getTime())) return '—';
+	const { day, month, year, hour, minute, dayPeriod } = numericDateParts(
+		dateTimeNumericFormatter,
+		d
+	);
+	return `${day}/${month}/${year}, ${hour}:${minute} ${dayPeriod}`;
 }
 
 export function formatMonth(value) {

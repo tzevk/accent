@@ -8,6 +8,7 @@ import {
 	RESOURCES as RBAC_RESOURCES,
 	PERMISSIONS as RBAC_PERMISSIONS,
 } from '@/utils/rbac';
+import { formatDateNumeric } from '@/lib/format';
 import {
 	DocumentTextIcon,
 	EyeIcon,
@@ -474,11 +475,7 @@ export default function Proposals() {
 														</span>
 													</td>
 													<td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
-														{proposal.created_at
-															? new Date(
-																	proposal.created_at
-																).toLocaleDateString()
-															: '—'}
+														{formatDateNumeric(proposal.created_at)}
 													</td>
 													<td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
 														<div className="flex justify-end space-x-2">

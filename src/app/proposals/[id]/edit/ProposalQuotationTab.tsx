@@ -22,7 +22,7 @@ import {
 } from '@heroicons/react/24/outline';
 import { ApiError, apiGet, apiPost, apiPut } from '@/lib/api-client';
 import { cn } from '@/lib/cn';
-import { formatDateTime } from '@/lib/format';
+import { formatDateTimeNumeric } from '@/lib/format';
 import {
 	createQuotationContent,
 	formatQuotationRevision,
@@ -868,7 +868,7 @@ export default function ProposalQuotationTab({
 											{label}
 										</p>
 										<p className="mt-0.5 text-xs text-muted-foreground">
-											{formatDateTime(revision.savedAt)}
+											{formatDateTimeNumeric(revision.savedAt)}
 										</p>
 									</div>
 									<div className="flex shrink-0 items-center gap-1">
@@ -1229,8 +1229,8 @@ export default function ProposalQuotationTab({
 										Viewing {formatQuotationRevision(viewRevision.number)}
 									</h3>
 									<p className="mt-0.5 text-sm text-muted-foreground">
-										Saved {formatDateTime(viewRevision.savedAt)}. This revision
-										cannot be edited.
+										Saved {formatDateTimeNumeric(viewRevision.savedAt)}. This
+										revision cannot be edited.
 									</p>
 								</div>
 								<button

@@ -116,7 +116,6 @@ The Lead rules are one vocabulary, one activity log, and one transaction for con
 
 - `R()` treats every falsy value as zero, including `false` and `''`. Pass real numeric text or a number when zero is not intended.
 - `apiGet` silently omits `'all'` as well as empty values. A literal filter value of `all` needs a different transport.
-- `formatDateNumeric` uses the host's `en-IN` numeric order, not an explicit `dd/mm/yyyy` format string.
 - `sanitizeOptionalRichText` preserves `undefined` and `null`; a non-string is sanitized to `''`.
 - `upload-validation` is a shallow prologue check. It answers "does this start like markup", not "is this a valid PDF".
 - The PDF request guard allows `file:` and loopback HTTP. It applies to server-rendered PDF pages, not general browser navigation.

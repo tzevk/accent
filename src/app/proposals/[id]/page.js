@@ -7,6 +7,7 @@ import { useRouter, useParams } from 'next/navigation';
 import { fetchJSON } from '@/utils/http';
 import { useSessionRBAC } from '@/utils/client-rbac';
 import { escapeHtml } from '@/lib/escape-html';
+import { formatDateNumeric, formatDateTimeNumeric } from '@/lib/format';
 import {
 	RESOURCES as RBAC_RESOURCES,
 	PERMISSIONS as RBAC_PERMISSIONS,
@@ -29,6 +30,10 @@ import {
 	ChevronDownIcon,
 	ChevronUpIcon,
 } from '@heroicons/react/24/outline';
+
+function formatOptionalDate(value) {
+	return value ? formatDateNumeric(value) : '';
+}
 
 export default function ProposalPage() {
 	const router = useRouter();
@@ -365,7 +370,7 @@ export default function ProposalPage() {
         </div>
         ${activeTab === 'quotation' ? generateQuotationHTML() : generateAnnexureHTML()}
         <div style="margin-top: 40px; text-align: center;">
-          <p style="font-size: 12px; color: #666;">Generated on ${new Date().toLocaleDateString()}</p>
+          <p style="font-size: 12px; color: #666;">Generated on ${formatDateNumeric(new Date())}</p>
         </div>
       `;
 
@@ -416,6 +421,9 @@ export default function ProposalPage() {
 
 	const generateQuotationHTML = () => {
 		const total = calculateTotal();
+		const quotationDate = formatOptionalDate(quotationData.quotation.date);
+		const enquiryDate = formatOptionalDate(quotationData.quotation.enquiryDate);
+		const signatureDate = formatOptionalDate(quotationData.signature.date);
 		return `
       <div style="line-height: 1.6;">
         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-bottom: 20px;">
@@ -429,9 +437,9 @@ export default function ProposalPage() {
           <div>
             <h3 style="color: #64126D; margin-bottom: 10px;">Quotation Details</h3>
             <p><strong>Quotation No:</strong> ${escapeHtml(quotationData.quotation.number)}</p>
-            <p><strong>Date:</strong> ${escapeHtml(quotationData.quotation.date)}</p>
+            <p><strong>Date:</strong> ${escapeHtml(quotationDate)}</p>
             <p><strong>Enquiry No:</strong> ${escapeHtml(quotationData.quotation.enquiryNo)}</p>
-            <p><strong>Enquiry Date:</strong> ${escapeHtml(quotationData.quotation.enquiryDate)}</p>
+            <p><strong>Enquiry Date:</strong> ${escapeHtml(enquiryDate)}</p>
           </div>
         </div>
         
@@ -491,7 +499,7 @@ export default function ProposalPage() {
           <p><strong>Signature</strong></p>
           <p>${escapeHtml(quotationData.signature.name)}</p>
           <p>${escapeHtml(quotationData.signature.designation)}</p>
-          <p>Date: ${escapeHtml(quotationData.signature.date)}</p>
+          <p>Date: ${escapeHtml(signatureDate)}</p>
         </div>
       </div>
     `;
@@ -1123,7 +1131,7 @@ export default function ProposalPage() {
 										</label>
 										<p className="text-gray-900">
 											{proposal.due_date
-												? new Date(proposal.due_date).toLocaleDateString()
+												? formatDateNumeric(proposal.due_date)
 												: 'Not set'}
 										</p>
 									</div>
@@ -1133,9 +1141,7 @@ export default function ProposalPage() {
 											Created
 										</label>
 										<p className="text-gray-900">
-											{proposal.created_at
-												? new Date(proposal.created_at).toLocaleDateString()
-												: '—'}
+											{formatDateNumeric(proposal.created_at)}
 										</p>
 									</div>
 								</div>
@@ -1399,8 +1405,8 @@ export default function ProposalPage() {
 																	`Activity ${idx + 1}`}
 															</div>
 															<div className="text-xs text-gray-500">
-																{pa.start_date || pa.start || ''} →{' '}
-																{pa.end_date || pa.end || ''}
+																{formatOptionalDate(pa.start_date || pa.start)}{' '}
+																→ {formatOptionalDate(pa.end_date || pa.end)}
 															</div>
 														</li>
 													))}
@@ -1493,7 +1499,7 @@ export default function ProposalPage() {
 											Quotation Date:
 										</span>{' '}
 										<span className="text-sm text-gray-900">
-											{proposal.quotation_date || '—'}
+											{formatDateNumeric(proposal.quotation_date)}
 										</span>
 									</div>
 									<div>
@@ -1505,7 +1511,7 @@ export default function ProposalPage() {
 									<div>
 										<span className="text-sm text-gray-500">Enquiry Date:</span>{' '}
 										<span className="text-sm text-gray-900">
-											{proposal.enquiry_date || '—'}
+											{formatDateNumeric(proposal.enquiry_date)}
 										</span>
 									</div>
 									<div>
@@ -1540,7 +1546,7 @@ export default function ProposalPage() {
 									<div>
 										<span className="text-sm text-gray-500">Kickoff Date:</span>{' '}
 										<span className="text-sm text-gray-900">
-											{proposal.kickoff_meeting_date || '—'}
+											{formatDateNumeric(proposal.kickoff_meeting_date)}
 										</span>
 									</div>
 									<div>
@@ -1549,8 +1555,7 @@ export default function ProposalPage() {
 										</span>{' '}
 										<span className="text-sm text-gray-900">
 											{proposal.in_house_meeting ||
-												proposal.internal_meeting_date ||
-												'—'}
+												formatDateNumeric(proposal.internal_meeting_date)}
 										</span>
 									</div>
 									<div>
@@ -1558,7 +1563,7 @@ export default function ProposalPage() {
 											Next Internal Meeting:
 										</span>{' '}
 										<span className="text-sm text-gray-900">
-											{proposal.next_internal_meeting || '—'}
+											{formatDateNumeric(proposal.next_internal_meeting)}
 										</span>
 									</div>
 								</div>
@@ -1991,15 +1996,7 @@ export default function ProposalPage() {
 																			</div>
 																			<div className="flex items-center gap-2 text-xs text-gray-500 mt-0.5">
 																				<ClockIcon className="h-3.5 w-3.5" />
-																				{fu.follow_up_date
-																					? new Date(
-																							fu.follow_up_date
-																						).toLocaleDateString('en-IN', {
-																							day: 'numeric',
-																							month: 'short',
-																							year: 'numeric',
-																						})
-																					: '—'}
+																				{formatDateNumeric(fu.follow_up_date)}
 																				{fu.contacted_person && (
 																					<span className="ml-2">
 																						• Contact: {fu.contacted_person}
@@ -2118,9 +2115,7 @@ export default function ProposalPage() {
 														</a>
 														<div className="text-xs text-gray-500">
 															{v.original_name} •{' '}
-															{v.created_at
-																? new Date(v.created_at).toLocaleString()
-																: '—'}
+															{formatDateTimeNumeric(v.created_at)}
 														</div>
 													</div>
 												</li>
@@ -2259,9 +2254,7 @@ export default function ProposalPage() {
 														<div className="font-medium">{a.stage}</div>
 														<div className="text-xs text-gray-500">
 															by {a.changed_by || 'unknown'} on{' '}
-															{a.created_at
-																? new Date(a.created_at).toLocaleString()
-																: '—'}
+															{formatDateTimeNumeric(a.created_at)}
 														</div>
 														{a.comment && (
 															<div className="mt-1 text-gray-600">

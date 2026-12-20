@@ -34,7 +34,7 @@ Keep credentials, private operational data, generated local output, and session 
 
 **Trigger: formatting values or changing UI styles.**
 
-- Use `formatCurrency`, `formatNumber`, `formatDate`, `formatDateTime`, `formatDateInput`, `formatDateNumeric`, and `formatMonth` from `src/lib/format.js`. They use `en-IN` conventions.
+- Use `formatCurrency`, `formatNumber`, `formatDate`, `formatDateTime`, `formatDateInput`, `formatDateNumeric`, `formatDateTimeNumeric`, and `formatMonth` from `src/lib/format.js`. They use `en-IN` conventions.
 - Formatting helpers return `"—"` for null or NaN, except `formatDateInput`, which returns `''` for falsy or invalid input.
 - Use `cn()` from `src/lib/cn.js` to combine conditional classes.
 - Use the existing palette and status conventions. The sidebar uses `var(--sidebar-bg)`; primary buttons use `bg-[#64126D]` and `hover:bg-[#52105a]`; accents include `#7F2487` and `#86288F`. For app surfaces and text that must follow the theme, use the semantic roles (`bg-background`, `bg-card`, `bg-popover`, `text-foreground`, `text-muted-foreground`, `border-border`, `text-primary`) instead of hardcoded light hexes. The brand values above remain the light-theme source for brand and interaction marks.

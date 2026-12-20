@@ -6,6 +6,7 @@ import Navbar from '@/components/Navbar';
 import RichTextEditor from '@/components/RichTextEditor';
 import ProposalQuotationTab from './ProposalQuotationTab';
 import { sanitizeHtml } from '@/lib/sanitize';
+import { formatDateNumeric } from '@/lib/format';
 import {
 	DocumentTextIcon,
 	CurrencyDollarIcon,
@@ -3676,16 +3677,7 @@ function FollowupsForm({ proposalId }) {
 											{index + 1}
 										</td>
 										<td className="px-3 py-3 text-sm text-gray-900">
-											{fu.follow_up_date
-												? new Date(fu.follow_up_date).toLocaleDateString(
-														'en-IN',
-														{
-															day: '2-digit',
-															month: 'short',
-															year: 'numeric',
-														}
-													)
-												: '—'}
+											{formatDateNumeric(fu.follow_up_date)}
 										</td>
 										<td className="px-3 py-3 text-sm">
 											<span className="flex items-center gap-1">
@@ -3736,15 +3728,7 @@ function FollowupsForm({ proposalId }) {
 											)}
 										</td>
 										<td className="px-3 py-3 text-sm text-gray-700">
-											{fu.next_follow_up_date
-												? new Date(fu.next_follow_up_date).toLocaleDateString(
-														'en-IN',
-														{
-															day: '2-digit',
-															month: 'short',
-														}
-													)
-												: '—'}
+											{formatDateNumeric(fu.next_follow_up_date)}
 										</td>
 										<td className="px-3 py-3 text-center">
 											<div className="flex items-center justify-center gap-1">
