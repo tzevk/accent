@@ -6,6 +6,12 @@ import { fileURLToPath } from 'node:url';
 import type { Connection, RowDataPacket } from 'mysql2/promise';
 import { describe, expect, it, vi } from 'vitest';
 import { readDrizzleMigrationStatus } from '../db-migrations.ts';
+import {
+	assertPayrollHardeningPreflight,
+	inspectPayrollHardeningPreflight,
+	PAYROLL_HARDENING_CHECK_NAMES,
+	PAYROLL_HARDENING_UNIQUE_KEY_NAMES,
+} from '../payroll-hardening-preflight.ts';
 
 const PROJECT_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const MANIFEST_PATH = path.join(PROJECT_ROOT, 'drizzle/history/manifest.json');
@@ -63,6 +69,41 @@ function statusConnection({
 			RowDataPacket[],
 			unknown,
 		];
+	});
+	return { connection: { query } as unknown as Connection, query };
+}
+
+function preflightConnection({
+	checks = {},
+	duplicates = {},
+}: {
+	checks?: Record<string, unknown>;
+	duplicates?: Record<string, { groups?: unknown; rows?: unknown } | null>;
+} = {}) {
+	const query = vi.fn(async (statement: string) => {
+		if (statement.includes('FROM `employee_salary_profile`')) {
+			const row: Record<string, unknown> = {};
+			for (const name of PAYROLL_HARDENING_CHECK_NAMES) {
+				row[name] = name in checks ? checks[name] : 0;
+			}
+			return [[row], []] as [RowDataPacket[], unknown];
+		}
+		if (statement.includes('FROM `employees`')) {
+			const rows: RowDataPacket[] = [];
+			for (const name of PAYROLL_HARDENING_UNIQUE_KEY_NAMES) {
+				if (name in duplicates && duplicates[name] === null) {
+					continue;
+				}
+				const result = duplicates[name] ?? {};
+				rows.push({
+					key_name: name,
+					duplicate_groups: 'groups' in result ? result.groups : 0,
+					duplicate_rows: 'rows' in result ? result.rows : 0,
+				});
+			}
+			return [rows, []] as [RowDataPacket[], unknown];
+		}
+		throw new Error(`Unexpected preflight query: ${statement}`);
 	});
 	return { connection: { query } as unknown as Connection, query };
 }
@@ -199,5 +240,124 @@ describe('readDrizzleMigrationStatus legacy adoption', () => {
 		await expect(
 			readDrizzleMigrationStatus(connection, PROJECT_ROOT)
 		).rejects.toThrow(/Drizzle ledger row 1 mismatch/);
+	});
+});
+
+describe('payroll hardening preflight', () => {
+	it('accepts clean salary profile and employee data', async () => {
+		const { connection, query } = preflightConnection();
+
+		await expect(inspectPayrollHardeningPreflight(connection)).resolves.toEqual(
+			{
+				checks: PAYROLL_HARDENING_CHECK_NAMES.map((name) => ({
+					name,
+					violations: 0,
+				})),
+				duplicateKeys: PAYROLL_HARDENING_UNIQUE_KEY_NAMES.map((name) => ({
+					name,
+					duplicateGroups: 0,
+					duplicateRows: 0,
+				})),
+			}
+		);
+		await expect(
+			assertPayrollHardeningPreflight(connection)
+		).resolves.toMatchObject({ duplicateKeys: expect.any(Array) });
+		expect(query).toHaveBeenCalledTimes(4);
+	});
+
+	it('reports every failing CHECK and duplicate key with redacted counts', async () => {
+		const checkNames = PAYROLL_HARDENING_CHECK_NAMES;
+		const { connection } = preflightConnection({
+			checks: {
+				[checkNames[0]!]: 2,
+				[checkNames[3]!]: '4',
+				[checkNames[7]!]: 1,
+			},
+			duplicates: {
+				uq_employees_pan_normalized: { groups: 2, rows: '5' },
+				uq_employees_esi_no_normalized: { groups: 1, rows: 2 },
+			},
+		});
+
+		const error = await assertPayrollHardeningPreflight(connection).catch(
+			(caught: unknown) => caught
+		);
+		expect(error).toBeInstanceOf(Error);
+		const message = (error as Error).message;
+		expect(message).toContain(
+			'Payroll hardening preflight failed before 20261217095914_salary_profile_hardening; no migration SQL was executed.'
+		);
+		expect(message).toContain(`${checkNames[0]}: 2 row(s)`);
+		expect(message).toContain(`${checkNames[3]}: 4 row(s)`);
+		expect(message).toContain(`${checkNames[7]}: 1 row(s)`);
+		expect(message).toContain(
+			'uq_employees_pan_normalized: 2 duplicate group(s), 5 row(s)'
+		);
+		expect(message).toContain(
+			'uq_employees_esi_no_normalized: 1 duplicate group(s), 2 row(s)'
+		);
+		expect(message).not.toContain('uq_employees_smartoffice_code_normalized');
+	});
+
+	it.each([
+		['missing', undefined],
+		['null', null],
+		['negative', -1],
+		['fractional', 1.5],
+		['non-numeric', 'two'],
+		['unsafe', Number.MAX_SAFE_INTEGER + 1],
+	])('fails closed on a %s CHECK count', async (_label, invalidCount) => {
+		const { connection } = preflightConnection({
+			checks: {
+				[PAYROLL_HARDENING_CHECK_NAMES[0]!]: invalidCount,
+			},
+		});
+
+		await expect(assertPayrollHardeningPreflight(connection)).rejects.toThrow(
+			/invalid count; refusing to treat it as zero/
+		);
+	});
+
+	it.each([
+		[
+			'omitted duplicate key result',
+			{ uq_employees_pan_normalized: null },
+			/omitted the result/,
+		],
+		[
+			'inconsistent duplicate groups and rows',
+			{ uq_employees_pan_normalized: { groups: 1, rows: 1 } },
+			/inconsistent group and row counts/,
+		],
+		[
+			'duplicate rows without duplicate groups',
+			{ uq_employees_pan_normalized: { groups: 0, rows: 2 } },
+			/inconsistent group and row counts/,
+		],
+		[
+			'invalid duplicate group count',
+			{ uq_employees_pan_normalized: { groups: 'x', rows: 0 } },
+			/invalid count; refusing to treat it as zero/,
+		],
+	])('fails closed on %s', async (_label, duplicates, expected) => {
+		const { connection } = preflightConnection({ duplicates });
+
+		await expect(assertPayrollHardeningPreflight(connection)).rejects.toThrow(
+			expected
+		);
+	});
+
+	it('wraps query failures instead of assuming clean data', async () => {
+		const query = vi.fn(async () => {
+			throw new Error('connection lost');
+		});
+		const { connection } = {
+			connection: { query } as unknown as Connection,
+		};
+
+		await expect(assertPayrollHardeningPreflight(connection)).rejects.toThrow(
+			/Payroll hardening preflight could not read .*: connection lost/
+		);
 	});
 });

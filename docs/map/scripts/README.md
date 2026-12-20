@@ -37,6 +37,7 @@ Every tracked file directly in `scripts/` is named by one of these guides. The h
 ## Boundaries and decisions
 
 - The Accent migration runner is the only apply route. It adopts legacy Knex history without replay and rejects unknown layouts. See [migration orchestration](migrations.md).
+- Before pending `20261217095914_salary_profile_hardening` executes, [payroll-hardening-preflight.ts](../../../scripts/payroll-hardening-preflight.ts) reads `employee_salary_profile` CHECK violations and duplicate normalized `employees` keys under the migration lock. It fails closed with object names and row/group counts only, before the first `ALTER`; it never repairs rows or rewrites the ledger. See [local database operations](../../agents/local-database.md#payroll-hardening-preflight).
 - Integration and browser harnesses resolve a loopback disposable database. They pin every database branch and refuse operational names.
 - Development seeds are not production tooling. `seed.ts` fails closed; several older seed scripts do not.
 - Operational tools have different target rules. The stored rich-text scrub supports explicitly selected staging and production writes.

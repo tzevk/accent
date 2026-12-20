@@ -35,6 +35,10 @@ import {
 	loadCompanySheetProjection,
 } from '@/app/api/payroll/_lib/company-sheet-projection';
 import { hasDeputationStamp } from '@/lib/payroll-deputation';
+import {
+	detachConsumedFrappePayrollCorrections,
+	loadFrappePayrollCorrectionSourceSlipIds,
+} from '@/server/payroll/frappe-corrections';
 
 /**
  * GET - Fetch payroll slips
@@ -274,6 +278,9 @@ function dateOnly(value) {
  *  - a paid slip cannot return to an unpaid status (409 `payroll_slip_paid`):
  *    once money is recorded as paid, the month stays locked and corrections
  *    flow as traced adjustments (#515), never by un-paying history;
+ *  - a paid regular slip also refuses a changed payment date or reference
+ *    (409 `payroll_slip_paid`); an identical re-supply and remarks-only edit
+ *    stay allowed;
  *  - a slip whose locked calculation snapshot carries a deputation stamp
  *    (#520, ADR 0041) refuses the regular paid status (409
  *    `payroll_deputation_slip`): deputation money moves only through the
@@ -419,20 +426,34 @@ export async function PUT(request) {
 				}
 			}
 
-			if (
-				current.payment_status === 'paid' &&
-				hasStatus &&
-				payment_status !== 'paid'
-			) {
-				return {
-					status: 409,
-					body: {
-						success: false,
-						code: 'payroll_slip_paid',
-						error:
-							'A paid Payroll Slip cannot return to unpaid — corrections to a paid slip are recorded as adjustments in a later month.',
-					},
-				};
+			if (current.payment_status === 'paid') {
+				if (hasStatus && payment_status !== 'paid') {
+					return {
+						status: 409,
+						body: {
+							success: false,
+							code: 'payroll_slip_paid',
+							error:
+								'A paid Payroll Slip cannot return to unpaid — corrections to a paid slip are recorded as adjustments in a later month.',
+						},
+					};
+				}
+				const dateChanged =
+					hasDate && requestedDate !== dateOnly(current.payment_date);
+				const referenceChanged =
+					payment_reference != null &&
+					String(payment_reference) !== String(current.payment_reference ?? '');
+				if (dateChanged || referenceChanged) {
+					return {
+						status: 409,
+						body: {
+							success: false,
+							code: 'payroll_slip_paid',
+							error:
+								'A paid Payroll Slip cannot change its payment date or reference — corrections to a paid slip are recorded as adjustments in a later month.',
+						},
+					};
+				}
 			}
 
 			const nextStatus = hasStatus ? payment_status : current.payment_status;
@@ -546,180 +567,236 @@ export async function DELETE(request) {
 	if (authResult instanceof Response) return authResult;
 	if (!authResult.authorized) return authResult.response;
 
-	let db;
 	try {
 		const { searchParams } = new URL(request.url);
 		const id = searchParams.get('id');
 		const all = searchParams.get('all');
 
-		db = await dbConnect();
-
-		if (all === 'true') {
-			// Deleting every slip would strip Payroll Slips out of finalized months,
-			// leaving those runs' recorded totals permanently wrong — and a finalized
-			// month cannot be regenerated until a reopen action exists.
-			const lockedRun = await findAnyLockedRun(db);
-			if (lockedRun) {
-				return NextResponse.json(
-					{
-						success: false,
-						error: `Cannot delete all Payroll Slips: ${formatMonth(
-							runMonthDate(lockedRun)
-						)} is locked by its finalized Payroll Run.`,
-					},
-					{ status: 409 }
-				);
-			}
-
-			// Read what is about to be erased: deleting Payroll Slips is a mutation
-			// like any other, and once the rows are gone the audit entry is the only
-			// record of what they held. The locked-run guard above is what makes
-			// everything read here deletable.
-			const [doomed] = await db.execute(
-				`SELECT id, employee_id, month, payment_status, payment_date, payment_reference
-           FROM payroll_slips`
-			);
-
-			// A paid slip is payment history: wiping it would leave no record
-			// that the money was paid (#514). Refuse while any slip is paid.
-			if (doomed.some((slip) => slip.payment_status === 'paid')) {
-				const paidCount = doomed.filter(
-					(slip) => slip.payment_status === 'paid'
-				).length;
-				return NextResponse.json(
-					{
-						success: false,
-						code: 'payroll_slip_paid',
-						error: `Cannot delete all Payroll Slips: ${paidCount} Payroll Slip${paidCount === 1 ? ' is' : 's are'} already paid.`,
-					},
-					{ status: 409 }
-				);
-			}
-
-			// Traced adjustments applied to the doomed slips return to
-			// pending first (#515): the applied FK is RESTRICT and pairs
-			// applied_at with applied_slip_id, so the delete would be
-			// rejected unless both columns are detached explicitly here.
-			// Detaching keeps them re-priceable by a later regeneration
-			// instead of silently losing the correction.
-			if (doomed.length > 0) {
-				const doomedPlaceholders = doomed.map(() => '?').join(', ');
-				await db.execute(
-					`UPDATE payroll_adjustments
-					    SET applied_slip_id = NULL, applied_at = NULL
-					  WHERE applied_slip_id IN (${doomedPlaceholders})`,
-					doomed.map((slip) => slip.id)
-				);
-			}
-
-			// Delete all payroll slips
-			const [result] = await db.execute('DELETE FROM payroll_slips');
-
-			for (const slip of doomed) {
-				const slipPeriod = payrollPeriod(slip.month);
-				await recordPayrollAudit(db, {
-					entityType: PAYROLL_AUDIT_ENTITY.PAYROLL_SLIP,
-					entityId: slip.id,
-					action: PAYROLL_AUDIT_ACTION.DELETE,
-					employeeId: slip.employee_id,
-					month: slipPeriod ? slipPeriod.monthNumber : null,
-					year: slipPeriod ? slipPeriod.year : null,
-					performedBy: authResult.user?.id,
-					oldValues: auditSnapshot(slip),
-				});
-			}
-
-			return NextResponse.json({
-				success: true,
-				message: `All payroll slips deleted successfully (${result.affectedRows} records)`,
-			});
-		}
-
-		if (!id) {
+		if (all !== 'true' && !id) {
 			return NextResponse.json(
 				{ success: false, error: 'ID is required' },
 				{ status: 400 }
 			);
 		}
 
-		// A slip in a finalized month is part of a signed-off run, so it cannot be
-		// removed — that is what makes the month's lock mean anything.
-		const [slips] = await db.execute(
-			`SELECT id, employee_id, month, payment_status, payment_date, payment_reference
+		const outcome = await withTransaction(async (db) => {
+			if (all === 'true') {
+				// Deleting every slip would strip Payroll Slips out of finalized months,
+				// leaving those runs' recorded totals permanently wrong — and a finalized
+				// month cannot be regenerated until a reopen action exists.
+				const lockedRun = await findAnyLockedRun(db);
+				if (lockedRun) {
+					return {
+						status: 409,
+						body: {
+							success: false,
+							error: `Cannot delete all Payroll Slips: ${formatMonth(
+								runMonthDate(lockedRun)
+							)} is locked by its finalized Payroll Run.`,
+						},
+					};
+				}
+
+				// Read what is about to be erased: deleting Payroll Slips is a mutation
+				// like any other, and once the rows are gone the audit entry is the only
+				// record of what they held. The locked-run guard above is what makes
+				// everything read here deletable.
+				const [doomed] = await db.execute(
+					`SELECT id, employee_id, month, payment_status, payment_date, payment_reference
+           FROM payroll_slips
+           FOR UPDATE`
+				);
+
+				// A paid slip is payment history: wiping it would leave no record
+				// that the money was paid (#514). Refuse while any slip is paid.
+				if (doomed.some((slip) => slip.payment_status === 'paid')) {
+					const paidCount = doomed.filter(
+						(slip) => slip.payment_status === 'paid'
+					).length;
+					return {
+						status: 409,
+						body: {
+							success: false,
+							code: 'payroll_slip_paid',
+							error: `Cannot delete all Payroll Slips: ${paidCount} Payroll Slip${paidCount === 1 ? ' is' : 's are'} already paid.`,
+						},
+					};
+				}
+
+				// A correction's source slip is immutable history: the FK is
+				// ON DELETE RESTRICT, so refuse cleanly instead of deleting into a
+				// foreign-key failure.
+				if (doomed.length > 0) {
+					const sourceSlipIds = await loadFrappePayrollCorrectionSourceSlipIds(
+						db,
+						doomed.map((slip) => slip.id)
+					);
+					if (sourceSlipIds.length > 0) {
+						return {
+							status: 409,
+							body: {
+								success: false,
+								code: 'payroll_slip_correction_source',
+								error: `Cannot delete all Payroll Slips: ${sourceSlipIds.length} Payroll Slip${sourceSlipIds.length === 1 ? ' is' : 's are'} the source of recorded Frappe Payroll Corrections.`,
+							},
+						};
+					}
+				}
+
+				// Traced adjustments applied to the doomed slips return to
+				// pending first (#515): the applied FK is RESTRICT and pairs
+				// applied_at with applied_slip_id, so the delete would be
+				// rejected unless both columns are detached explicitly here.
+				// Detaching keeps them re-priceable by a later regeneration
+				// instead of silently losing the correction.
+				if (doomed.length > 0) {
+					const doomedPlaceholders = doomed.map(() => '?').join(', ');
+					await db.execute(
+						`UPDATE payroll_adjustments
+					    SET applied_slip_id = NULL, applied_at = NULL
+					  WHERE applied_slip_id IN (${doomedPlaceholders})`,
+						doomed.map((slip) => slip.id)
+					);
+					// Frappe corrections consumed by a doomed target slip return to
+					// pending before deletion; the helper is fail-closed, so a
+					// failed detach rolls the whole delete back.
+					for (const slip of doomed) {
+						await detachConsumedFrappePayrollCorrections(db, {
+							slipId: slip.id,
+						});
+					}
+				}
+
+				// Delete all payroll slips
+				const [result] = await db.execute('DELETE FROM payroll_slips');
+
+				for (const slip of doomed) {
+					const slipPeriod = payrollPeriod(slip.month);
+					await recordPayrollAudit(db, {
+						entityType: PAYROLL_AUDIT_ENTITY.PAYROLL_SLIP,
+						entityId: slip.id,
+						action: PAYROLL_AUDIT_ACTION.DELETE,
+						employeeId: slip.employee_id,
+						month: slipPeriod ? slipPeriod.monthNumber : null,
+						year: slipPeriod ? slipPeriod.year : null,
+						performedBy: authResult.user?.id,
+						oldValues: auditSnapshot(slip),
+					});
+				}
+
+				return {
+					status: 200,
+					body: {
+						success: true,
+						message: `All payroll slips deleted successfully (${result.affectedRows} records)`,
+					},
+				};
+			}
+
+			// A slip in a finalized month is part of a signed-off run, so it cannot be
+			// removed — that is what makes the month's lock mean anything.
+			const [slips] = await db.execute(
+				`SELECT id, employee_id, month, payment_status, payment_date, payment_reference
          FROM payroll_slips
         WHERE id = ?
-        LIMIT 1`,
-			[id]
-		);
-		if (!slips[0]) {
-			return NextResponse.json(
-				{ success: false, error: 'Payroll slip not found' },
-				{ status: 404 }
+        LIMIT 1
+        FOR UPDATE`,
+				[id]
 			);
-		}
+			if (!slips[0]) {
+				return {
+					status: 404,
+					body: { success: false, error: 'Payroll slip not found' },
+				};
+			}
 
-		const period = payrollPeriod(slips[0].month);
-		const run = period ? await findPayrollRun(db, period) : null;
-		if (isRunLocked(run)) {
-			return NextResponse.json(
-				{
-					success: false,
-					error: `Cannot delete this Payroll Slip: ${formatMonth(
-						period.month
-					)} is locked by its finalized Payroll Run.`,
-				},
-				{ status: 409 }
-			);
-		}
+			const period = payrollPeriod(slips[0].month);
+			const run = period ? await findPayrollRun(db, period) : null;
+			if (isRunLocked(run)) {
+				return {
+					status: 409,
+					body: {
+						success: false,
+						error: `Cannot delete this Payroll Slip: ${formatMonth(
+							period.month
+						)} is locked by its finalized Payroll Run.`,
+					},
+				};
+			}
 
-		// A paid slip is payment history and cannot be deleted (#514) — even
-		// in a draft month, deleting it would erase the payment record.
-		if (slips[0].payment_status === 'paid') {
-			return NextResponse.json(
-				{
-					success: false,
-					code: 'payroll_slip_paid',
-					error: 'Cannot delete this Payroll Slip: it is already paid.',
-				},
-				{ status: 409 }
-			);
-		}
+			// A paid slip is payment history and cannot be deleted (#514) — even
+			// in a draft month, deleting it would erase the payment record.
+			if (slips[0].payment_status === 'paid') {
+				return {
+					status: 409,
+					body: {
+						success: false,
+						code: 'payroll_slip_paid',
+						error: 'Cannot delete this Payroll Slip: it is already paid.',
+					},
+				};
+			}
 
-		// Traced adjustments applied to this slip return to pending first
-		// (#515): see the bulk branch above — detaching both columns keeps
-		// the paired applied_slip_id/applied_at constraint intact and the
-		// correction re-priceable by a later regeneration.
-		await db.execute(
-			`UPDATE payroll_adjustments
+			const sourceSlipIds = await loadFrappePayrollCorrectionSourceSlipIds(db, [
+				slips[0].id ?? id,
+			]);
+			if (sourceSlipIds.length > 0) {
+				return {
+					status: 409,
+					body: {
+						success: false,
+						code: 'payroll_slip_correction_source',
+						error:
+							'Cannot delete this Payroll Slip: recorded Frappe Payroll Corrections reference it as their source.',
+					},
+				};
+			}
+
+			// Traced adjustments applied to this slip return to pending first
+			// (#515): see the bulk branch above — detaching both columns keeps
+			// the paired applied_slip_id/applied_at constraint intact and the
+			// correction re-priceable by a later regeneration.
+			await db.execute(
+				`UPDATE payroll_adjustments
 			    SET applied_slip_id = NULL, applied_at = NULL
 			  WHERE applied_slip_id = ?`,
-			[id]
-		);
-
-		const [deleted] = await db.execute(
-			'DELETE FROM payroll_slips WHERE id = ?',
-			[id]
-		);
-
-		// The row read before the delete is the snapshot: it is all that is left
-		// of a slip whose month's run was not locked.
-		if (deleted.affectedRows > 0) {
-			await recordPayrollAudit(db, {
-				entityType: PAYROLL_AUDIT_ENTITY.PAYROLL_SLIP,
-				entityId: slips[0].id,
-				action: PAYROLL_AUDIT_ACTION.DELETE,
-				employeeId: slips[0].employee_id,
-				month: period ? period.monthNumber : null,
-				year: period ? period.year : null,
-				performedBy: authResult.user?.id,
-				oldValues: auditSnapshot(slips[0]),
+				[id]
+			);
+			// Likewise detach any Frappe corrections consumed by this target slip.
+			await detachConsumedFrappePayrollCorrections(db, {
+				slipId: slips[0].id ?? id,
 			});
-		}
 
-		return NextResponse.json({
-			success: true,
-			message: 'Payroll slip deleted successfully',
+			const [deleted] = await db.execute(
+				'DELETE FROM payroll_slips WHERE id = ?',
+				[id]
+			);
+
+			// The row read before the delete is the snapshot: it is all that is left
+			// of a slip whose month's run was not locked.
+			if (deleted.affectedRows > 0) {
+				await recordPayrollAudit(db, {
+					entityType: PAYROLL_AUDIT_ENTITY.PAYROLL_SLIP,
+					entityId: slips[0].id,
+					action: PAYROLL_AUDIT_ACTION.DELETE,
+					employeeId: slips[0].employee_id,
+					month: period ? period.monthNumber : null,
+					year: period ? period.year : null,
+					performedBy: authResult.user?.id,
+					oldValues: auditSnapshot(slips[0]),
+				});
+			}
+
+			return {
+				status: 200,
+				body: {
+					success: true,
+					message: 'Payroll slip deleted successfully',
+				},
+			};
 		});
+
+		return NextResponse.json(outcome.body, { status: outcome.status });
 	} catch (error) {
 		console.error('DELETE /api/payroll/slips error:', error);
 		return NextResponse.json(
@@ -730,7 +807,5 @@ export async function DELETE(request) {
 			},
 			{ status: 500 }
 		);
-	} finally {
-		if (db) db.release();
 	}
 }

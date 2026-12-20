@@ -49,6 +49,70 @@ export const SALARY_TYPE_LOOKUP: Record<string, true> = {
 	custom: true,
 };
 
+/**
+ * Canonical statutory evidence vocabulary, matching the
+ * `employee_salary_profile` hardening CHECK constraints.
+ */
+const EMPLOYMENT_STATE_NAMES = [
+	'Andhra Pradesh',
+	'Assam',
+	'Bihar',
+	'Chandigarh',
+	'Chhattisgarh',
+	'Delhi',
+	'Goa',
+	'Gujarat',
+	'Haryana',
+	'Jharkhand',
+	'Karnataka',
+	'Kerala',
+	'Madhya Pradesh',
+	'Maharashtra',
+	'Meghalaya',
+	'Odisha',
+	'Punjab',
+	'Sikkim',
+	'Tamil Nadu',
+	'Telangana',
+	'Tripura',
+	'West Bengal',
+] as const;
+
+const EMPLOYEE_GENDER_NAMES = ['Male', 'Female', 'Other'] as const;
+
+function vocabularyKey(value: string): string {
+	return value.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+const EMPLOYMENT_STATE_BY_KEY: ReadonlyMap<string, string> = new Map(
+	EMPLOYMENT_STATE_NAMES.map((state) => [vocabularyKey(state), state])
+);
+
+const EMPLOYEE_GENDER_BY_KEY: ReadonlyMap<string, string> = new Map(
+	EMPLOYEE_GENDER_NAMES.map((gender) => [vocabularyKey(gender), gender])
+);
+
+/**
+ * Normalize a stored or provided statutory value. Returns null for a blank
+ * value (preserving nullable evidence), the canonical spelling for a supported
+ * case/whitespace variant, and undefined for an unsupported value.
+ */
+function canonicalStatutoryValue(
+	column: string,
+	value: unknown
+): string | null | undefined {
+	if (typeof value !== 'string') return undefined;
+	const key = vocabularyKey(value);
+	if (key === '') return null;
+	const lookup =
+		column === 'employment_state'
+			? EMPLOYMENT_STATE_BY_KEY
+			: column === 'employee_gender'
+				? EMPLOYEE_GENDER_BY_KEY
+				: null;
+	return lookup?.get(key);
+}
+
 /** Fields a CTC-first command must never write or accept as a pay base. */
 export const LEGACY_REFERENCE_FIELDS = [
 	'gross',
@@ -389,6 +453,14 @@ function parseSettingValue(
 
 	if (spec.kind === 'text') {
 		if (typeof value !== 'string') return { ok: false };
+		if (
+			spec.column === 'employment_state' ||
+			spec.column === 'employee_gender'
+		) {
+			const canonical = canonicalStatutoryValue(spec.column, value);
+			if (canonical === undefined) return { ok: false };
+			return { ok: true, value: canonical };
+		}
 		if (value.length > (spec.maxLength ?? Number.POSITIVE_INFINITY)) {
 			return { ok: false };
 		}
@@ -507,6 +579,18 @@ export function copiedSettings(
 		if (Object.prototype.hasOwnProperty.call(overrides, spec.column)) continue;
 		const value = row[spec.column];
 		if (value === undefined) continue;
+		if (
+			spec.column === 'employment_state' ||
+			spec.column === 'employee_gender'
+		) {
+			const canonical = canonicalStatutoryValue(spec.column, value);
+			if (canonical !== undefined) {
+				copied[spec.column] = canonical;
+			} else if (typeof value === 'string' || value === null) {
+				copied[spec.column] = value;
+			}
+			continue;
+		}
 		copied[spec.column] = value as string | number | boolean | null;
 	}
 	return { ...copied, ...overrides };

@@ -134,6 +134,7 @@ There is no payroll import route in this subtree. The PDF and Excel downloads ar
 
 ## Workarounds and traps
 
+- A paid regular slip refuses payment-date and payment-reference changes (`409 payroll_slip_paid`) while accepting identical re-supplies and remarks-only edits; a paid deputation slip refuses every metadata change. Slip deletion in either single or bulk form runs in a transaction, refuses a slip that sources a recorded Frappe correction (`409 payroll_slip_correction_source`), and detaches consumed Frappe corrections plus applied adjustments before deleting.
 - Most routes use pooled `release()`; [schedules](schedules/README.md) and [da-schedule](da-schedule/README.md) use `db.end()` or a mix. Do not move a pooled connection across that boundary.
 - Generate, finalize, and salary writes use `withTransaction` with `SALARY_WRITE_ISOLATION` (READ COMMITTED). The reason is documented in [salary write isolation](../../../../../../src/lib/salary-write-isolation.ts) and ADR-0036.
 - `payrollPeriod` accepts `YYYY-MM` and `YYYY-MM-01` and normalizes to the first of the month. `payroll_slips.month` is a DATE; comparing a short string would miss.

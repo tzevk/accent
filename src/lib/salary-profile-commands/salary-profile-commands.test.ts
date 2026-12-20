@@ -1919,6 +1919,148 @@ describe('salary statutory evidence — India rules (#511)', () => {
 	});
 });
 
+describe('salary statutory vocabulary hardening (#525)', () => {
+	it('normalizes supported state and gender case and whitespace on every write', async () => {
+		const state = createState();
+		const outcome = await runSalaryCommand(
+			fakeDb(state),
+			{
+				...correctionInput,
+				employment_state: '  maharashtra  ',
+				employee_gender: '  fEmAlE  ',
+			},
+			{ actorId: 9, now: NOW }
+		);
+
+		expect(outcome.ok).toBe(true);
+		if (!outcome.ok) throw new Error(outcome.message);
+		expect(state.canonical[0].employment_state).toBe('Maharashtra');
+		expect(state.canonical[0].employee_gender).toBe('Female');
+		expect(state.audit[0].newValues?.employment_state).toBe('Maharashtra');
+		expect(state.audit[0].newValues?.employee_gender).toBe('Female');
+
+		const initial = createState({ canonical: [], use: [] });
+		const initialOutcome = await runSalaryCommand(
+			fakeDb(initial),
+			{
+				operation: 'create-initial',
+				employee_id: EMPLOYEE_ID,
+				expected_timeline_version: 4,
+				effective_from: '2026-12-01',
+				salary_type: 'monthly',
+				employer_cost: 30000,
+				std_hours_per_day: 8,
+				employment_state: '  west\t  bengal ',
+				employee_gender: 'MALE',
+			},
+			{ actorId: 9, now: NOW }
+		);
+
+		expect(initialOutcome.ok).toBe(true);
+		if (!initialOutcome.ok) throw new Error(initialOutcome.message);
+		expect(initial.canonical[0].employment_state).toBe('West Bengal');
+		expect(initial.canonical[0].employee_gender).toBe('Male');
+	});
+
+	it('preserves nullable state and gender when cleared with null or blank text', async () => {
+		for (const clearValue of [null, '', '   \t ']) {
+			const state = createState({
+				canonical: [
+					unusedAgreement({
+						employment_state: 'Maharashtra',
+						employee_gender: 'Female',
+					}),
+				],
+			});
+			const outcome = await runSalaryCommand(
+				fakeDb(state),
+				{
+					...correctionInput,
+					employment_state: clearValue,
+					employee_gender: clearValue,
+				},
+				{ actorId: 9, now: NOW }
+			);
+
+			expect(outcome.ok).toBe(true);
+			if (!outcome.ok) throw new Error(outcome.message);
+			expect(state.canonical[0].employment_state).toBeNull();
+			expect(state.canonical[0].employee_gender).toBeNull();
+			expect(state.updates).toHaveLength(1);
+		}
+	});
+
+	it('rejects unsupported state and gender values before any SQL write', async () => {
+		const invalidInputs: readonly Row[] = [
+			{ employment_state: 'Atlantis' },
+			{ employment_state: 'Maharashtra, India' },
+			{ employment_state: 42 },
+			{ employee_gender: 'M' },
+			{ employee_gender: ' femaleish ' },
+			{ employee_gender: ['Female'] },
+		];
+
+		for (const invalid of invalidInputs) {
+			const state = createState();
+			const field = Object.keys(invalid)[0];
+			const outcome = await runSalaryCommand(
+				fakeDb(state),
+				{
+					...correctionInput,
+					...invalid,
+				} as unknown as Parameters<typeof runSalaryCommand>[1],
+				{ actorId: 9, now: NOW }
+			);
+
+			expect(outcome.ok).toBe(false);
+			if (outcome.ok) throw new Error('expected invalid input');
+			expect(outcome.code).toBe('invalid_input');
+			expect(outcome.status).toBe(400);
+			expect(outcome.details).toEqual({ fields: [`${field} is invalid`] });
+			expect(state.updates).toHaveLength(0);
+			expect(state.inserts).toHaveLength(0);
+			expect(state.audit).toHaveLength(0);
+		}
+	});
+
+	it('normalizes copied statutory evidence when revising a legacy row', async () => {
+		const state = createState({
+			canonical: [
+				unusedAgreement({
+					employment_state: ' maharashtra ',
+					employee_gender: 'fEmAlE',
+				}),
+			],
+		});
+
+		const outcome = await runSalaryCommand(
+			fakeDb(state),
+			{
+				operation: 'revise',
+				employee_id: EMPLOYEE_ID,
+				agreement_id: AGREEMENT_ID,
+				expected_timeline_version: 4,
+				effective_from: '2026-12-01',
+				salary_type: 'monthly',
+				employer_cost: 30000,
+				std_hours_per_day: 8,
+			},
+			{ actorId: 9, now: NOW }
+		);
+
+		expect(outcome.ok).toBe(true);
+		if (!outcome.ok) throw new Error(outcome.message);
+		const revision = state.canonical.find(
+			(row) => row.effective_from === '2026-12-01'
+		);
+		expect(revision?.employment_state).toBe('Maharashtra');
+		expect(revision?.employee_gender).toBe('Female');
+		expect(state.inserts).toHaveLength(1);
+		expect(state.inserts[0].params).toContain('Maharashtra');
+		expect(state.inserts[0].params).toContain('Female');
+	});
+});
+
 describe('salary Contract-to-Payroll conversion (#518)', () => {
 	const contractAgreement = (overrides: Row = {}): Row =>
 		unusedAgreement({

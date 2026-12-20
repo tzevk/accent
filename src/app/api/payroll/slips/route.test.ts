@@ -155,6 +155,10 @@ describe('payroll slips API — deletion cannot strip a locked month (issue #242
 			execute: mocks.mockExecute,
 			release: vi.fn(),
 		});
+		mocks.mockWithTransaction.mockImplementation(
+			async (fn: (db: unknown) => Promise<unknown>) =>
+				fn(await mocks.mockDbConnect())
+		);
 		mocks.mockExecute.mockResolvedValue([[], undefined]);
 	});
 
@@ -185,7 +189,9 @@ describe('payroll slips API — deletion cannot strip a locked month (issue #242
 		mocks.mockExecute
 			.mockResolvedValueOnce(slipped([{ month: '2026-08-01' }])) // the slip
 			.mockResolvedValueOnce(slipped([])) // month was never generated
+			.mockResolvedValueOnce(slipped([])) // no correction source references
 			.mockResolvedValueOnce(affected(1)) // adjustment detach (#515)
+			.mockResolvedValueOnce(slipped([])) // no consumed Frappe corrections
 			.mockResolvedValueOnce(affected(1)); // the delete
 
 		const res = await DELETE(deleteRequest('?id=5'));
@@ -211,7 +217,9 @@ describe('payroll slips API — deletion cannot strip a locked month (issue #242
 		mocks.mockExecute
 			.mockResolvedValueOnce(slipped([{ month: '2026-08-01' }]))
 			.mockResolvedValueOnce(slipped([DRAFT_RUN]))
+			.mockResolvedValueOnce(slipped([])) // no correction source references
 			.mockResolvedValueOnce(affected(1)) // adjustment detach (#515)
+			.mockResolvedValueOnce(slipped([])) // no consumed Frappe corrections
 			.mockResolvedValueOnce(affected(1)); // the delete
 
 		const res = await DELETE(deleteRequest('?id=5'));
@@ -290,7 +298,10 @@ describe('payroll slips API — deletion cannot strip a locked month (issue #242
 					},
 				])
 			)
+			.mockResolvedValueOnce(slipped([])) // no correction source references
 			.mockResolvedValueOnce(affected(2)) // adjustment detach (#515)
+			.mockResolvedValueOnce(slipped([])) // slip 1 has no consumed corrections
+			.mockResolvedValueOnce(slipped([])) // slip 2 has no consumed corrections
 			.mockResolvedValueOnce(affected(2)); // the bulk delete
 
 		const res = await DELETE(deleteRequest('?all=true'));
@@ -390,7 +401,9 @@ describe('payroll slips API — deletion cannot strip a locked month (issue #242
 				])
 			)
 			.mockResolvedValueOnce(slipped([DRAFT_RUN]))
+			.mockResolvedValueOnce(slipped([])) // no correction source references
 			.mockResolvedValueOnce(affected(1)) // adjustment detach (#515)
+			.mockResolvedValueOnce(slipped([])) // no consumed Frappe corrections
 			.mockResolvedValueOnce(affected(1)); // the delete
 
 		const res = await DELETE(deleteRequest('?id=42'));
@@ -420,13 +433,171 @@ describe('payroll slips API — deletion cannot strip a locked month (issue #242
 				slipped([{ id: 42, employee_id: 7, month: '2026-08-01' }])
 			)
 			.mockResolvedValueOnce(slipped([DRAFT_RUN]))
+			.mockResolvedValueOnce(slipped([])) // no correction source references
 			.mockResolvedValueOnce(affected(1)) // adjustment detach (#515)
+			.mockResolvedValueOnce(slipped([])) // no consumed Frappe corrections
 			.mockResolvedValueOnce(affected(0)); // the delete removed nothing
 
 		const res = await DELETE(deleteRequest('?id=42'));
 
 		expect(res.status).toBe(200);
 		expect(auditRows()).toHaveLength(0);
+	});
+
+	it('refuses to delete a slip that sources recorded Frappe corrections (409)', async () => {
+		grant('payroll:delete');
+		mocks.mockExecute
+			.mockResolvedValueOnce(
+				slipped([
+					{
+						id: 42,
+						employee_id: 7,
+						month: '2026-08-01',
+						payment_status: 'pending',
+					},
+				])
+			)
+			.mockResolvedValueOnce(slipped([DRAFT_RUN]))
+			.mockResolvedValueOnce(slipped([{ id: 42, source_slip_id: 42 }]));
+
+		const res = await DELETE(deleteRequest('?id=42'));
+
+		expect(res.status).toBe(409);
+		expect((await res.json()).code).toBe('payroll_slip_correction_source');
+		expect(
+			statements().some((sql) => sql.includes('UPDATE payroll_adjustments'))
+		).toBe(false);
+		expect(
+			statements().some((sql) =>
+				sql.includes('UPDATE frappe_payroll_corrections')
+			)
+		).toBe(false);
+		expect(
+			statements().some((sql) => sql.includes('DELETE FROM payroll_slips'))
+		).toBe(false);
+	});
+
+	it('refuses the bulk wipe when any doomed slip sources recorded Frappe corrections (409)', async () => {
+		grant('payroll:delete');
+		mocks.mockExecute
+			.mockResolvedValueOnce(slipped([])) // no locked run anywhere
+			.mockResolvedValueOnce(
+				slipped([
+					{
+						id: 1,
+						employee_id: 11,
+						month: '2026-08-01',
+						payment_status: 'pending',
+					},
+					{
+						id: 2,
+						employee_id: 12,
+						month: '2026-08-01',
+						payment_status: 'processed',
+					},
+				])
+			)
+			.mockResolvedValueOnce(slipped([{ source_slip_id: 2 }]));
+
+		const res = await DELETE(deleteRequest('?all=true'));
+
+		expect(res.status).toBe(409);
+		expect((await res.json()).code).toBe('payroll_slip_correction_source');
+		expect(
+			statements().some((sql) => sql.includes('DELETE FROM payroll_slips'))
+		).toBe(false);
+	});
+
+	it('detaches consumed Frappe corrections before deleting in the transaction', async () => {
+		grant('payroll:delete');
+		mocks.mockExecute
+			.mockResolvedValueOnce(
+				slipped([{ id: 42, employee_id: 7, month: '2026-08-01' }])
+			)
+			.mockResolvedValueOnce(slipped([DRAFT_RUN]))
+			.mockResolvedValueOnce(slipped([])) // no source references
+			.mockResolvedValueOnce(affected(1)) // adjustment detach
+			.mockResolvedValueOnce(slipped([{ id: 11 }, { id: 12 }])) // consumed rows
+			.mockResolvedValueOnce(affected(2)) // Frappe correction detach
+			.mockResolvedValueOnce(affected(1)); // delete
+
+		const res = await DELETE(deleteRequest('?id=42'));
+
+		expect(res.status).toBe(200);
+		expect(mocks.mockWithTransaction).toHaveBeenCalledTimes(1);
+		const detach = mocks.mockExecute.mock.calls.find(([sql]) =>
+			String(sql).includes('UPDATE frappe_payroll_corrections')
+		);
+		expect(detach).toBeTruthy();
+		expect(String(detach![0])).toContain("SET status = 'pending'");
+		expect(detach![1]).toEqual([42]);
+		const detachIndex = mocks.mockExecute.mock.calls.findIndex(([sql]) =>
+			String(sql).includes('UPDATE frappe_payroll_corrections')
+		);
+		const deleteIndex = mocks.mockExecute.mock.calls.findIndex(([sql]) =>
+			String(sql).includes('DELETE FROM payroll_slips')
+		);
+		expect(detachIndex).toBeLessThan(deleteIndex);
+	});
+
+	it('detaches consumed Frappe corrections for every doomed slip on bulk delete', async () => {
+		grant('payroll:delete');
+		mocks.mockExecute
+			.mockResolvedValueOnce(slipped([])) // no locked run anywhere
+			.mockResolvedValueOnce(
+				slipped([
+					{
+						id: 1,
+						employee_id: 11,
+						month: '2026-08-01',
+						payment_status: 'pending',
+					},
+					{
+						id: 2,
+						employee_id: 12,
+						month: '2026-08-01',
+						payment_status: 'processed',
+					},
+				])
+			)
+			.mockResolvedValueOnce(slipped([])) // no source references
+			.mockResolvedValueOnce(affected(2)) // adjustment detach
+			.mockResolvedValueOnce(slipped([{ id: 11 }])) // slip 1 consumed rows
+			.mockResolvedValueOnce(affected(1)) // slip 1 detach
+			.mockResolvedValueOnce(slipped([])) // slip 2 has none
+			.mockResolvedValueOnce(affected(2)); // bulk delete
+
+		const res = await DELETE(deleteRequest('?all=true'));
+
+		expect(res.status).toBe(200);
+		const detachCalls = mocks.mockExecute.mock.calls.filter(([sql]) =>
+			String(sql).includes('UPDATE frappe_payroll_corrections')
+		);
+		expect(detachCalls).toHaveLength(1);
+		expect(detachCalls[0][1]).toEqual([1]);
+	});
+
+	it('surfaces a failed detach before delete so the transaction can roll back', async () => {
+		grant('payroll:delete');
+		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+		mocks.mockExecute
+			.mockResolvedValueOnce(
+				slipped([{ id: 42, employee_id: 7, month: '2026-08-01' }])
+			)
+			.mockResolvedValueOnce(slipped([DRAFT_RUN]))
+			.mockResolvedValueOnce(slipped([])) // no source references
+			.mockResolvedValueOnce(affected(1)) // adjustment detach
+			.mockResolvedValueOnce(slipped([{ id: 11 }])) // consumed row
+			.mockResolvedValueOnce(affected(0)); // detach affects nothing: fail closed
+
+		const res = await DELETE(deleteRequest('?id=42'));
+
+		expect(res.status).toBe(500);
+		expect(
+			statements().some((sql) => sql.includes('DELETE FROM payroll_slips'))
+		).toBe(false);
+		expect(mocks.mockWithTransaction).toHaveBeenCalledTimes(1);
+		errorSpy.mockRestore();
 	});
 });
 
@@ -700,6 +871,93 @@ describe('payroll slips API — payment changes are audited (issue #243)', () =>
 			putRequest({ id: 42, remarks: 'reference corrected' })
 		);
 		expect(remarksOnly.status).toBe(200);
+	});
+
+	it('refuses date or reference changes on a paid regular slip, accepting identical replay and remarks-only (#525)', async () => {
+		grant('payroll:update');
+		signedInAs(12);
+		putState.slip = {
+			...PENDING_SLIP,
+			payment_status: 'paid',
+			payment_date: '2026-09-05',
+			payment_reference: 'NEFT/9911',
+			remarks: 'paid',
+		};
+
+		for (const body of [
+			{ id: 42, payment_date: '2026-09-06' },
+			{ id: 42, payment_reference: 'NEFT/9912' },
+			{ id: 42, payment_status: 'paid', payment_date: '2026-09-06' },
+		]) {
+			const res = await PUT(putRequest(body));
+			expect(res.status, JSON.stringify(body)).toBe(409);
+			expect((await res.json()).code).toBe('payroll_slip_paid');
+		}
+		expect(
+			statements().some((sql) => sql.includes('UPDATE payroll_slips'))
+		).toBe(false);
+		expect(auditRows()).toHaveLength(0);
+
+		const replay = await PUT(
+			putRequest({
+				id: 42,
+				payment_status: 'paid',
+				payment_date: '2026-09-05',
+				payment_reference: 'NEFT/9911',
+				remarks: 'paid',
+			})
+		);
+		expect(replay.status).toBe(200);
+
+		const remarksOnly = await PUT(
+			putRequest({
+				id: 42,
+				remarks: 'note updated',
+				payment_reference: 'NEFT/9911',
+			})
+		);
+		expect(remarksOnly.status).toBe(200);
+	});
+
+	it('compares paid regular date and reference against the locked row (#525)', async () => {
+		grant('payroll:update');
+		signedInAs(12);
+		const unlocked = {
+			...PENDING_SLIP,
+			id: 42,
+			payment_status: 'paid',
+			payment_date: '2026-09-01',
+			payment_reference: 'OLD/1',
+		};
+		const locked = {
+			...unlocked,
+			payment_date: '2026-09-05',
+			payment_reference: 'NEFT/9911',
+		};
+		mocks.mockExecute.mockImplementation(async (sql: string) => {
+			const text = String(sql);
+			if (text.includes('INSERT INTO payroll_audit_logs'))
+				return [{ insertId: 1 }, undefined];
+			if (text.includes('UPDATE payroll_slips')) return affected(1);
+			if (text.includes('FROM payroll_runs')) {
+				return [
+					[{ id: 7, month: 8, year: 2026, run_number: 1, status: 'finalized' }],
+					undefined,
+				];
+			}
+			if (text.includes('FROM payroll_slips')) {
+				return [text.includes('FOR UPDATE') ? [locked] : [unlocked], undefined];
+			}
+			return [[], undefined];
+		});
+
+		const res = await PUT(putRequest({ id: 42, payment_date: '2026-09-01' }));
+
+		expect(res.status).toBe(409);
+		expect((await res.json()).code).toBe('payroll_slip_paid');
+		expect(
+			statements().some((sql) => sql.includes('UPDATE payroll_slips'))
+		).toBe(false);
 	});
 
 	it('rejects an unknown payment status and an unreal payment date (#514)', async () => {

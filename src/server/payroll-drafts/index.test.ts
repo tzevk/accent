@@ -483,7 +483,7 @@ describe('loadPayrollDraftCalculation', () => {
 		});
 	});
 
-	it('prices project manhours as deputation hours when no Client Deployment covers the month', async () => {
+	it('keeps normal payroll when only Project Manhours rows exist and no Client Deployment covers the month', async () => {
 		const projectExecutor = {
 			query: vi.fn(async (sql: string) => {
 				if (String(sql).includes('FROM projects')) {
@@ -518,24 +518,24 @@ describe('loadPayrollDraftCalculation', () => {
 			7,
 			'2026-02'
 		);
-		expect(mocks.loadPayrollTime).not.toHaveBeenCalled();
-		expect(draft.status).toBe('ready');
-		expect(draft.slip).toMatchObject({
-			total_earnings: 40000,
-			net_pay: 40000,
-			hourly_rate: 250,
-			logged_hours: 160,
-		});
-		expect(draft.calculation_snapshot?.deputation).toMatchObject({
-			deployment_id: 13,
-			project_id: 13,
-			report_id: 13,
-			confirmed_hours: 160,
-			work_month: '2026-02-01',
-		});
-		expect(draft.calculation_snapshot?.deputation?.report_fingerprint).toMatch(
-			/^project-manhours:/
+		expect(mocks.loadPayrollTime).toHaveBeenCalledWith(
+			7,
+			'2026-02',
+			projectExecutor
 		);
+		expect(
+			projectExecutor.query.mock.calls.some((call) =>
+				String(call[0]).includes('FROM projects')
+			)
+		).toBe(false);
+		expect(draft.status).toBe('ready');
+		expect(draft.calculation_snapshot?.deputation).toBeUndefined();
+		// 24 working days × 8h × ₹250 per hour.
+		expect(draft.slip).toMatchObject({
+			total_earnings: 48000,
+			hourly_rate: 250,
+			logged_hours: 192,
+		});
 	});
 
 	it('blocks a deployed month with no client report instead of pricing time (#520)', async () => {
@@ -1265,6 +1265,197 @@ describe('loadStalePayrollEmployees', () => {
 		);
 
 		expect(stale).toEqual([
+			{
+				employee_id: 7,
+				employee_name: 'Asha Rao',
+				reason: 'deputation_changed',
+			},
+		]);
+	});
+
+	it('keeps a regular draft current when only Project Manhours rows exist and never reads projects', async () => {
+		const current = await loadPayrollDraftCalculation(
+			executor as never,
+			monthlyMember,
+			'2026-02-01'
+		);
+		expect(current.status).toBe('ready');
+		const projectExecutor = {
+			query: vi.fn(async (sql: string) => {
+				if (String(sql).includes('FROM projects')) {
+					return [
+						[
+							{
+								project_id: 13,
+								project_manhours_list: JSON.stringify([
+									{
+										employee_id: '7',
+										source_employee_id: 7,
+										monthly_hours: { feb: 160 },
+									},
+								]),
+							},
+						],
+						undefined,
+					];
+				}
+				return [[], undefined];
+			}),
+		};
+
+		const stale = await loadStalePayrollEmployees(
+			projectExecutor as never,
+			'2026-02-01',
+			[monthlyMember],
+			[
+				{
+					employee_id: 7,
+					name: 'Asha Rao',
+					calculation_snapshot: current.calculation_snapshot,
+				},
+			]
+		);
+
+		expect(
+			projectExecutor.query.mock.calls.some((call) =>
+				String(call[0]).includes('FROM projects')
+			)
+		).toBe(false);
+		expect(stale).toEqual([]);
+	});
+
+	it('stales a historical Project Manhours-stamped draft when no Client Deployment covers the month', async () => {
+		const current = await loadPayrollDraftCalculation(
+			executor as never,
+			monthlyMember,
+			'2026-02-01'
+		);
+		expect(current.status).toBe('ready');
+		const snapshot = current.calculation_snapshot as unknown as Record<
+			string,
+			unknown
+		>;
+		const oldFallbackSlip = {
+			...snapshot,
+			deputation: {
+				deployment_id: 13,
+				project_id: 13,
+				report_id: 13,
+				report_fingerprint: `project-manhours:${'a'.repeat(64)}`,
+				confirmed_hours: 160,
+				work_month: '2026-02-01',
+			},
+		};
+		const projectExecutor = {
+			query: vi.fn(async (sql: string) => {
+				if (String(sql).includes('FROM projects')) {
+					return [
+						[
+							{
+								project_id: 13,
+								project_manhours_list: JSON.stringify([
+									{
+										employee_id: '7',
+										source_employee_id: 7,
+										monthly_hours: { feb: 160 },
+									},
+								]),
+							},
+						],
+						undefined,
+					];
+				}
+				return [[], undefined];
+			}),
+		};
+
+		const stale = await loadStalePayrollEmployees(
+			projectExecutor as never,
+			'2026-02-01',
+			[monthlyMember],
+			[
+				{
+					employee_id: 7,
+					name: 'Asha Rao',
+					calculation_snapshot: oldFallbackSlip,
+				},
+			]
+		);
+
+		expect(
+			projectExecutor.query.mock.calls.some((call) =>
+				String(call[0]).includes('FROM projects')
+			)
+		).toBe(false);
+		expect(stale).toEqual([
+			{
+				employee_id: 7,
+				employee_name: 'Asha Rao',
+				reason: 'deputation_changed',
+			},
+		]);
+	});
+
+	it('stales regular and confirmed deputation drafts when client hours are only recorded, not confirmed', async () => {
+		mocks.readClientDeploymentForMonth.mockResolvedValue(deploymentMonth());
+		const deputation = await loadPayrollDraftCalculation(
+			executor as never,
+			deployedMember,
+			'2026-02-01'
+		);
+		expect(deputation.status).toBe('ready');
+		mocks.readClientDeploymentForMonth.mockResolvedValue(null);
+		const regular = await loadPayrollDraftCalculation(
+			executor as never,
+			monthlyMember,
+			'2026-02-01'
+		);
+		expect(regular.status).toBe('ready');
+
+		// Recorded but not HR-confirmed: neither a stamped deputation slip nor
+		// a regular slip may pass the stale check and publish.
+		mocks.readClientDeploymentForMonth.mockResolvedValue(
+			deploymentMonth({ state: 'unconfirmed', confirmed_at: null })
+		);
+
+		expect(
+			await loadStalePayrollEmployees(
+				executor as never,
+				'2026-02-01',
+				[deployedMember],
+				[
+					{
+						employee_id: 7,
+						name: 'Asha Rao',
+						calculation_snapshot: deputation.calculation_snapshot,
+					},
+				]
+			)
+		).toEqual([
+			{
+				employee_id: 7,
+				employee_name: 'Asha Rao',
+				reason: 'deputation_changed',
+			},
+		]);
+
+		mocks.readClientDeploymentForMonth.mockResolvedValue(
+			deploymentMonth({ state: 'unconfirmed', confirmed_at: null })
+		);
+		expect(
+			await loadStalePayrollEmployees(
+				executor as never,
+				'2026-02-01',
+				[monthlyMember],
+				[
+					{
+						employee_id: 7,
+						name: 'Asha Rao',
+						calculation_snapshot: regular.calculation_snapshot,
+					},
+				]
+			)
+		).toEqual([
 			{
 				employee_id: 7,
 				employee_name: 'Asha Rao',

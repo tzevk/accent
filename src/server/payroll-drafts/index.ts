@@ -37,7 +37,6 @@ import {
 	type ClientDeploymentMonth,
 } from '@/server/client-deployments';
 import { monthlyEarningComponentsOf } from '@/server/payroll-monthly';
-import { readProjectManhoursDeputation } from './project-manhours';
 import { payTermsOf } from '@/lib/salary-pay-terms';
 import { drizzle } from 'drizzle-orm/mysql2';
 import type { PoolConnection } from 'mysql2/promise';
@@ -602,39 +601,9 @@ export async function loadPayrollDraftCalculation(
 			};
 		}
 	}
-	let deputation: PayrollDeputationEvidence | null = deployment
+	const deputation: PayrollDeputationEvidence | null = deployment
 		? deputationEvidenceOf(deployment, monthKey)
 		: null;
-	if (!deputation && executor) {
-		try {
-			deputation = await readProjectManhoursDeputation(
-				executor,
-				member.employee_id,
-				monthKey
-			);
-		} catch (error) {
-			const message =
-				error instanceof Error
-					? error.message
-					: 'Project manhours could not be loaded';
-			const payTerms = payTermsOf(member.salary_profile);
-			return {
-				status: 'blocked',
-				blockers: [
-					{
-						code: 'project_manhours_unavailable',
-						message: `Project manhours for this employee could not be loaded: ${message}`,
-						action:
-							'Reload the preview; if it persists, report the unavailable project manhours.',
-					},
-				],
-				pay_terms: payTerms,
-				pay_basis: payTerms.pay_basis,
-				slip: null,
-				calculation_snapshot: null,
-			};
-		}
-	}
 
 	// #515 seam: a supplied adjustment list (including an explicit empty
 	// one) is priced untouched; otherwise the traced pending rows for this
@@ -826,14 +795,9 @@ export async function loadStalePayrollEmployees(
 					employeeId,
 					monthKey
 				);
-				const projectManhours = deployment
-					? null
-					: await readProjectManhoursDeputation(executor, employeeId, monthKey);
 				deputationByEmployee.set(
 					employeeId,
-					deployment
-						? deputationEvidenceOf(deployment, monthKey)
-						: projectManhours
+					deployment ? deputationEvidenceOf(deployment, monthKey) : null
 				);
 			} catch {
 				deputationByEmployee.set(

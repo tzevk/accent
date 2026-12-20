@@ -5,9 +5,10 @@ import {
 	detachConsumedFrappePayrollCorrections,
 	FrappePayrollCorrectionError,
 	listPendingFrappePayrollCorrections,
+	loadFrappePayrollCorrectionSourceSlipIds,
 	loadPendingFrappePayrollCorrections,
 	recordFrappePayrollCorrection,
-} from '@/server/payroll/frappe-corrections';
+} from './frappe-corrections';
 
 type Row = Record<string, unknown>;
 
@@ -166,141 +167,159 @@ interface FakeDb {
 
 function makeFakeDb(state: FakeState): FakeDb {
 	return {
-		execute: vi.fn(async (sql: string, params: unknown[] = []) => {
-			if (sql.includes('INSERT INTO payroll_audit_logs')) {
-				state.auditInserts += 1;
-				return [{ affectedRows: 1 }, []];
-			}
-			if (sql.includes('UPDATE payroll_slips')) {
-				state.slipUpdates += 1;
-				return [{ affectedRows: 1 }, []];
-			}
-			if (sql.includes('INSERT INTO frappe_payroll_corrections')) {
-				state.lastCorrectionInsert = params;
-				const row = correctionRow({
-					id: state.nextCorrectionId,
-					employee_id: params[0],
-					source_slip_id: params[1],
-					source_month: params[2],
-					component_name: params[3],
-					component_abbreviation: params[4],
-					component_type: params[5],
-					component_taxable: params[6],
-					amount: params[7],
-					target_month: params[8],
-					status: params[9],
-					idempotency_key: params[10],
-					payload_hash: params[11],
-					reason: params[12],
-					recorded_by: params[13],
-				});
-				state.nextCorrectionId += 1;
-				state.corrections.push(row);
-				return [{ affectedRows: 1, insertId: row.id }, []];
-			}
-			if (sql.includes('UPDATE frappe_payroll_corrections')) {
-				if (sql.includes("SET status = 'consumed'")) {
-					if (state.consumeForceZero) return [{ affectedRows: 0 }, []];
-					const [slipId, correctionId, employeeId, targetMonth] = params;
-					const row = state.corrections.find((r) => r.id === correctionId);
-					if (
-						!row ||
-						row.status !== 'pending' ||
-						row.employee_id !== employeeId ||
-						row.target_month !== targetMonth
-					) {
-						return [{ affectedRows: 0 }, []];
-					}
-					row.status = 'consumed';
-					row.consumed_by_slip_id = slipId;
-					row.consumed_at = '2026-03-31 10:00:00';
+		execute: vi.fn(
+			async (
+				sql: string,
+				params: unknown[] = []
+			): Promise<[unknown, unknown]> => {
+				if (sql.includes('INSERT INTO payroll_audit_logs')) {
+					state.auditInserts += 1;
 					return [{ affectedRows: 1 }, []];
 				}
-				// Detach update.
-				const [slipId] = params;
-				const attached = state.corrections.filter(
-					(r) => r.consumed_by_slip_id === slipId && r.status === 'consumed'
-				);
-				for (const row of attached) {
-					row.status = 'pending';
-					row.consumed_by_slip_id = null;
-					row.consumed_at = null;
+				if (sql.includes('UPDATE payroll_slips')) {
+					state.slipUpdates += 1;
+					return [{ affectedRows: 1 }, []];
 				}
-				return [
-					{
-						affectedRows: state.detachAffectedOverride ?? attached.length,
-					},
-					[],
-				];
-			}
-			if (sql.includes('FROM frappe_payroll_corrections')) {
-				state.correctionSelects += 1;
-				if (sql.includes('WHERE idempotency_key')) {
+				if (sql.includes('INSERT INTO frappe_payroll_corrections')) {
+					state.lastCorrectionInsert = params;
+					const row = correctionRow({
+						id: state.nextCorrectionId,
+						employee_id: params[0],
+						source_slip_id: params[1],
+						source_month: params[2],
+						component_name: params[3],
+						component_abbreviation: params[4],
+						component_type: params[5],
+						component_taxable: params[6],
+						amount: params[7],
+						target_month: params[8],
+						status: params[9],
+						idempotency_key: params[10],
+						payload_hash: params[11],
+						reason: params[12],
+						recorded_by: params[13],
+					});
+					state.nextCorrectionId += 1;
+					state.corrections.push(row);
+					return [{ affectedRows: 1, insertId: row.id }, []];
+				}
+				if (sql.includes('UPDATE frappe_payroll_corrections')) {
+					if (sql.includes("SET status = 'consumed'")) {
+						if (state.consumeForceZero) return [{ affectedRows: 0 }, []];
+						const [slipId, correctionId, employeeId, targetMonth] = params;
+						const row = state.corrections.find((r) => r.id === correctionId);
+						if (
+							!row ||
+							row.status !== 'pending' ||
+							row.employee_id !== employeeId ||
+							row.target_month !== targetMonth
+						) {
+							return [{ affectedRows: 0 }, []];
+						}
+						row.status = 'consumed';
+						row.consumed_by_slip_id = slipId;
+						row.consumed_at = '2026-03-31 10:00:00';
+						return [{ affectedRows: 1 }, []];
+					}
+					// Detach update.
+					const [slipId] = params;
+					const attached = state.corrections.filter(
+						(r) => r.consumed_by_slip_id === slipId && r.status === 'consumed'
+					);
+					for (const row of attached) {
+						row.status = 'pending';
+						row.consumed_by_slip_id = null;
+						row.consumed_at = null;
+					}
 					return [
-						state.corrections.filter((r) => r.idempotency_key === params[0]),
-						[],
-					];
-				}
-				if (sql.includes('WHERE consumed_by_slip_id')) {
-					return [
-						state.corrections.filter(
-							(r) =>
-								r.consumed_by_slip_id === params[0] && r.status === 'consumed'
-						),
-						[],
-					];
-				}
-				if (sql.includes('WHERE employee_id IN')) {
-					const targetMonth = params[params.length - 1];
-					const ids = params.slice(0, -1);
-					return [
-						state.corrections.filter(
-							(r) =>
-								ids.includes(r.employee_id) &&
-								r.target_month === targetMonth &&
-								r.status === 'pending'
-						),
-						[],
-					];
-				}
-				return [state.corrections.filter((r) => r.id === params[0]), []];
-			}
-			if (sql.includes('FROM employee_salary_timelines')) {
-				return [[{ employee_id: 7, version: 2 }], []];
-			}
-			if (sql.includes('FROM employees') && sql.includes('exit_date')) {
-				return [[{ exit_date: state.exitDate }], []];
-			}
-			if (sql.includes('FROM employees')) {
-				return [
-					[
 						{
-							id: 7,
-							joining_date: '2024-01-01',
-							hire_date: null,
-							isDelete: 0,
+							affectedRows: state.detachAffectedOverride ?? attached.length,
 						},
-					],
-					[],
-				];
-			}
-			if (sql.includes('FROM employee_salary_profile')) {
-				return [state.canonicalRows, []];
-			}
-			if (sql.includes('FROM frappe_salary_profiles')) {
-				return [state.storedRow ? [state.storedRow] : [], []];
-			}
-			if (sql.includes('FROM payroll_runs')) {
-				return [state.runStatus ? [{ status: state.runStatus }] : [], []];
-			}
-			if (sql.includes('FROM payroll_slips')) {
-				if (sql.includes('FOR UPDATE')) {
-					return [state.slipRow ? [state.slipRow] : [], []];
+						[],
+					];
 				}
-				return [state.targetSlipExists ? [{ id: 202 }] : [], []];
+				if (sql.includes('FROM frappe_payroll_corrections')) {
+					state.correctionSelects += 1;
+					if (sql.includes('WHERE idempotency_key')) {
+						return [
+							state.corrections.filter((r) => r.idempotency_key === params[0]),
+							[],
+						];
+					}
+					if (sql.includes('WHERE consumed_by_slip_id')) {
+						return [
+							state.corrections.filter(
+								(r) =>
+									r.consumed_by_slip_id === params[0] && r.status === 'consumed'
+							),
+							[],
+						];
+					}
+					if (sql.includes('WHERE source_slip_id IN')) {
+						const ids = params as number[];
+						const refs = [
+							...new Set(
+								state.corrections
+									.filter((r) => ids.includes(Number(r.source_slip_id)))
+									.map((r) => Number(r.source_slip_id))
+							),
+						]
+							.sort((a, b) => a - b)
+							.map((id) => ({ source_slip_id: id }));
+						return [refs, []];
+					}
+					if (sql.includes('WHERE employee_id IN')) {
+						const targetMonth = params[params.length - 1];
+						const ids = params.slice(0, -1);
+						return [
+							state.corrections.filter(
+								(r) =>
+									ids.includes(r.employee_id) &&
+									r.target_month === targetMonth &&
+									r.status === 'pending'
+							),
+							[],
+						];
+					}
+					return [state.corrections.filter((r) => r.id === params[0]), []];
+				}
+				if (sql.includes('FROM employee_salary_timelines')) {
+					return [[{ employee_id: 7, version: 2 }], []];
+				}
+				if (sql.includes('FROM employees') && sql.includes('exit_date')) {
+					return [[{ exit_date: state.exitDate }], []];
+				}
+				if (sql.includes('FROM employees')) {
+					return [
+						[
+							{
+								id: 7,
+								joining_date: '2024-01-01',
+								hire_date: null,
+								isDelete: 0,
+							},
+						],
+						[],
+					];
+				}
+				if (sql.includes('FROM employee_salary_profile')) {
+					return [state.canonicalRows, []];
+				}
+				if (sql.includes('FROM frappe_salary_profiles')) {
+					return [state.storedRow ? [state.storedRow] : [], []];
+				}
+				if (sql.includes('FROM payroll_runs')) {
+					return [state.runStatus ? [{ status: state.runStatus }] : [], []];
+				}
+				if (sql.includes('FROM payroll_slips')) {
+					if (sql.includes('FOR UPDATE')) {
+						return [state.slipRow ? [state.slipRow] : [], []];
+					}
+					return [state.targetSlipExists ? [{ id: 202 }] : [], []];
+				}
+				return [[], []];
 			}
-			return [[], []];
-		}),
+		),
 	};
 }
 
@@ -760,6 +779,47 @@ describe('consumeFrappePayrollCorrections', () => {
 				correctionIds: [11],
 			})
 		).rejects.toMatchObject({ code: 'consumption_conflict', status: 409 });
+	});
+});
+
+describe('loadFrappePayrollCorrectionSourceSlipIds', () => {
+	it('returns distinct referenced source slip ids in any status', async () => {
+		state.corrections = [
+			correctionRow({ id: 1, source_slip_id: 101, status: 'pending' }),
+			correctionRow({
+				id: 2,
+				source_slip_id: 101,
+				status: 'consumed',
+				consumed_by_slip_id: 202,
+			}),
+			correctionRow({
+				id: 3,
+				source_slip_id: 102,
+				status: 'pending_former_employee',
+			}),
+			correctionRow({ id: 4, source_slip_id: 103 }),
+		];
+
+		const result = await loadFrappePayrollCorrectionSourceSlipIds(
+			fakeDb,
+			[102, 101]
+		);
+
+		expect(result).toEqual([101, 102]);
+	});
+
+	it('does not query for an empty slip list', async () => {
+		await expect(
+			loadFrappePayrollCorrectionSourceSlipIds(fakeDb, [])
+		).resolves.toEqual([]);
+		expect(state.correctionSelects).toBe(0);
+	});
+
+	it('refuses invalid slip ids before querying', async () => {
+		await expect(
+			loadFrappePayrollCorrectionSourceSlipIds(fakeDb, [0])
+		).rejects.toMatchObject({ code: 'invalid_input', status: 400 });
+		expect(state.correctionSelects).toBe(0);
 	});
 });
 

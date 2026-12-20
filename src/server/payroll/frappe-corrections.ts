@@ -1121,6 +1121,38 @@ export async function listPendingFrappePayrollCorrections(
 
 // --- Consumption at submission ---
 
+/**
+ * Slip ids that are the immutable source of a recorded correction, in any
+ * status. `source_slip_id` is `ON DELETE RESTRICT`, so deletion must refuse
+ * these slips with `409` instead of surfacing a foreign-key failure.
+ */
+export async function loadFrappePayrollCorrectionSourceSlipIds(
+	db: FrappePayrollCorrectionsDb,
+	slipIds: readonly number[]
+): Promise<number[]> {
+	const ids = [...new Set(slipIds.map((id) => validId(id, 'slip_id')))].sort(
+		(a, b) => a - b
+	);
+	if (ids.length === 0) return [];
+	const placeholders = ids.map(() => '?').join(', ');
+	const [readResult] = await db.execute(
+		`SELECT DISTINCT source_slip_id
+       FROM frappe_payroll_corrections
+      WHERE source_slip_id IN (${placeholders})
+      ORDER BY source_slip_id ASC`,
+		ids
+	);
+	return rowsOf(readResult).map((row) => {
+		const id = positiveInteger(row.source_slip_id);
+		if (id === null) {
+			throw new Error(
+				`Stored payroll correction source slip ${String(row.source_slip_id ?? '(unknown)')} is malformed`
+			);
+		}
+		return id;
+	});
+}
+
 export interface ConsumeFrappePayrollCorrectionsInput {
 	employeeId: number;
 	targetMonth: string;
