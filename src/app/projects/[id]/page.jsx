@@ -311,6 +311,11 @@ export default function ProjectViewPage() {
 		? !rights.sections?.project_details?.read
 		: false;
 	const canEditProjectContent = Boolean(rights?.editableSections?.length);
+	// Canonical payroll-read flag (server-resolved in resolveProjectRights):
+	// fail-closed while rights is null. The server strips rate_employee for
+	// non-readers, so the legacy manhours table must hide — not re-derive —
+	// employee cost/P&L from the missing rate (that reads as ₹0 / full bill).
+	const canReadPayroll = rights?.payroll?.read === true;
 
 	const visibleTabs = useMemo(() => {
 		if (!rights) return [];
@@ -1990,12 +1995,14 @@ export default function ProjectViewPage() {
 														>
 															Salary Type
 														</th>
-														<th
-															className="text-center py-2 px-2 font-semibold text-gray-700 border-b border-gray-200 bg-blue-50"
-															style={{ minWidth: '90px' }}
-														>
-															RT/HR (Employee)
-														</th>
+														{canReadPayroll && (
+															<th
+																className="text-center py-2 px-2 font-semibold text-gray-700 border-b border-gray-200 bg-blue-50"
+																style={{ minWidth: '90px' }}
+															>
+																RT/HR (Employee)
+															</th>
+														)}
 														<th
 															className="text-center py-2 px-2 font-semibold text-gray-700 border-b border-gray-200 bg-blue-50"
 															style={{ minWidth: '90px' }}
@@ -2017,24 +2024,28 @@ export default function ProjectViewPage() {
 														>
 															Total Hrs
 														</th>
-														<th
-															className="text-center py-2 px-2 font-semibold text-gray-700 border-b border-gray-200 bg-green-100"
-															style={{ minWidth: '100px' }}
-														>
-															Employee Cost
-														</th>
+														{canReadPayroll && (
+															<th
+																className="text-center py-2 px-2 font-semibold text-gray-700 border-b border-gray-200 bg-green-100"
+																style={{ minWidth: '100px' }}
+															>
+																Employee Cost
+															</th>
+														)}
 														<th
 															className="text-center py-2 px-2 font-semibold text-gray-700 border-b border-gray-200 bg-blue-100"
 															style={{ minWidth: '100px' }}
 														>
 															Company Billing
 														</th>
-														<th
-															className="text-center py-2 px-2 font-semibold text-gray-700 border-b border-gray-200 bg-gray-100"
-															style={{ minWidth: '100px' }}
-														>
-															P&L
-														</th>
+														{canReadPayroll && (
+															<th
+																className="text-center py-2 px-2 font-semibold text-gray-700 border-b border-gray-200 bg-gray-100"
+																style={{ minWidth: '100px' }}
+															>
+																P&L
+															</th>
+														)}
 													</tr>
 												</thead>
 												<tbody>
@@ -2073,9 +2084,11 @@ export default function ProjectViewPage() {
 																		{empData.salary_type || 'monthly'}
 																	</span>
 																</td>
-																<td className="py-2 px-2 text-center bg-blue-50/30 font-medium">
-																	{empData.rate_employee ?? '—'}
-																</td>
+																{canReadPayroll && (
+																	<td className="py-2 px-2 text-center bg-blue-50/30 font-medium">
+																		{empData.rate_employee ?? '—'}
+																	</td>
+																)}
 																<td className="py-2 px-2 text-center bg-blue-50/30 font-medium">
 																	{empData.rate_client ?? '—'}
 																</td>
@@ -2093,19 +2106,23 @@ export default function ProjectViewPage() {
 																<td className="py-2 px-2 text-center font-semibold text-purple-700 bg-purple-50/50">
 																	{totalHrs.toFixed(1)}
 																</td>
-																<td className="py-2 px-2 text-center font-semibold text-green-700 bg-green-50/50">
-																	₹{inrFormat(employeeCost)}
-																</td>
+																{canReadPayroll && (
+																	<td className="py-2 px-2 text-center font-semibold text-green-700 bg-green-50/50">
+																		₹{inrFormat(employeeCost)}
+																	</td>
+																)}
 																<td className="py-2 px-2 text-center font-semibold text-blue-700 bg-blue-50/50">
 																	₹{inrFormat(clientBilling)}
 																</td>
-																<td className="py-2 px-2 text-center bg-gray-50/50">
-																	<span
-																		className={`font-semibold ${pl.gt(0) ? 'text-green-700' : pl.lt(0) ? 'text-red-600' : 'text-gray-400'}`}
-																	>
-																		₹{inrFormat(pl)}
-																	</span>
-																</td>
+																{canReadPayroll && (
+																	<td className="py-2 px-2 text-center bg-gray-50/50">
+																		<span
+																			className={`font-semibold ${pl.gt(0) ? 'text-green-700' : pl.lt(0) ? 'text-red-600' : 'text-gray-400'}`}
+																		>
+																			₹{inrFormat(pl)}
+																		</span>
+																	</td>
+																)}
 															</tr>
 														);
 													})}
@@ -2114,7 +2131,9 @@ export default function ProjectViewPage() {
 															Grand Total
 														</td>
 														<td className="py-2 px-2 bg-green-100/50"></td>
-														<td className="py-2 px-2 bg-blue-100/50"></td>
+														{canReadPayroll && (
+															<td className="py-2 px-2 bg-blue-100/50"></td>
+														)}
 														<td className="py-2 px-2 bg-blue-100/50"></td>
 														{fyMonthKeys.map((mk) => {
 															const mt = add(
@@ -2132,19 +2151,23 @@ export default function ProjectViewPage() {
 														<td className="py-2 px-2 text-center text-purple-800 bg-purple-200/50">
 															{totals.hours.toFixed(1)}
 														</td>
-														<td className="py-2 px-2 text-center text-green-800 bg-green-200/50">
-															₹{inrFormat(totals.employee)}
-														</td>
+														{canReadPayroll && (
+															<td className="py-2 px-2 text-center text-green-800 bg-green-200/50">
+																₹{inrFormat(totals.employee)}
+															</td>
+														)}
 														<td className="py-2 px-2 text-center text-blue-800 bg-blue-200/50">
 															₹{inrFormat(totals.client)}
 														</td>
-														<td className="py-2 px-2 text-center bg-gray-100/50">
-															<span
-																className={`font-semibold ${totalPl.gt(0) ? 'text-green-800' : totalPl.lt(0) ? 'text-red-700' : 'text-gray-500'}`}
-															>
-																₹{inrFormat(totalPl)}
-															</span>
-														</td>
+														{canReadPayroll && (
+															<td className="py-2 px-2 text-center bg-gray-100/50">
+																<span
+																	className={`font-semibold ${totalPl.gt(0) ? 'text-green-800' : totalPl.lt(0) ? 'text-red-700' : 'text-gray-500'}`}
+																>
+																	₹{inrFormat(totalPl)}
+																</span>
+															</td>
+														)}
 													</tr>
 												</tbody>
 											</table>

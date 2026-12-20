@@ -37,10 +37,13 @@ describe('calculatePF', () => {
 		expect(result.employeeContribution).toBe(1800);
 	});
 
-	it('calculates employer EPF = 3.67% of wage base', () => {
-		// 15000 * 3.67% = 550.5 → 551 (rounded)
+	it('calculates employer EPF as the residual of the employer total', () => {
+		// Employer total rounded once: 15000 * 12% = 1800. EPS is the
+		// capped slice (1250, below); EPF is the residual 1800 - 1250.
+		// Rounding 3.67% directly would give 551 and double-round to 1801.
 		const result = calculatePF(20000, true, '15000');
-		expect(result.employerEPF).toBe(551);
+		expect(result.employerEPF).toBe(550);
+		expect(result.employerTotal).toBe(1800);
 	});
 
 	it('calculates employer EPS = 8.33% of wage base (capped)', () => {

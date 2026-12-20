@@ -81,7 +81,7 @@ export default defineConfig({
 		'nextjs/no-head-element': 'warn',
 		'nextjs/no-head-import-in-document': 'error',
 		// Preserve upstream Next.js page discovery semantics.
-		'nextjs-js/no-html-link-for-pages': 'error',
+		'nextjs/no-html-link-for-pages': 'error',
 		'nextjs/no-img-element': 'warn',
 		'nextjs/no-page-custom-font': 'warn',
 		'nextjs/no-script-component-in-head': 'error',

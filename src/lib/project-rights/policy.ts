@@ -11,6 +11,7 @@
  */
 
 import { getProjectTeamMembership } from '@/utils/project-access';
+import { PERMISSIONS, RESOURCES, checkPermission } from '@/utils/permissions';
 import {
 	MEMBER_READ_SECTIONS,
 	PROTECTED_COMMERCIAL_COLUMNS,
@@ -70,6 +71,12 @@ export type ProjectRights = {
 	directScopes: Partial<Record<ProjectAction, ProjectScope>>;
 	financialAreas: FinancialAreas;
 	commercial: { view: string[]; edit: string[] };
+	/**
+	 * Canonical payroll RBAC for legacy manhours wages: `read` gates whether
+	 * stored employee rates are visible at all, `update` gates changing them.
+	 * The two are independent — neither implies the other.
+	 */
+	payroll: { read: boolean; update: boolean };
 };
 
 export type ProjectRightsUser = PermissionCarrier & {
@@ -100,10 +107,7 @@ function scopeCovers(
 
 function allSections(value: boolean): Record<SectionId, SectionRight> {
 	return Object.fromEntries(
-		WORK_SECTION_IDS.map((section) => [
-			section,
-			{ read: value, edit: value },
-		])
+		WORK_SECTION_IDS.map((section) => [section, { read: value, edit: value }])
 	) as Record<SectionId, SectionRight>;
 }
 
@@ -145,9 +149,14 @@ export function resolveProjectRights({
 		isSuperAdmin ||
 		isMember ||
 		isLead ||
-		[readScope, updateScope, assignScope, closeScope, reopenScope, deleteScope].some(
-			(scope) => scopeCovers(scope, relationships)
-		);
+		[
+			readScope,
+			updateScope,
+			assignScope,
+			closeScope,
+			reopenScope,
+			deleteScope,
+		].some((scope) => scopeCovers(scope, relationships));
 
 	const sections = allSections(false);
 
@@ -221,6 +230,14 @@ export function resolveProjectRights({
 			}
 		: parseCommercialFieldRights(user?.field_permissions);
 
+	const payroll = {
+		// Canonical `checkPermission` — the one payroll parser every wage
+		// gate (billing, legacy review, serialize) shares, so a holder is
+		// never stripped here while allowed there or vice versa.
+		read: checkPermission(user, RESOURCES.PAYROLL, PERMISSIONS.READ),
+		update: checkPermission(user, RESOURCES.PAYROLL, PERMISSIONS.UPDATE),
+	};
+
 	const financialAreas: FinancialAreas = isSuperAdmin
 		? { quotation: true, purchase_order: true, invoice: true }
 		: {
@@ -260,5 +277,6 @@ export function resolveProjectRights({
 		directScopes,
 		financialAreas,
 		commercial,
+		payroll,
 	};
 }

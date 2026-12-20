@@ -11,9 +11,10 @@
  *   explicit `exit_date` closes the window inclusively. `created_at` never
  *   determines employment.
  * - Payroll candidates are employees with an active Salary Profile covering
- *   the month, Payroll/Contract employees without one (the missing-profile
- *   gate), and people with the month's Payroll Slip or positive Logged Hours.
- *   Agreement-paid employees are not constrained by Employee Type.
+ *   the month, Payroll/Contract/Deputation employees without one (the
+ *   missing-profile gate), and people with the month's Payroll Slip or
+ *   positive Logged Hours. Agreement-paid employees are not constrained by
+ *   Employee Type.
  * - A candidate who cannot be placed in the month is reported under
  *   `excluded` with the date that excluded them. A known start after the month
  *   or a known exit before it is definite even when the other date is missing;
@@ -29,7 +30,12 @@
  * `salary_structures` agreement supply the identity, with legacy fields still
  * available as the read-only field fallback. The monthly CTC is resolved by
  * the shared presence-based resolver, so an explicit canonical zero is a real
- * salary and a missing/invalid CTC is reported without inventing a gross. The
+ * salary and a missing/invalid CTC is reported without inventing a gross;
+ * `salary_issue` keeps that CTC disclosure for cost reporting. Payroll
+ * readiness additionally requires explicit Pay Basis terms (#514,
+ * `pay_terms_issue`): pay is priced only from Monthly earnings or an Hourly
+ * wage, never inferred from CTC, so a terms-complete agreement is ready even
+ * when its legacy CTC fields are empty. The
  * anchor is `max(month first day, employment start)`, so a mid-month new hire
  * is priced from their joining date without repricing an established employee
  * for a mid-month rate edit.
@@ -47,6 +53,10 @@ import {
 } from '@/lib/logged-hours';
 import { resolveLoggedHoursEmployeeId } from '@/lib/logged-hours-source';
 import { resolveSalaryCtc, type SalaryCtcSource } from '@/lib/salary-ctc';
+import {
+	payTermsIssueOfProfile,
+	type PayTermsIssue,
+} from '@/lib/salary-pay-terms';
 import {
 	resolveSalaryAgreementAt,
 	salaryMonthAnchor,
@@ -73,7 +83,90 @@ export type PayrollRunSalaryIssue =
 	| 'salary_profile_missing'
 	| 'salary_profile_ambiguous'
 	| 'salary_ctc_missing'
-	| 'salary_ctc_invalid';
+	| 'salary_ctc_invalid'
+	| 'payroll_terms_unreviewed'
+	| 'payroll_timesheet_unsubmitted'
+	| 'payroll_state_missing';
+
+/**
+ * Explicit Pay Basis readiness (#514), separate from the CTC `salary_issue`
+ * above. Generation prices only Monthly earnings or an Hourly wage, so a
+ * selected agreement whose terms are missing or conflicting cannot finalize
+ * even when its CTC resolves. Overtime is not an agreement term: it is
+ * priced from the normal hourly wage under the daily overtime rule.
+ */
+export type PayrollRunPayTermsIssue = PayTermsIssue;
+
+/**
+ * The explicit-terms gap of one selected agreement, or null when it can
+ * price. Derived by the one switch in `salary-pay-terms` so roster
+ * readiness, finalize gating and generation refusal agree on every code.
+ */
+export function payrollRunPayTermsIssue(
+	profile: Record<string, unknown> | null | undefined
+): PayrollRunPayTermsIssue | null {
+	return payTermsIssueOfProfile(profile);
+}
+
+/**
+ * The pay stream a Salary Type selects (issue #506): `contract` selects the
+ * Contract stream and every other salary type the Payroll stream. With no
+ * covering agreement there is no stream to claim — `unresolved` — so the
+ * missing-agreement blocker stays visible instead of being filed under a
+ * stream the employee was never agreed to.
+ */
+export type PayrollRunPayStream = 'payroll' | 'contract' | 'unresolved';
+
+/** One named reason a roster member cannot finalize, with its corrective action. */
+export interface PayrollRunBlocker {
+	code: string;
+	message: string;
+	action: string;
+}
+
+/** A blocker named for the employee behind it, for whole-month lists. */
+export interface PayrollRunNamedBlocker extends PayrollRunBlocker {
+	employee_id: number;
+	employee_code: string;
+	name: string;
+	pay_stream: PayrollRunPayStream;
+}
+
+/** One employee in the whole-month roster review (issue #506). */
+export interface PayrollRunReviewMember {
+	employee_id: number;
+	employee_code: string;
+	name: string;
+	employee_type: string | null;
+	pay_stream: PayrollRunPayStream;
+	salary_type: string | null;
+	profile_id: number | null;
+	profile_source: PayrollRunProfileSource | null;
+	profile_date: string;
+	employment_start: string | null;
+	employment_end: string | null;
+	partial_month: boolean;
+	joined_in_month: boolean;
+	left_in_month: boolean;
+	/** Null when the review was built without slip evidence. */
+	has_slip: boolean | null;
+	blockers: PayrollRunBlocker[];
+}
+
+/**
+ * The whole-month review HR reads before finalizing: every expected employee
+ * in both streams, employment dates, partial months, and every blocker named
+ * with its corrective action. No stream filter is ever applied here, so a
+ * filter on the slips table cannot hide a readiness problem.
+ */
+export interface PayrollRunRosterReview {
+	month: string;
+	members: PayrollRunReviewMember[];
+	blockers: PayrollRunNamedBlocker[];
+	stream_counts: { payroll: number; contract: number; unresolved: number };
+	partial_month_count: number;
+	excluded: PayrollRunExcludedMember[];
+}
 
 /** One employee in the month's validated payroll roster. */
 export interface PayrollRunMember {
@@ -91,6 +184,21 @@ export interface PayrollRunMember {
 	salary_type: string | null;
 	/** Salary readiness; `issue` remains employment-date-only. */
 	salary_issue: PayrollRunSalaryIssue | null;
+	/**
+	 * Explicit Pay Basis readiness (#514); null for unresolved agreements.
+	 * Optional so older/hand-built roster shapes stay readable; readers derive
+	 * it from `salary_profile` when absent.
+	 */
+	pay_terms_issue?: PayrollRunPayTermsIssue | null;
+	/**
+	 * Derived for the roster review (issue #506). Optional so older/hand-built
+	 * roster shapes stay readable; the review recomputes them from the salary
+	 * type and employment dates when absent.
+	 */
+	pay_stream?: PayrollRunPayStream;
+	partial_month?: boolean;
+	joined_in_month?: boolean;
+	left_in_month?: boolean;
 	/** Sorted covering agreement ids behind an ambiguity; empty otherwise. */
 	salary_conflict_ids: number[];
 	/** CTC source disclosed by the shared resolver; `none` when unresolved. */
@@ -512,6 +620,7 @@ interface SelectedProfile {
 	profile_id: number | null;
 	salary_type: string | null;
 	salary_issue: PayrollRunSalaryIssue | null;
+	pay_terms_issue: PayrollRunPayTermsIssue | null;
 	salary_conflict_ids: number[];
 	salary_ctc_source: SalaryCtcSource;
 }
@@ -527,6 +636,7 @@ function unresolvedProfile(
 		profile_id: null,
 		salary_type: null,
 		salary_issue: issue,
+		pay_terms_issue: null,
 		salary_conflict_ids: [...conflictIds].sort((left, right) => left - right),
 		salary_ctc_source: 'none',
 	};
@@ -556,6 +666,7 @@ function selectedProfile(
 				: ctc.status === 'invalid'
 					? 'salary_ctc_invalid'
 					: null,
+		pay_terms_issue: payrollRunPayTermsIssue(normalized),
 		salary_conflict_ids: [],
 		salary_ctc_source: ctc.status === 'resolved' ? ctc.source : 'none',
 	};
@@ -651,6 +762,301 @@ function hasWorkOutsideEmployment(
 	return false;
 }
 
+/* ── whole-month roster review (issue #506) ────────────────────────── */
+
+/**
+ * The pay stream a Salary Type selects. Exported as the one place the mapping
+ * lives: the builder, the live review and the frozen review must agree, and a
+ * stream filter elsewhere in the app keys off the same values.
+ */
+export function payrollRunPayStream(
+	salaryType: string | null | undefined
+): PayrollRunPayStream {
+	if (
+		salaryType === null ||
+		salaryType === undefined ||
+		salaryType.trim() === ''
+	)
+		return 'unresolved';
+	return salaryType.trim().toLowerCase() === 'contract'
+		? 'contract'
+		: 'payroll';
+}
+
+/**
+ * Whether the employment window covers only part of the payroll month: the
+ * employee joined after the first or left before the last day of the month.
+ */
+function employmentInMonth(
+	start: string | null,
+	end: string | null,
+	monthStart: string,
+	monthEnd: string
+): {
+	joined_in_month: boolean;
+	left_in_month: boolean;
+	partial_month: boolean;
+} {
+	const joined_in_month =
+		start !== null && start > monthStart && start <= monthEnd;
+	const left_in_month = end !== null && end >= monthStart && end < monthEnd;
+	return {
+		joined_in_month,
+		left_in_month,
+		partial_month: joined_in_month || left_in_month,
+	};
+}
+
+/** A review source member, normalised from a live or frozen roster member. */
+interface ReviewSourceMember {
+	employee_id: number;
+	employee_code: string;
+	name: string;
+	employee_type: string | null;
+	salary_type: string | null;
+	profile_id: number | null;
+	profile_source: PayrollRunProfileSource | null;
+	profile_date: string;
+	employment_start: string | null;
+	employment_end: string | null;
+	issue: PayrollRunMemberIssue | null;
+	salary_issue: PayrollRunSalaryIssue | null;
+	pay_terms_issue: PayrollRunPayTermsIssue | null;
+	salary_conflict_ids: number[];
+}
+
+/**
+ * The named blockers for one review member, each with the corrective action
+ * HR takes. A missing Payroll Slip is only named when nothing else blocks the
+ * member, so the fix that is actually needed is never buried under a second
+ * demand.
+ */
+function reviewBlockers(
+	member: ReviewSourceMember,
+	hasSlip: boolean | null
+): PayrollRunBlocker[] {
+	const blockers: PayrollRunBlocker[] = [];
+	if (member.issue === 'employment_dates_missing') {
+		if (member.employment_start !== null && member.employment_end === null) {
+			blockers.push({
+				code: member.issue,
+				message: 'Employment end date is missing',
+				action:
+					'Add the exit date on the employee record, then regenerate the roster.',
+			});
+		} else {
+			blockers.push({
+				code: member.issue,
+				message: 'Employment start date is missing',
+				action:
+					'Add the joining date (or hire date) on the employee record, then regenerate the roster.',
+			});
+		}
+	} else if (member.issue === 'employment_dates_invalid') {
+		blockers.push({
+			code: member.issue,
+			message: 'Employment dates are invalid',
+			action:
+				'Correct the joining/hire and exit dates so the employment window is valid.',
+		});
+	} else if (member.issue === 'work_outside_employment') {
+		blockers.push({
+			code: member.issue,
+			message: 'Logged hours fall outside the employment dates',
+			action:
+				"Review this month's Logged Hours against the joining/exit dates; correct the dates or the entries.",
+		});
+	}
+	if (member.salary_issue === 'salary_profile_missing') {
+		blockers.push({
+			code: member.salary_issue,
+			message: `No Salary Profile covers ${member.profile_date}`,
+			action: `Create a Salary Profile for ${member.name} covering ${member.profile_date} with its monthly CTC, then regenerate the roster.`,
+		});
+	} else if (member.salary_issue === 'salary_profile_ambiguous') {
+		const ids = member.salary_conflict_ids.join(', ');
+		blockers.push({
+			code: member.salary_issue,
+			message: `Multiple Salary Profiles cover ${member.profile_date}${
+				ids ? ` (ids ${ids})` : ''
+			}`,
+			action:
+				'End-date or cancel the duplicate agreements so exactly one Salary Profile covers this date.',
+		});
+	} else if (member.pay_terms_issue === 'pay_basis_missing') {
+		blockers.push({
+			code: member.pay_terms_issue,
+			message: `Salary Profile ${member.profile_id ?? 'unknown'} has no explicit Pay Basis`,
+			action: `Record Monthly earnings or an Hourly wage on Salary Profile ${member.profile_id ?? '(unknown)'} — payroll never infers pay from CTC.`,
+		});
+	} else if (member.pay_terms_issue === 'monthly_earnings_missing') {
+		blockers.push({
+			code: member.pay_terms_issue,
+			message: `Salary Profile ${member.profile_id ?? 'unknown'} has no explicit Monthly earnings`,
+			action: `Enter the agreed Monthly earnings on Salary Profile ${member.profile_id ?? '(unknown)'}.`,
+		});
+	} else if (member.pay_terms_issue === 'hourly_wage_missing') {
+		blockers.push({
+			code: member.pay_terms_issue,
+			message: `Salary Profile ${member.profile_id ?? 'unknown'} has no explicit Hourly wage`,
+			action: `Enter the agreed Hourly wage on Salary Profile ${member.profile_id ?? '(unknown)'}.`,
+		});
+	} else if (member.pay_terms_issue === 'pay_basis_conflicting') {
+		blockers.push({
+			code: member.pay_terms_issue,
+			message: `Salary Profile ${member.profile_id ?? 'unknown'} has conflicting pay terms`,
+			action: `Correct Salary Profile ${member.profile_id ?? '(unknown)'} so only the chosen Pay Basis amount is recorded.`,
+		});
+	}
+	if (blockers.length === 0 && hasSlip === false) {
+		blockers.push({
+			code: 'missing_slip',
+			message: 'No Payroll Slip for this month',
+			action: `Generate a Payroll Slip for ${member.name} for this month.`,
+		});
+	}
+	return blockers;
+}
+
+function buildReview(
+	month: string,
+	sources: readonly ReviewSourceMember[],
+	excluded: readonly PayrollRunExcludedMember[],
+	slipEmployeeIds: readonly (number | string)[] | null
+): PayrollRunRosterReview {
+	const normalized = normalizePayrollRunMonth(month);
+	const { start: monthStart, end: monthEnd } = monthBounds(normalized);
+	const slips =
+		slipEmployeeIds === null
+			? null
+			: new Set(
+					slipEmployeeIds.flatMap((value) => {
+						const id = positiveInteger(value);
+						return id === null ? [] : [id];
+					})
+				);
+
+	const members: PayrollRunReviewMember[] = sources.map((member) => {
+		const hasSlip = slips === null ? null : slips.has(member.employee_id);
+		const { joined_in_month, left_in_month, partial_month } = employmentInMonth(
+			parseDay(member.employment_start),
+			parseDay(member.employment_end),
+			monthStart,
+			monthEnd
+		);
+		return {
+			employee_id: member.employee_id,
+			employee_code: member.employee_code,
+			name: member.name,
+			employee_type: member.employee_type,
+			pay_stream: payrollRunPayStream(member.salary_type),
+			salary_type: member.salary_type,
+			profile_id: member.profile_id,
+			profile_source: member.profile_source,
+			profile_date: member.profile_date,
+			employment_start: parseDay(member.employment_start),
+			employment_end: parseDay(member.employment_end),
+			partial_month,
+			joined_in_month,
+			left_in_month,
+			has_slip: hasSlip,
+			blockers: reviewBlockers(member, hasSlip),
+		};
+	});
+
+	const streamCounts = { payroll: 0, contract: 0, unresolved: 0 };
+	for (const member of members) streamCounts[member.pay_stream] += 1;
+
+	return {
+		month: normalized,
+		members,
+		blockers: members.flatMap((member) =>
+			member.blockers.map((blocker) => ({
+				...blocker,
+				employee_id: member.employee_id,
+				employee_code: member.employee_code,
+				name: member.name,
+				pay_stream: member.pay_stream,
+			}))
+		),
+		stream_counts: streamCounts,
+		partial_month_count: members.filter((member) => member.partial_month)
+			.length,
+		excluded: [...excluded],
+	};
+}
+
+/**
+ * The whole-month review of a live roster: both pay streams, employment
+ * dates, partial months and every blocker named with its corrective action.
+ * Pass the month's slip employee ids to name missing Payroll Slips; omit the
+ * argument only when slip evidence is genuinely unavailable.
+ */
+export function buildPayrollRunRosterReview(
+	roster: PayrollRunRoster,
+	slipEmployeeIds?: readonly (number | string)[]
+): PayrollRunRosterReview {
+	return buildReview(
+		roster.month,
+		roster.members.map((member) => ({
+			employee_id: member.employee_id,
+			employee_code: member.employee_code,
+			name: member.name,
+			employee_type: member.employee_type ?? null,
+			salary_type: member.salary_type ?? null,
+			profile_id: member.profile_id ?? null,
+			profile_source: member.profile_source ?? null,
+			profile_date: member.profile_date,
+			employment_start: member.employment_start,
+			employment_end: member.employment_end,
+			issue: member.issue ?? null,
+			salary_issue:
+				member.salary_issue ??
+				(member.salary_profile === null || member.salary_profile === undefined
+					? 'salary_profile_missing'
+					: null),
+			pay_terms_issue:
+				member.pay_terms_issue ??
+				payrollRunPayTermsIssue(member.salary_profile ?? null),
+			salary_conflict_ids: member.salary_conflict_ids ?? [],
+		})),
+		roster.excluded ?? [],
+		slipEmployeeIds ?? null
+	);
+}
+
+/**
+ * The whole-month review of a finalized roster, built from the saved snapshot
+ * alone. Later employee or Salary Profile changes never rewrite it, and no
+ * mutable Salary Profile money is carried into the review.
+ */
+export function buildFrozenPayrollRunRosterReview(
+	frozen: FrozenPayrollRunRoster,
+	slipEmployeeIds?: readonly (number | string)[]
+): PayrollRunRosterReview {
+	return buildReview(
+		frozen.month,
+		frozen.members.map((member) => ({
+			employee_id: member.employee_id,
+			employee_code: member.employee_code,
+			name: member.name,
+			employee_type: null,
+			salary_type: member.salary_type,
+			profile_id: member.profile_id,
+			profile_source: member.profile_source,
+			profile_date: member.profile_date,
+			employment_start: member.employment_start,
+			employment_end: member.employment_end,
+			issue: null,
+			salary_issue: null,
+			pay_terms_issue: null,
+			salary_conflict_ids: [],
+		})),
+		[],
+		slipEmployeeIds ?? null
+	);
+}
+
 /* ── pure builder ──────────────────────────────────────────────────── */
 
 function memberName(row: PayrollRunEmployeeRow, employeeId: number): string {
@@ -708,8 +1114,13 @@ export function buildPayrollRunRoster(
 	}
 	for (const [employeeId, row] of employees) {
 		const employeeType = text(row.employee_type)?.toLowerCase();
-		if (employeeType === 'payroll' || employeeType === 'contract')
+		if (
+			employeeType === 'payroll' ||
+			employeeType === 'contract' ||
+			employeeType === 'deputation'
+		) {
 			candidates.add(employeeId);
+		}
 	}
 	for (const employeeId of slips) candidates.add(employeeId);
 	for (const [employeeId, row] of evidence) {
@@ -769,6 +1180,9 @@ export function buildPayrollRunRoster(
 			profile_id: profile.profile_id,
 			salary_type: profile.salary_type,
 			salary_issue: profile.salary_issue,
+			pay_terms_issue: profile.pay_terms_issue,
+			...employmentInMonth(dates.start, dates.end, monthStart, monthEnd),
+			pay_stream: payrollRunPayStream(profile.salary_type),
 			salary_conflict_ids: profile.salary_conflict_ids,
 			salary_ctc_source: profile.salary_ctc_source,
 			issue,
@@ -1037,16 +1451,28 @@ function freezeBlockers(roster: PayrollRunRoster): string[] {
 					ids ? ` (ids ${ids})` : ''
 				} — review the salary timeline`
 			);
-		} else if (salaryIssue === 'salary_ctc_missing') {
-			blockers.push(`${label} has a Salary Profile with no monthly CTC`);
-		} else if (salaryIssue === 'salary_ctc_invalid') {
+		}
+		// #514: the frozen roster must be priceable from explicit Pay Basis
+		// terms. The CTC `salary_issue` codes above stay disclosed for cost
+		// reporting but no longer gate freezing — a terms-complete agreement
+		// freezes even when its legacy CTC fields are empty.
+		const payTermsIssue =
+			member.pay_terms_issue ??
+			payrollRunPayTermsIssue(member.salary_profile ?? null);
+		if (
+			payTermsIssue !== null &&
+			salaryIssue !== 'salary_profile_missing' &&
+			salaryIssue !== 'salary_profile_ambiguous'
+		) {
 			blockers.push(
-				`${label} has an invalid monthly CTC on Salary Profile ${
-					member.profile_id ?? 'unknown'
-				}`
+				`${label} has a Salary Profile without explicit pay terms (${payTermsIssue})`
 			);
 		}
-		if (salaryIssue === null) {
+		if (
+			salaryIssue === null ||
+			salaryIssue === 'salary_ctc_missing' ||
+			salaryIssue === 'salary_ctc_invalid'
+		) {
 			if (member.salary_profile === null) {
 				blockers.push(`${label} has no Salary Profile`);
 			}

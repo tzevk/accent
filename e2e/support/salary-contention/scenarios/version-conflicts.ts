@@ -16,6 +16,7 @@ import {
 	readUseRows,
 	runCommittedCommand,
 	runSalaryCommandOn,
+	snapshotMonthlyEarnings,
 } from '../commands.ts';
 import {
 	beginContentionTransaction,
@@ -30,6 +31,7 @@ import {
 	dayBeforeMonth,
 	dropFailureTrigger,
 	installFailureTrigger,
+	seedContentionTimeEvidence,
 } from '../fixture.ts';
 import {
 	abandonTransactions,
@@ -139,8 +141,10 @@ export async function runSameVersionDifferentMonths(
 			const predecessor = agreements[0];
 			const successor = agreements[1];
 			expect(Number(predecessor.employer_cost)).toBe(35_000);
+			expect(Number(predecessor.tds_percentage ?? -1)).toBe(0);
 			expect(predecessor.effective_to).toBe(dayBeforeMonth(nextMonth));
 			expect(Number(successor.employer_cost)).toBe(32_000);
+			expect(Number(successor.tds_percentage ?? -1)).toBe(0);
 			expect(Number(successor.is_active)).toBe(1);
 			expect(successor.cancelled_at).toBeNull();
 			expect(
@@ -197,6 +201,7 @@ export async function runFailureRollback(
 			const runId = fixture.runIds[0];
 			const agreementStart = addMonths(month, -2);
 			const now = commandDate(agreementStart);
+			await seedContentionTimeEvidence(setup, fixture, month);
 
 			const initial = await createInitialAgreement(db, fixture, {
 				effectiveFrom: agreementStart,
@@ -209,6 +214,7 @@ export async function runFailureRollback(
 				agreement_id: initial.agreement_id,
 				expected_timeline_version: 1,
 				employer_cost: 45_000,
+				monthly_earnings: 45_000,
 				std_hours_per_day: 8,
 			};
 			const auditTrigger = await installFailureTrigger(
@@ -297,9 +303,17 @@ export async function runFailureRollback(
 
 			const slip = await readSlipForMonth(db, fixture.employeeId, month);
 			expect(slip).not.toBeNull();
-			expect(Number(slip?.ctc_used)).toBe(45_000);
+			expect(Number(slip?.ctc_used)).toBe(0);
+			expect(slip?.calculationSnapshot?.version).toBe(1);
+			expect(snapshotMonthlyEarnings(slip)).toBe(45_000);
 			expect(await readUseRows(db, fixture.employeeId)).toHaveLength(1);
 			expect(await readTimelineVersion(db, fixture.employeeId)).toBe(3);
+			expect(
+				Number(
+					(await readAgreement(db, initial.agreement_id))
+						?.tds_percentage ?? -1
+				)
+			).toBe(0);
 			expect(
 				(await readSalaryAudits(db, fixture.employeeId)).map(
 					(row) => row.action

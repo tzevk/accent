@@ -227,6 +227,36 @@ describe('salary-profile route — command mapping (issue #437)', () => {
 		});
 	});
 
+	it('passes explicit pay terms to the command under payroll:update', async () => {
+		const response = await POST(
+			jsonRequest({
+				operation: 'correct',
+				employee_id: 11,
+				agreement_id: 71,
+				expected_timeline_version: 4,
+				employer_cost: 27500,
+				std_hours_per_day: 8,
+				pay_basis: 'hourly',
+				hourly_wage: 200,
+			})
+		);
+
+		expect(response.status).toBe(200);
+		expect(mocks.mockEnsurePermission).toHaveBeenCalledWith(
+			expect.any(Request),
+			'payroll',
+			'update'
+		);
+		expect(mocks.mockRunSalaryCommand).toHaveBeenCalledWith(
+			connection,
+			expect.objectContaining({
+				pay_basis: 'hourly',
+				hourly_wage: 200,
+			}),
+			{ actorId: 9 }
+		);
+	});
+
 	it('maps core conflicts to their HTTP status, code and details', async () => {
 		mocks.mockRunSalaryCommand.mockResolvedValue({
 			ok: false,

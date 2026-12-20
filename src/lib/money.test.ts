@@ -11,6 +11,10 @@ import {
 	gt,
 	isZero,
 	toNumber,
+	round2,
+	moneyOrNull,
+	moneyOrZero,
+	flagEnabled,
 } from '@/lib/money';
 import Decimal from 'decimal.js';
 
@@ -268,5 +272,58 @@ describe('toNumber', () => {
 
 	it('round-trips through R', () => {
 		expect(toNumber(R('15000.50'))).toBe(15000.5);
+	});
+});
+
+// ── round2 / moneyOrNull / moneyOrZero (shared money readers) ───────
+
+describe('round2', () => {
+	it('rounds a DECIMAL string half-up without float-first degradation', () => {
+		// Number('2.675') is 2.674999..., so float rounding gives 2.67;
+		// the Decimal path gives the recorded half-up 2.68.
+		expect(round2('2.675')).toBe(2.68);
+		expect(round2('0.005')).toBe(0.01);
+	});
+});
+
+describe('moneyOrNull', () => {
+	it('returns the Decimal-rounded amount for present values', () => {
+		expect(moneyOrNull('2.675')).toBe(2.68);
+		expect(moneyOrNull('15000.50')).toBe(15000.5);
+		expect(moneyOrNull(0)).toBe(0);
+		expect(moneyOrNull('0')).toBe(0);
+	});
+
+	it('returns null for missing, blank, invalid or negative values', () => {
+		expect(moneyOrNull(null)).toBeNull();
+		expect(moneyOrNull(undefined)).toBeNull();
+		expect(moneyOrNull('')).toBeNull();
+		expect(moneyOrNull('  ')).toBeNull();
+		expect(moneyOrNull('not-money')).toBeNull();
+		expect(moneyOrNull('-1')).toBeNull();
+	});
+
+	it('moneyOrZero defaults only missing values to zero', () => {
+		expect(moneyOrZero(null)).toBe(0);
+		expect(moneyOrZero('2.675')).toBe(2.68);
+	});
+});
+
+describe('flagEnabled', () => {
+	it('accepts the stored true spellings including "true"', () => {
+		expect(flagEnabled(true)).toBe(true);
+		expect(flagEnabled(1)).toBe(true);
+		expect(flagEnabled('1')).toBe(true);
+		expect(flagEnabled('true')).toBe(true);
+	});
+
+	it('rejects false spellings and missing values', () => {
+		expect(flagEnabled(false)).toBe(false);
+		expect(flagEnabled(0)).toBe(false);
+		expect(flagEnabled('0')).toBe(false);
+		expect(flagEnabled('false')).toBe(false);
+		expect(flagEnabled(null)).toBe(false);
+		expect(flagEnabled(undefined)).toBe(false);
+		expect(flagEnabled('')).toBe(false);
 	});
 });

@@ -1,6 +1,7 @@
 'use client';
 
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
 import DocumentUpload from '@/components/DocumentUpload';
 
 /**
@@ -392,9 +393,9 @@ export default function OrdersPage() {
 						data-testid="orders-project-filter"
 					>
 						Filtered to one Project.{' '}
-						<a className="text-purple-700 underline" href="/admin/orders">
+						<Link className="text-purple-700 underline" href="/admin/orders">
 							Show all orders
-						</a>
+						</Link>
 					</p>
 				)}
 				{loadError && (

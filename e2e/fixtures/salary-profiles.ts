@@ -30,7 +30,7 @@
  * Expected values are authored literals: CTCs, the logged-hours figure and the
  * leave usage are independent of the workspace UI and the payroll calculator.
  */
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import type {
 	Connection,
 	ExecuteValues,
@@ -38,6 +38,7 @@ import type {
 	RowDataPacket,
 } from 'mysql2/promise';
 import { hashFixturePassword } from '../../scripts/leads-integration/support.ts';
+import { seedPayrollTimeEvidence } from './payroll-generation.ts';
 
 export const SALARY_EDITOR_ROLE_CODE = 'e2e_salary_editor';
 export const SALARY_READER_ROLE_CODE = 'e2e_salary_reader';
@@ -56,9 +57,48 @@ export const CONTRACT_CTC = 45000;
 export const ZERO_CTC = 0;
 /** Recorded payroll use on a separate Employee, seeded with its use ledger. */
 export const USED_CTC = 48000;
-export const FIXTURE_LOGGED_HOURS = 160;
+/**
+ * Explicit Pay Basis terms (#510): generation prices these, never the CTC
+ * above. Monthly earnings deliberately differ from the CTC values.
+ *
+ * Other allowances is the sole recorded earning component on every
+ * agreement here: it equals the agreed Monthly earnings, so the component
+ * total equals Monthly earnings. The editor puts a profile in
+ * manual-override mode as soon as any override (including the explicit
+ * 0% TDS below) is recorded, and generation then prices the override
+ * earning heads instead of the single Monthly earnings fallback.
+ * Leaving `other_allowances` at its column default left that recorded 0
+ * as the only component, so generation blocked with
+ * `component_total_mismatch` (agreed 44000 vs total 0). No Basic is
+ * recorded, so there is no Basic+DA wage base (PF is exempt below) and
+ * no gratuity provision is priced off a Basic component.
+ */
+export const INITIAL_MONTHLY_EARNINGS = 42000;
+export const CORRECTED_MONTHLY_EARNINGS = 44000;
+export const REVISION_MONTHLY_EARNINGS = 51000;
+export const CONTRACT_MONTHLY_EARNINGS = 38000;
+export const ZERO_MONTHLY_EARNINGS = 0;
+export const USED_MONTHLY_EARNINGS = 40000;
+export const INITIAL_OTHER_ALLOWANCES_COMPONENT = INITIAL_MONTHLY_EARNINGS;
+export const CORRECTED_OTHER_ALLOWANCES_COMPONENT = CORRECTED_MONTHLY_EARNINGS;
+export const REVISION_OTHER_ALLOWANCES_COMPONENT = REVISION_MONTHLY_EARNINGS;
+export const CONTRACT_OTHER_ALLOWANCES_COMPONENT = CONTRACT_MONTHLY_EARNINGS;
+export const USED_OTHER_ALLOWANCES_COMPONENT = USED_MONTHLY_EARNINGS;
 export const FIXTURE_PL_ENTITLEMENT = 21;
 export const FIXTURE_PL_USED = 2;
+/**
+ * Statutory evidence for every agreement this fixture prices (#510):
+ * PF is exempt (pf_applicable = 0, also unchecked through the editor) and
+ * TDS is an explicit 0% — never a missing rate. Generation refuses a
+ * PF-applicable profile with no Basic+DA wage base and a contract profile
+ * with no TDS evidence by name (422), so blank statutory fields would
+ * block the journey slip however valid the pay terms and time are.
+ * Seeded rows record the same decision (#511): every applicable flag is
+ * an explicit 0 and no EPS, disability or exemption flag is claimed, so
+ * no statutory evidence text (employment state, gender, date of birth, PF
+ * wage ceiling) is missing for a head that is never priced.
+ */
+export const FIXTURE_TDS_PERCENTAGE = 0;
 
 const EDITOR_ROLE_NAME = 'E2E 434 Salary Editor';
 const READER_ROLE_NAME = 'E2E 434 Salary Reader';
@@ -133,6 +173,23 @@ export interface SalaryProfilesFixture {
 		contractCtc: number;
 		zeroCtc: number;
 		usedCtc: number;
+		initialMonthlyEarnings: number;
+		correctedMonthlyEarnings: number;
+		revisionMonthlyEarnings: number;
+		contractMonthlyEarnings: number;
+		usedMonthlyEarnings: number;
+		/**
+		 * Explicit Other allowances earning component; equals the agreed
+		 * Monthly earnings and is the sole recorded component.
+		 */
+		initialOtherAllowancesComponent: number;
+		correctedOtherAllowancesComponent: number;
+		revisionOtherAllowancesComponent: number;
+		contractOtherAllowancesComponent: number;
+		usedOtherAllowancesComponent: number;
+		/** Explicit TDS percentage recorded on every priced agreement. */
+		tdsPercentage: number;
+		/** Project minutes seeded from the joining date: 8h per working day. */
 		loggedHours: number;
 		plEntitlement: number;
 		plUsed: number;
@@ -156,6 +213,29 @@ export interface SalaryAgreementRow {
 	stdHoursPerDay: number | null;
 	stdWorkingDays: number | null;
 	plTotal: number | null;
+	payBasis: string | null;
+	monthlyEarnings: number | null;
+	basic: number | null;
+	otherAllowances: number | null;
+	hourlyWage: number | null;
+	pfApplicable: number | null;
+	tdsPercentage: number | null;
+	isManualOverride: number | null;
+	esicApplicable: number | null;
+	ptApplicable: number | null;
+	mlwfApplicable: number | null;
+	retentionApplicable: number | null;
+	insuranceApplicable: number | null;
+	bonusApplicable: number | null;
+	incentiveApplicable: number | null;
+	employmentState: string | null;
+	employeeGender: string | null;
+	dateOfBirth: string | null;
+	epsMember: number | null;
+	contributeOnActualPfWage: number | null;
+	isPersonWithDisability: number | null;
+	lwfExempted: number | null;
+	ptExempted: number | null;
 }
 
 export interface SalaryUseRow {
@@ -198,6 +278,7 @@ export interface SalarySlipRow {
 	salaryProfileSource: string | null;
 	salaryType: string | null;
 	paymentStatus: string | null;
+	calculationSnapshot: Record<string, unknown> | null;
 }
 
 export interface SalaryTimelineRow {
@@ -388,6 +469,7 @@ export async function seedSalaryProfilesFixture(
 			effectiveFrom: monthDate,
 			salaryType: 'contract',
 			employerCost: CONTRACT_CTC,
+			monthlyEarnings: CONTRACT_MONTHLY_EARNINGS,
 			plTotal: 0,
 		});
 		const zeroAgreementId = await seedAgreement(connection, {
@@ -395,6 +477,7 @@ export async function seedSalaryProfilesFixture(
 			effectiveFrom: zeroMonth,
 			salaryType: 'monthly',
 			employerCost: ZERO_CTC,
+			monthlyEarnings: ZERO_MONTHLY_EARNINGS,
 			plTotal: 0,
 		});
 		const usedAgreementId = await seedAgreement(connection, {
@@ -402,6 +485,7 @@ export async function seedSalaryProfilesFixture(
 			effectiveFrom: monthDate,
 			salaryType: 'monthly',
 			employerCost: USED_CTC,
+			monthlyEarnings: USED_MONTHLY_EARNINGS,
 			plTotal: 0,
 		});
 		await seedPayrollUse(
@@ -412,7 +496,12 @@ export async function seedSalaryProfilesFixture(
 			monthDate
 		);
 
-		await seedLoggedHours(connection, editor.userId, noProfile.id, monthDate);
+		const timeDays = await seedPayrollTimeEvidence(connection, {
+			employeeId: noProfile.id,
+			userId: editor.userId,
+			monthDate,
+			fromDate: noProfile.joiningDate,
+		});
 		await seedLeaveSummary(connection, noProfile.id, monthSlug);
 
 		return {
@@ -446,7 +535,18 @@ export async function seedSalaryProfilesFixture(
 				contractCtc: CONTRACT_CTC,
 				zeroCtc: ZERO_CTC,
 				usedCtc: USED_CTC,
-				loggedHours: FIXTURE_LOGGED_HOURS,
+				initialMonthlyEarnings: INITIAL_MONTHLY_EARNINGS,
+				correctedMonthlyEarnings: CORRECTED_MONTHLY_EARNINGS,
+				revisionMonthlyEarnings: REVISION_MONTHLY_EARNINGS,
+				contractMonthlyEarnings: CONTRACT_MONTHLY_EARNINGS,
+				usedMonthlyEarnings: USED_MONTHLY_EARNINGS,
+				initialOtherAllowancesComponent: INITIAL_OTHER_ALLOWANCES_COMPONENT,
+				correctedOtherAllowancesComponent: CORRECTED_OTHER_ALLOWANCES_COMPONENT,
+				revisionOtherAllowancesComponent: REVISION_OTHER_ALLOWANCES_COMPONENT,
+				contractOtherAllowancesComponent: CONTRACT_OTHER_ALLOWANCES_COMPONENT,
+				usedOtherAllowancesComponent: USED_OTHER_ALLOWANCES_COMPONENT,
+				tdsPercentage: FIXTURE_TDS_PERCENTAGE,
+				loggedHours: timeDays.length * 8,
 				plEntitlement: FIXTURE_PL_ENTITLEMENT,
 				plUsed: FIXTURE_PL_USED,
 			},
@@ -520,7 +620,14 @@ export async function readSalaryProfilesState(
 		`SELECT id, employee_id, salary_type, employer_cost, gross_salary,
             gross, contract_amount, effective_from, effective_to, is_active,
             cancelled_at, cancelled_by, cancelled_reason, std_hours_per_day,
-            std_working_days, pl_total
+            std_working_days, pl_total, pay_basis, monthly_earnings,
+            basic, other_allowances,
+            hourly_wage, pf_applicable, tds_percentage,
+            is_manual_override, esic_applicable, pt_applicable, mlwf_applicable,
+            retention_applicable, insurance_applicable, bonus_applicable,
+            incentive_applicable, employment_state, employee_gender,
+            date_of_birth, eps_member, contribute_on_actual_pf_wage,
+            is_person_with_disability, lwf_exempted, pt_exempted
        FROM employee_salary_profile
       WHERE employee_id IN (${placeholders})
       ORDER BY employee_id, effective_from, id`,
@@ -549,7 +656,8 @@ export async function readSalaryProfilesState(
 		`SELECT id, employee_id, month, gross, ctc_used, basis_hours,
             hourly_rate, logged_hours, total_earnings, total_deductions,
             net_pay, employer_cost, salary_profile_id,
-            salary_profile_source, salary_type, payment_status
+            salary_profile_source, salary_type, payment_status,
+            calculation_snapshot
        FROM payroll_slips
       WHERE employee_id IN (${placeholders})
       ORDER BY employee_id, month, id`,
@@ -828,17 +936,32 @@ async function seedAgreement(
 		effectiveFrom: string;
 		salaryType: 'monthly' | 'contract';
 		employerCost: number;
+		monthlyEarnings: number;
 		plTotal: number;
 	}
 ): Promise<number> {
 	const daYear = Number(input.effectiveFrom.slice(0, 4));
+	// Value tail in column order: every applicable flag is an explicit 0
+	// (never NULL, never left to a column default — pf_applicable and
+	// esic_applicable default to 1), the TDS percentage is the fixture's
+	// explicit rate, and manual override stays off for seeded rows. The
+	// #511 EPS, disability and exemption flags are likewise explicit 0s;
+	// evidence text is recorded because no head is applicable. Other
+	// allowances records the sole explicit earning component (the agreed
+	// Monthly earnings), matching the UI-created agreements in the journey.
+	// 31 columns, 31 values.
 	return insertRow(
 		connection,
 		`INSERT INTO employee_salary_profile (
         employee_id, employer_cost, std_hours_per_day, std_working_days,
         da_year, effective_from, effective_to, is_active, salary_type, pl_total,
+        pay_basis, monthly_earnings, hourly_wage, other_allowances,
+        pf_applicable, esic_applicable, pt_applicable, mlwf_applicable,
+        retention_applicable, insurance_applicable, bonus_applicable,
+        incentive_applicable, tds_percentage, is_manual_override, eps_member,
+        is_person_with_disability, lwf_exempted, pt_exempted,
         cancelled_at, cancelled_by, cancelled_reason
-      ) VALUES (?, ?, 8.0, 26, ?, ?, NULL, 1, ?, ?, NULL, NULL, NULL)`,
+      ) VALUES (?, ?, 8.0, 26, ?, ?, NULL, 1, ?, ?, 'monthly', ?, NULL, ?, 0, 0, 0, 0, 0, 0, 0, 0, ?, 0, 0, 0, 0, 0, NULL, NULL, NULL)`,
 		[
 			input.employeeId,
 			input.employerCost,
@@ -846,6 +969,9 @@ async function seedAgreement(
 			input.effectiveFrom,
 			input.salaryType,
 			input.plTotal,
+			input.monthlyEarnings,
+			input.monthlyEarnings,
+			FIXTURE_TDS_PERCENTAGE,
 		]
 	);
 }
@@ -864,29 +990,6 @@ async function seedPayrollUse(
       ) VALUES (?, ?, ?, 'employee_salary_profile', 'payroll_generation',
                 0, NULL, ?)`,
 		[employeeId, monthDate, agreementId, userId]
-	);
-}
-
-async function seedLoggedHours(
-	connection: Connection,
-	userId: number,
-	employeeId: number,
-	monthDate: string
-): Promise<void> {
-	const day = `${monthDate.slice(0, 8)}12`;
-	await connection.execute(
-		`INSERT INTO user_activity_assignments (
-        id, user_id, employee_id, project_id, activity_name, status,
-        daily_entries, start_date
-      ) VALUES (?, ?, ?, NULL, ?, 'In Progress', ?, ?)`,
-		[
-			randomUUID(),
-			userId,
-			employeeId,
-			`E2E434 salary fixture ${employeeId}`,
-			JSON.stringify([{ date: day, hours: FIXTURE_LOGGED_HOURS }]),
-			monthDate,
-		]
 	);
 }
 
@@ -1040,6 +1143,29 @@ function mapAgreement(row: AgreementReadRow): SalaryAgreementRow {
 		stdHoursPerDay: nullableNumber(row.std_hours_per_day),
 		stdWorkingDays: nullableInteger(row.std_working_days),
 		plTotal: nullableInteger(row.pl_total),
+		payBasis: textOrNull(row.pay_basis),
+		monthlyEarnings: nullableNumber(row.monthly_earnings),
+		basic: nullableNumber(row.basic),
+		otherAllowances: nullableNumber(row.other_allowances),
+		hourlyWage: nullableNumber(row.hourly_wage),
+		pfApplicable: nullableInteger(row.pf_applicable),
+		tdsPercentage: nullableNumber(row.tds_percentage),
+		isManualOverride: nullableInteger(row.is_manual_override),
+		esicApplicable: nullableInteger(row.esic_applicable),
+		ptApplicable: nullableInteger(row.pt_applicable),
+		mlwfApplicable: nullableInteger(row.mlwf_applicable),
+		retentionApplicable: nullableInteger(row.retention_applicable),
+		insuranceApplicable: nullableInteger(row.insurance_applicable),
+		bonusApplicable: nullableInteger(row.bonus_applicable),
+		incentiveApplicable: nullableInteger(row.incentive_applicable),
+		employmentState: textOrNull(row.employment_state),
+		employeeGender: textOrNull(row.employee_gender),
+		dateOfBirth: dateOnly(row.date_of_birth),
+		epsMember: nullableInteger(row.eps_member),
+		contributeOnActualPfWage: nullableInteger(row.contribute_on_actual_pf_wage),
+		isPersonWithDisability: nullableInteger(row.is_person_with_disability),
+		lwfExempted: nullableInteger(row.lwf_exempted),
+		ptExempted: nullableInteger(row.pt_exempted),
 	};
 }
 
@@ -1088,6 +1214,7 @@ function mapSlip(row: SlipReadRow): SalarySlipRow {
 		salaryProfileSource: textOrNull(row.salary_profile_source),
 		salaryType: textOrNull(row.salary_type),
 		paymentStatus: textOrNull(row.payment_status),
+		calculationSnapshot: parseJsonObject(row.calculation_snapshot),
 	};
 }
 
@@ -1108,6 +1235,29 @@ interface AgreementReadRow extends RowDataPacket {
 	std_hours_per_day: string | number | null;
 	std_working_days: number | null;
 	pl_total: number | null;
+	pay_basis: string | null;
+	monthly_earnings: string | number | null;
+	basic: string | number | null;
+	other_allowances: string | number | null;
+	hourly_wage: string | number | null;
+	pf_applicable: number | null;
+	tds_percentage: string | number | null;
+	is_manual_override: number | null;
+	esic_applicable: number | null;
+	pt_applicable: number | null;
+	mlwf_applicable: number | null;
+	retention_applicable: number | null;
+	insurance_applicable: number | null;
+	bonus_applicable: number | null;
+	incentive_applicable: number | null;
+	employment_state: string | null;
+	employee_gender: string | null;
+	date_of_birth: string | null;
+	eps_member: number | null;
+	contribute_on_actual_pf_wage: number | null;
+	is_person_with_disability: number | null;
+	lwf_exempted: number | null;
+	pt_exempted: number | null;
 }
 
 interface UseReadRow extends RowDataPacket {
@@ -1150,6 +1300,7 @@ interface SlipReadRow extends RowDataPacket {
 	salary_profile_source: string | null;
 	salary_type: string | null;
 	payment_status: string | null;
+	calculation_snapshot: unknown;
 }
 
 interface TimelineReadRow extends RowDataPacket {

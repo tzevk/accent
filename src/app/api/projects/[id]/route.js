@@ -3,8 +3,11 @@ import {
 	PROJECT_ACCESS_DENIED,
 	buildSectionUpdate,
 	filterProjectForRights,
+	findManhoursWageViolation,
 	isSectionId,
 	loadLeadPolicy,
+	parseManhoursRows,
+	preserveManhoursWages,
 	requireProjectAccess,
 	validateSectionWrite,
 } from '@/lib/project-rights';
@@ -144,6 +147,122 @@ export async function GET(request, { params }) {
 	}
 }
 
+/**
+ * Save the manhours section under a row lock. Reads never carry wages to
+ * project staff, so their saves arrive without them: the stored wages of
+ * matched rows are restored from the locked row, and a wage change from an
+ * actor without `payroll:update` rejects the whole save. Client rates and
+ * hours are editable by every actor who holds the section edit right.
+ */
+async function updateManhoursSection({
+	db,
+	keyColumn,
+	keyValue,
+	section,
+	values,
+	options,
+	rights,
+}) {
+	if (!db.beginTransaction || !db.commit || !db.rollback) {
+		throw new Error('The project connection cannot start a transaction');
+	}
+
+	await db.beginTransaction();
+
+	let committed = false;
+	try {
+		const [rows] = await db.execute(
+			`SELECT project_manhours_list FROM projects WHERE ${keyColumn} = ? AND isDelete = 0 FOR UPDATE`,
+			[keyValue]
+		);
+		const storedRow = Array.isArray(rows) ? rows[0] : null;
+		if (!storedRow) {
+			await db.rollback();
+			return Response.json(
+				{ success: false, error: PROJECT_ACCESS_DENIED },
+				{ status: 403 }
+			);
+		}
+
+		const storedList = storedRow.project_manhours_list;
+		const incomingRows = parseManhoursRows(values.project_manhours_list);
+		if (!incomingRows) {
+			await db.rollback();
+			return Response.json(
+				{
+					success: false,
+					error: 'project_manhours_list must be a JSON array of rows',
+					code: 'INVALID_VALUES',
+				},
+				{ status: 400 }
+			);
+		}
+
+		const violation = findManhoursWageViolation(incomingRows, storedList, {
+			allowWageUpdate: rights.payroll?.update === true,
+		});
+		if (violation) {
+			await db.rollback();
+			return Response.json(
+				{
+					success: false,
+					error: violation.error,
+					code: violation.code,
+					...(violation.field ? { field: violation.field } : {}),
+				},
+				{ status: 403 }
+			);
+		}
+
+		const mergedValues = {
+			...values,
+			project_manhours_list: preserveManhoursWages(incomingRows, storedList),
+		};
+		const built = buildSectionUpdate(section, mergedValues, options);
+		if (!built.ok) {
+			await db.rollback();
+			return Response.json(
+				{ success: false, error: built.error, code: built.code },
+				{ status: 400 }
+			);
+		}
+
+		const { columns, params } = built.update;
+		const setParts = columns.map((column) => `${column} = ?`);
+		const sql = `UPDATE projects SET ${setParts.join(', ')}, updated_at = CURRENT_TIMESTAMP WHERE ${keyColumn} = ? AND isDelete = 0`;
+		const [result] = await db.execute(sql, [...params, keyValue]);
+		if (!result || (result.affectedRows ?? 0) === 0) {
+			await db.rollback();
+			return Response.json(
+				{ success: false, error: PROJECT_ACCESS_DENIED },
+				{ status: 403 }
+			);
+		}
+
+		await db.commit();
+		committed = true;
+
+		return Response.json({
+			success: true,
+			section,
+			updated: columns,
+			message: 'Project updated successfully',
+		});
+	} catch (error) {
+		if (!committed) {
+			try {
+				await db.rollback();
+			} catch (rollbackError) {
+				console.warn(
+					'Manhours update rollback failed:',
+					rollbackError?.message || rollbackError
+				);
+			}
+		}
+		throw error;
+	}
+}
+
 // PUT - Update one project section
 export async function PUT(request, context) {
 	const { id } = await context.params;
@@ -250,6 +369,21 @@ export async function PUT(request, context) {
 			);
 		}
 
+		// Manhours saves go through the locked path so stored wages survive
+		// a sanitized read-save and hostile wage edits are refused against
+		// the locked row, not the unlocked access read.
+		if (!isCommercial && section === 'project_manhours') {
+			return await updateManhoursSection({
+				db,
+				keyColumn,
+				keyValue,
+				section,
+				values: preparedValues,
+				options,
+				rights,
+			});
+		}
+
 		const setParts = columns.map((column) => `${column} = ?`);
 		const sql = `UPDATE projects SET ${setParts.join(', ')}, updated_at = CURRENT_TIMESTAMP WHERE ${keyColumn} = ? AND isDelete = 0`;
 
@@ -347,7 +481,10 @@ export async function DELETE(request, { params }) {
 			try {
 				db.release?.();
 			} catch (error) {
-				console.warn('Error releasing DB connection in DELETE:', error?.message);
+				console.warn(
+					'Error releasing DB connection in DELETE:',
+					error?.message
+				);
 			}
 		}
 	}

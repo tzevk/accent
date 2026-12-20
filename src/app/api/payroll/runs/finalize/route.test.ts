@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
 	mockLoadFrozenPayrollRunRoster: vi.fn(),
 	mockRecordSalaryAgreementUse: vi.fn(),
 	mockFreezeMonthAllocations: vi.fn(),
+	mockLoadStalePayrollEmployees: vi.fn(),
 }));
 
 vi.mock('@/utils/database', () => ({
@@ -32,12 +33,25 @@ vi.mock('@/lib/payroll-run-roster', () => ({
 	loadPayrollRunRoster: mocks.mockLoadPayrollRunRoster,
 	savePayrollRunRoster: mocks.mockSavePayrollRunRoster,
 	loadFrozenPayrollRunRoster: mocks.mockLoadFrozenPayrollRunRoster,
+	// payroll-run.js imports the roster-review builders; Finalize never calls
+	// them, but the module must still load under this mock.
+	buildPayrollRunRosterReview: vi.fn(),
+	buildFrozenPayrollRunRosterReview: vi.fn(),
 }));
 vi.mock('@/lib/salary-profile-store', () => ({
 	recordSalaryAgreementUse: mocks.mockRecordSalaryAgreementUse,
 }));
 vi.mock('@/lib/company-expenditure', () => ({
 	freezeMonthAllocations: mocks.mockFreezeMonthAllocations,
+}));
+// The stale-draft loader is shared with readiness (issue #510); Finalize owns
+// only the under-lock refusal, so the loader is stubbed here.
+vi.mock('@/server/payroll-drafts', () => ({
+	loadStalePayrollEmployees: mocks.mockLoadStalePayrollEmployees,
+	loadPayrollDraftCalculation: vi.fn(async () => ({
+		status: 'ready',
+		blockers: [],
+	})),
 }));
 
 const { POST } = await import('@/app/api/payroll/runs/finalize/route');
@@ -65,7 +79,11 @@ const member = (
 	employment_start: '2026-01-01',
 	employment_end: null,
 	profile_date: '2026-08-01',
-	salary_profile: { employer_cost: 26_000 },
+	salary_profile: {
+		employer_cost: 26_000,
+		pay_basis: 'monthly',
+		monthly_earnings: 26_000,
+	},
 	profile_source: 'employee_salary_profile',
 	profile_id: employeeId,
 	salary_type: 'monthly',
@@ -179,6 +197,7 @@ describe('payroll finalize API — roster completeness gate (issue #242)', () =>
 			ambiguous_prior: false,
 			timeline_version: 1,
 		});
+		mocks.mockLoadStalePayrollEmployees.mockResolvedValue([]);
 		mocks.mockEnsurePermission.mockImplementation(async () => ({
 			authorized: true,
 			user: { id: 9 },
@@ -373,6 +392,81 @@ describe('payroll finalize API — roster completeness gate (issue #242)', () =>
 		).toBe(false);
 	});
 
+	it('refuses old or stale drafts under the run lock, naming each employee', async () => {
+		mocks.mockLoadStalePayrollEmployees.mockResolvedValue([
+			{
+				employee_id: 12,
+				employee_name: 'Ravi Kumar',
+				reason: 'missing_snapshot',
+			},
+		]);
+
+		const res = await POST(jsonRequest({ month: '2026-08-01' }));
+
+		expect(res.status).toBe(409);
+		const body = await res.json();
+		expect(body.success).toBe(false);
+		expect(body.error).toContain('Ravi Kumar');
+		expect(body.error).toMatch(/stale/i);
+		expect(body.error).toContain('missing_snapshot');
+		expect(body.stale_employees).toEqual([
+			{
+				employee_id: 12,
+				employee_name: 'Ravi Kumar',
+				reason: 'missing_snapshot',
+			},
+		]);
+		// Existing refusal fields are preserved alongside the new one.
+		expect(body.missing_employees).toEqual([]);
+		expect(body.employees_without_profiles).toEqual([]);
+		expect(body.employees_needing_review).toEqual([]);
+		expect(body.slips_outside_roster).toEqual([]);
+		// The comparison runs on the locked roster and the slips read under it.
+		expect(mocks.mockLoadStalePayrollEmployees).toHaveBeenCalledWith(
+			expect.objectContaining({ execute: mocks.mockExecute }),
+			'2026-08-01',
+			ELIGIBLE_MEMBERS,
+			MONTH_SLIPS
+		);
+		expect(
+			statements().some((sql) => sql.includes('UPDATE payroll_runs'))
+		).toBe(false);
+		expect(mocks.mockSavePayrollRunRoster).not.toHaveBeenCalled();
+		expect(mocks.mockFreezeMonthAllocations).not.toHaveBeenCalled();
+		expect(auditInsert()).toBeUndefined();
+	});
+
+	it('names stale drafts alongside the other completeness gaps', async () => {
+		state.slips = [MONTH_SLIPS[0]];
+		mocks.mockLoadStalePayrollEmployees.mockResolvedValue([
+			{
+				employee_id: 11,
+				employee_name: 'Asha Rao',
+				reason: 'terms_changed',
+			},
+		]);
+
+		const res = await POST(jsonRequest({ month: '2026-08-01' }));
+
+		expect(res.status).toBe(409);
+		const body = await res.json();
+		expect(body.error).toContain('Asha Rao');
+		expect(body.error).toContain('Ravi Kumar (EMP012)');
+		expect(body.missing_employees).toEqual([
+			{ employee_id: 12, employee_code: 'EMP012', name: 'Ravi Kumar' },
+		]);
+		expect(body.stale_employees).toEqual([
+			{
+				employee_id: 11,
+				employee_name: 'Asha Rao',
+				reason: 'terms_changed',
+			},
+		]);
+		expect(
+			statements().some((sql) => sql.includes('UPDATE payroll_runs'))
+		).toBe(false);
+	});
+
 	it('flips the run to finalized and records headcount and money totals', async () => {
 		const res = await POST(jsonRequest({ month: '2026-08-01' }));
 
@@ -507,6 +601,8 @@ describe('payroll finalize API — roster completeness gate (issue #242)', () =>
 					salary_conflict_ids: [21, 22],
 				}),
 				member(13, 'EMP013', 'Meera Nair', {
+					salary_profile: { employer_cost: 26_000 },
+					pay_terms_issue: 'pay_basis_missing',
 					salary_issue: 'salary_ctc_missing',
 					salary_ctc_source: 'none',
 				}),
@@ -521,7 +617,7 @@ describe('payroll finalize API — roster completeness gate (issue #242)', () =>
 		expect(body.error).toContain('Ravi Kumar (EMP012)');
 		expect(body.error).toContain('agreement ids 21, 22');
 		expect(body.error).toContain('Meera Nair (EMP013)');
-		expect(body.error).toMatch(/no monthly CTC/);
+		expect(body.error).toMatch(/explicit Pay Basis terms/);
 		expect(body.error).not.toMatch(/employment-date review/);
 		expect(body.employees_needing_review).toEqual([]);
 		expect(body.employees_with_ambiguous_salaries).toEqual([
@@ -537,7 +633,7 @@ describe('payroll finalize API — roster completeness gate (issue #242)', () =>
 				employee_id: 13,
 				employee_code: 'EMP013',
 				name: 'Meera Nair',
-				reason: 'salary_ctc_missing',
+				reason: 'pay_basis_missing',
 			},
 		]);
 		// Ambiguous and unpriced members are salary refusals, not missing slips.
@@ -546,6 +642,26 @@ describe('payroll finalize API — roster completeness gate (issue #242)', () =>
 		expect(
 			statements().some((sql) => sql.includes('UPDATE payroll_runs'))
 		).toBe(false);
+	});
+
+	it('finalizes an explicit-terms agreement whose legacy CTC fields are empty (#514)', async () => {
+		mocks.mockLoadPayrollRunRoster.mockResolvedValue(
+			roster([
+				member(11, 'EMP011', 'Asha Rao', {
+					salary_issue: 'salary_ctc_missing',
+					salary_ctc_source: 'none',
+					pay_terms_issue: null,
+				}),
+				ELIGIBLE_MEMBERS[1],
+			])
+		);
+
+		const res = await POST(jsonRequest({ month: '2026-08-01' }));
+
+		expect(res.status).toBe(200);
+		expect(
+			statements().some((sql) => sql.includes('UPDATE payroll_runs'))
+		).toBe(true);
 	});
 
 	it('records durable source-qualified finalization use for every frozen member', async () => {
@@ -706,6 +822,7 @@ describe('payroll finalize API — the transition is audited (issue #243)', () =
 			ambiguous_prior: false,
 			timeline_version: 1,
 		});
+		mocks.mockLoadStalePayrollEmployees.mockResolvedValue([]);
 		mocks.mockEnsurePermission.mockImplementation(async () => ({
 			authorized: true,
 			user: { id: 9 },

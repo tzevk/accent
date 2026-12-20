@@ -1202,17 +1202,36 @@ export function buildAnnualTotals(rows: AnnualEmployeeRow[]): {
 
 // ─── Server data fetch ──────────────────────────────────────────────
 
-/** Clients + projects + months + FYs for the filter bar. */
-export async function fetchBillingMeta(): Promise<BillingMeta> {
-	const [projectRows] = (await query(
-		`SELECT project_id, project_code,
-		        COALESCE(NULLIF(project_title, ''), NULLIF(name, ''), '') AS project_name,
-		        client_name, project_manhours_list
-		 FROM projects
-		 WHERE isDelete = 0
-		   AND client_name IS NOT NULL AND client_name <> ''
-		 ORDER BY client_name, project_code, project_id`
-	)) as [DbRow[], unknown];
+/**
+ * Clients + projects + months + FYs for the filter bar. When
+ * `scopeProjectIds` is given, only those projects are offered, so the
+ * clients and the project-tab-derived months follow the same scope in
+ * the same query. Attendance/assignment months stay global calendar
+ * navigation — they are not project evidence. No scope (super admin)
+ * keeps the full legacy list.
+ */
+export async function fetchBillingMeta(
+	scopeProjectIds?: readonly number[] | null
+): Promise<BillingMeta> {
+	const scope = scopeProjectIds ? [...scopeProjectIds] : null;
+	let projectRows: DbRow[] = [];
+	if (!scope || scope.length > 0) {
+		const [rows] = (await query(
+			`SELECT project_id, project_code,
+			        COALESCE(NULLIF(project_title, ''), NULLIF(name, ''), '') AS project_name,
+			        client_name, project_manhours_list
+			 FROM projects
+			 WHERE isDelete = 0
+			   AND client_name IS NOT NULL AND client_name <> ''${
+						scope
+							? ` AND project_id IN (${scope.map(() => '?').join(', ')})`
+							: ''
+					}
+			 ORDER BY client_name, project_code, project_id`,
+			scope ?? []
+		)) as [DbRow[], unknown];
+		projectRows = rows;
+	}
 
 	const clientsSet = new Set<string>();
 	const projects: BillingProject[] = [];

@@ -81,14 +81,6 @@ const nextConfig: NextConfig = {
 				permanent: true,
 			},
 			{
-				// Issue #241: the slips list is part of the dashboard now; the
-				// source matches only the bare path, so /admin/payroll/slips/[id]
-				// still resolves to the single-slip detail route.
-				source: '/admin/payroll/slips',
-				destination: '/admin/payroll',
-				permanent: true,
-			},
-			{
 				source: '/admin/payroll-schedules',
 				destination: '/admin/payroll/rates',
 				permanent: true,

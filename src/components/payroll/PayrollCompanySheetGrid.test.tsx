@@ -159,24 +159,105 @@ describe('PayrollCompanySheetGrid', () => {
 		await user.keyboard('{Enter}');
 
 		expect(expand).toHaveAttribute('aria-expanded', 'true');
+		const details = screen.getByRole('region', { name: 'Current attendance' });
 		expect(
-			screen.getByText(
-				'Current attendance — generated payroll amounts are unchanged'
-			)
+			within(details).getByRole('heading', { name: 'Current attendance' })
 		).toBeInTheDocument();
 		expect(
-			screen.getByText(/Company Days Paid = Days Present/)
+			within(details).getByRole('heading', { name: 'Attendance' })
 		).toBeInTheDocument();
-		expect(screen.getByText(/not Logged Hours/)).toBeInTheDocument();
-		expect(screen.getByText('Other deductions')).toBeInTheDocument();
-		expect(screen.getByText('₹500.00')).toBeInTheDocument();
 		expect(
-			screen.getByText(
+			within(details).getByRole('heading', { name: 'Deductions' })
+		).toBeInTheDocument();
+		expect(
+			within(details).getByText(/Days Paid is attendance credit/)
+		).toBeInTheDocument();
+		expect(within(details).getByText(/not Logged Hours/)).toBeInTheDocument();
+		expect(within(details).getByText('Outside Employment')).toBeInTheDocument();
+		expect(within(details).getByText('Other deductions')).toBeInTheDocument();
+		expect(within(details).getByText('₹500.00')).toBeInTheDocument();
+		expect(within(details).getByText('Not in columns')).toBeInTheDocument();
+		expect(
+			within(details).getByText(
 				'Only the combined other deduction is recorded, so LOAN and ADVANCE stay unavailable.'
 			)
 		).toBeInTheDocument();
-		expect(screen.getAllByText('pending').length).toBeGreaterThan(0);
-		expect(screen.getByText(/Nov 2026/)).toBeInTheDocument();
+		expect(within(details).getAllByText('pending').length).toBeGreaterThan(0);
+		expect(
+			within(details).getByText('Payment date: 07 Nov 2026')
+		).toBeInTheDocument();
+
+		const breakdown = within(details).getByText('Attendance breakdown');
+		expect(breakdown.closest('details')).not.toHaveAttribute('open');
+		await user.click(breakdown);
+		expect(breakdown.closest('details')).toHaveAttribute('open');
+		expect(
+			within(details).getByText('PL 2.00 · CL 1.00 · SL 0.00 · EL 0.00')
+		).toBeInTheDocument();
+		expect(within(details).getByText('LWP 1.00 · UL 0.00')).toBeInTheDocument();
+	});
+
+	it('keeps zero-value recorded deductions behind a disclosure', async () => {
+		const user = userEvent.setup();
+		const base = gridRow();
+		const row = gridRow({
+			sheet: {
+				...base.sheet,
+				deduction_details: [
+					...base.sheet.deduction_details,
+					{
+						id: 'esic_employee',
+						label: 'ESIC (employee)',
+						amount: 0,
+						state: 'recorded',
+						in_company_columns: true,
+					},
+					{
+						id: 'professional_tax',
+						label: 'Professional Tax',
+						amount: 0,
+						state: 'recorded',
+						in_company_columns: true,
+					},
+				],
+			},
+		});
+		render(<PayrollCompanySheetGrid rows={[row]} />);
+
+		await user.click(
+			screen.getByRole('button', {
+				name: /expand attendance and deduction details for asha rao/i,
+			})
+		);
+
+		const details = screen.getByRole('region', { name: 'Current attendance' });
+		expect(within(details).getByText('Other deductions')).toBeInTheDocument();
+		const toggle = within(details).getByText('2 zero-value deductions');
+		expect(toggle.closest('details')).not.toHaveAttribute('open');
+		expect(
+			within(details).getByText('ESIC (employee)').closest('details')
+		).toBe(toggle.closest('details'));
+		await user.click(toggle);
+		expect(toggle.closest('details')).toHaveAttribute('open');
+	});
+
+	it('keeps both row slip links pointing back to the run with its period', () => {
+		render(
+			<PayrollCompanySheetGrid
+				rows={[gridRow()]}
+				period={'month=2026-11&stream=payroll'}
+			/>
+		);
+
+		const href =
+			'/admin/payroll/slips/901?from=run&month=2026-11&stream=payroll';
+		expect(screen.getByRole('link', { name: 'Asha Rao' })).toHaveAttribute(
+			'href',
+			href
+		);
+		expect(
+			screen.getByRole('link', { name: /view slip for asha rao/i })
+		).toHaveAttribute('href', href);
 	});
 
 	it('keeps stored money visible when attendance evidence is unavailable', async () => {

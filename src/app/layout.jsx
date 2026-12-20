@@ -8,7 +8,6 @@ import ActivityTracker from '@/components/ActivityTracker';
 import AutoRefresh from '@/components/AutoRefresh';
 import QueryProvider from '@/components/providers/QueryProvider';
 import { SessionProvider } from '@/context/SessionContext';
-import { SpellCheckProvider } from '@/hooks/useSpellCheck';
 import SkipToMainLink from '@/components/SkipToMainLink';
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar';
 import { TooltipProvider } from '@/components/ui/tooltip';
@@ -46,48 +45,47 @@ export default function RootLayout({ children }) {
 				<script dangerouslySetInnerHTML={{ __html: themeBootstrapScript }} />
 			</head>
 			<body
+				spellCheck={true}
 				className={`${poppins.variable} ${geistMono.variable} antialiased`}
 				suppressHydrationWarning
 			>
 				<QueryProvider>
 					<SessionProvider>
-						<SpellCheckProvider>
-							<TooltipProvider>
-								<SidebarProvider defaultOpen={false} expandOnHover>
-									{/* First focusable element: the skip link precedes the sidebar and the navigation. */}
-									<SkipToMainLink />
-									<Sidebar />
-									<SidebarInset className="dashboard-content">
-										<AuthGate />
-										<ActivityTracker />
-										<AutoRefresh timeout={30000} />
-										<div className="content-with-sidebar">{children}</div>
-									</SidebarInset>
-									<Toaster
-										position="top-right"
-										toastOptions={{
-											style: {
-												background: 'var(--popover)',
-												color: 'var(--popover-foreground)',
-												border: '1px solid var(--border)',
+						<TooltipProvider>
+							<SidebarProvider defaultOpen={false} expandOnHover>
+								{/* First focusable element: the skip link precedes the sidebar and the navigation. */}
+								<SkipToMainLink />
+								<Sidebar />
+								<SidebarInset className="dashboard-content">
+									<AuthGate />
+									<ActivityTracker />
+									<AutoRefresh timeout={30000} />
+									<div className="content-with-sidebar">{children}</div>
+								</SidebarInset>
+								<Toaster
+									position="top-right"
+									toastOptions={{
+										style: {
+											background: 'var(--popover)',
+											color: 'var(--popover-foreground)',
+											border: '1px solid var(--border)',
+										},
+										success: {
+											iconTheme: {
+												primary: 'var(--primary)',
+												secondary: 'var(--popover-foreground)',
 											},
-											success: {
-												iconTheme: {
-													primary: 'var(--primary)',
-													secondary: 'var(--popover-foreground)',
-												},
+										},
+										error: {
+											iconTheme: {
+												primary: 'var(--destructive)',
+												secondary: 'var(--popover-foreground)',
 											},
-											error: {
-												iconTheme: {
-													primary: 'var(--destructive)',
-													secondary: 'var(--popover-foreground)',
-												},
-											},
-										}}
-									/>
-								</SidebarProvider>
-							</TooltipProvider>
-						</SpellCheckProvider>
+										},
+									}}
+								/>
+							</SidebarProvider>
+						</TooltipProvider>
 					</SessionProvider>
 				</QueryProvider>
 			</body>

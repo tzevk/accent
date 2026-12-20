@@ -9,6 +9,7 @@
 import { getWorkingDaysForMonth } from '@/utils/payroll-calculator';
 import { mul, toNumber } from '@/lib/money';
 import { resolveSalaryCtc, validateDailyHours } from '@/lib/salary-ctc';
+import { payTermsOf } from '@/lib/salary-pay-terms';
 import {
 	buildSalaryAgreementTimeline,
 	normalizeSalaryDate,
@@ -144,6 +145,19 @@ function settingsOf(row: SalaryProfileRow): Record<string, unknown> {
 		row.standard_hours_per_day !== undefined
 	) {
 		settings.std_hours_per_day = row.standard_hours_per_day;
+	}
+	// Canonical rows record the PF-wage election only as the
+	// `contribute_on_actual_pf_wage` flag; legacy rows carry the
+	// `pf_wage_ceiling` enum column. Surface the flag as the alias so
+	// DTO consumers see one `actual` election either way.
+	if (
+		(settings.pf_wage_ceiling === undefined ||
+			settings.pf_wage_ceiling === null) &&
+		(row.contribute_on_actual_pf_wage === 1 ||
+			row.contribute_on_actual_pf_wage === '1' ||
+			row.contribute_on_actual_pf_wage === true)
+	) {
+		settings.pf_wage_ceiling = 'actual';
 	}
 	return settings;
 }
@@ -461,6 +475,7 @@ export async function readSalaryTimeline(
 				actions,
 				action_blockers: blockers,
 				ctc: ctcOf(raw),
+				pay_terms: payTermsOf(raw),
 				settings: settingsOf(raw),
 				legacy_amounts: legacyAmountsOf(raw),
 			});

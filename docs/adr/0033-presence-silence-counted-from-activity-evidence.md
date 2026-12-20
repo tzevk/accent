@@ -59,7 +59,8 @@ Log In, activity tracking, stored access times, and attendance calculations rema
 
 Present and Payable OT come from the linked Employee's Attendance Records through the attendance grid summary.
 Present is `summary.P`: `P` plus `OT`, not Half Day or leave.
-Payable OT is `summary.totalOTHours`, keeping only overtime past the two-hour gate.
+Payable OT is `summary.totalOTHours`: since the 2026-12-17 client salary-sheet
+amendment (ADR-0006/ADR-0040), every recorded overtime hour past 8h/day counts.
 Recorded days keep ADR-0007's direction-gated Punch precedence, not Time Present.
 Punch-only days do not create Attendance Records or Present days.
 Neither the legacy attendance table nor CRM app-entry days can substitute for those records.

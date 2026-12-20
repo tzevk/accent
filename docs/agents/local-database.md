@@ -63,6 +63,29 @@ backups. The configured
 explicitly approved production work; local commands must stay on loopback
 development or disposable databases.
 
+### Payroll hardening preflight
+
+Before pending `20261217095914_salary_profile_hardening` executes, the runner
+runs a read-only preflight under the same advisory lock and before the first
+`ALTER`. MariaDB DDL commits implicitly, so the preflight checks every row that
+would be rejected by all eight new `employee_salary_profile` CHECK constraints,
+plus duplicate normalized keys on `employees` for `pan`, `esi_no`, and
+`smartoffice_code`. NULL and blank normalized identifiers remain unconstrained,
+matching the migration's generated columns and unique keys.
+
+Failures list only the affected CHECK constraint or unique key with violation
+row or duplicate-group counts; raw personal identifiers and salary values are
+not printed. The preflight does not repair data, drop objects, or change the
+Knex or Drizzle ledgers. Correct the reported rows and rerun `npm run migrate`.
+Status commands and historical `--through` runs do not execute this preflight.
+
+For disposable verification, use a loopback database whose name identifies the
+test, prepare it with the hardening migration pending, seed violating rows, and
+run `npm run migrate` with explicit `DEV_DB_*` and `DB_*` variables. Confirm the
+error reports all violations, no hardening `ALTER` or ledger change occurred,
+then correct the rows and confirm the migration applies with 0 pending. Remove
+the disposable database when finished.
+
 ## Leads integration harness
 
 Before running the harness:

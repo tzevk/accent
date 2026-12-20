@@ -30,6 +30,10 @@ import {
 	validateDailyHours,
 	validateSalaryCtc,
 } from '@/lib/salary-ctc';
+import {
+	salaryPayTermsMessage,
+	salaryPayTermsProblem,
+} from '@/lib/salary-pay-terms';
 import type {
 	SalaryCommandDb,
 	SalaryCommandFailure,
@@ -45,6 +49,70 @@ export const SALARY_TYPE_LOOKUP: Record<string, true> = {
 	custom: true,
 };
 
+/**
+ * Canonical statutory evidence vocabulary, matching the
+ * `employee_salary_profile` hardening CHECK constraints.
+ */
+const EMPLOYMENT_STATE_NAMES = [
+	'Andhra Pradesh',
+	'Assam',
+	'Bihar',
+	'Chandigarh',
+	'Chhattisgarh',
+	'Delhi',
+	'Goa',
+	'Gujarat',
+	'Haryana',
+	'Jharkhand',
+	'Karnataka',
+	'Kerala',
+	'Madhya Pradesh',
+	'Maharashtra',
+	'Meghalaya',
+	'Odisha',
+	'Punjab',
+	'Sikkim',
+	'Tamil Nadu',
+	'Telangana',
+	'Tripura',
+	'West Bengal',
+] as const;
+
+const EMPLOYEE_GENDER_NAMES = ['Male', 'Female', 'Other'] as const;
+
+function vocabularyKey(value: string): string {
+	return value.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+const EMPLOYMENT_STATE_BY_KEY: ReadonlyMap<string, string> = new Map(
+	EMPLOYMENT_STATE_NAMES.map((state) => [vocabularyKey(state), state])
+);
+
+const EMPLOYEE_GENDER_BY_KEY: ReadonlyMap<string, string> = new Map(
+	EMPLOYEE_GENDER_NAMES.map((gender) => [vocabularyKey(gender), gender])
+);
+
+/**
+ * Normalize a stored or provided statutory value. Returns null for a blank
+ * value (preserving nullable evidence), the canonical spelling for a supported
+ * case/whitespace variant, and undefined for an unsupported value.
+ */
+function canonicalStatutoryValue(
+	column: string,
+	value: unknown
+): string | null | undefined {
+	if (typeof value !== 'string') return undefined;
+	const key = vocabularyKey(value);
+	if (key === '') return null;
+	const lookup =
+		column === 'employment_state'
+			? EMPLOYMENT_STATE_BY_KEY
+			: column === 'employee_gender'
+				? EMPLOYEE_GENDER_BY_KEY
+				: null;
+	return lookup?.get(key);
+}
+
 /** Fields a CTC-first command must never write or accept as a pay base. */
 export const LEGACY_REFERENCE_FIELDS = [
 	'gross',
@@ -55,6 +123,15 @@ export const LEGACY_REFERENCE_FIELDS = [
 /** Attendance-derived live usage; read-only, never part of an agreement write. */
 export const LIVE_USAGE_FIELDS = ['pl_used', 'pl_balance'] as const;
 
+/**
+ * Retired overtime settings. Overtime is priced by payroll-time from the
+ * normal hourly wage, so an agreement write no longer configures it.
+ */
+export const RETIRED_OVERTIME_FIELDS = [
+	'overtime_rate',
+	'ot_multiplier',
+] as const;
+
 type SettingKind =
 	| 'money'
 	| 'flag'
@@ -62,7 +139,8 @@ type SettingKind =
 	| 'text'
 	| 'date'
 	| 'time'
-	| 'decimal';
+	| 'decimal'
+	| 'basis';
 
 export interface SettingSpec {
 	column: string;
@@ -81,11 +159,25 @@ export interface SettingSpec {
  * computed totals (total_earnings/total_deductions/net_pay).
  */
 export const SETTING_SPECS: readonly SettingSpec[] = [
+	{ column: 'pay_basis', kind: 'basis' },
+	{ column: 'monthly_earnings', kind: 'money' },
+	{ column: 'hourly_wage', kind: 'money' },
 	{ column: 'other_allowances', kind: 'money', max: 99_999_999.99 },
 	{ column: 'remarks', kind: 'text' },
 	{ column: 'is_manual_override', kind: 'flag' },
 	{ column: 'da_year', kind: 'int', min: 1900, max: 2100 },
 	{ column: 'pf_applicable', kind: 'flag' },
+	// API alias for the canonical `contribute_on_actual_pf_wage` flag;
+	// `pf_wage_ceiling` is a column only on legacy `salary_structures`.
+	{ column: 'pf_wage_ceiling', kind: 'text', maxLength: 20 },
+	{ column: 'employment_state', kind: 'text', maxLength: 64 },
+	{ column: 'employee_gender', kind: 'text', maxLength: 20 },
+	{ column: 'date_of_birth', kind: 'date' },
+	{ column: 'eps_member', kind: 'flag' },
+	{ column: 'contribute_on_actual_pf_wage', kind: 'flag' },
+	{ column: 'is_person_with_disability', kind: 'flag' },
+	{ column: 'lwf_exempted', kind: 'flag' },
+	{ column: 'pt_exempted', kind: 'flag' },
 	{ column: 'esic_applicable', kind: 'flag' },
 	{ column: 'pt_applicable', kind: 'flag' },
 	{ column: 'mlwf_applicable', kind: 'flag' },
@@ -114,7 +206,6 @@ export const SETTING_SPECS: readonly SettingSpec[] = [
 	{ column: 'hourly_rate', kind: 'money' },
 	{ column: 'std_in_time', kind: 'time' },
 	{ column: 'std_out_time', kind: 'time' },
-	{ column: 'ot_multiplier', kind: 'decimal', min: 0.01, max: 99.99 },
 	{ column: 'daily_rate', kind: 'money' },
 	{ column: 'std_working_days', kind: 'int', min: 1, max: 31 },
 	{ column: 'contract_duration', kind: 'text', maxLength: 20 },
@@ -324,6 +415,16 @@ function parseSettingValue(
 	spec: SettingSpec,
 	value: unknown
 ): { ok: true; value: string | number | boolean | null } | { ok: false } {
+	if (spec.kind === 'basis') {
+		if (value === null || value === undefined || value === '') {
+			return { ok: true, value: null };
+		}
+		if (typeof value !== 'string') return { ok: false };
+		const basis = value.trim();
+		if (basis !== 'monthly' && basis !== 'hourly') return { ok: false };
+		return { ok: true, value: basis };
+	}
+
 	if (spec.kind === 'flag') {
 		if (value === null || value === undefined || value === '') {
 			return { ok: true, value: 0 };
@@ -352,8 +453,22 @@ function parseSettingValue(
 
 	if (spec.kind === 'text') {
 		if (typeof value !== 'string') return { ok: false };
+		if (
+			spec.column === 'employment_state' ||
+			spec.column === 'employee_gender'
+		) {
+			const canonical = canonicalStatutoryValue(spec.column, value);
+			if (canonical === undefined) return { ok: false };
+			return { ok: true, value: canonical };
+		}
 		if (value.length > (spec.maxLength ?? Number.POSITIVE_INFINITY)) {
 			return { ok: false };
+		}
+		if (spec.column === 'pf_wage_ceiling') {
+			const ceiling = value.trim();
+			if (ceiling !== '' && ceiling !== '15000' && ceiling !== 'actual') {
+				return { ok: false };
+			}
 		}
 		return { ok: true, value: value.trim() === '' ? null : value };
 	}
@@ -431,6 +546,23 @@ export function parseProvidedSettings(
 		}
 		values[spec.column] = parsed.value;
 	}
+	// `employee_salary_profile` has no `pf_wage_ceiling` column; the
+	// canonical election is `contribute_on_actual_pf_wage`. Translate the
+	// alias here so no writer emits the legacy column. An explicitly
+	// provided flag wins over the alias.
+	if (Object.prototype.hasOwnProperty.call(values, 'pf_wage_ceiling')) {
+		const ceiling = values.pf_wage_ceiling;
+		delete values.pf_wage_ceiling;
+		if (
+			!Object.prototype.hasOwnProperty.call(
+				values,
+				'contribute_on_actual_pf_wage'
+			)
+		) {
+			values.contribute_on_actual_pf_wage =
+				ceiling === 'actual' ? 1 : ceiling === '15000' ? 0 : null;
+		}
+	}
 	return { values, errors };
 }
 
@@ -441,12 +573,95 @@ export function copiedSettings(
 ): Record<string, string | number | boolean | null> {
 	const copied: Record<string, string | number | boolean | null> = {};
 	for (const spec of SETTING_SPECS) {
+		// Canonical rows carry no `pf_wage_ceiling` column; its election
+		// copies through the `contribute_on_actual_pf_wage` flag spec.
+		if (spec.column === 'pf_wage_ceiling') continue;
 		if (Object.prototype.hasOwnProperty.call(overrides, spec.column)) continue;
 		const value = row[spec.column];
 		if (value === undefined) continue;
+		if (
+			spec.column === 'employment_state' ||
+			spec.column === 'employee_gender'
+		) {
+			const canonical = canonicalStatutoryValue(spec.column, value);
+			if (canonical !== undefined) {
+				copied[spec.column] = canonical;
+			} else if (typeof value === 'string' || value === null) {
+				copied[spec.column] = value;
+			}
+			continue;
+		}
 		copied[spec.column] = value as string | number | boolean | null;
 	}
 	return { ...copied, ...overrides };
+}
+
+export interface ResolvedPayTerms {
+	pay_basis: string | null;
+	monthly_earnings: string | null;
+	hourly_wage: string | null;
+}
+
+function storedMoneyText(value: unknown): string | null {
+	if (value === undefined || value === null || String(value).trim() === '') {
+		return null;
+	}
+	try {
+		const amount = new Decimal(String(value));
+		return amount.isFinite() && !amount.isNegative() ? amount.toFixed(2) : null;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Merge provided Pay Basis fields over the target agreement and enforce the
+ * cross-field rule (#504). An omitted field preserves the stored value; an
+ * explicit clear is sent as null. The amount belonging to the other basis is
+ * written as null so a stored row never carries two applicable-looking
+ * amounts. Amounts are normalized only; they are never inferred from CTC,
+ * a legacy gross, or a legacy hourly rate.
+ */
+export function resolveProvidedPayTerms(
+	provided: Record<string, unknown>,
+	existing: Record<string, unknown> | null
+):
+	| {
+			ok: true;
+			values: ResolvedPayTerms;
+	  }
+	| { ok: false; failure: SalaryCommandFailure } {
+	const pick = (key: string): unknown =>
+		Object.prototype.hasOwnProperty.call(provided, key)
+			? provided[key]
+			: existing?.[key];
+	const basis = textValue(pick('pay_basis'));
+	const monthly = pick('monthly_earnings');
+	const hourly = pick('hourly_wage');
+	const problem = salaryPayTermsProblem({
+		pay_basis: basis,
+		monthly_earnings: monthly,
+		hourly_wage: hourly,
+	});
+	if (problem !== null) {
+		return {
+			ok: false,
+			failure: sqlFailure(
+				'invalid_input',
+				400,
+				salaryPayTermsMessage(problem),
+				{ field: problem.field }
+			),
+		};
+	}
+	return {
+		ok: true,
+		values: {
+			pay_basis: basis,
+			monthly_earnings: basis === 'monthly' ? storedMoneyText(monthly) : null,
+			hourly_wage: basis === 'hourly' ? storedMoneyText(hourly) : null,
+		},
+	};
 }
 
 export function validateSalaryType(

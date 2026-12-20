@@ -19,6 +19,52 @@ import {
 
 type ProjectPayload = Record<string, unknown>;
 
+/**
+ * Wage-bearing keys inside one stored `project_manhours_list` row. Covers the
+ * current annual shape (`rate_employee`, `salary_type`), the pre-rename keys
+ * where the wage lived under `rate_company`, and the month-grouped `entries`
+ * shape where each entry's wage is a bare `rate`. The client rate keys
+ * (`rate_client`, legacy `rate_accent`) are never in this list: project staff
+ * may always see and edit them.
+ */
+export const MANHOURS_WAGE_FIELDS = [
+	'rate_employee',
+	'rate_company',
+	'salary_type',
+	'rate',
+] as const;
+
+function stripWageFieldsDeep(value: unknown): unknown {
+	if (Array.isArray(value)) return value.map(stripWageFieldsDeep);
+	if (!value || typeof value !== 'object') return value;
+	const out: Record<string, unknown> = {};
+	for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+		if ((MANHOURS_WAGE_FIELDS as readonly string[]).includes(key)) {
+			continue;
+		}
+		out[key] = stripWageFieldsDeep(entry);
+	}
+	return out;
+}
+
+/**
+ * Remove every wage field from a stored manhours list, in either shape the
+ * column takes in practice: a parsed array (detail routes) or a JSON string
+ * (list routes read the raw column). An unparseable string fails closed to
+ * an empty list rather than echoing stored content nobody could inspect.
+ * The stored row itself is never mutated.
+ */
+export function stripManhoursWageFields(value: unknown): unknown {
+	if (typeof value === 'string') {
+		try {
+			return JSON.stringify(stripWageFieldsDeep(JSON.parse(value)));
+		} catch {
+			return '[]';
+		}
+	}
+	return stripWageFieldsDeep(value);
+}
+
 export function filterProjectForRights<T extends ProjectPayload>(
 	project: T,
 	rights: ProjectRights
@@ -40,7 +86,16 @@ export function filterProjectForRights<T extends ProjectPayload>(
 	for (const section of WORK_SECTION_IDS) {
 		if (!rights.sections?.[section]?.read) continue;
 		for (const column of SECTION_COLUMNS[section]) {
-			if (column in project) filtered[column] = project[column];
+			if (!(column in project)) continue;
+			// Legacy manhours wages ride inside one list column, so the
+			// column allowlist above cannot see them. A reader without
+			// canonical `payroll:read` gets the rows with every wage key
+			// removed — client rates and hours stay, employee cost and
+			// margin can no longer be derived from the payload.
+			filtered[column] =
+				column === 'project_manhours_list' && !rights.payroll?.read
+					? stripManhoursWageFields(project[column])
+					: project[column];
 		}
 	}
 

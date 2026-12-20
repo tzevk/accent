@@ -38,7 +38,7 @@ Query: required positive `employee_id`; optional `date` and `month`.
 
 - `payroll:read` is the only gate.
 - `getPermissionsFor(user, payroll)` is used only to tell the reader whether update/delete actions are available. It does not widen access.
-- `withDb` supplies the connection; `readSalaryTimeline` returns the employee identity, server date, as-of date, month, timeline version, permissions, use state, basis, leave usage, agreement list, current selection, and legacy current state.
+- `withDb` supplies the connection; `readSalaryTimeline` returns the employee identity, server date, as-of date, month, timeline version, permissions, use state, basis, leave usage, agreement list (each with explicit `pay_terms` completeness), current selection, and legacy current state.
 - A missing employee returns `404`.
 - A date and month conflict is rejected by the reader.
 

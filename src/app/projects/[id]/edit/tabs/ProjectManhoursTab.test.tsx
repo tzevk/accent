@@ -79,7 +79,13 @@ function manhourRow(
 	};
 }
 
-function Harness({ initialRows }: { initialRows: ManhourRow[] }) {
+function Harness({
+	initialRows,
+	canReadPayroll = true,
+}: {
+	initialRows: ManhourRow[];
+	canReadPayroll?: boolean;
+}) {
 	const [rows, setRows] = useState<ManhourRow[]>(initialRows);
 	return (
 		<ProjectManhoursTab
@@ -89,6 +95,7 @@ function Harness({ initialRows }: { initialRows: ManhourRow[] }) {
 			employeesWithRates={EMPLOYEES}
 			projectTeamMembers={TEAM}
 			fetchAttendanceHours={vi.fn(async () => null)}
+			canReadPayroll={canReadPayroll}
 		/>
 	);
 }
@@ -240,5 +247,61 @@ describe('ProjectManhoursTab salary rate disclosure', () => {
 		expect(
 			screen.queryByText(/Employee Cost is partial/)
 		).not.toBeInTheDocument();
+	});
+
+	it('hides employee rate, cost and P&L without payroll read', () => {
+		render(
+			<Harness
+				canReadPayroll={false}
+				initialRows={[
+					manhourRow({
+						id: 1,
+						employee_id: '902',
+						employee_name: 'Priced CTC',
+						rate_employee: 100,
+						rate_client: 150,
+						monthly_hours: { apr: '10' },
+					}),
+				]}
+			/>
+		);
+
+		expect(screen.queryByText('RT/HR (Employee)')).not.toBeInTheDocument();
+		expect(screen.queryByText('Employee Cost')).not.toBeInTheDocument();
+		expect(screen.queryByText('P&L')).not.toBeInTheDocument();
+		const row = rowFor('Priced CTC');
+		expect(within(row).queryByText('₹1,000.00')).not.toBeInTheDocument();
+		expect(within(row).queryByText('₹500.00')).not.toBeInTheDocument();
+		// Client billing stays visible to project staff.
+		expect(screen.getByText('Company Billing')).toBeInTheDocument();
+		expect(within(row).getByText('₹1,500.00')).toBeInTheDocument();
+	});
+
+	it('fails closed when the payroll-read prop is omitted', () => {
+		render(
+			<ProjectManhoursTab
+				projectManhours={[
+					manhourRow({
+						id: 1,
+						employee_id: '902',
+						employee_name: 'Priced CTC',
+						rate_employee: 100,
+						rate_client: 150,
+						monthly_hours: { apr: '10' },
+					}),
+				]}
+				setProjectManhours={vi.fn()}
+				employeesLoading={false}
+				employeesWithRates={EMPLOYEES}
+				projectTeamMembers={TEAM}
+				fetchAttendanceHours={vi.fn(async () => null)}
+			/>
+		);
+
+		expect(screen.queryByText('RT/HR (Employee)')).not.toBeInTheDocument();
+		expect(screen.queryByText('Employee Cost')).not.toBeInTheDocument();
+		expect(screen.queryByText('P&L')).not.toBeInTheDocument();
+		const row = rowFor('Priced CTC');
+		expect(within(row).getByText('₹1,500.00')).toBeInTheDocument();
 	});
 });

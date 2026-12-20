@@ -257,10 +257,9 @@ export default function EmployeeEditor({
 	const sections = EMPLOYEE_SECTIONS.map((section) => ({ ...section }));
 
 	const selectSection = async (section: string) => {
-		// Leaving the attendance section does not autosave; switching between
-		// the employee's own sections keeps the existing autosave.
-		if (mode === 'edit' && form.activeSection !== 'attendance')
-			await form.autoSaveEmployee();
+		// Attendance & Exit holds editable employee fields too, so leaving it
+		// keeps the same autosave as every other section.
+		if (mode === 'edit') await form.autoSaveEmployee();
 		form.setActiveSection(section as EmployeeSection);
 	};
 
@@ -365,37 +364,38 @@ export default function EmployeeEditor({
 							disabled={readOnly}
 							className={readOnly ? 'opacity-70' : ''}
 						>
-							{form.activeSection === 'attendance' && mode !== 'add' ? (
-								<AttendancePanel form={form} />
-							) : (
-								<EmployeeFields
-									section={form.activeSection}
-									formData={form.formData}
-									onChange={form.updateField}
-									onPhotoChange={(file) => void form.uploadPhoto(file)}
-									photoUploading={form.photoUploading}
-									readOnly={readOnly}
-									roles={form.roles}
-									companies={form.companies}
-									workplaces={workplaces}
-									linkedUser={
-										form.selectedEmployee?.linked_user_id
-											? {
-													id: form.selectedEmployee.linked_user_id as
-														| number
-														| string,
-													username: String(
-														form.selectedEmployee.linked_username || ''
-													),
-													status: String(
-														form.selectedEmployee.linked_user_status || ''
-													),
-												}
-											: null
-									}
-									canReadUsers={can(RESOURCES.USERS, PERMISSIONS.READ)}
-									isNewEmployee={mode === 'add'}
-								/>
+							<EmployeeFields
+								section={form.activeSection}
+								formData={form.formData}
+								onChange={form.updateField}
+								onPhotoChange={(file) => void form.uploadPhoto(file)}
+								photoUploading={form.photoUploading}
+								readOnly={readOnly}
+								roles={form.roles}
+								companies={form.companies}
+								workplaces={workplaces}
+								linkedUser={
+									form.selectedEmployee?.linked_user_id
+										? {
+												id: form.selectedEmployee.linked_user_id as
+													| number
+													| string,
+												username: String(
+													form.selectedEmployee.linked_username || ''
+												),
+												status: String(
+													form.selectedEmployee.linked_user_status || ''
+												),
+											}
+										: null
+								}
+								canReadUsers={can(RESOURCES.USERS, PERMISSIONS.READ)}
+								isNewEmployee={mode === 'add'}
+							/>
+							{form.activeSection === 'attendance' && mode !== 'add' && (
+								<div className="mt-8 border-t border-gray-200 pt-6">
+									<AttendancePanel form={form} />
+								</div>
 							)}
 						</fieldset>
 						<div className="flex flex-wrap items-center justify-between gap-3 border-t border-gray-200 pt-5">

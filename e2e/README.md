@@ -78,8 +78,8 @@ A focused local run keeps the existing `npm run test:e2e:report` path.
 | [Payroll run](specs/payroll-run.spec.ts) · [Rates](specs/payroll-rates.spec.ts) · [Payslip](specs/employee-payslip.spec.ts)                        | Finalization locks the roster; payment records the chosen date; rates reopen; the employee can download their paid Payslip.                                                                                                                          |
 | [User administration](specs/user-administration.spec.ts) · [Account access](specs/account-access.spec.ts) · [Roles](specs/roles.spec.ts)           | A created account opens its permission editor, saved grants reopen, disabled sign-in fails, and the reset password works.                                                                                                                            |
 | [Profile and dashboard](specs/profile-dashboard.spec.ts)                                                                                           | The saved email reopens. The dashboard shows recorded Present and Payable OT, not app-entry days. The same Employee’s Timesheet opens.                                                                                                               |
-
-[Salary contention](specs/salary-contention.spec.ts) runs in the same harness but checks real database transactions without a browser.
+| [Payroll generation](specs/payroll-generation.spec.ts)                                                                             | Mixed monthly/hourly generation prices explicit terms into version-1 snapshots while a CTC-only employee is named blocked; concurrent retries keep one slip; stale drafts are flagged and only explicit regeneration replaces them. |
+| [Salary contention](specs/salary-contention.spec.ts) runs in the same harness but checks real database transactions without a browser.
 
 [Work Period independent saves](specs/work-period-independent-save.spec.ts) uses HTTP and MariaDB, not a browser. It verifies that two Employees can save Work Periods concurrently without a deadlock.
 

@@ -472,7 +472,7 @@ function AttendancePageInner() {
 
 	const closeModal = () => setModal(null);
 
-	// Auto-compute OT from in/out times: hours beyond 8h, only if > 2h
+	// Auto-compute OT from in/out times: every hour beyond 8h is payable.
 	const computedOT = useMemo(() => {
 		if (!modalForm.in_time || !modalForm.out_time) return null;
 		const toDecimal = (t) => {
@@ -482,7 +482,7 @@ function AttendancePageInner() {
 		const worked = toDecimal(modalForm.out_time) - toDecimal(modalForm.in_time);
 		if (worked <= 0) return null;
 		const ot = worked - 8;
-		return ot > 2 ? parseFloat(ot.toFixed(2)) : 0;
+		return ot > 0 ? parseFloat(ot.toFixed(2)) : 0;
 	}, [modalForm.in_time, modalForm.out_time]);
 
 	const saveModal = () => {
@@ -493,8 +493,7 @@ function AttendancePageInner() {
 				: computedOT != null
 					? computedOT
 					: 0;
-		// Only store OT if > 2 hours
-		const finalOT = otHours > 2 ? otHours : 0;
+		const finalOT = otHours > 0 ? otHours : 0;
 		setAttendanceData((prev) => {
 			const empDays = { ...(prev[modal.empId] || {}) };
 			empDays[modal.dateStr] = {
@@ -661,7 +660,9 @@ function AttendancePageInner() {
 	const getEmployeeSummary = (empId) => {
 		const days = attendanceData[empId] || {};
 		const profile = salaryProfiles[empId] || {};
-		return computeAttendanceSummary(days, profile);
+		return computeAttendanceSummary(days, profile, {
+			daysInMonth: monthDates.length,
+		});
 	};
 
 	// Cell tooltip: status label + device times (when punched) + a conflict
@@ -858,15 +859,11 @@ function AttendancePageInner() {
 										const [ih, im] = modalForm.in_time.split(':').map(Number);
 										const [oh, om] = modalForm.out_time.split(':').map(Number);
 										const worked = oh + om / 60 - (ih + im / 60);
-										const extra = worked - 8;
 										let msg, cls;
-										if (computedOT > 2) {
-											msg = `⏱ Payable OT: ${computedOT.toFixed(2)} hrs (daily excess over 8h counts only past 2h)`;
+										if (computedOT > 0) {
+											msg = `⏱ Payable OT: ${computedOT.toFixed(2)} hrs (hours beyond 8h/day)`;
 											cls =
 												'bg-orange-50 text-orange-700 border border-orange-200';
-										} else if (extra > 0) {
-											msg = `Payable OT not applicable — extra ${extra.toFixed(2)} hrs must exceed 2 hrs to qualify`;
-											cls = 'bg-gray-50 text-gray-500 border border-gray-200';
 										} else {
 											msg = `Worked ${worked > 0 ? worked.toFixed(2) : 0} hrs — no overtime`;
 											cls = 'bg-gray-50 text-gray-500 border border-gray-200';
@@ -883,7 +880,7 @@ function AttendancePageInner() {
 									<label className="block text-xs font-medium text-gray-700 mb-1">
 										Payable OT Hours{' '}
 										<span className="text-gray-400 font-normal">
-											(override — applied only if &gt; 2 hrs)
+											(manual override)
 										</span>
 									</label>
 									<input
@@ -891,9 +888,7 @@ function AttendancePageInner() {
 										min="0"
 										step="0.5"
 										placeholder={
-											computedOT != null
-												? `Auto: ${computedOT > 2 ? computedOT : 0}`
-												: '0'
+											computedOT != null ? `Auto: ${computedOT}` : '0'
 										}
 										value={modalForm.overtime_hours}
 										onChange={(e) =>
@@ -1241,18 +1236,18 @@ function AttendancePageInner() {
 								</table>
 							</div>
 
-							{/* Footer — gate threshold visible to editors; grid stays hours-only */}
+							{/* Footer — salary-sheet OT formula visible to editors; grid stays hours-only */}
 							<div className="border-t border-gray-200 px-4 py-3 bg-gray-50 flex flex-col gap-1 text-xs text-gray-500">
 								<span>
 									Showing {filteredEmployees.length} of {employees.length}{' '}
 									employees
 								</span>
 								<span>
-									Payable OT is gate-filtered (daily excess over 8h counts only
-									past 2h); timesheet report shows every minute past 8h. Payable
-									days = Present + Half-Day ÷ 2 + paid leave (PL/CL/SL/EL).
-									Unpaid codes total with LWP. Grid shows hours only — amounts
-									remain in exports and payroll.
+									Payable OT includes every hour beyond 8h/day. OT amount = 2 ×
+									(Basic + DA) ÷ (days in month × 8) × OT hours, rounded to
+									whole rupees. Payable days = Present + Half-Day ÷ 2 + paid
+									leave (PL/CL/SL/EL). Unpaid codes total with LWP. Grid shows
+									hours only — amounts remain in exports and payroll.
 								</span>
 								<span>Click on a cell to open the attendance entry modal</span>
 							</div>

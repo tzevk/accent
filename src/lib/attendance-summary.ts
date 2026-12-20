@@ -13,20 +13,20 @@
  * credits HD once and adds 0.5 to LWP (the non-worked half), never
  * increasing payable beyond HD's 0.5.
  *
- * Overtime column is gate-filtered Payable OT: daily excess over
- * standard hours counts only past the 2h payability gate (see
- * ADR-0006). The timesheet report remains the worked-hours truth.
+ * Overtime: every recorded overtime hour is payable (no minimum daily
+ * excess). The grid's OT amount uses the client salary-sheet formula
+ * `2 × (Basic + DA) ÷ (days in month × 8) × OT hours`, rounded half-up
+ * to whole rupees. The timesheet report remains the worked-hours truth.
  */
 
-import { R, add, mul, div, toNumber } from './money';
+import { R, roundR, toNumber } from './money';
 
 export const STANDARD_HOURS_PER_DAY = 8;
 export const HALF_DAY_HOURS = 4;
-export const PAYABLE_OT_GATE_HOURS = 2;
 
-export const PAYABLE_OT_HEADER = 'Payable OT (>2h)';
+export const PAYABLE_OT_HEADER = 'Payable OT';
 export const PAYABLE_OT_TOOLTIP =
-	'Gate-filtered payable overtime: daily excess over 8h counts only past 2h. Timesheet report shows every minute past 8h.';
+	'Recorded overtime hours. OT amount = 2 × (Basic + DA) ÷ (days in month × 8) × OT hours, rounded to whole rupees.';
 
 export const PAID_LEAVE_CODES: readonly string[] = ['PL', 'CL', 'SL', 'EL'];
 export const UNPAID_CODES: readonly string[] = ['LWP', 'UL'];
@@ -43,6 +43,13 @@ export interface SalaryProfileInput {
 	basic_plus_da?: number | string | null;
 	basic?: number | string | null;
 	da?: number | string | null;
+}
+
+export interface AttendanceSummaryOptions {
+	/** `YYYY-MM` of the viewed attendance month (calendar days denominator). */
+	month?: string;
+	/** Explicit days in the viewed month; wins over `month`. */
+	daysInMonth?: number;
 }
 
 export interface AttendanceSummary {
@@ -107,9 +114,40 @@ function hoursForDay(day: AttendanceDayInput): number {
 	return span > 0 ? span : STANDARD_HOURS_PER_DAY;
 }
 
+function calendarDaysOfMonth(value: unknown): number {
+	const match = /^(\d{4})-(\d{2})/.exec(String(value ?? ''));
+	if (!match) return 0;
+	const year = Number(match[1]);
+	const month = Number(match[2]);
+	if (month < 1 || month > 12) return 0;
+	return new Date(Date.UTC(year, month, 0)).getUTCDate();
+}
+
+function daysInViewedMonth(
+	days: Record<string, AttendanceDayInput>,
+	options: AttendanceSummaryOptions
+): number {
+	if (
+		options.daysInMonth !== undefined &&
+		Number.isFinite(options.daysInMonth) &&
+		options.daysInMonth > 0
+	) {
+		return Math.trunc(options.daysInMonth);
+	}
+	if (options.month) {
+		const fromMonth = calendarDaysOfMonth(options.month);
+		if (fromMonth > 0) return fromMonth;
+	}
+	const firstDate = Object.keys(days).find((date) =>
+		/^\d{4}-\d{2}-\d{2}/.test(date)
+	);
+	return firstDate ? calendarDaysOfMonth(firstDate) : 0;
+}
+
 export function computeAttendanceSummary(
 	days: Record<string, AttendanceDayInput>,
-	profile: SalaryProfileInput = {}
+	profile: SalaryProfileInput = {},
+	options: AttendanceSummaryOptions = {}
 ): AttendanceSummary {
 	const summary: AttendanceSummary = {
 		P: 0,
@@ -131,12 +169,9 @@ export function computeAttendanceSummary(
 
 	const fromPlusDa = R(profile.basic_plus_da ?? 0);
 	const basicDa = fromPlusDa.isZero()
-		? add(R(profile.basic ?? 0), R(profile.da ?? 0))
+		? R(profile.basic ?? 0).plus(R(profile.da ?? 0))
 		: fromPlusDa;
-	const perHourRate = basicDa.isZero()
-		? R(0)
-		: div(basicDa, STANDARD_HOURS_PER_DAY);
-	let otAmount = R(0);
+	const daysInMonth = daysInViewedMonth(days, options);
 
 	for (const d of Object.values(days)) {
 		const status = (d.status ?? '').toUpperCase();
@@ -179,15 +214,23 @@ export function computeAttendanceSummary(
 
 		summary.totalHours += hoursForDay(d);
 
-		// Payable-OT gate on the read path: sub-gate rows (legacy/API)
-		// never display as payable, matching the >2h write gate.
 		const ot = toNum(d.overtime_hours);
-		if (ot > PAYABLE_OT_GATE_HOURS) {
-			summary.totalOTHours += ot;
-			otAmount = add(otAmount, mul(perHourRate, ot));
-		}
+		if (ot > 0) summary.totalOTHours += ot;
 	}
-	summary.totalOTAmount = toNumber(otAmount);
+	summary.totalOTAmount =
+		summary.totalOTHours > 0 &&
+		daysInMonth > 0 &&
+		!basicDa.isZero() &&
+		!basicDa.isNegative()
+			? toNumber(
+					roundR(
+						basicDa
+							.times(2)
+							.times(summary.totalOTHours)
+							.div(daysInMonth * STANDARD_HOURS_PER_DAY)
+					)
+				)
+			: 0;
 
 	summary.payable =
 		summary.P +

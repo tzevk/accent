@@ -8,6 +8,10 @@ import { readMigrationFiles, type MigrationMeta } from 'drizzle-orm/migrator';
 import type { Connection, RowDataPacket } from 'mysql2/promise';
 import { z } from 'zod';
 import { executeMigrationSql, type MigrationDb } from './migration-sql.ts';
+import {
+	assertPayrollHardeningPreflight,
+	PAYROLL_HARDENING_MIGRATION_NAME,
+} from './payroll-hardening-preflight.ts';
 
 const HISTORICAL_MIGRATION_COUNT = 68;
 const LEGACY_MIGRATIONS_TABLE = 'knex_migrations';
@@ -660,6 +664,11 @@ export async function applyDrizzleMigrations(
 				const migration = catalog.native[index - catalog.historical.length];
 				if (migration === undefined) {
 					throw new Error('Native migration execution exceeds catalog.');
+				}
+				if (migration.name === PAYROLL_HARDENING_MIGRATION_NAME) {
+					// DDL commits implicitly in MariaDB; reject every known violation
+					// before the first ALTER, and never repair data here.
+					await assertPayrollHardeningPreflight(connection);
 				}
 				await db.transaction(async (tx) => {
 					await runNativeMigration(tx, migration);

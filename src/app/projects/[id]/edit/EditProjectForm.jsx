@@ -449,9 +449,13 @@ export default function EditProjectForm() {
 	};
 	const canReadUsers = isSuperAdmin || can(RESOURCES.USERS, PERMISSIONS.READ);
 	// Salary reads stay payroll-authorized: project/employee access alone never
-	// fetches pay, and without this grant the manhours rate stays blank.
-	const canReadPayroll =
-		isSuperAdmin || can(RESOURCES.PAYROLL, PERMISSIONS.READ);
+	// fetches pay, and without this grant the manhours rate stays blank. The
+	// canonical flag is the server-resolved rights `payroll.read` (fail-closed
+	// while rights load); the session grant remains only as the fallback for
+	// payloads that predate the rights contract.
+	const canReadPayroll = projectRights
+		? projectRights.payroll?.read === true
+		: isSuperAdmin || can(RESOURCES.PAYROLL, PERMISSIONS.READ);
 
 	// Signature-authorisation toggles for the Documents Issued tab
 	// (field permissions on projects > documents_issued). Unset = 'edit'
@@ -477,6 +481,11 @@ export default function EditProjectForm() {
 	}, [sessionUser, isSuperAdmin]);
 
 	const [activeTab, setActiveTab] = useState('project_details');
+	// Deep link: `/projects/<id>/edit?tab=<tab id>` opens that editable tab.
+	// Read after mount so the server markup keeps the default tab, and keep
+	// the URL's choice across the initial rights load before visibility wins.
+	const tabFromUrlRef = useRef(null);
+	const tabDeepLinkAppliedRef = useRef(false);
 	const [functions, setFunctions] = useState([]); // Top-level disciplines/functions
 	const [activities, setActivities] = useState([]); // Standalone activities list
 	const [subActivities, setSubActivities] = useState([]); // Standalone subactivities list
@@ -4031,9 +4040,46 @@ export default function EditProjectForm() {
 			return;
 		}
 		if (!visibleTabs.some((tab) => tab.id === activeTab)) {
+			const fromUrl = tabFromUrlRef.current;
+			if (fromUrl && visibleTabs.some((tab) => tab.id === fromUrl)) {
+				setActiveTab(fromUrl);
+				return;
+			}
 			setActiveTab(visibleTabs[0]?.id || 'project_details');
 		}
 	}, [activeTab, visibleTabs]);
+
+	useEffect(() => {
+		if (tabDeepLinkAppliedRef.current) return;
+		const requested = resolveTabIdLocal(
+			new URLSearchParams(window.location.search).get('tab') || ''
+		);
+		if (!requested) {
+			tabDeepLinkAppliedRef.current = true;
+			return;
+		}
+		tabFromUrlRef.current = requested;
+		if (!visibleTabs.some((tab) => tab.id === requested)) return;
+		tabDeepLinkAppliedRef.current = true;
+		setActiveTab(requested);
+	}, [visibleTabs]);
+
+	const selectTab = useCallback((tabId) => {
+		const resolved = resolveTabIdLocal(tabId);
+		setActiveTab(resolved);
+		if (typeof window === 'undefined') return;
+		const url = new URL(window.location.href);
+		if (resolved === 'project_details') {
+			url.searchParams.delete('tab');
+		} else {
+			url.searchParams.set('tab', resolved);
+		}
+		const next = `${url.pathname}${url.search}${url.hash}`;
+		const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+		if (next !== current) {
+			window.history.replaceState(window.history.state, '', next);
+		}
+	}, []);
 
 	const EXPORT_TAB_OPTIONS = [
 		{ key: 'input_documents', title: 'Input Documents' },
@@ -4457,7 +4503,7 @@ export default function EditProjectForm() {
 												<button
 													key={tab.id}
 													type="button"
-													onClick={() => setActiveTab(tab.id)}
+													onClick={() => selectTab(tab.id)}
 													aria-pressed={isActive}
 													className={`min-h-10 shrink-0 rounded-lg px-3 py-2 text-sm font-medium transition-colors transition-shadow transition-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-500 focus-visible:ring-offset-1 active:scale-[0.96] ${
 														isActive
@@ -4575,6 +4621,7 @@ export default function EditProjectForm() {
 										employeesWithRates={employeesWithRates}
 										projectTeamMembers={projectTeamMembers}
 										fetchAttendanceHours={fetchAttendanceHours}
+										canReadPayroll={canReadPayroll}
 									/>
 								)}
 

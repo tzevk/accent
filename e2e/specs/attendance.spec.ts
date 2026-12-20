@@ -193,7 +193,7 @@ test('attendance grid saves one authored day and reopens with the exact status a
 		await expect(summaryCell('P')).toHaveText('1');
 		await expect(summaryCell('Pay')).toHaveText('1.0');
 		await expect(summaryCell('Hrs')).toHaveText('9.3');
-		await expect(summaryCell('Payable OT (>2h)')).toHaveText('3.0');
+		await expect(summaryCell('Payable OT')).toHaveText('3.0');
 
 		const stored = await readAttendanceRow(db, fixture, SAVE_DATE);
 		expect(stored).not.toBeNull();

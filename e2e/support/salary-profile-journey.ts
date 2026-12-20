@@ -58,6 +58,8 @@ interface SingleGenerationBody {
 	};
 	error?: string;
 	code?: string;
+	review_reason?: string | null;
+	blockers?: Array<{ code?: string; message?: string }> | null;
 }
 
 interface SalaryTimelineBody {
@@ -292,7 +294,7 @@ const UNSAVED_SALARY_CONFIRM =
  * Required" overlay when an assigned activity has no daily entry for today.
  * The fixture's in-progress activity has pending entries, so a fresh sign-in
  * session really sees it. It is a native modal <dialog>, which makes the rest
- * of the page inert and blocks the Admin menu, so it must be dismissed before
+ * of the page inert and blocks the navigation menus, so it must be dismissed before
  * any workspace interaction.
  *
  * The prompt is decided by the dashboard's tier-1 activity read and mounts with
@@ -368,9 +370,9 @@ function credentials(identity: {
 }
 
 /**
- * A payroll-only, non-admin session must see the Payroll group and reach the
- * workspace without being shown unrelated Admin groups. The menu is the real
- * navigation path, not a direct URL jump.
+ * A payroll-only, non-admin session must see the HR Payroll group and reach
+ * the workspace without being shown an Admin menu or unrelated Admin groups.
+ * The menu is the real navigation path, not a direct URL jump.
  */
 export async function openSalaryProfilesThroughPayrollMenu(
 	page: Page
@@ -379,14 +381,17 @@ export async function openSalaryProfilesThroughPayrollMenu(
 		name: 'Primary',
 		exact: true,
 	});
-	const adminMenu = primaryNav.getByRole('button', {
-		name: 'Admin',
+	const hrMenu = primaryNav.getByRole('button', {
+		name: 'HR',
 		exact: true,
 	});
-	await adminMenu.hover();
-	await expect(adminMenu).toHaveAttribute('aria-expanded', 'true');
-	await expect(adminMenu).toHaveAttribute('aria-controls', /\S+/);
-	const popupId = await adminMenu.getAttribute('aria-controls');
+	await expect(
+		primaryNav.getByRole('button', { name: 'Admin', exact: true })
+	).toHaveCount(0);
+	await hrMenu.hover();
+	await expect(hrMenu).toHaveAttribute('aria-expanded', 'true');
+	await expect(hrMenu).toHaveAttribute('aria-controls', /\S+/);
+	const popupId = await hrMenu.getAttribute('aria-controls');
 	// The popup renders outside the primary navigation. Follow the trigger's
 	// accessibility relationship so these checks exclude the sidebar.
 	const popup = page.locator(`id=${popupId}`);
@@ -590,6 +595,10 @@ export async function createInitialSalaryAgreement(
 	await expect(ctc).toBeFocused();
 
 	await ctc.fill(String(INITIAL_CTC));
+	await page.getByLabel('Pay Basis', { exact: true }).selectOption('monthly');
+	await page
+		.getByLabel('Monthly earnings', { exact: true })
+		.fill(String(fixture.amounts.initialMonthlyEarnings));
 	await page.getByLabel('Standard daily hours', { exact: true }).fill('8');
 	await page.getByLabel('PL entitlement (days)', { exact: true }).fill('21');
 	await expect(page.getByLabel('Effective from', { exact: true })).toHaveValue(
@@ -602,9 +611,53 @@ export async function createInitialSalaryAgreement(
 	await expect(
 		page.getByLabel('Employee PF override', { exact: true })
 	).toHaveValue('');
+	// Explicit earning component: recording the 0% TDS override below puts
+	// this profile in manual-override mode, and generation then prices the
+	// override earning heads. Other allowances carries the whole agreed
+	// Monthly earnings as the sole component, so the component total equals
+	// Monthly earnings instead of blocking with
+	// `component_total_mismatch` (the recorded 0 column default was the
+	// only component before). No Basic is recorded, so no Basic+DA wage
+	// base or gratuity provision is priced.
+	const otherAllowances = page.getByLabel('Other allowances', {
+		exact: true,
+	});
+	await otherAllowances.fill(
+		String(fixture.amounts.initialOtherAllowancesComponent)
+	);
+	await expect(otherAllowances).toHaveValue(
+		new RegExp(`^${fixture.amounts.initialOtherAllowancesComponent}(?:\\.0+)?$`)
+	);
+	// Statutory evidence (#510): PF starts checked, but this fixture has no
+	// Basic+DA wage-base component, so generation would refuse it by name
+	// (pf_wage_base_missing, 422) if PF stayed applicable. Record the PF
+	// exemption explicitly and an explicit 0% TDS rate instead of leaving
+	// either blank — a blank TDS
+	// rate is missing evidence, not a zero rate. The seeded month time
+	// (attendance + project minutes from the joining date) is already
+	// complete; only the statutory terms were unevidenced. No #511 evidence
+	// is claimed either: every other applicable head starts unchecked and no
+	// exemption is ticked, so generation has no missing Professional Tax
+	// state or Labour Welfare evidence to block on.
+	const pf = page.getByRole('checkbox', { name: 'PF', exact: true });
+	await expect(pf).toBeChecked();
+	await pf.uncheck();
+	await expect(pf).not.toBeChecked();
+	await page
+		.getByLabel('TDS percentage override', { exact: true })
+		.fill(String(fixture.amounts.tdsPercentage));
 	await expect(
-		page.getByRole('checkbox', { name: 'PF', exact: true })
-	).toBeChecked();
+		page.getByLabel('Employment state', { exact: true })
+	).toHaveValue('');
+	await expect(
+		page.getByRole('checkbox', {
+			name: 'Professional Tax exempt',
+			exact: true,
+		})
+	).not.toBeChecked();
+	await expect(
+		page.getByRole('checkbox', { name: 'Labour Welfare exempt', exact: true })
+	).not.toBeChecked();
 
 	await page
 		.getByRole('button', { name: 'Review new agreement', exact: true })
@@ -614,6 +667,7 @@ export async function createInitialSalaryAgreement(
 	});
 	await expect(review).toBeVisible();
 	await expect(review).toContainText('₹50,000.00');
+	await expect(review).toContainText('₹42,000.00');
 
 	const result = await saveSalaryCommand(page, fixture, 'Save new agreement', {
 		operation: 'create-initial',
@@ -642,6 +696,39 @@ export async function correctUnusedAgreementWithConflict(
 	await page
 		.getByLabel('Monthly CTC', { exact: true })
 		.fill(String(CORRECTED_CTC));
+	await expect(
+		page.getByLabel('Monthly earnings', { exact: true })
+	).toHaveValue(
+		new RegExp(`^${fixture.amounts.initialMonthlyEarnings}(?:\\.0+)?$`)
+	);
+	await page
+		.getByLabel('Monthly earnings', { exact: true })
+		.fill(String(fixture.amounts.correctedMonthlyEarnings));
+	// The Other allowances component tracks the corrected Monthly
+	// earnings: it starts at the created amount and must move with it, or
+	// generation prices a stale component total against the agreed 44000.
+	const otherAllowances = page.getByLabel('Other allowances', {
+		exact: true,
+	});
+	await expect(otherAllowances).toHaveValue(
+		new RegExp(`^${fixture.amounts.initialOtherAllowancesComponent}(?:\\.0+)?$`)
+	);
+	await otherAllowances.fill(
+		String(fixture.amounts.correctedOtherAllowancesComponent)
+	);
+	await expect(otherAllowances).toHaveValue(
+		new RegExp(
+			`^${fixture.amounts.correctedOtherAllowancesComponent}(?:\\.0+)?$`
+		)
+	);
+	// The correction inherits the recorded PF exemption and 0% TDS evidence;
+	// changing only CTC/monthly earnings must not silently re-enable PF.
+	await expect(
+		page.getByRole('checkbox', { name: 'PF', exact: true })
+	).not.toBeChecked();
+	await expect(
+		page.getByLabel('TDS percentage override', { exact: true })
+	).toHaveValue(new RegExp(`^${fixture.amounts.tdsPercentage}(?:\\.0+)?$`));
 
 	const stale = await page.context().newPage();
 	try {
@@ -653,6 +740,17 @@ export async function correctUnusedAgreementWithConflict(
 			.getByRole('button', { name: 'Edit agreement', exact: true })
 			.click();
 		await stale.getByLabel('Monthly CTC', { exact: true }).fill('53000');
+		await expect(
+			stale.getByRole('checkbox', { name: 'PF', exact: true })
+		).not.toBeChecked();
+		await expect(
+			stale.getByLabel('TDS percentage override', { exact: true })
+		).toHaveValue(new RegExp(`^${fixture.amounts.tdsPercentage}(?:\\.0+)?$`));
+		await stale.getByLabel('Monthly earnings', { exact: true }).fill('45000');
+		// The stale attempt keeps its terms internally consistent (Other
+		// allowances equals its Monthly earnings) so only the version
+		// conflict stops it.
+		await stale.getByLabel('Other allowances', { exact: true }).fill('45000');
 
 		await page
 			.getByRole('button', { name: 'Review correction', exact: true })
@@ -705,7 +803,12 @@ export async function correctUnusedAgreementWithConflict(
  * this write, so the signed-in browser posts the route's documented
  * `employee_id` request (real handler and persistence, no mock) and the same
  * Payroll Run page then proves the persisted slip is visible. The exclusive
- * fixture month and production handler remain authoritative.
+ * fixture month and production handler remain authoritative. The agreement
+ * reaching this call carries the PF exemption and explicit 0% TDS recorded
+ * in the create flow above, and the fixture month carries complete seeded
+ * time evidence, so a refusal here names a real terms/time/statutory
+ * blocker in its response body — which the assertion below prints verbatim
+ * instead of leaving a bare 422.
  */
 export async function generateSingleEmployeePayrollThroughBrowser(
 	page: Page,
@@ -745,7 +848,7 @@ export async function generateSingleEmployeePayrollThroughBrowser(
 		},
 		{ employeeId: fixture.employees.noProfile.id, month: fixture.month }
 	);
-	expect(result.status).toBe(201);
+	expect(result.status, JSON.stringify(result.body)).toBe(201);
 	expect(result.body.success).toBe(true);
 	expect(result.body.data?.employee_id).toBe(fixture.employees.noProfile.id);
 	expect(String(result.body.data?.month)).toContain(fixture.monthSlug);
@@ -763,11 +866,14 @@ export async function generateSingleEmployeePayrollThroughBrowser(
 	);
 	await page.getByLabel('Month:', { exact: true }).fill(fixture.monthSlug);
 	await generatedSlips;
+	await page.getByRole('tab', { name: 'Employees', exact: true }).click();
 	await expect(
-		page.getByRole('link', {
-			name: fixture.employees.noProfile.fullName,
-			exact: true,
-		})
+		page
+			.getByRole('region', { name: 'Company payroll sheet' })
+			.getByRole('link', {
+				name: fixture.employees.noProfile.fullName,
+				exact: true,
+			})
 	).toBeVisible();
 	return result.body;
 }
@@ -829,6 +935,40 @@ export async function createScheduledSalaryRevision(
 	await page
 		.getByLabel('Monthly CTC', { exact: true })
 		.fill(String(REVISION_CTC));
+	await expect(
+		page.getByLabel('Monthly earnings', { exact: true })
+	).toHaveValue(
+		new RegExp(`^${fixture.amounts.correctedMonthlyEarnings}(?:\\.0+)?$`)
+	);
+	await page
+		.getByLabel('Monthly earnings', { exact: true })
+		.fill(String(fixture.amounts.revisionMonthlyEarnings));
+	// The Other allowances component tracks the revision Monthly earnings,
+	// starting from the corrected amount inherited from the predecessor.
+	const otherAllowances = page.getByLabel('Other allowances', {
+		exact: true,
+	});
+	await expect(otherAllowances).toHaveValue(
+		new RegExp(
+			`^${fixture.amounts.correctedOtherAllowancesComponent}(?:\\.0+)?$`
+		)
+	);
+	await otherAllowances.fill(
+		String(fixture.amounts.revisionOtherAllowancesComponent)
+	);
+	await expect(otherAllowances).toHaveValue(
+		new RegExp(
+			`^${fixture.amounts.revisionOtherAllowancesComponent}(?:\\.0+)?$`
+		)
+	);
+	// The revision inherits the same PF exemption and 0% TDS evidence as the
+	// corrected agreement it succeeds.
+	await expect(
+		page.getByRole('checkbox', { name: 'PF', exact: true })
+	).not.toBeChecked();
+	await expect(
+		page.getByLabel('TDS percentage override', { exact: true })
+	).toHaveValue(new RegExp(`^${fixture.amounts.tdsPercentage}(?:\\.0+)?$`));
 	await expect(
 		page.getByLabel('PL entitlement (days)', { exact: true })
 	).toHaveValue('21');
@@ -973,10 +1113,13 @@ export async function expectEarlierSlipUnchanged(
 	await page.getByLabel('Month:', { exact: true }).fill(fixture.monthSlug);
 	await slipsForMonth;
 
-	const name = page.getByRole('link', {
-		name: fixture.employees.noProfile.fullName,
-		exact: true,
-	});
+	await page.getByRole('tab', { name: 'Employees', exact: true }).click();
+	const name = page
+		.getByRole('region', { name: 'Company payroll sheet' })
+		.getByRole('link', {
+			name: fixture.employees.noProfile.fullName,
+			exact: true,
+		});
 	await expect(name).toBeVisible();
 	const payrollWrites = guardPayrollWrites(page);
 	try {
@@ -985,25 +1128,33 @@ export async function expectEarlierSlipUnchanged(
 		await expect(
 			page.getByRole('heading', { name: 'Payroll Slip', exact: true })
 		).toBeVisible();
+		await page.getByRole('tab', { name: 'Print Preview', exact: true }).click();
+		const slipDocument = page.getByRole('region', {
+			name: 'Payroll slip document',
+		});
+		await expect(slipDocument).toBeVisible();
 		// The recorded slip shows the employee name in its header and in the
 		// identity row, so the proof is that the name is present, not unique.
 		await expect(
-			page.getByText(fixture.employees.noProfile.fullName).first()
+			slipDocument
+				.getByText(fixture.employees.noProfile.fullName)
+				.filter({ visible: true })
+				.first()
 		).toBeVisible();
 		await expect(
-			page.getByText('NET SALARY PAYABLE', { exact: true })
+			slipDocument
+				.getByText('NET SALARY PAYABLE', { exact: true })
+				.filter({ visible: true })
 		).toBeVisible();
 		await expect(
 			page.getByRole('button', { name: 'Download PDF', exact: true })
 		).toBeVisible();
 		await expect(
-			page.getByText(/^CTC :$/).locator('xpath=following-sibling::td[1]')
-		).toContainText(String(CORRECTED_CTC));
-		await expect(
-			page
+			slipDocument
 				.getByText(/^HOURS LOGGED :$/)
+				.filter({ visible: true })
 				.locator('xpath=following-sibling::td[1]')
-		).toContainText('160');
+		).toContainText(String(fixture.amounts.loggedHours));
 	} finally {
 		payrollWrites.stop();
 	}
@@ -1239,6 +1390,48 @@ export async function expectDirtyNavigationGuard(
 /* ── independent DB assertions ─────────────────────────────────────── */
 
 /**
+ * The sole explicit earning component every agreement here records: Other
+ * allowances equals the agreed Monthly earnings and no Basic is recorded,
+ * so the priced component total is exactly the agreed amount in
+ * manual-override mode and no Basic+DA wage base exists.
+ */
+function expectExplicitEarningComponent(
+	agreement: SalaryAgreementRow,
+	otherAllowancesComponent: number
+): void {
+	expect(agreement.otherAllowances).toBe(otherAllowancesComponent);
+	expect(agreement.basic).toBeNull();
+}
+
+/**
+ * The statutory decisions every agreement in this journey records, seeded
+ * or saved through the editor (#510/#511): no deduction or contribution head
+ * is applicable, no EPS, disability or exemption flag is claimed, and no
+ * evidence text (employment state, gender, date of birth) is invented and
+ * no actual-PF-wage election is recorded. With the explicit 0% TDS asserted
+ * beside each call, that is what lets generation price recorded zeros
+ * instead of blocking on missing
+ * evidence.
+ */
+function expectRecordedStatutoryDecisions(agreement: SalaryAgreementRow): void {
+	expect(agreement.esicApplicable).toBe(0);
+	expect(agreement.ptApplicable).toBe(0);
+	expect(agreement.mlwfApplicable).toBe(0);
+	expect(agreement.retentionApplicable).toBe(0);
+	expect(agreement.insuranceApplicable).toBe(0);
+	expect(agreement.bonusApplicable).toBe(0);
+	expect(agreement.incentiveApplicable).toBe(0);
+	expect(agreement.epsMember).toBe(0);
+	expect(agreement.isPersonWithDisability).toBe(0);
+	expect(agreement.lwfExempted).toBe(0);
+	expect(agreement.ptExempted).toBe(0);
+	expect(agreement.contributeOnActualPfWage).toBeNull();
+	expect(agreement.employmentState).toBeNull();
+	expect(agreement.employeeGender).toBeNull();
+	expect(agreement.dateOfBirth).toBeNull();
+}
+
+/**
  * The exact seeded "used" row: one current canonical agreement at the
  * fixture's CTC plus the durable use evidence for the fixture month. Tests use
  * these values, never a lookalike from the page or a second query.
@@ -1251,9 +1444,20 @@ export function expectSeededUsedAgreementState(
 	expect(agreement.employeeId).toBe(fixture.employees.used.id);
 	expect(agreement.salaryType).toBe('monthly');
 	expect(agreement.employerCost).toBe(fixture.amounts.usedCtc);
+	expect(agreement.payBasis).toBe('monthly');
+	expect(agreement.monthlyEarnings).toBe(fixture.amounts.usedMonthlyEarnings);
+	expectExplicitEarningComponent(
+		agreement,
+		fixture.amounts.usedOtherAllowancesComponent
+	);
+	expect(agreement.hourlyWage).toBeNull();
+	expect(agreement.pfApplicable).toBe(0);
+	expect(agreement.tdsPercentage).toBe(fixture.amounts.tdsPercentage);
+	expect(agreement.isManualOverride).toBe(0);
 	expect(agreement.gross).toBeNull();
 	expect(agreement.grossSalary).toBeNull();
 	expect(agreement.contractAmount).toBeNull();
+	expectRecordedStatutoryDecisions(agreement);
 	expect(agreement.effectiveFrom).toBe(fixture.month);
 	expect(agreement.effectiveTo).toBeNull();
 	expect(agreement.isActive).toBe(1);
@@ -1307,11 +1511,31 @@ export function expectInitialState(
 	const contract = agreementFor(state, fixture.agreements.contract);
 	expect(contract.salaryType).toBe('contract');
 	expect(contract.employerCost).toBe(fixture.amounts.contractCtc);
+	expect(contract.payBasis).toBe('monthly');
+	expect(contract.monthlyEarnings).toBe(
+		fixture.amounts.contractMonthlyEarnings
+	);
+	expectExplicitEarningComponent(
+		contract,
+		fixture.amounts.contractOtherAllowancesComponent
+	);
+	expect(contract.hourlyWage).toBeNull();
+	expect(contract.pfApplicable).toBe(0);
+	expect(contract.tdsPercentage).toBe(fixture.amounts.tdsPercentage);
+	expect(contract.isManualOverride).toBe(0);
+	expectRecordedStatutoryDecisions(contract);
 	expect(contract.gross).toBeNull();
 	expect(contract.grossSalary).toBeNull();
 	const zero = agreementFor(state, fixture.agreements.zero);
 	expect(zero.salaryType).toBe('monthly');
 	expect(zero.employerCost).toBe(0);
+	expect(zero.payBasis).toBe('monthly');
+	expect(zero.monthlyEarnings).toBe(0);
+	expectExplicitEarningComponent(zero, 0);
+	expect(zero.pfApplicable).toBe(0);
+	expect(zero.tdsPercentage).toBe(fixture.amounts.tdsPercentage);
+	expect(zero.isManualOverride).toBe(0);
+	expectRecordedStatutoryDecisions(zero);
 	expect(zero.gross).toBeNull();
 	expect(zero.grossSalary).toBeNull();
 	expectSeededUsedAgreementState(state, fixture);
@@ -1338,10 +1562,25 @@ export function expectCreatedState(
 	const agreement = agreements[0];
 	expect(agreement.id).toBe(created.agreement_id);
 	expect(agreement.employerCost).toBe(fixture.amounts.initialCtc);
+	expect(agreement.payBasis).toBe('monthly');
+	expect(agreement.monthlyEarnings).toBe(
+		fixture.amounts.initialMonthlyEarnings
+	);
+	expectExplicitEarningComponent(
+		agreement,
+		fixture.amounts.initialOtherAllowancesComponent
+	);
+	expect(agreement.hourlyWage).toBeNull();
+	// The UI-recorded statutory terms persist exactly: PF exempt, explicit
+	// 0% TDS (the override that puts the profile in manual-override mode).
+	expect(agreement.pfApplicable).toBe(0);
+	expect(agreement.tdsPercentage).toBe(fixture.amounts.tdsPercentage);
+	expect(agreement.isManualOverride).toBe(1);
 	expect(agreement.gross).toBeNull();
 	expect(agreement.grossSalary).toBeNull();
 	expect(agreement.contractAmount).toBeNull();
 	expect(agreement.salaryType).toBe('monthly');
+	expectRecordedStatutoryDecisions(agreement);
 	expect(agreement.effectiveFrom).toBe(fixture.employees.noProfile.joiningDate);
 	expect(agreement.effectiveTo).toBeNull();
 	expect(agreement.isActive).toBe(1);
@@ -1359,6 +1598,16 @@ export function expectCreatedState(
 	expect(numeric(audits[0].newValues?.employer_cost)).toBe(
 		fixture.amounts.initialCtc
 	);
+	expect(numeric(audits[0].newValues?.monthly_earnings)).toBe(
+		fixture.amounts.initialMonthlyEarnings
+	);
+	expect(numeric(audits[0].newValues?.other_allowances)).toBe(
+		fixture.amounts.initialOtherAllowancesComponent
+	);
+	expect(audits[0].newValues?.pay_basis).toBe('monthly');
+	expect(numeric(audits[0].newValues?.tds_percentage)).toBe(
+		fixture.amounts.tdsPercentage
+	);
 }
 
 export function expectCorrectedState(
@@ -1373,6 +1622,17 @@ export function expectCorrectedState(
 	expect(agreement.id).toBe(created.agreement_id);
 	expect(corrected.agreement_id).toBe(created.agreement_id);
 	expect(agreement.employerCost).toBe(fixture.amounts.correctedCtc);
+	expect(agreement.monthlyEarnings).toBe(
+		fixture.amounts.correctedMonthlyEarnings
+	);
+	expectExplicitEarningComponent(
+		agreement,
+		fixture.amounts.correctedOtherAllowancesComponent
+	);
+	expect(agreement.pfApplicable).toBe(0);
+	expect(agreement.tdsPercentage).toBe(fixture.amounts.tdsPercentage);
+	expectRecordedStatutoryDecisions(agreement);
+	expect(agreement.isManualOverride).toBe(1);
 	expect(agreement.gross).toBeNull();
 	expect(agreement.grossSalary).toBeNull();
 	expect(timelineVersion(state, fixture.employees.noProfile.id)).toBe(
@@ -1392,6 +1652,18 @@ export function expectCorrectedState(
 	expect(numeric(correction.newValues?.employer_cost)).toBe(
 		fixture.amounts.correctedCtc
 	);
+	expect(numeric(correction.oldValues?.monthly_earnings)).toBe(
+		fixture.amounts.initialMonthlyEarnings
+	);
+	expect(numeric(correction.newValues?.monthly_earnings)).toBe(
+		fixture.amounts.correctedMonthlyEarnings
+	);
+	expect(numeric(correction.oldValues?.other_allowances)).toBe(
+		fixture.amounts.initialOtherAllowancesComponent
+	);
+	expect(numeric(correction.newValues?.other_allowances)).toBe(
+		fixture.amounts.correctedOtherAllowancesComponent
+	);
 }
 
 export function expectGeneratedState(
@@ -1404,19 +1676,112 @@ export function expectGeneratedState(
 	expect(agreements).toHaveLength(1);
 	const agreement = agreements[0];
 	expect(agreement.id).toBe(corrected.agreement_id);
+	// The priced agreement is the corrected one, statutory terms included.
+	expectExplicitEarningComponent(
+		agreement,
+		fixture.amounts.correctedOtherAllowancesComponent
+	);
+	expect(agreement.pfApplicable).toBe(0);
+	expect(agreement.tdsPercentage).toBe(fixture.amounts.tdsPercentage);
+	expectRecordedStatutoryDecisions(agreement);
+	expect(agreement.isManualOverride).toBe(1);
 	const slips = state.slips.filter(
 		(row) => row.employeeId === fixture.employees.noProfile.id
 	);
 	expect(slips).toHaveLength(1);
 	const slip = slips[0];
 	expect(slip.month).toBe(fixture.month);
-	expect(slip.ctcUsed).toBe(fixture.amounts.correctedCtc);
+	// New drafts never price from CTC: ctc_used stays 0 and the version-1
+	// snapshot carries the explicit terms actually priced (partial month,
+	// because the Employee joined on day 10).
+	expect(slip.ctcUsed).toBe(0);
 	expect(slip.loggedHours).toBe(fixture.amounts.loggedHours);
 	expect(slip.salaryProfileId).toBe(corrected.agreement_id);
 	expect(slip.salaryProfileSource).toBe('employee_salary_profile');
 	expect(slip.salaryType).toBe('monthly');
+	expect(slip.calculationSnapshot).toMatchObject({
+		version: 1,
+		month: fixture.month,
+		employee_id: fixture.employees.noProfile.id,
+		pay_basis: 'monthly',
+		salary_profile: {
+			id: corrected.agreement_id,
+			source: 'employee_salary_profile',
+		},
+		pay_terms: {
+			pay_basis: 'monthly',
+			monthly_earnings: fixture.amounts.correctedMonthlyEarnings,
+			hourly_wage: null,
+		},
+		monthly_preview: {
+			monthly_earnings_full: fixture.amounts.correctedMonthlyEarnings,
+		},
+		// Generated amounts match the UI-recorded statutory terms exactly:
+		// PF exempt and an explicit 0% TDS rate price every statutory
+		// deduction and employer contribution at a recorded zero. No other
+		// statutory head is applicable on this agreement.
+		statutory: {
+			pf_employee: 0,
+			esic_employee: 0,
+			pt: 0,
+			mlwf: 0,
+			retention: 0,
+			lwf: 0,
+			pf_employer: 0,
+			esic_employer: 0,
+			mlwf_employer: 0,
+			insurance: 0,
+			gratuity: 0,
+			pf_admin: 0,
+			edli: 0,
+		},
+		income_tax: {
+			tds: 0,
+			tds_percentage: fixture.amounts.tdsPercentage,
+		},
+		deductions: {
+			pf_employee: 0,
+			esic_employee: 0,
+			pt: 0,
+			mlwf: 0,
+			retention: 0,
+			lwf: 0,
+			tds: 0,
+			total_deductions: 0,
+		},
+		employer_contributions: {
+			pf_employer: 0,
+			esic_employer: 0,
+			mlwf_employer: 0,
+			insurance: 0,
+			gratuity: 0,
+			pf_admin: 0,
+			edli: 0,
+			total_employer_contributions: 0,
+		},
+		totals: {
+			total_deductions: 0,
+			total_employer_contributions: 0,
+		},
+	});
+	const snapshot = slip.calculationSnapshot as {
+		monthly_preview?: { monthly_earnings_prorated?: number | null };
+		totals?: { total_earnings?: number };
+	};
+	expect(
+		snapshot.monthly_preview?.monthly_earnings_prorated ?? 0
+	).toBeGreaterThan(0);
+	expect(
+		snapshot.monthly_preview?.monthly_earnings_prorated ?? Infinity
+	).toBeLessThan(fixture.amounts.correctedMonthlyEarnings);
+	expect(snapshot.totals?.total_earnings).toBe(slip.totalEarnings);
 	expect(slip.gross ?? 0).toBeGreaterThan(0);
 	expect(slip.totalEarnings ?? 0).toBeGreaterThan(0);
+	// With every deduction recorded at zero, net pay is the full prorated
+	// earnings and employer cost adds nothing on top of them.
+	expect(slip.totalDeductions).toBe(0);
+	expect(slip.netPay).toBe(slip.totalEarnings);
+	expect(slip.employerCost).toBe(slip.totalEarnings);
 	expect(slip.paymentStatus).toBe('pending');
 	const uses = state.uses.filter(
 		(row) => row.employeeId === fixture.employees.noProfile.id
@@ -1447,6 +1812,17 @@ export function expectRevisionState(
 	const predecessor = agreementFor(state, corrected.agreement_id);
 	const successor = agreementFor(state, revision.agreement_id);
 	expect(successor.employerCost).toBe(fixture.amounts.revisionCtc);
+	expect(successor.monthlyEarnings).toBe(
+		fixture.amounts.revisionMonthlyEarnings
+	);
+	expectExplicitEarningComponent(
+		successor,
+		fixture.amounts.revisionOtherAllowancesComponent
+	);
+	expect(successor.pfApplicable).toBe(0);
+	expect(successor.tdsPercentage).toBe(fixture.amounts.tdsPercentage);
+	expect(successor.isManualOverride).toBe(1);
+	expectRecordedStatutoryDecisions(successor);
 	expect(successor.gross).toBeNull();
 	expect(successor.grossSalary).toBeNull();
 	expect(successor.contractAmount).toBeNull();
@@ -1455,6 +1831,13 @@ export function expectRevisionState(
 	expect(successor.isActive).toBe(1);
 	expect(predecessor.effectiveTo).toBe(previousDay(fixture.revisionMonth));
 	expect(predecessor.employerCost).toBe(fixture.amounts.correctedCtc);
+	expect(predecessor.monthlyEarnings).toBe(
+		fixture.amounts.correctedMonthlyEarnings
+	);
+	expectExplicitEarningComponent(
+		predecessor,
+		fixture.amounts.correctedOtherAllowancesComponent
+	);
 	const audits = state.audits
 		.filter((row) => row.employeeId === fixture.employees.noProfile.id)
 		.map((row) => row.action);
@@ -1469,6 +1852,9 @@ export function expectRevisionState(
 	expect(reviseAudit?.performedAt).not.toBeNull();
 	expect(numeric(reviseAudit?.newValues?.employer_cost)).toBe(
 		fixture.amounts.revisionCtc
+	);
+	expect(numeric(reviseAudit?.newValues?.monthly_earnings)).toBe(
+		fixture.amounts.revisionMonthlyEarnings
 	);
 	expect(state.slips).toEqual(generated.slips);
 	expect(state.uses).toEqual(generated.uses);
@@ -1521,10 +1907,17 @@ export function expectZeroAgreementState(
 ): void {
 	const agreement = agreementFor(state, fixture.agreements.zero);
 	expect(agreement.employerCost).toBe(0);
+	expect(agreement.payBasis).toBe('monthly');
+	expect(agreement.monthlyEarnings).toBe(0);
+	expectExplicitEarningComponent(agreement, 0);
+	expect(agreement.pfApplicable).toBe(0);
+	expect(agreement.tdsPercentage).toBe(fixture.amounts.tdsPercentage);
+	expect(agreement.isManualOverride).toBe(0);
 	expect(agreement.gross).toBeNull();
 	expect(agreement.grossSalary).toBeNull();
 	expect(agreement.contractAmount).toBeNull();
 	expect(agreement.salaryType).toBe('monthly');
+	expectRecordedStatutoryDecisions(agreement);
 	expect(agreement.effectiveFrom).toBe(fixture.zeroMonth);
 	expect(
 		state.uses.filter((row) => row.employeeId === fixture.employees.zero.id)

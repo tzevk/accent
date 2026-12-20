@@ -91,8 +91,8 @@ Keep credentials, private operational data, generated local output, and session 
 **Trigger: changing billing, salary, payroll, timesheets, or employee-cost calculations.**
 
 - Use `src/lib/money.ts` (`R`, `add`, `sub`, `mul`, `div`, `pctOf`, `roundR`, `gte`, `gt`, `isZero`, `toNumber`) for billing and salary. Do not use `parseFloat` or native arithmetic for money. Decimal.js uses precision 20 and `ROUND_HALF_UP`; convert to a number only at the database or JSON boundary.
-- Follow ADR-0010: Gross pay = hourly rate × logged hours. Hourly rate = CTC ÷ basis hours. CTC comes from `employee_salary_profile` using `employer_cost`, then `gross_salary`, then `gross`. Basis hours equal the month's working days from `getWorkingDaysForMonth` times profile `std_hours_per_day`. Logged hours come from that month's `user_activity_assignments.daily_entries`.
-- Attendance overtime and loss of pay never add or subtract money in this formula. Do not prorate a payslip again for absences. For HR/admin flows, read `docs/app/payroll/operator-guide.md`.
+- Historical slips keep their ADR-0010 figures: Gross = hourly rate × logged hours, hourly rate = CTC ÷ basis hours (CTC from `employee_salary_profile` `employer_cost`, then legacy `gross_salary`, then `gross`; basis hours = the month's working days from `getWorkingDaysForMonth` × profile `std_hours_per_day`; logged hours from that month's Effective Daily Entries). Readers never re-price a recorded slip from current terms, February Professional Tax included (ADR-0009). Attendance overtime and loss of pay never add or subtract money twice in that formula.
+- New slips use explicit Pay Basis terms only (ADR-0039/ADR-0040 and the ADR-0010 amendments, #508–#510): monthly earnings prorated by Payable Days over the full month's working days, or Hourly wage × regular Payable Hours plus the full Overtime rate × Daily Overtime minutes past 480 per day — never inferred from CTC or any legacy amount. Missing terms, unreviewed time, a missing overtime rate when overtime exists, and missing statutory or income-tax evidence block only that Employee's draft by name; an explicit zero is evidence, a missing figure is not (#511/#512). Correct a paid slip only through a signed Payroll Adjustment priced once into a later open slip (#515); never rewrite paid history. For HR/admin flows, read `docs/app/payroll/operator-guide.md`.
 
 ## Testing and verification
 
@@ -132,7 +132,7 @@ Use the [verification map](docs/agents/verification-map.md) to find existing pro
 
 ### Local push gate
 
-- Husky runs `npm run verify` at pre-push and blocks the push if it fails. Run the same command manually for earlier feedback. It runs `npm run lint`, `npm run test:affected`, then `npm run build:prod`. Database integration and browser suites remain CI-owned.
+- Husky runs `npm run lint` and `npm run test:affected` at pre-push and blocks the push if either fails. A push whose changed files are all documentation (`docs/**` or a root-level `*.md`) skips both, matching the CI documentation-only rule. The production build stays in CI, which builds every runtime PR; run `npm run verify` manually for earlier build feedback or before merging a risky candidate. Database integration and browser suites remain CI-owned.
 - `npm run lint` runs Oxlint over the covered tree, including the route-authorization rule.
 - A separate route-comment check rejects attempts to suppress the authorization rule, including file-wide directives Oxlint would otherwise honor. Pre-commit checks only supplied staged filenames.
 - `npm run test:affected` runs `vitest run --since-last-run`. See [Vitest 5.1](https://vitest.dev/blog/vitest-5-1#run-only-affected-tests-with-since-last-run).

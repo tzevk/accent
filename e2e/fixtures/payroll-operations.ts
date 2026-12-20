@@ -25,25 +25,42 @@
  * salary-use evidence, audits and rate rows, and is safe after a partial seed.
  * Ephemeral passwords are never logged or persisted.
  */
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type {
 	Connection,
 	ResultSetHeader,
 	RowDataPacket,
 } from 'mysql2/promise';
 import { beginSalaryWriteTransaction } from '@/lib/salary-write-isolation';
+import {
+	loadPayrollTime,
+	type PayrollTimeExecutor,
+} from '@/server/payroll-time';
+import {
+	incomeTaxEvidenceFingerprint,
+	payrollTimeFingerprint,
+} from '@/server/payroll-drafts';
+import {
+	statutoryEvidenceFingerprint,
+	statutoryEvidenceOf,
+} from '@/server/payroll-drafts/statutory';
 import { fitIdentifier } from '../../scripts/e2e/contracts.ts';
 import { createJourneyUser, type JourneyUser } from './journey-user.ts';
+import {
+	GENERATION_STATUTORY_EVIDENCE,
+	fixtureWorkingDays,
+	seedPayrollTimeEvidence,
+	seedTaxOpening,
+} from './payroll-generation.ts';
 
 /** Distinct from the ranges the payroll-review and salary-profile fixtures use. */
 const FIXTURE_YEARS = [2036, 2037, 2038, 2039, 2040, 2041] as const;
 /**
- * February is excluded. The application charges a flat ₹300 Professional Tax
- * in February (`src/lib/payroll.js`). The run summary and finalize totals both
- * apply that correction. This fixture authors ₹200 PT and asserts ₹5,000
- * deductions and ₹45,000 net. A February slot would legitimately read ₹5,100
- * and ₹44,900. The February rule has its own unit coverage. These journeys
- * prove finalization, payment and self-service, not month-specific tax.
+ * February is excluded by default. Every reader shows the stored PT
+ * verbatim, February included (#513). This fixture authors ₹200 PT and
+ * asserts ₹5,000 deductions and ₹45,000 net. The `february` seed options
+ * reserve a February slot only for the #513 journeys proving that stored
+ * ₹200 / ₹5,000 / ₹45,000 stands un-re-priced.
  */
 const FIXTURE_MONTHS = [1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as const;
 
@@ -88,6 +105,8 @@ export const PAYROLL_OPERATIONS_MONEY = {
 	totalEmployerContributions: 0,
 	employerCost: 50000,
 	standardWorkingDays: 26,
+	/** Explicit Pay Basis terms (#510) the seeded draft slip was priced from. */
+	monthlyEarnings: 50000,
 } as const;
 
 export interface PayrollOperationsEmployee {
@@ -182,6 +201,7 @@ export interface PayrollStoredSlipState {
 	totalDeductions: number | null;
 	netPay: number | null;
 	employerCost: number | null;
+	calculationSnapshot: Record<string, unknown> | null;
 }
 
 export interface PayrollStoredRosterMember {
@@ -297,6 +317,7 @@ interface PayrollSlipRow extends RowDataPacket {
 	total_deductions: string | number | null;
 	net_pay: string | number | null;
 	employer_cost: string | number | null;
+	calculation_snapshot: unknown;
 }
 
 interface PayrollRosterRow extends RowDataPacket {
@@ -356,7 +377,7 @@ export interface RateDescriptor {
 export async function seedPayrollRunFixture(
 	connection: Connection,
 	namespace: string,
-	options: { status?: 'draft' | 'finalized' } = {}
+	options: { status?: 'draft' | 'finalized'; february?: boolean } = {}
 ): Promise<PayrollOperationsFixture> {
 	const fixtureNamespace = requireNamespace(namespace);
 	const status = options.status ?? 'draft';
@@ -375,7 +396,8 @@ export async function seedPayrollRunFixture(
 			connection,
 			fixtureNamespace,
 			status,
-			operator.userId
+			operator.userId,
+			options.february ? [2] : undefined
 		);
 		owned.runId = slot.id;
 
@@ -383,15 +405,25 @@ export async function seedPayrollRunFixture(
 			connection,
 			fixtureNamespace,
 			slot,
-			owned
+			owned,
+			operator.userId
 		);
 		const paymentDate = slot.monthEnd;
+		// Every seeded slip carries the version-1 snapshot its recorded
+		// columns were priced from; a finalized slip without one is stale
+		// by definition (#510) and would not represent a generated slip.
+		const calculationSnapshot = await authoredSnapshot(
+			connection,
+			slot,
+			employee
+		);
 		const slip = await seedSlip(
 			connection,
 			fixtureNamespace,
 			slot,
 			employee.employeeId,
-			{ paymentStatus: 'pending', paymentDate: null }
+			{ paymentStatus: 'pending', paymentDate: null },
+			calculationSnapshot
 		);
 		owned.slipId = slip.id;
 
@@ -421,7 +453,14 @@ export async function seedPayrollRunFixture(
  */
 export async function seedEmployeePayslipFixture(
 	connection: Connection,
-	namespace: string
+	namespace: string,
+	/**
+	 * `february` reserves a February slot, where the stored PT ₹200 must read
+	 * verbatim — deductions ₹5,000 and net ₹45,000 — in the employee list and
+	 * PDF alike (#513). `draft` seeds an unpublished month whose slip the
+	 * employee must never see.
+	 */
+	options: { february?: boolean; draft?: boolean } = {}
 ): Promise<EmployeePayslipFixture> {
 	const fixtureNamespace = requireNamespace(namespace);
 	const owned: PayrollOwnedRows = emptyOwned();
@@ -434,11 +473,13 @@ export async function seedEmployeePayslipFixture(
 		);
 		owned.employeeUser = employeeUser;
 
+		const status = options.draft ? 'draft' : 'finalized';
 		const slot = await allocateMonth(
 			connection,
 			fixtureNamespace,
-			'finalized',
-			null
+			status,
+			null,
+			options.february ? [2] : undefined
 		);
 		owned.runId = slot.id;
 
@@ -446,7 +487,8 @@ export async function seedEmployeePayslipFixture(
 			connection,
 			fixtureNamespace,
 			slot,
-			owned
+			owned,
+			employeeUser.userId
 		);
 
 		await connection.execute('UPDATE users SET employee_id = ? WHERE id = ?', [
@@ -455,12 +497,20 @@ export async function seedEmployeePayslipFixture(
 		]);
 
 		const paymentDate = slot.monthEnd;
+		const calculationSnapshot = await authoredSnapshot(
+			connection,
+			slot,
+			employee
+		);
 		const slip = await seedSlip(
 			connection,
 			fixtureNamespace,
 			slot,
 			employee.employeeId,
-			{ paymentStatus: 'paid', paymentDate }
+			options.draft
+				? { paymentStatus: 'pending', paymentDate: null }
+				: { paymentStatus: 'paid', paymentDate },
+			calculationSnapshot
 		);
 		owned.slipId = slip.id;
 
@@ -470,7 +520,7 @@ export async function seedEmployeePayslipFixture(
 				employee,
 				slot,
 				slip,
-				'finalized',
+				status,
 				paymentDate,
 				() => cleanupRunOwned(connection, owned)
 			),
@@ -563,7 +613,7 @@ export async function readPayrollRunState(
 	const [slipRows] = await connection.execute<PayrollSlipRow[]>(
 		`SELECT id, employee_id, month, payment_status, payment_date,
             payment_reference, total_earnings, total_deductions, net_pay,
-            employer_cost
+            employer_cost, calculation_snapshot
        FROM payroll_slips
       WHERE id = ?
       LIMIT 1`,
@@ -626,6 +676,7 @@ export async function readPayrollRunState(
 			totalDeductions: nullableNumber(row.total_deductions),
 			netPay: nullableNumber(row.net_pay),
 			employerCost: nullableNumber(row.employer_cost),
+			calculationSnapshot: parseJsonObject(row.calculation_snapshot),
 		})),
 		rosters: rosterRows.map((row) => ({
 			runId: Number(row.run_id),
@@ -655,6 +706,327 @@ export async function readPayrollRunState(
 			payrollRunId: nullableInteger(row.payroll_run_id),
 		})),
 	};
+}
+
+/**
+ * Read one whole month's persisted run state for a roster of Employees:
+ * the run row (by id), every slip of those Employees (real generation or
+ * authored), its frozen rosters, salary-use rows, employer-cost allocations
+ * and audits. This is the mixed-roster companion to `readPayrollRunState`,
+ * which reads the single authored slip of the operations fixtures. When
+ * `month` (`YYYY-MM-01`) is given, slips and uses are scoped to that
+ * month so other months of the same Employees never pollute the counts.
+ */
+export async function readPayrollMonthState(
+	connection: Connection,
+	input: {
+		runId: number;
+		employeeIds: readonly number[];
+		month?: string;
+	}
+): Promise<PayrollRunState> {
+	if (input.employeeIds.length === 0) {
+		throw new Error('[payroll-operations] month state needs an employee.');
+	}
+	const placeholders = input.employeeIds.map(() => '?').join(', ');
+	const monthFilter = input.month ? ' AND month = ?' : '';
+	const monthParams = input.month ? [input.month] : [];
+	const [runRows] = await connection.execute<PayrollRunRow[]>(
+		`SELECT id, status, total_employees, total_gross, total_deductions,
+            total_net_pay, total_employer_contribution, finalized_by, finalized_at
+       FROM payroll_runs
+      WHERE id = ?
+      LIMIT 1`,
+		[input.runId]
+	);
+	const [slipRows] = await connection.execute<PayrollSlipRow[]>(
+		`SELECT id, employee_id, month, payment_status, payment_date,
+            payment_reference, total_earnings, total_deductions, net_pay,
+            employer_cost, calculation_snapshot
+       FROM payroll_slips
+      WHERE employee_id IN (${placeholders})${monthFilter}
+      ORDER BY employee_id, id`,
+		[...input.employeeIds, ...monthParams]
+	);
+	const [rosterRows] = await connection.execute<PayrollRosterRow[]>(
+		`SELECT run_id, month, version, frozen_by, members
+       FROM payroll_run_rosters
+      WHERE run_id = ? AND isDelete = 0
+      ORDER BY version`,
+		[input.runId]
+	);
+	const [useRows] = await connection.execute<PayrollUseRow[]>(
+		`SELECT employee_id, month, agreement_id, agreement_source, evidence
+       FROM employee_salary_payroll_use
+      WHERE employee_id IN (${placeholders})${monthFilter}
+      ORDER BY id`,
+		[...input.employeeIds, ...monthParams]
+	);
+	const slipIds = slipRows.map((row) => Number(row.id));
+	const allocationRows: PayrollAllocationRow[] = [];
+	if (slipIds.length > 0) {
+		const [rows] = await connection.execute<PayrollAllocationRow[]>(
+			`SELECT payroll_slip_id, version, recorded_employer_cost, pay_stream
+       FROM payroll_employee_allocations
+      WHERE payroll_slip_id IN (${slipIds.map(() => '?').join(', ')})
+      ORDER BY version, payroll_slip_id`,
+			slipIds
+		);
+		allocationRows.push(...rows);
+	}
+	const [auditRows] = await connection.execute<PayrollAuditRow[]>(
+		`SELECT entity_type, entity_id, action, employee_id, payroll_run_id
+       FROM payroll_audit_logs
+      WHERE payroll_run_id = ? OR employee_id IN (${placeholders})
+      ORDER BY id`,
+		[input.runId, ...input.employeeIds]
+	);
+
+	const run = runRows[0];
+	return {
+		run: run
+			? {
+					id: Number(run.id),
+					status: String(run.status),
+					totalEmployees: nullableInteger(run.total_employees),
+					totalGross: nullableNumber(run.total_gross),
+					totalDeductions: nullableNumber(run.total_deductions),
+					totalNetPay: nullableNumber(run.total_net_pay),
+					totalEmployerContribution: nullableNumber(
+						run.total_employer_contribution
+					),
+					finalizedBy: nullableInteger(run.finalized_by),
+					finalizedAt: textOrNull(run.finalized_at),
+				}
+			: null,
+		slips: slipRows.map((row) => ({
+			id: Number(row.id),
+			employeeId: Number(row.employee_id),
+			month: dateOnly(row.month),
+			paymentStatus: textOrNull(row.payment_status),
+			paymentDate: dateOnly(row.payment_date),
+			paymentReference: textOrNull(row.payment_reference),
+			totalEarnings: nullableNumber(row.total_earnings),
+			totalDeductions: nullableNumber(row.total_deductions),
+			netPay: nullableNumber(row.net_pay),
+			employerCost: nullableNumber(row.employer_cost),
+			calculationSnapshot: parseJsonObject(row.calculation_snapshot),
+		})),
+		rosters: rosterRows.map((row) => ({
+			runId: Number(row.run_id),
+			month: dateOnly(row.month),
+			version: Number(row.version),
+			frozenBy: nullableInteger(row.frozen_by),
+			members: parseRosterMembers(row.members),
+		})),
+		uses: useRows.map((row) => ({
+			employeeId: Number(row.employee_id),
+			month: dateOnly(row.month),
+			agreementId: nullableInteger(row.agreement_id),
+			agreementSource: textOrNull(row.agreement_source),
+			evidence: String(row.evidence),
+		})),
+		allocations: allocationRows.map((row) => ({
+			payrollSlipId: Number(row.payroll_slip_id),
+			version: Number(row.version),
+			recordedEmployerCost: Number(row.recorded_employer_cost),
+			payStream: String(row.pay_stream),
+		})),
+		audits: auditRows.map((row) => ({
+			entityType: String(row.entity_type),
+			entityId: Number(row.entity_id),
+			action: String(row.action),
+			employeeId: nullableInteger(row.employee_id),
+			payrollRunId: nullableInteger(row.payroll_run_id),
+		})),
+	};
+}
+
+/**
+ * Record explicit monthly Pay Basis terms on one Salary Profile directly
+ * (the input change HR makes in the Salary Profile workspace): the mixed
+ * roster journey resolves its CTC-only Employee this way, then generates
+ * the draft for real instead of seeding its slip.
+ */
+export async function setExplicitMonthlyTerms(
+	connection: Connection,
+	profileId: number,
+	monthlyEarnings: number
+): Promise<void> {
+	await connection.execute(
+		`UPDATE employee_salary_profile
+        SET pay_basis = 'monthly', monthly_earnings = ?, hourly_wage = NULL
+      WHERE id = ?`,
+		[monthlyEarnings, profileId]
+	);
+}
+
+/** One generation-ready hourly Employee bounded to a single fixture month. */
+export interface DeputationEmployeeFixture {
+	id: number;
+	code: string;
+	name: string;
+	profileId: number;
+	/** Delete every owned row, deployment evidence included. Idempotent. */
+	dispose(): Promise<void>;
+}
+
+/**
+ * Seed the fourth mixed-roster Employee for the deputation journey (#520):
+ * an hourly-basis Employee bounded to `monthDate` whose Salary Profile
+ * carries the generation fixture's explicit statutory evidence and TDS 0%,
+ * plus valid internal time evidence for every working day (ten hours on the
+ * first, so internal time alone would price far above the client hours).
+ * The profile also records an unrelated employer cost: deputation pricing
+ * must ignore it and price confirmed client hours at the hourly wage.
+ * Cleanup deletes by employee id, deployment/report rows first, and is
+ * safe after a partial seed.
+ */
+export async function seedDeputationEmployeeFixture(
+	connection: Connection,
+	namespace: string,
+	input: { monthDate: string; timeUserId: number; hourlyWage: number }
+): Promise<DeputationEmployeeFixture> {
+	const key = randomUUID().replaceAll('-', '').slice(0, 10);
+	const code = fitIdentifier(`E2E520-${key}`, 20);
+	const lastName = `Deputed-${key.slice(0, 6)}`;
+	const name = `E2E520 ${lastName}`;
+	const email =
+		`${fitIdentifier(`${namespace}-dep520-${key}`, 80).toLowerCase()}` +
+		'@e2e.invalid';
+	const [year, monthNumber] = input.monthDate
+		.slice(0, 7)
+		.split('-')
+		.map(Number);
+	const lastDay = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
+	const monthEnd = `${input.monthDate.slice(0, 7)}-${String(lastDay).padStart(2, '0')}`;
+	// Deliberately unrelated CTC: never a deputation pay source (#520).
+	const unrelatedEmployerCost = 876_543;
+
+	let employeeId: number | null = null;
+	try {
+		const [employeeResult] = await connection.execute<ResultSetHeader>(
+			`INSERT INTO employees (
+        employee_id, first_name, last_name, email, position, department,
+        hire_date, joining_date, exit_date, status, employee_type, grade,
+        designation, company_name, isDelete
+      ) VALUES (?, 'E2E520', ?, ?, 'Deputation Fixture', 'Payroll QA',
+                ?, ?, ?, 'active', 'Payroll', 'E2E', 'Deputation Fixture',
+                'Accent Techno Solutions Pvt Ltd', 0)`,
+			[code, lastName, email, input.monthDate, input.monthDate, monthEnd]
+		);
+		employeeId = Number(employeeResult.insertId);
+
+		const [profileResult] = await connection.execute<ResultSetHeader>(
+			`INSERT INTO employee_salary_profile (
+        employee_id, employer_cost, gross, gross_salary,
+        std_hours_per_day, std_working_days, da_year,
+        effective_from, effective_to, is_active, salary_type, pl_total,
+        pay_basis, monthly_earnings, hourly_wage,
+        pf_applicable, esic_applicable, pt_applicable, mlwf_applicable,
+        retention_applicable, insurance_applicable, bonus_applicable,
+        incentive_applicable, tds_percentage, is_manual_override,
+        employment_state, employee_gender, date_of_birth, eps_member,
+        contribute_on_actual_pf_wage, is_person_with_disability,
+        lwf_exempted, pt_exempted,
+        cancelled_at, cancelled_by, cancelled_reason
+      ) VALUES (?, ?, ?, ?, 8.0, 26, ?, ?, ?, 1, 'hourly', 21, 'hourly', NULL, ?, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL)`,
+			[
+				employeeId,
+				unrelatedEmployerCost,
+				unrelatedEmployerCost,
+				unrelatedEmployerCost,
+				year,
+				input.monthDate,
+				monthEnd,
+				input.hourlyWage,
+				GENERATION_STATUTORY_EVIDENCE.employment_state,
+				GENERATION_STATUTORY_EVIDENCE.employee_gender,
+				GENERATION_STATUTORY_EVIDENCE.date_of_birth,
+				GENERATION_STATUTORY_EVIDENCE.eps_member,
+				GENERATION_STATUTORY_EVIDENCE.contribute_on_actual_pf_wage,
+				GENERATION_STATUTORY_EVIDENCE.is_person_with_disability,
+				GENERATION_STATUTORY_EVIDENCE.lwf_exempted,
+				GENERATION_STATUTORY_EVIDENCE.pt_exempted,
+			]
+		);
+		const profileId = Number(profileResult.insertId);
+
+		const firstWorkingDay = fixtureWorkingDays(input.monthDate)[0];
+		const workingDays = await seedPayrollTimeEvidence(connection, {
+			employeeId,
+			userId: input.timeUserId,
+			monthDate: input.monthDate,
+			minutesByDate: firstWorkingDay
+				? new Map([[firstWorkingDay, 600]])
+				: undefined,
+		});
+		if (workingDays.length === 0) {
+			throw new Error(
+				'[payroll-operations] deputation employee has no working days.'
+			);
+		}
+		await seedTaxOpening(connection, {
+			employeeId,
+			userId: input.timeUserId,
+			monthDate: input.monthDate,
+		});
+
+		const ownedEmployeeId = employeeId;
+		let disposed = false;
+		return {
+			id: ownedEmployeeId,
+			code,
+			name,
+			profileId,
+			async dispose(): Promise<void> {
+				if (disposed) return;
+				await disposeDeputationEmployee(connection, ownedEmployeeId);
+				disposed = true;
+			},
+		};
+	} catch (error) {
+		if (employeeId !== null) {
+			await disposeDeputationEmployee(connection, employeeId).catch(
+				() => undefined
+			);
+		}
+		throw error;
+	}
+}
+
+async function disposeDeputationEmployee(
+	connection: Connection,
+	employeeId: number
+): Promise<void> {
+	await connection.beginTransaction();
+	try {
+		for (const table of [
+			'client_billing_close_lines',
+			'client_billing_rates',
+			'client_deployment_reports',
+			'client_deployments',
+			'payroll_audit_logs',
+			'payroll_adjustments',
+			'payroll_tax_openings',
+			'employee_salary_payroll_use',
+			'payroll_slips',
+			'payroll_time_reviews',
+			'user_activity_assignments',
+			'employee_attendance',
+			'employee_salary_profile',
+			'employee_salary_timelines',
+			'employees',
+		]) {
+			await connection.execute(`DELETE FROM ${table} WHERE employee_id = ?`, [
+				employeeId,
+			]);
+		}
+		await connection.commit();
+	} catch (error) {
+		await connection.rollback().catch(() => undefined);
+		throw error;
+	}
 }
 
 /**
@@ -750,9 +1122,10 @@ async function allocateMonth(
 	connection: Connection,
 	namespace: string,
 	status: 'draft' | 'finalized',
-	finalizedBy: number | null
+	finalizedBy: number | null,
+	months?: readonly number[]
 ): Promise<MonthSlot> {
-	const slots = fixtureMonthSlots(namespace);
+	const slots = fixtureMonthSlots(namespace, months);
 	const totals =
 		status === 'finalized'
 			? {
@@ -799,7 +1172,8 @@ async function seedEmployee(
 	connection: Connection,
 	namespace: string,
 	slot: MonthSlot,
-	owned: PayrollOwnedRows
+	owned: PayrollOwnedRows,
+	timeUserId: number | null = null
 ): Promise<PayrollOperationsEmployee> {
 	const key = sha256(namespace).slice(0, 8);
 	const employeeCode = fitIdentifier(`${EMPLOYEE_CODE_PREFIX}-${key}`, 20);
@@ -847,9 +1221,12 @@ async function seedEmployee(
         call_allowance, other_allowances, pf_employee, esic_employee,
         pf_employer, esic_employer, total_earnings, total_deductions,
         net_pay, employer_cost, pt, mlwf, retention, bonus, incentive,
-        std_hours_per_day, std_working_days, da_year
+        std_hours_per_day, std_working_days, da_year,
+        pay_basis, monthly_earnings, hourly_wage,
+        tds_percentage
       ) VALUES (?, ?, ?, ?, ?, 1, 'monthly', ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 8.0, 26, ?)`,
+                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 8.0, 26, ?,
+                'monthly', ?, NULL, 0)`,
 		[
 			employeeId,
 			money.contractualGross,
@@ -877,10 +1254,19 @@ async function seedEmployee(
 			money.bonus,
 			money.incentive,
 			slot.year,
+			money.monthlyEarnings,
 		]
 	);
 	const salaryProfileId = Number(profileResult.insertId);
 	owned.salaryProfileId = salaryProfileId;
+
+	if (timeUserId !== null) {
+		await seedPayrollTimeEvidence(connection, {
+			employeeId,
+			userId: timeUserId,
+			monthDate: slot.monthDate,
+		});
+	}
 
 	return {
 		employeeId,
@@ -896,6 +1282,164 @@ async function seedEmployee(
 	};
 }
 
+/**
+ * Version-1 snapshot for every seeded slip (#510). Totals mirror the
+ * authored money columns; the time fingerprint comes from the production
+ * time loader over the seeded evidence, so readiness reads a seeded draft
+ * as current until its terms or time actually change, and a seeded
+ * finalized or paid slip carries the snapshot generation would have kept.
+ */
+async function authoredSnapshot(
+	connection: Connection,
+	slot: MonthSlot,
+	employee: PayrollOperationsEmployee
+): Promise<Record<string, unknown>> {
+	const money = PAYROLL_OPERATIONS_MONEY;
+	const time = await loadPayrollTime(
+		employee.employeeId,
+		slot.monthDate.slice(0, 7),
+		connection as unknown as PayrollTimeExecutor
+	);
+	const fingerprint = payrollTimeFingerprint(
+		time.days as unknown as Record<string, unknown>[],
+		{
+			month: slot.monthDate,
+			employmentStart: slot.monthDate,
+			employmentEnd: null,
+		}
+	);
+	// Current-evidence fingerprints (#511/#512), computed with the
+	// production helpers over the recorded profile row: without the
+	// statutory-evidence block (or with a stale tax fingerprint) the
+	// readiness/finalize stale check flags this authored draft
+	// `statutory_changed`/`income_tax_changed` even though nothing changed.
+	const [profileRows] = await connection.execute<RowDataPacket[]>(
+		'SELECT * FROM employee_salary_profile WHERE id = ? LIMIT 1',
+		[employee.salaryProfileId]
+	);
+	const profileRow = (profileRows[0] ?? {}) as Record<string, unknown>;
+	const statutoryEvidence = statutoryEvidenceOf(profileRow);
+	return {
+		version: 1,
+		month: slot.monthDate,
+		employee_id: employee.employeeId,
+		pay_basis: 'monthly',
+		salary_profile: {
+			id: employee.salaryProfileId,
+			source: 'employee_salary_profile',
+			effective_from: slot.monthDate,
+			effective_to: slot.monthEnd,
+		},
+		pay_terms: {
+			pay_basis: 'monthly',
+			monthly_earnings: money.monthlyEarnings,
+			hourly_wage: null,
+			legacy: false,
+			complete: true,
+			missing_fields: [],
+			conflicting_fields: [],
+		},
+		employment: {
+			start: slot.monthDate,
+			end: null,
+			clip_start: slot.monthDate,
+			clip_end: slot.monthEnd,
+		},
+		monthly_preview: null,
+		overtime_preview: null,
+		time_evidence: {
+			fingerprint,
+			days: time.days.map((day) => ({
+				date: day.date,
+				source: day.source,
+				minutes: day.minutes,
+				candidate_minutes: day.candidate_minutes,
+				confirmation_state: day.confirmation_state,
+				blocker_code: day.blocker?.code ?? null,
+				input_fingerprint: day.input_fingerprint,
+			})),
+		},
+		allowances: [],
+		recoveries: [],
+		statutory: {
+			pf_employee: money.pfEmployee,
+			esic_employee: money.esicEmployee,
+			pt: money.pt,
+			mlwf: money.mlwf,
+			retention: money.retention,
+			lwf: money.lwf,
+			pf_employer: money.pfEmployer,
+			esic_employer: money.esicEmployer,
+			mlwf_employer: money.mlwfEmployer,
+			insurance: money.insurance,
+			gratuity: money.gratuity,
+			pf_admin: money.pfAdmin,
+			edli: money.edli,
+		},
+		statutory_evidence: {
+			...statutoryEvidence,
+			fingerprint: statutoryEvidenceFingerprint(statutoryEvidence),
+			pf: null,
+			esic: null,
+			pt: null,
+			lwf: null,
+		},
+		income_tax: {
+			tds: money.tds,
+			tds_percentage: 0,
+			method: 'percentage',
+			evidence_fingerprint: incomeTaxEvidenceFingerprint({
+				month: slot.monthDate,
+				profile: profileRow,
+				salaryType: 'monthly',
+			}),
+		},
+		adjustments: [],
+		earnings: {
+			monthly_earnings_prorated: money.monthlyEarnings,
+			hourly_regular_amount: null,
+			hourly_overtime_amount: null,
+			hourly_total_amount: null,
+			overtime_amount: 0,
+			bonus: money.bonus,
+			incentive: money.incentive,
+			other_allowances: money.otherAllowances,
+		},
+		deductions: {
+			pf_employee: money.pfEmployee,
+			esic_employee: money.esicEmployee,
+			pt: money.pt,
+			mlwf: money.mlwf,
+			retention: money.retention,
+			lwf: money.lwf,
+			tds: money.tds,
+			other_deductions: money.otherDeductions,
+			loan_recovery: 0,
+			advance_deduction: 0,
+			total_deductions: money.totalDeductions,
+		},
+		employer_contributions: {
+			pf_employer: money.pfEmployer,
+			esic_employer: money.esicEmployer,
+			mlwf_employer: money.mlwfEmployer,
+			insurance: money.insurance,
+			gratuity: money.gratuity,
+			pf_admin: money.pfAdmin,
+			edli: money.edli,
+			total_employer_contributions: money.totalEmployerContributions,
+		},
+		totals: {
+			gross: money.totalEarnings,
+			total_earnings: money.totalEarnings,
+			total_deductions: money.totalDeductions,
+			net_pay: money.netPay,
+			total_employer_contributions: money.totalEmployerContributions,
+			employer_cost: money.employerCost,
+			adjustment_amount: 0,
+		},
+	};
+}
+
 async function seedSlip(
 	connection: Connection,
 	namespace: string,
@@ -904,7 +1448,8 @@ async function seedSlip(
 	payment: {
 		paymentStatus: 'pending' | 'paid';
 		paymentDate: string | null;
-	}
+	},
+	calculationSnapshot: Record<string, unknown> | null = null
 ): Promise<PayrollOperationsSlip> {
 	const money = PAYROLL_OPERATIONS_MONEY;
 	const [result] = await connection.execute<ResultSetHeader>(
@@ -918,10 +1463,11 @@ async function seedSlip(
         total_employer_contributions, employer_cost, standard_working_days,
         days_present, days_absent, days_leave, payable_days, lop_days,
         lop_deduction, overtime_hours, full_month_gross, pl_total, pl_used,
-        pl_balance, payment_status, payment_date, payment_reference, remarks
+        pl_balance, payment_status, payment_date, payment_reference, remarks,
+        calculation_snapshot
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                 ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		[
 			slot.monthDate,
 			employeeId,
@@ -976,6 +1522,7 @@ async function seedSlip(
 			payment.paymentDate,
 			null,
 			`${RUN_REMARK_PREFIX} ${namespace} disposable fixture`,
+			calculationSnapshot === null ? null : JSON.stringify(calculationSnapshot),
 		]
 	);
 	const slipId = Number(result.insertId);
@@ -1073,6 +1620,18 @@ async function cleanupPayrollRows(
 		await deleteOwnedAudits(connection, owned);
 
 		if (owned.employeeId !== null) {
+			await connection.execute(
+				'DELETE FROM payroll_time_reviews WHERE employee_id = ?',
+				[owned.employeeId]
+			);
+			await connection.execute(
+				'DELETE FROM user_activity_assignments WHERE employee_id = ?',
+				[owned.employeeId]
+			);
+			await connection.execute(
+				'DELETE FROM employee_attendance WHERE employee_id = ?',
+				[owned.employeeId]
+			);
 			await connection.execute(
 				'DELETE FROM employee_salary_payroll_use WHERE employee_id = ?',
 				[owned.employeeId]
@@ -1190,10 +1749,13 @@ async function cleanupOwnedRates(
 
 /* ── date and small helpers ────────────────────────────────────────── */
 
-function fixtureMonthSlots(namespace: string): MonthSlot[] {
+function fixtureMonthSlots(
+	namespace: string,
+	months: readonly number[] = FIXTURE_MONTHS
+): MonthSlot[] {
 	const all: Array<{ year: number; monthNumber: number }> = [];
 	for (const year of FIXTURE_YEARS) {
-		for (const monthNumber of FIXTURE_MONTHS) {
+		for (const monthNumber of months) {
 			all.push({ year, monthNumber });
 		}
 	}
@@ -1228,6 +1790,22 @@ function daysInMonth(year: number, month: number): number {
 	return [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][
 		month - 1
 	];
+}
+
+function parseJsonObject(value: unknown): Record<string, unknown> | null {
+	if (value === null || value === undefined) return null;
+	let parsed: unknown = value;
+	if (typeof value === 'string') {
+		try {
+			parsed = JSON.parse(value);
+		} catch {
+			return null;
+		}
+	}
+	if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+		return null;
+	}
+	return parsed as Record<string, unknown>;
 }
 
 function parseRosterMembers(value: unknown): PayrollStoredRosterMember[] {

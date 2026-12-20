@@ -4,13 +4,14 @@ import { payrollAuditRows } from '../../audit-rows';
 
 const mocks = vi.hoisted(() => ({
 	mockDbConnect: vi.fn(),
+	mockWithTransaction: vi.fn(),
 	mockEnsurePermission: vi.fn(),
 	mockExecute: vi.fn(),
 }));
 
 vi.mock('@/utils/database', () => ({
 	dbConnect: mocks.mockDbConnect,
-	withTransaction: vi.fn(),
+	withTransaction: mocks.mockWithTransaction,
 }));
 vi.mock('@/utils/api-permissions', () => ({
 	ensurePermission: mocks.mockEnsurePermission,
@@ -45,6 +46,23 @@ const slip = (overrides: Record<string, unknown>) => ({
 	...overrides,
 });
 
+/** The deputation stamp generation froze into the slip's snapshot (#520). */
+const DEPUTATION = {
+	deployment_id: 3,
+	project_id: 9,
+	report_id: 501,
+	report_fingerprint: 'fp-2026-08',
+	confirmed_hours: 160,
+	work_month: '2026-08-01',
+};
+
+/** A deputation slip of the month (stamp present, whatever its hours). */
+const deputationSlip = (overrides: Record<string, unknown>) =>
+	slip({
+		calculation_snapshot: { deputation: { ...DEPUTATION } },
+		...overrides,
+	});
+
 const jsonRequest = (body: unknown) =>
 	new Request('http://localhost/api/payroll/runs/mark-paid', {
 		method: 'POST',
@@ -77,6 +95,11 @@ describe('payroll mark-paid API — bulk payment for a finalized month (issue #2
 			execute: mocks.mockExecute,
 			release: vi.fn(),
 		});
+		// The batch runs in one transaction on the pooled connection (#514).
+		mocks.mockWithTransaction.mockImplementation(
+			async (fn: (db: unknown) => Promise<unknown>) =>
+				fn(await mocks.mockDbConnect())
+		);
 		mocks.mockExecute.mockResolvedValue([[], undefined]);
 		// The performer the audit entries are attributed to.
 		mocks.mockEnsurePermission.mockResolvedValue({
@@ -119,6 +142,10 @@ describe('payroll mark-paid API — bulk payment for a finalized month (issue #2
 				execute: mocks.mockExecute,
 				release: vi.fn(),
 			});
+			mocks.mockWithTransaction.mockImplementation(
+				async (fn: (db: unknown) => Promise<unknown>) =>
+					fn(await mocks.mockDbConnect())
+			);
 			mocks.mockEnsurePermission.mockResolvedValue({
 				authorized: true,
 				user: { id: 5, is_super_admin: true },
@@ -161,6 +188,21 @@ describe('payroll mark-paid API — bulk payment for a finalized month (issue #2
 		expect(auditRows()).toHaveLength(0);
 	});
 
+	it('locks the run row inside the payment transaction (#514)', async () => {
+		monthOf(FINALIZED_RUN, [slip({})]);
+
+		const res = await POST(
+			jsonRequest({ month: '2026-08-01', payment_date: '2026-08-31' })
+		);
+
+		expect(res.status).toBe(200);
+		expect(mocks.mockWithTransaction).toHaveBeenCalledTimes(1);
+		const runLookup = statements().find((sql) =>
+			sql.includes('FROM payroll_runs')
+		);
+		expect(runLookup).toContain('FOR UPDATE');
+	});
+
 	it('marks every slip of the month paid in one action, auditing each one', async () => {
 		monthOf(FINALIZED_RUN, [
 			slip({ id: 1, employee_id: 11, payment_status: 'pending' }),
@@ -183,15 +225,19 @@ describe('payroll mark-paid API — bulk payment for a finalized month (issue #2
 			already_paid: 0,
 			total_slips: 2,
 			is_paid: true,
+			deputation_skipped: 0,
 		});
 
 		// One write for the whole batch, scoped to the month (both Employee Type
-		// streams — a run pays both), carrying the batch date and reference.
+		// streams — a run pays both) and to the eligible slip ids, carrying
+		// the batch date and reference.
 		expect(updates()).toHaveLength(1);
 		expect(updates()[0][1]).toEqual([
 			'2026-08-31',
 			'NEFT-BATCH-42',
 			'2026-08-01',
+			1,
+			2,
 		]);
 
 		// One entry per slip, so a batch is still traceable slip by slip.
@@ -221,18 +267,18 @@ describe('payroll mark-paid API — bulk payment for a finalized month (issue #2
 		expect(res.status).toBe(200);
 		// The statement's COALESCE is what turns this null into "leave the
 		// column alone"; binding anything else would wipe recorded references.
-		expect(updates()[0][1]).toEqual(['2026-08-31', null, '2026-08-01']);
+		expect(updates()[0][1]).toEqual(['2026-08-31', null, '2026-08-01', 1]);
 	});
 
-	it('leaves a slip already paid on that date alone', async () => {
+	it('skips earlier payments even with a different batch date and reference', async () => {
 		monthOf(FINALIZED_RUN, [
 			slip({ id: 1, employee_id: 11, payment_status: 'pending' }),
 			slip({
 				id: 2,
 				employee_id: 12,
 				payment_status: 'paid',
-				payment_date: '2026-08-31',
-				payment_reference: 'NEFT-BATCH-42',
+				payment_date: '2026-08-15',
+				payment_reference: 'INDIVIDUAL-12',
 			}),
 		]);
 
@@ -251,15 +297,14 @@ describe('payroll mark-paid API — bulk payment for a finalized month (issue #2
 			already_paid: 1,
 			total_slips: 2,
 			is_paid: true,
+			deputation_skipped: 0,
 		});
-		// Re-running the batch must not manufacture history for a slip that was
-		// already paid on that date.
 		const audits = auditRows();
 		expect(audits).toHaveLength(1);
 		expect(audits[0].entityId).toBe(1);
 	});
 
-	it('corrects the date of a slip that is paid on a different day', async () => {
+	it('does not rewrite or audit a fully paid month on a different date', async () => {
 		monthOf(FINALIZED_RUN, [
 			slip({
 				id: 2,
@@ -275,11 +320,14 @@ describe('payroll mark-paid API — bulk payment for a finalized month (issue #2
 
 		expect(res.status).toBe(200);
 		const body = await res.json();
-		expect(body.data.updated).toBe(1);
-		const audits = auditRows();
-		expect(audits).toHaveLength(1);
-		// The pre-write row is what the entry displaced, not what the caller said.
-		expect(audits[0].oldValues).toMatchObject({ payment_date: '2026-08-15' });
+		expect(body.data).toMatchObject({
+			updated: 0,
+			already_paid: 1,
+			is_paid: true,
+		});
+		expect(body.message).not.toContain('2026-08-31');
+		expect(updates()).toHaveLength(0);
+		expect(auditRows()).toHaveLength(0);
 	});
 
 	it('refuses when the run stops being finalized before the write lands', async () => {
@@ -312,6 +360,7 @@ describe('payroll mark-paid API — bulk payment for a finalized month (issue #2
 			already_paid: 0,
 			total_slips: 0,
 			is_paid: false,
+			deputation_skipped: 0,
 		});
 		expect(updates()).toHaveLength(0);
 		expect(auditRows()).toHaveLength(0);
@@ -328,5 +377,210 @@ describe('payroll mark-paid API — bulk payment for a finalized month (issue #2
 		// '2026-08' would never match payroll_slips.month (a DATE), so the route
 		// must compare the normalised first of the month.
 		expect(updates()[0][1]).toContain('2026-08-01');
+	});
+
+	it('never pays a deputation slip through the regular batch (#520)', async () => {
+		monthOf(FINALIZED_RUN, [
+			slip({ id: 1, employee_id: 11, payment_status: 'pending' }),
+			deputationSlip({ id: 2, employee_id: 12, payment_status: 'pending' }),
+		]);
+
+		const res = await POST(
+			jsonRequest({
+				month: '2026-08-01',
+				payment_date: '2026-08-31',
+				payment_reference: 'NEFT-BATCH-42',
+			})
+		);
+
+		expect(res.status).toBe(200);
+		const body = await res.json();
+		// Only the regular slip changed; the run is not paid while the
+		// deputation slip still awaits its separate payout.
+		expect(body.data).toEqual({
+			updated: 1,
+			already_paid: 0,
+			total_slips: 2,
+			is_paid: false,
+			deputation_skipped: 1,
+		});
+		expect(body.message).toContain('marked paid on 2026-08-31');
+		expect(body.message).toContain('deputation');
+		// The write is scoped to the regular slip's id alone, and only that
+		// slip is audited: the deputation slip was never touched.
+		expect(updates()).toHaveLength(1);
+		expect(updates()[0][1]).toEqual([
+			'2026-08-31',
+			'NEFT-BATCH-42',
+			'2026-08-01',
+			1,
+		]);
+		const audits = auditRows();
+		expect(audits).toHaveLength(1);
+		expect(audits[0].entityId).toBe(1);
+	});
+
+	it('skips a confirmed-zero deputation slip exactly like a positive one (#520)', async () => {
+		monthOf(FINALIZED_RUN, [
+			slip({ id: 1, employee_id: 11, payment_status: 'processed' }),
+			deputationSlip({
+				id: 2,
+				employee_id: 12,
+				payment_status: 'pending',
+				calculation_snapshot: {
+					deputation: { ...DEPUTATION, confirmed_hours: 0 },
+				},
+			}),
+			// The same stamp arriving as a JSON string (a text column) is
+			// still deputation provenance, not a regular slip.
+			deputationSlip({
+				id: 3,
+				employee_id: 13,
+				payment_status: 'hold',
+				calculation_snapshot: JSON.stringify({
+					deputation: { ...DEPUTATION, confirmed_hours: 0 },
+				}),
+			}),
+		]);
+
+		const res = await POST(
+			jsonRequest({ month: '2026-08-01', payment_date: '2026-08-31' })
+		);
+
+		expect(res.status).toBe(200);
+		const body = await res.json();
+		expect(body.data).toEqual({
+			updated: 1,
+			already_paid: 0,
+			total_slips: 3,
+			is_paid: false,
+			deputation_skipped: 2,
+		});
+		expect(updates()[0][1]).not.toContain(2);
+		expect(updates()[0][1]).not.toContain(3);
+		expect(auditRows().map((audit) => audit.entityId)).toEqual([1]);
+	});
+
+	it('reports partly-unpaid when every regular slip is paid but a deputation slip is not (#520)', async () => {
+		monthOf(FINALIZED_RUN, [
+			slip({
+				id: 1,
+				employee_id: 11,
+				payment_status: 'paid',
+				payment_date: '2026-08-15',
+				payment_reference: 'INDIVIDUAL-11',
+			}),
+			slip({ id: 2, employee_id: 12, payment_status: 'pending' }),
+			deputationSlip({ id: 3, employee_id: 13, payment_status: 'pending' }),
+		]);
+
+		const res = await POST(
+			jsonRequest({ month: '2026-08-01', payment_date: '2026-08-31' })
+		);
+
+		expect(res.status).toBe(200);
+		const body = await res.json();
+		// Every regular slip is now paid, but the run as a whole is not:
+		// the deputation slip was left for its separate payout.
+		expect(body.data).toEqual({
+			updated: 1,
+			already_paid: 1,
+			total_slips: 3,
+			is_paid: false,
+			deputation_skipped: 1,
+		});
+	});
+
+	it('says no regular slip is outstanding when only deputation slips remain (#520)', async () => {
+		monthOf(FINALIZED_RUN, [
+			slip({
+				id: 1,
+				employee_id: 11,
+				payment_status: 'paid',
+				payment_date: '2026-08-15',
+			}),
+			deputationSlip({ id: 2, employee_id: 12, payment_status: 'pending' }),
+		]);
+
+		const res = await POST(
+			jsonRequest({ month: '2026-08-01', payment_date: '2026-08-31' })
+		);
+
+		expect(res.status).toBe(200);
+		const body = await res.json();
+		expect(body.data).toEqual({
+			updated: 0,
+			already_paid: 1,
+			total_slips: 2,
+			is_paid: false,
+			deputation_skipped: 1,
+		});
+		// The no-eligible case must not claim the whole month was already
+		// paid, and must not write or audit anything.
+		expect(body.message).toMatch(/No regular Payroll Slips/);
+		expect(body.message).not.toContain('Every Payroll Slip');
+		expect(body.message).not.toContain('2026-08-31');
+		expect(updates()).toHaveLength(0);
+		expect(auditRows()).toHaveLength(0);
+	});
+
+	it('reports the run paid once deputation slips were paid through their own payout (#520)', async () => {
+		monthOf(FINALIZED_RUN, [
+			slip({ id: 1, employee_id: 11, payment_status: 'pending' }),
+			deputationSlip({
+				id: 2,
+				employee_id: 12,
+				payment_status: 'paid',
+				payment_date: '2026-09-10',
+				payment_reference: 'DEP-PAYOUT-12',
+			}),
+		]);
+
+		const res = await POST(
+			jsonRequest({ month: '2026-08-01', payment_date: '2026-08-31' })
+		);
+
+		expect(res.status).toBe(200);
+		const body = await res.json();
+		expect(body.data).toEqual({
+			updated: 1,
+			already_paid: 1,
+			total_slips: 2,
+			is_paid: true,
+			deputation_skipped: 0,
+		});
+		expect(auditRows().map((audit) => audit.entityId)).toEqual([1]);
+	});
+
+	it('still pays legacy slips recorded before deputation stamps existed (#520)', async () => {
+		monthOf(FINALIZED_RUN, [
+			slip({
+				id: 1,
+				employee_id: 11,
+				payment_status: 'pending',
+				calculation_snapshot: null,
+			}),
+			slip({
+				id: 2,
+				employee_id: 12,
+				payment_status: 'pending',
+				calculation_snapshot: { version: 1, pay_terms: { basis: 'monthly' } },
+			}),
+		]);
+
+		const res = await POST(
+			jsonRequest({ month: '2026-08-01', payment_date: '2026-08-31' })
+		);
+
+		expect(res.status).toBe(200);
+		const body = await res.json();
+		expect(body.data).toEqual({
+			updated: 2,
+			already_paid: 0,
+			total_slips: 2,
+			is_paid: true,
+			deputation_skipped: 0,
+		});
+		expect(auditRows().map((audit) => audit.entityId)).toEqual([1, 2]);
 	});
 });

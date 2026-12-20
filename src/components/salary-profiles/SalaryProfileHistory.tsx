@@ -1,6 +1,7 @@
 'use client';
 
 import type { ReactNode } from 'react';
+import { AlertTriangle } from 'lucide-react';
 import { cn } from '@/lib/cn';
 import { formatCurrency } from '@/lib/format';
 import type {
@@ -8,10 +9,15 @@ import type {
 	SalaryTimelineDto,
 } from '@/lib/salary-profile-commands';
 import {
+	PAY_TERM_FIELD_LABELS,
 	agreementKey,
 	blockerExplanations,
 	displayDate,
+	displayMonth,
 	formatPeriod,
+	payBasisLabel,
+	revisionStartFor,
+	payTermMissingActions,
 	salaryTypeLabel,
 } from '@/components/salary-profiles/salary-profile-form';
 
@@ -74,6 +80,124 @@ function CtcValue({ agreement }: { agreement: SalaryTimelineAgreementDto }) {
 				<Badge tone="bg-amber-50 text-amber-900">From {legacySource}</Badge>
 			)}
 		</span>
+	);
+}
+
+function PayTermsValue({
+	agreement,
+}: {
+	agreement: SalaryTimelineAgreementDto;
+}) {
+	const terms = agreement.pay_terms;
+	if (terms === undefined) return null;
+	if (terms.complete) {
+		const basisAmount =
+			terms.pay_basis === 'monthly' && terms.monthly_earnings !== null
+				? `${formatCurrency(terms.monthly_earnings)} monthly earnings`
+				: terms.pay_basis === 'hourly' && terms.hourly_wage !== null
+					? `${formatCurrency(terms.hourly_wage)} hourly wage`
+					: payBasisLabel(terms.pay_basis);
+		return <p className="text-sm text-muted-foreground">{basisAmount}</p>;
+	}
+	const cancelled = agreement.classification === 'cancelled';
+	if (cancelled) return null;
+	const nextStep = agreement.actions.includes('correct')
+		? 'Correct this agreement to add it.'
+		: 'Add it in a new Salary Revision.';
+	const missingActions = payTermMissingActions(agreement).filter(
+		({ field }) =>
+			!(agreement.classification === 'current' && field === 'pay_basis')
+	);
+	if (missingActions.length === 0 && terms.conflicting_fields.length === 0) {
+		return null;
+	}
+	return (
+		<div className="space-y-0.5">
+			{missingActions.map(({ field, label, action }) => (
+				<p key={field} className="text-xs font-medium text-amber-900">
+					Missing: {label} — {action} {nextStep}
+				</p>
+			))}
+			{terms.conflicting_fields.length > 0 && (
+				<p className="text-xs font-medium text-amber-900">
+					Conflicting:{' '}
+					{terms.conflicting_fields
+						.map((field) => PAY_TERM_FIELD_LABELS[field])
+						.join(', ')}{' '}
+					— correct the agreement terms. {nextStep}
+				</p>
+			)}
+		</div>
+	);
+}
+
+function PayBasisBlockedCallout({
+	agreement,
+	busy,
+	canCorrect,
+	canRevise,
+	revisionStart,
+	onCorrect,
+	onRevise,
+}: {
+	agreement: SalaryTimelineAgreementDto;
+	busy: boolean;
+	canCorrect: boolean;
+	canRevise: boolean;
+	revisionStart: string | null;
+	onCorrect: (agreement: SalaryTimelineAgreementDto) => void;
+	onRevise: (agreement: SalaryTimelineAgreementDto) => void;
+}) {
+	const needsRevision = !canCorrect && canRevise;
+	const addPayTerms = () => {
+		if (canCorrect) {
+			onCorrect(agreement);
+		} else if (canRevise) {
+			onRevise(agreement);
+		} else {
+			return;
+		}
+		window.requestAnimationFrame(() => {
+			document.getElementById('salary-pay-basis')?.focus();
+		});
+	};
+
+	return (
+		<div className="mb-3 flex flex-wrap items-center gap-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-3 dark:border-amber-700 dark:bg-amber-950">
+			<AlertTriangle
+				aria-hidden="true"
+				className="h-5 w-5 shrink-0 text-amber-700 dark:text-amber-300"
+			/>
+			<div className="min-w-0 flex-1">
+				<p className="text-base font-bold text-amber-950 dark:text-amber-100">
+					Payroll blocked — Pay Basis missing
+				</p>
+				{needsRevision ? (
+					<p className="text-sm text-amber-900 dark:text-amber-200">
+						This agreement is already used by payroll and cannot be edited. Add
+						Monthly earnings or Hourly wage in a new Salary Revision
+						{revisionStart ? ` starting ${displayMonth(revisionStart)}` : ''}.
+					</p>
+				) : (
+					<p className="text-sm text-amber-900 dark:text-amber-200">
+						Choose Monthly earnings or Hourly wage.
+					</p>
+				)}
+			</div>
+			{(canCorrect || canRevise) && (
+				<button
+					type="button"
+					disabled={busy}
+					onClick={addPayTerms}
+					className={cn(
+						ACTION_BUTTON_CLASS,
+						'bg-primary px-4 text-sm text-primary-foreground hover:bg-primary/90'
+					)}
+				>
+					{needsRevision ? 'Add pay terms in new Revision' : 'Add pay terms'}
+				</button>
+			)}
+		</div>
 	);
 }
 
@@ -162,11 +286,38 @@ export function SalaryProfileHistory({
 											canUpdate && agreement.actions.includes('revise');
 										const canCancel =
 											canDelete && agreement.actions.includes('cancel');
+										const payTerms = agreement.pay_terms;
+										const missingPayBasis =
+											current &&
+											payTerms !== undefined &&
+											!payTerms.complete &&
+											payTerms.missing_fields.includes('pay_basis');
 										return (
 											<li
 												key={agreementKey(agreement)}
-												className={cn('min-w-0 py-4', current && 'px-3 sm:px-4')}
+												className={cn(
+													'min-w-0 py-4',
+													current && 'px-3 sm:px-4'
+												)}
 											>
+												{missingPayBasis && (
+													<PayBasisBlockedCallout
+														agreement={agreement}
+														busy={busy}
+														canCorrect={canCorrect}
+														canRevise={canRevise}
+														revisionStart={
+															!canCorrect && canRevise
+																? revisionStartFor(
+																		agreement,
+																		timeline.server_date
+																	)
+																: null
+														}
+														onCorrect={onCorrect}
+														onRevise={onRevise}
+													/>
+												)}
 												<div className="flex min-w-0 flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
 													<div className="min-w-0 space-y-1.5">
 														<div className="flex flex-wrap items-center gap-2">
@@ -216,6 +367,7 @@ export function SalaryProfileHistory({
 														</div>
 
 														<CtcValue agreement={agreement} />
+														<PayTermsValue agreement={agreement} />
 														<p className="text-sm text-muted-foreground">
 															{cancelled && !agreement.effective_to
 																? `Planned start: ${displayDate(agreement.effective_from)}`

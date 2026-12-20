@@ -1,6 +1,11 @@
 export { runSalaryCommand } from './commands';
 export { readSalaryTimeline } from './timeline-read';
 export type {
+	SalaryPayBasis,
+	SalaryPayTermField,
+	SalaryPayTerms,
+} from '@/lib/salary-pay-terms';
+export type {
 	SalaryAction,
 	SalaryActionBlocker,
 	SalaryCommandContext,

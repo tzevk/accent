@@ -37,7 +37,9 @@ test.afterEach(async () => {
 // plus another Employee's logged hours in the same previous month.
 // Action: Open My Timesheet and select the previous offered month.
 // Proof: The previous month's grid shows only this Employee's project and
-// authored hours, not the other Employee's.
+// authored hours, not the other Employee's, and its Regular Hours,
+// Overtime Hours and Total Daily Man-Hours summary rows reconcile those
+// authored entries to the Total Monthly Hours row below them.
 test('linked employee selects a different month and sees only their logged hours', async ({
 	page,
 	db,
@@ -93,6 +95,27 @@ test('linked employee selects a different month and sees only their logged hours
 		await expect(cells.nth(3 + entry.day - 1)).toHaveText(entry.clock);
 	}
 	await expect(cells.last()).toHaveText(seeded.target.totalClock);
+	// Every seeded target day is within the standard working day, so the
+	// regular row and the Total Daily Man-Hours row carry the same day
+	// clocks, overtime stays blank, and both elapsed totals (and the
+	// Total Monthly Hours row below them) are the authored month total.
+	const targetDays = new Map(
+		seeded.target.entries.map((entry) => [entry.day, entry.clock])
+	);
+	await expectTimesheetHourRow(
+		page,
+		'Regular Hours',
+		targetDays,
+		seeded.target.totalClock
+	);
+	await expectTimesheetHourRow(page, 'Overtime Hours', new Map(), '0:00:00');
+	await expectTimesheetHourRow(
+		page,
+		'Total Daily Man-Hours',
+		targetDays,
+		seeded.target.totalClock
+	);
+	await expectMonthlyTotal(page, seeded.target.totalClock);
 	await expect(
 		page.getByText(seeded.other.project.code, { exact: true })
 	).toHaveCount(0);
@@ -236,6 +259,24 @@ async function expectMonthlyTotal(page: Page, elapsed: string): Promise<void> {
 	await expect(total.getByRole('cell').last()).toHaveText(elapsed);
 }
 
+// One summary row of the shared timesheet grid: a single label cell, one
+// HH:MM clock cell per seeded day (day-of-month `n` is cell `n`, after the
+// label), then the elapsed HH:MM:SS total in the last cell.
+async function expectTimesheetHourRow(
+	page: Page,
+	label: 'Regular Hours' | 'Overtime Hours' | 'Total Daily Man-Hours',
+	days: ReadonlyMap<number, string>,
+	total: string
+): Promise<void> {
+	const row = page.getByRole('row').filter({ hasText: label });
+	await expect(row).toHaveCount(1);
+	await expect(row.getByRole('cell').first()).toHaveText(label);
+	for (const [day, clock] of days) {
+		await expect(row.getByRole('cell').nth(day)).toHaveText(clock);
+	}
+	await expect(row.getByRole('cell').last()).toHaveText(total);
+}
+
 async function expectTimesheetHours(
 	page: Page,
 	project: FixtureProject,
@@ -263,6 +304,21 @@ async function expectTimesheetHours(
 			0
 		);
 		await expectMonthlyTotal(page, elapsedClock(expectedHours));
+		// The Total Daily Man-Hours row carries the same authored hours as
+		// the project row, and its elapsed total is that monthly total.
+		const dailyClocks = new Map<number, string>();
+		for (const date of dates) {
+			const hours = input.active[date] ?? 0;
+			if (hours > 0) {
+				dailyClocks.set(Number(date.slice(8, 10)), clockForHours(hours));
+			}
+		}
+		await expectTimesheetHourRow(
+			page,
+			'Total Daily Man-Hours',
+			dailyClocks,
+			elapsedClock(expectedHours)
+		);
 		expect(body.data.hours.total).toBeCloseTo(expectedHours, 6);
 		for (const date of dates) {
 			const hours = input.active[date] ?? 0;
@@ -603,6 +659,19 @@ test('work period reaches My Timesheet across IST midnight', async ({
 	await expect(legacyCells.nth(3)).toHaveText('01:15');
 	await expect(legacyCells.last()).toHaveText('1:15:00');
 	await expectMonthlyTotal(page, '3:15:00');
+	// The daily summary row sums both projects per day (the legacy row on
+	// the 1st, the moved period on the 7th and 8th) to the same total the
+	// Total Monthly Hours row below it carries.
+	await expectTimesheetHourRow(
+		page,
+		'Total Daily Man-Hours',
+		new Map([
+			[1, '01:15'],
+			[7, '00:30'],
+			[8, '01:30'],
+		]),
+		'3:15:00'
+	);
 
 	const periods = await readWorkPeriods(db, { employeeId: seeded.employee.id });
 	expect(periods).toHaveLength(2);

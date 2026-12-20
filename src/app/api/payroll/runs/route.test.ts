@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { grantFor } from '../test-perms';
+import type * as PayrollRunRosterModule from '@/lib/payroll-run-roster';
 
 const mocks = vi.hoisted(() => ({
 	mockDbConnect: vi.fn(),
@@ -7,6 +8,8 @@ const mocks = vi.hoisted(() => ({
 	mockExecute: vi.fn(),
 	mockLoadPayrollRunRoster: vi.fn(),
 	mockLoadFrozenPayrollRunRoster: vi.fn(),
+	mockLoadStalePayrollEmployees: vi.fn(),
+	mockLoadPayrollDraftCalculation: vi.fn(),
 }));
 
 vi.mock('@/utils/database', () => ({
@@ -23,10 +26,23 @@ vi.mock('@/utils/api-permissions', () => ({
 		DELETE: 'delete',
 	},
 }));
-vi.mock('@/lib/payroll-run-roster', () => ({
-	loadPayrollRunRoster: mocks.mockLoadPayrollRunRoster,
-	loadFrozenPayrollRunRoster: mocks.mockLoadFrozenPayrollRunRoster,
+// Readiness compares saved drafts against current terms/time through the
+// shared stale loader (issue #510); stubbed here so this suite pins the
+// readiness contract, not the comparison itself.
+vi.mock('@/server/payroll-drafts', () => ({
+	loadStalePayrollEmployees: mocks.mockLoadStalePayrollEmployees,
+	loadPayrollDraftCalculation: mocks.mockLoadPayrollDraftCalculation,
 }));
+vi.mock('@/lib/payroll-run-roster', async () => {
+	const actual = await vi.importActual<typeof PayrollRunRosterModule>(
+		'@/lib/payroll-run-roster'
+	);
+	return {
+		...actual,
+		loadPayrollRunRoster: mocks.mockLoadPayrollRunRoster,
+		loadFrozenPayrollRunRoster: mocks.mockLoadFrozenPayrollRunRoster,
+	};
+});
 
 const { GET } = await import('@/app/api/payroll/runs/route');
 
@@ -58,7 +74,11 @@ const member = (
 	employment_start: '2026-01-01',
 	employment_end: null,
 	profile_date: '2026-08-01',
-	salary_profile: { employer_cost: 26_000 },
+	salary_profile: {
+		employer_cost: 26_000,
+		pay_basis: 'monthly',
+		monthly_earnings: 26_000,
+	},
 	profile_source: 'employee_salary_profile',
 	profile_id: employeeId,
 	salary_type: 'monthly',
@@ -84,6 +104,17 @@ const monthSlips = (employeeIds: number[] = [11, 12]) =>
 		net_pay: '100.00',
 		total_employer_contributions: '0.00',
 	}));
+
+// A valid deputation stamp (#520): presence in the calculation snapshot marks
+// the slip deputation whatever the confirmed hours — zero still counts.
+const DEPUTATION_STAMP = {
+	deployment_id: 5,
+	project_id: 9,
+	report_id: 21,
+	report_fingerprint: 'abc123',
+	confirmed_hours: 0,
+	work_month: '2026-08-01',
+};
 
 const roster = (
 	members: readonly unknown[] = ELIGIBLE_MEMBERS,
@@ -139,6 +170,11 @@ describe('payroll runs API — month status, totals and derived paid indicator (
 		});
 		mocks.mockLoadPayrollRunRoster.mockResolvedValue(roster());
 		mocks.mockLoadFrozenPayrollRunRoster.mockResolvedValue(null);
+		mocks.mockLoadStalePayrollEmployees.mockResolvedValue([]);
+		mocks.mockLoadPayrollDraftCalculation.mockResolvedValue({
+			status: 'ready',
+			blockers: [],
+		});
 	});
 
 	it('denies a caller without payroll:read', async () => {
@@ -174,11 +210,18 @@ describe('payroll runs API — month status, totals and derived paid indicator (
 			total_gross: 0,
 			total_deductions: 0,
 			total_net_pay: 0,
+			unpaid_net_pay: 0,
 			total_employer_contribution: 0,
 			paid_slips: 0,
 			is_paid: false,
+			regular_payment: {
+				headcount: 0,
+				paid_slips: 0,
+				unpaid_net_pay: 0,
+				outstanding: [],
+			},
 		});
-		expect(body.data.readiness).toEqual({
+		expect(body.data.readiness).toMatchObject({
 			basis: 'live',
 			eligible_count: 0,
 			slip_count: 0,
@@ -209,6 +252,7 @@ describe('payroll runs API — month status, totals and derived paid indicator (
 		// Derived from the slips on every read, so the indicator drops the moment
 		// one slip leaves `paid` — the header can never disagree with them.
 		expect(body.data.summary.paid_slips).toBe(1);
+		expect(body.data.summary.unpaid_net_pay).toBe(100);
 		expect(body.data.summary.is_paid).toBe(false);
 	});
 
@@ -226,7 +270,79 @@ describe('payroll runs API — month status, totals and derived paid indicator (
 
 		const body = await res.json();
 		expect(body.data.summary.paid_slips).toBe(2);
+		expect(body.data.summary.unpaid_net_pay).toBe(0);
 		expect(body.data.summary.is_paid).toBe(true);
+	});
+
+	it('splits regular payment from deputation slips while whole-run figures stay whole-run (#520)', async () => {
+		grant('payroll:read');
+		state = {
+			run: { ...DRAFT_RUN, status: 'finalized' },
+			slips: [
+				{ ...monthSlips([11])[0], id: 1, payment_status: 'pending' },
+				{ ...monthSlips([12])[0], id: 2, payment_status: 'paid' },
+				{
+					...monthSlips([13])[0],
+					id: 3,
+					payment_status: 'pending',
+					calculation_snapshot: { deputation: DEPUTATION_STAMP },
+				},
+				{
+					// A malformed stamp is still a stamp: classification is
+					// fail-closed presence (the payment guards' classifier), so
+					// this slip stays out of regular payment too.
+					...monthSlips([14])[0],
+					id: 4,
+					payment_status: 'paid',
+					calculation_snapshot: { deputation: { deployment_id: 5 } },
+				},
+			],
+		};
+
+		const res = await GET(runRequest('2026-08-01'));
+
+		const body = await res.json();
+		// The whole-run numbers are untouched: both streams, deputation included.
+		expect(body.data.summary.headcount).toBe(4);
+		expect(body.data.summary.paid_slips).toBe(2);
+		expect(body.data.summary.unpaid_net_pay).toBe(200);
+		expect(body.data.summary.is_paid).toBe(false);
+		// regular_payment covers only the unstamped slips, names included; the
+		// zero-hour deputation slip is deputation like any other.
+		expect(body.data.summary.regular_payment).toEqual({
+			headcount: 2,
+			paid_slips: 1,
+			unpaid_net_pay: 100,
+			outstanding: [{ id: 1, name: 'Employee 11', employee_code: 'EMP011' }],
+		});
+	});
+
+	it('reports no regular outstanding when only deputation slips remain unpaid (#520)', async () => {
+		grant('payroll:read');
+		state = {
+			run: { ...DRAFT_RUN, status: 'finalized' },
+			slips: [
+				{ ...monthSlips([11])[0], id: 1, payment_status: 'paid' },
+				{
+					...monthSlips([13])[0],
+					id: 3,
+					payment_status: 'pending',
+					calculation_snapshot: { deputation: DEPUTATION_STAMP },
+				},
+			],
+		};
+
+		const res = await GET(runRequest('2026-08-01'));
+
+		const body = await res.json();
+		expect(body.data.summary.unpaid_net_pay).toBe(100);
+		expect(body.data.summary.is_paid).toBe(false);
+		expect(body.data.summary.regular_payment).toEqual({
+			headcount: 1,
+			paid_slips: 1,
+			unpaid_net_pay: 0,
+			outstanding: [],
+		});
 	});
 
 	it("returns the month's run status with money-library totals", async () => {
@@ -286,7 +402,7 @@ describe('payroll runs API — month status, totals and derived paid indicator (
 		expect(body.data.summary.total_net_pay).toBe(52000);
 	});
 
-	it('corrects February PT the way the run dashboard does', async () => {
+	it('summarises February at the stored PT, deductions and net (#513)', async () => {
 		grant('payroll:read');
 		state = {
 			run: { ...DRAFT_RUN, month: 2 },
@@ -306,11 +422,11 @@ describe('payroll runs API — month status, totals and derived paid indicator (
 		const res = await GET(runRequest('2026-02-01'));
 
 		const body = await res.json();
-		// February's PT is a flat 300 for everyone: the 200 stored is corrected by
-		// the difference, so the dialog that asks for sign-off cannot disagree with
-		// the dashboard's own Net Pay for the same slip.
-		expect(body.data.summary.total_deductions).toBe(2100);
-		expect(body.data.summary.total_net_pay).toBe(51900);
+		// February stands as stored: PT ₹200 is never re-priced to a flat
+		// ₹300 at display time, so the sign-off dialog quotes the slip's own
+		// deductions ₹2,000 and net ₹52,000.
+		expect(body.data.summary.total_deductions).toBe(2000);
+		expect(body.data.summary.total_net_pay).toBe(52000);
 	});
 
 	it('reports a draft as ready only when the live roster has no gap', async () => {
@@ -320,7 +436,7 @@ describe('payroll runs API — month status, totals and derived paid indicator (
 		const res = await GET(runRequest('2026-08-01'));
 
 		const body = await res.json();
-		expect(body.data.readiness).toEqual({
+		expect(body.data.readiness).toMatchObject({
 			basis: 'live',
 			eligible_count: 2,
 			slip_count: 2,
@@ -333,6 +449,104 @@ describe('payroll runs API — month status, totals and derived paid indicator (
 			excluded_count: 0,
 			can_finalize: true,
 		});
+	});
+
+	it('names a missing-slip employee’s draft blockers instead of the generate prompt', async () => {
+		grant('payroll:read');
+		state = { run: DRAFT_RUN, slips: monthSlips([11]) };
+		mocks.mockLoadPayrollDraftCalculation.mockResolvedValue({
+			status: 'blocked',
+			blockers: [
+				{
+					code: 'missing_attendance',
+					message: 'No attendance record for 2026-08-03',
+					action: 'Record attendance for the missing days.',
+				},
+				{
+					code: 'fallback_unconfirmed',
+					message: '2026-08-03: attendance fallback needs confirmation',
+					action: 'Confirm the fallback minutes in Payroll Time Review.',
+				},
+				{
+					code: 'fallback_unconfirmed',
+					message: '2026-08-04: attendance fallback needs confirmation',
+					action: 'Confirm the fallback minutes in Payroll Time Review.',
+				},
+			],
+		});
+
+		const res = await GET(runRequest('2026-08-01'));
+
+		expect(res.status).toBe(200);
+		const body = await res.json();
+		const readiness = body.data.readiness;
+		expect(mocks.mockLoadPayrollDraftCalculation).toHaveBeenCalledWith(
+			expect.anything(),
+			ELIGIBLE_MEMBERS[1],
+			'2026-08-01'
+		);
+		expect(readiness.blockers).toEqual([
+			expect.objectContaining({
+				employee_id: 12,
+				name: 'Ravi Kumar',
+				code: 'missing_attendance',
+				message: 'No attendance record for 2026-08-03',
+				action: 'Record attendance for the missing days.',
+			}),
+			expect.objectContaining({
+				employee_id: 12,
+				name: 'Ravi Kumar',
+				code: 'fallback_unconfirmed',
+				message: expect.stringContaining('2 days affected'),
+				action: 'Confirm the fallback minutes in Payroll Time Review.',
+			}),
+		]);
+		expect(
+			readiness.blockers.some((blocker) => blocker.code === 'missing_slip')
+		).toBe(false);
+		expect(readiness.roster.blockers).toEqual(readiness.blockers);
+	});
+
+	it('names stale drafts and refuses readiness while any remains (#510)', async () => {
+		grant('payroll:read');
+		state = { run: DRAFT_RUN, slips: monthSlips([11, 12]) };
+		mocks.mockLoadStalePayrollEmployees.mockResolvedValue([
+			{
+				employee_id: 11,
+				employee_name: 'Asha Rao',
+				reason: 'terms_changed',
+			},
+		]);
+
+		const res = await GET(runRequest('2026-08-01'));
+
+		expect(res.status).toBe(200);
+		const body = await res.json();
+		expect(body.data.readiness.stale_employees).toEqual([
+			{
+				employee_id: 11,
+				employee_name: 'Asha Rao',
+				reason: 'terms_changed',
+			},
+		]);
+		expect(body.data.readiness.can_finalize).toBe(false);
+		expect(mocks.mockLoadStalePayrollEmployees).toHaveBeenCalledWith(
+			expect.anything(),
+			'2026-08-01',
+			ELIGIBLE_MEMBERS,
+			state.slips
+		);
+	});
+
+	it('reports an empty stale list when every draft is current (#510)', async () => {
+		grant('payroll:read');
+		state = { run: DRAFT_RUN, slips: monthSlips([11, 12]) };
+
+		const res = await GET(runRequest('2026-08-01'));
+
+		const body = await res.json();
+		expect(body.data.readiness.stale_employees).toEqual([]);
+		expect(body.data.readiness.can_finalize).toBe(true);
 	});
 
 	it('counts every live gap and refuses readiness while any remains', async () => {
@@ -368,7 +582,7 @@ describe('payroll runs API — month status, totals and derived paid indicator (
 		const res = await GET(runRequest('2026-08-01'));
 
 		const body = await res.json();
-		expect(body.data.readiness).toEqual({
+		expect(body.data.readiness).toMatchObject({
 			basis: 'live',
 			eligible_count: 2, // 11 and 14
 			slip_count: 2,
@@ -398,6 +612,8 @@ describe('payroll runs API — month status, totals and derived paid indicator (
 					salary_conflict_ids: [21, 22],
 				}),
 				member(13, 'EMP013', 'Meera Nair', {
+					salary_profile: { employer_cost: 26_000 },
+					pay_terms_issue: 'pay_basis_missing',
 					salary_issue: 'salary_ctc_missing',
 					salary_ctc_source: 'none',
 				}),
@@ -407,7 +623,7 @@ describe('payroll runs API — month status, totals and derived paid indicator (
 		const res = await GET(runRequest('2026-08-01'));
 
 		const body = await res.json();
-		expect(body.data.readiness).toEqual({
+		expect(body.data.readiness).toMatchObject({
 			basis: 'live',
 			eligible_count: 1,
 			slip_count: 1,
@@ -437,7 +653,7 @@ describe('payroll runs API — month status, totals and derived paid indicator (
 		const res = await GET(runRequest('2026-08-01'));
 
 		const body = await res.json();
-		expect(body.data.readiness).toEqual({
+		expect(body.data.readiness).toMatchObject({
 			basis: 'frozen',
 			eligible_count: 2,
 			slip_count: 1,
@@ -464,7 +680,7 @@ describe('payroll runs API — month status, totals and derived paid indicator (
 		const res = await GET(runRequest('2026-08-01'));
 
 		const body = await res.json();
-		expect(body.data.readiness).toEqual({
+		expect(body.data.readiness).toMatchObject({
 			basis: 'legacy',
 			eligible_count: null,
 			slip_count: 2,
@@ -477,6 +693,132 @@ describe('payroll runs API — month status, totals and derived paid indicator (
 			excluded_count: 0,
 			can_finalize: false,
 		});
+		// No roster is invented for a legacy run: membership cannot be proven.
+		expect(body.data.readiness.roster.members).toEqual([]);
+		expect(body.data.readiness.blockers).toEqual([]);
+		expect(mocks.mockLoadPayrollRunRoster).not.toHaveBeenCalled();
+	});
+
+	it('returns the whole-month roster review: both streams, dates, partial months and named blockers', async () => {
+		grant('payroll:read');
+		state = { run: DRAFT_RUN, slips: monthSlips([11]) };
+		mocks.mockLoadPayrollRunRoster.mockResolvedValue(
+			roster([
+				ELIGIBLE_MEMBERS[0],
+				member(13, 'EMP013', 'Tara Menon', {
+					employee_type: 'Contract',
+					salary_type: 'contract',
+					profile_id: 30,
+					employment_start: '2026-08-12',
+					profile_date: '2026-08-12',
+				}),
+				member(14, 'EMP014', 'Kabir Shah', {
+					employee_type: 'Contract',
+					salary_profile: null,
+					profile_source: null,
+					profile_id: null,
+					salary_type: null,
+				}),
+			])
+		);
+
+		const res = await GET(runRequest('2026-08-01'));
+
+		const body = await res.json();
+		const readiness = body.data.readiness;
+		expect(readiness.stream_counts).toEqual({
+			payroll: 1,
+			contract: 1,
+			unresolved: 1,
+		});
+		expect(readiness.partial_month_count).toBe(1);
+		expect(readiness.roster.basis).toBe('live');
+		expect(readiness.roster.members).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					name: 'Tara Menon',
+					pay_stream: 'contract',
+					employment_start: '2026-08-12',
+					partial_month: true,
+					joined_in_month: true,
+					has_slip: false,
+				}),
+				expect.objectContaining({
+					name: 'Kabir Shah',
+					pay_stream: 'unresolved',
+					employment_start: '2026-01-01',
+				}),
+			])
+		);
+		// The Contract-stream and unresolved-agreement blockers are in the
+		// same whole-month list a Payroll-filtered view must still surface.
+		expect(readiness.blockers).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					name: 'Tara Menon',
+					code: 'missing_slip',
+					pay_stream: 'contract',
+				}),
+				expect.objectContaining({
+					name: 'Kabir Shah',
+					code: 'salary_profile_missing',
+				}),
+			])
+		);
+		expect(
+			readiness.blockers.find((b) => b.name === 'Kabir Shah').action
+		).toMatch(/Salary Profile/);
+	});
+
+	it('returns frozen roster members with dates and streams for a locked run', async () => {
+		grant('payroll:read');
+		state = {
+			run: { ...DRAFT_RUN, status: 'finalized' },
+			slips: monthSlips([11]),
+		};
+		const frozenMembers = [
+			...ELIGIBLE_MEMBERS,
+			member(13, 'EMP013', 'Tara Menon', {
+				employee_type: 'Contract',
+				salary_type: 'contract',
+				profile_id: 30,
+				employment_start: '2026-08-12',
+				profile_date: '2026-08-12',
+				employment_end: null,
+			}),
+		];
+		mocks.mockLoadFrozenPayrollRunRoster.mockResolvedValue(
+			frozenRoster(frozenMembers)
+		);
+
+		const res = await GET(runRequest('2026-08-01'));
+
+		const body = await res.json();
+		const readiness = body.data.readiness;
+		expect(readiness.basis).toBe('frozen');
+		expect(readiness.roster.basis).toBe('frozen');
+		expect(readiness.roster.version).toBe(1);
+		expect(readiness.stream_counts).toEqual({
+			payroll: 2,
+			contract: 1,
+			unresolved: 0,
+		});
+		expect(readiness.partial_month_count).toBe(1);
+		expect(
+			readiness.roster.members.find((m) => m.name === 'Tara Menon')
+		).toMatchObject({
+			pay_stream: 'contract',
+			employment_start: '2026-08-12',
+			partial_month: true,
+			joined_in_month: true,
+			has_slip: false,
+		});
+		expect(readiness.blockers).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ name: 'Tara Menon', code: 'missing_slip' }),
+				expect.objectContaining({ name: 'Ravi Kumar', code: 'missing_slip' }),
+			])
+		);
 		expect(mocks.mockLoadPayrollRunRoster).not.toHaveBeenCalled();
 	});
 });

@@ -54,6 +54,10 @@ The test [ProjectTeamTab.test.tsx](../../../../../../../../src/app/projects/%5Bi
 
 The parent owns rate resolution and attendance fetch. The full row shape, legacy normalization, and money rules are in [the Manhours implementation note](../../../../../../../app/projects/tabs/ProjectManhoursTab.md).
 
+The Project Manhours tab renders only `ProjectManhoursTab` inside the edit form. [ClientDeploymentsPanel.tsx](../../../../../../../../src/app/projects/%5Bid%5D/edit/tabs/ClientDeploymentsPanel.tsx) and [LegacyManhoursReview.tsx](../../../../../../../../src/app/projects/%5Bid%5D/edit/tabs/LegacyManhoursReview.tsx) remain unmounted modules. Payroll never reads `project_manhours_list` directly as deputation evidence: Deputation Pay prices only confirmed Client Deployment reports, and client billing rates are never read from this tab.
+
+[DeputationBillingPanel.tsx](../../../../../../../../src/app/projects/%5Bid%5D/edit/tabs/DeputationBillingPanel.tsx) is not rendered in the Project Manhours tab or elsewhere in the edit form; the module remains for the separate billing workflow and tests.
+
 ## Unreachable legacy activity tabs
 
 - [ActivitiesTab.jsx](../../../../../../../../src/app/projects/%5Bid%5D/edit/tabs/ActivitiesTab.jsx) is a master checkbox grid with searchable sub-activities. It mutates the same `projectActivities` state as the canonical editor, but no registry id selects it.

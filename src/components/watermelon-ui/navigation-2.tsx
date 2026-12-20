@@ -13,6 +13,7 @@ import {
 	ClipboardDocumentListIcon,
 	ShieldCheckIcon,
 	TicketIcon,
+	UserGroupIcon,
 } from '@heroicons/react/24/outline';
 import accentMark from '@/../public/accent-mark.png';
 import { logout } from '@/lib/logout';
@@ -49,7 +50,7 @@ type NavItem = {
 	icon: IconComponent;
 };
 
-type AdminGroup = {
+type MenuGroup = {
 	key: string;
 	name: string;
 	icon: IconComponent;
@@ -58,9 +59,11 @@ type AdminGroup = {
 
 type Navigation2Props = {
 	navigation: NavItem[];
+	hrMenuGroups?: MenuGroup[];
+	showHrMenu?: boolean;
 	reportsMenuItems: NavItem[];
 	showReportsMenu: boolean;
-	adminMenuGroups: AdminGroup[];
+	adminMenuGroups: MenuGroup[];
 	showAdminMenu: boolean;
 	mobilePageItems: NavItem[];
 	showBroadAdminControls: boolean;
@@ -111,8 +114,138 @@ function pathMatches(pathname: string, href: string) {
 	return pathname === path || pathname.startsWith(`${path}/`);
 }
 
+// Only the longest matching href is current, so a nested route lights its
+// own entry instead of every ancestor sibling (e.g. Leave Requests rather
+// than Employees on /employees/leaves, DA Rates rather than Component
+// Rates on /admin/payroll/rates/da). Hrefs differing only by query string
+// (the two salary-profile streams) share the same path and both light.
+function longestActiveHrefs(pathname: string, hrefs: string[]) {
+	let longest = -1;
+	for (const href of hrefs) {
+		if (!pathMatches(pathname, href)) continue;
+		longest = Math.max(longest, href.split('?')[0].length);
+	}
+	if (longest < 0) return new Set<string>();
+	return new Set(
+		hrefs.filter(
+			(href) =>
+				pathMatches(pathname, href) && href.split('?')[0].length === longest
+		)
+	);
+}
+
+function DesktopGroupedMenu({
+	title,
+	groups,
+	pathname,
+}: {
+	title: string;
+	groups: MenuGroup[];
+	pathname: string;
+}) {
+	const activeHrefs = longestActiveHrefs(
+		pathname,
+		groups.flatMap((group) => group.items.map((item) => item.href))
+	);
+	return (
+		<NavigationMenuContent className="w-[860px] max-w-[calc(100vw-2rem)] p-0">
+			<div className="max-h-[calc(100dvh-6rem)] overflow-y-auto p-6">
+				<p className="pb-4 text-xs font-semibold uppercase tracking-[0.08em] text-primary/80">
+					{title}
+				</p>
+				<div className="grid grid-cols-3 gap-x-8 gap-y-5">
+					{groups.map((group) => {
+						const GroupIcon = group.icon;
+						return (
+							<div key={group.key} className="min-w-0">
+								<div className="mb-1 flex items-center gap-1.5 px-2 text-xs font-semibold uppercase tracking-[0.08em] text-primary/80">
+									<GroupIcon className="size-3.5 shrink-0" aria-hidden="true" />
+									<span className="truncate">{group.name}</span>
+								</div>
+								<div className="flex flex-col">
+									{group.items.map((item) => {
+										const active = activeHrefs.has(item.href);
+										const ItemIcon = item.icon;
+										return (
+											<NavigationMenuLink
+												key={`${group.key}-${item.href}`}
+												render={<Link href={item.href} />}
+												aria-current={active ? 'page' : undefined}
+												className={cn(submenuLinkClass(active), '-mx-2 px-2')}
+											>
+												<ItemIcon
+													className="mt-0.5 size-4 shrink-0 text-primary/60"
+													aria-hidden="true"
+												/>
+												{item.name}
+											</NavigationMenuLink>
+										);
+									})}
+								</div>
+							</div>
+						);
+					})}
+				</div>
+			</div>
+		</NavigationMenuContent>
+	);
+}
+
+function MobileGroupedMenu({
+	groups,
+	pathname,
+	onNavigate,
+}: {
+	groups: MenuGroup[];
+	pathname: string;
+	onNavigate: () => void;
+}) {
+	const activeHrefs = longestActiveHrefs(
+		pathname,
+		groups.flatMap((group) => group.items.map((item) => item.href))
+	);
+	return (
+		<>
+			{groups.map((group) => {
+				const GroupIcon = group.icon;
+				return (
+					<div key={group.key} className="mt-3 first:mt-0">
+						<p className="flex items-center gap-1.5 px-2 pb-1 text-xs font-semibold uppercase tracking-[0.08em] text-primary/80">
+							<GroupIcon className="size-3.5 shrink-0" aria-hidden="true" />
+							{group.name}
+						</p>
+						<div className="flex flex-col gap-0.5">
+							{group.items.map((item) => {
+								const active = activeHrefs.has(item.href);
+								const ItemIcon = item.icon;
+								return (
+									<Link
+										key={`${group.key}-${item.href}`}
+										href={item.href}
+										onClick={onNavigate}
+										aria-current={active ? 'page' : undefined}
+										className={mobileSubmenuLinkClass(active)}
+									>
+										<ItemIcon
+											className="size-4 shrink-0 text-primary/60"
+											aria-hidden="true"
+										/>
+										{item.name}
+									</Link>
+								);
+							})}
+						</div>
+					</div>
+				);
+			})}
+		</>
+	);
+}
+
 export function Navigation2({
 	navigation,
+	hrMenuGroups = [],
+	showHrMenu = false,
 	reportsMenuItems,
 	showReportsMenu,
 	adminMenuGroups,
@@ -124,8 +257,18 @@ export function Navigation2({
 	const [mobileOpenPath, setMobileOpenPath] = useState<string | null>(null);
 	const mobileOpen = mobileOpenPath === pathname;
 	const [mobileTasksOpen, setMobileTasksOpen] = useState(false);
-	const reportsActive = pathname.startsWith('/reports');
-	const adminActive = pathname.startsWith('/admin');
+	// A top-level trigger is current only when one of its own entries
+	// matches, so /admin/payroll lights HR rather than Admin and a moved
+	// report lights HR rather than Reports.
+	const reportsActive = reportsMenuItems.some((item) =>
+		pathMatches(pathname, item.href)
+	);
+	const hrActive = hrMenuGroups.some((group) =>
+		group.items.some((item) => pathMatches(pathname, item.href))
+	);
+	const adminActive = adminMenuGroups.some((group) =>
+		group.items.some((item) => pathMatches(pathname, item.href))
+	);
 
 	useEffect(() => {
 		try {
@@ -213,7 +356,23 @@ export function Navigation2({
 									);
 								})}
 
-								{showReportsMenu && (
+								{showHrMenu && hrMenuGroups.length > 0 && (
+									<NavigationMenuItem value="hr">
+										<NavigationMenuTrigger
+											aria-current={hrActive ? 'true' : undefined}
+											className={desktopTriggerClass(hrActive)}
+										>
+											HR
+										</NavigationMenuTrigger>
+										<DesktopGroupedMenu
+											title="HR"
+											groups={hrMenuGroups}
+											pathname={pathname}
+										/>
+									</NavigationMenuItem>
+								)}
+
+								{showReportsMenu && reportsMenuItems.length > 0 && (
 									<NavigationMenuItem value="reports">
 										<NavigationMenuTrigger
 											aria-current={reportsActive ? 'true' : undefined}
@@ -251,7 +410,7 @@ export function Navigation2({
 									</NavigationMenuItem>
 								)}
 
-								{showAdminMenu && (
+								{showAdminMenu && adminMenuGroups.length > 0 && (
 									<NavigationMenuItem value="admin">
 										<NavigationMenuTrigger
 											aria-current={adminActive ? 'true' : undefined}
@@ -259,57 +418,11 @@ export function Navigation2({
 										>
 											Admin
 										</NavigationMenuTrigger>
-										<NavigationMenuContent className="w-[860px] max-w-[calc(100vw-2rem)] p-0">
-											<div className="max-h-[calc(100dvh-6rem)] overflow-y-auto p-6">
-												<p className="pb-4 text-xs font-semibold uppercase tracking-[0.08em] text-primary/80">
-													Admin
-												</p>
-												<div className="grid grid-cols-3 gap-x-8 gap-y-5">
-													{adminMenuGroups.map((group) => {
-														const GroupIcon = group.icon;
-														return (
-															<div key={group.key} className="min-w-0">
-																<div className="mb-1 flex items-center gap-1.5 px-2 text-xs font-semibold uppercase tracking-[0.08em] text-primary/80">
-																	<GroupIcon
-																		className="size-3.5 shrink-0"
-																		aria-hidden="true"
-																	/>
-																	<span className="truncate">{group.name}</span>
-																</div>
-																<div className="flex flex-col">
-																	{group.items.map((item) => {
-																		const active = pathMatches(
-																			pathname,
-																			item.href
-																		);
-																		const ItemIcon = item.icon;
-																		return (
-																			<NavigationMenuLink
-																				key={`${group.key}-${item.href}`}
-																				render={<Link href={item.href} />}
-																				aria-current={
-																					active ? 'page' : undefined
-																				}
-																				className={cn(
-																					submenuLinkClass(active),
-																					'-mx-2 px-2'
-																				)}
-																			>
-																				<ItemIcon
-																					className="mt-0.5 size-4 shrink-0 text-primary/60"
-																					aria-hidden="true"
-																				/>
-																				{item.name}
-																			</NavigationMenuLink>
-																		);
-																	})}
-																</div>
-															</div>
-														);
-													})}
-												</div>
-											</div>
-										</NavigationMenuContent>
+										<DesktopGroupedMenu
+											title="Admin"
+											groups={adminMenuGroups}
+											pathname={pathname}
+										/>
 									</NavigationMenuItem>
 								)}
 							</NavigationMenuList>
@@ -386,7 +499,36 @@ export function Navigation2({
 								})}
 							</nav>
 
-							{showReportsMenu && (
+							{showHrMenu && hrMenuGroups.length > 0 && (
+								<Accordion
+									className="w-full"
+									defaultValue={hrActive ? ['hr'] : []}
+								>
+									<AccordionItem value="hr" className="border-none">
+										<AccordionTrigger
+											aria-current={hrActive ? 'true' : undefined}
+											className={mobileAccordionTriggerClass(hrActive)}
+										>
+											<span className="flex items-center gap-3">
+												<UserGroupIcon
+													className="size-5 shrink-0 text-primary/70"
+													aria-hidden="true"
+												/>
+												HR
+											</span>
+										</AccordionTrigger>
+										<AccordionContent className="[&_a]:no-underline">
+											<MobileGroupedMenu
+												groups={hrMenuGroups}
+												pathname={pathname}
+												onNavigate={closeMobile}
+											/>
+										</AccordionContent>
+									</AccordionItem>
+								</Accordion>
+							)}
+
+							{showReportsMenu && reportsMenuItems.length > 0 && (
 								<Accordion
 									className="w-full"
 									defaultValue={reportsActive ? ['reports'] : []}
@@ -431,7 +573,7 @@ export function Navigation2({
 								</Accordion>
 							)}
 
-							{showAdminMenu && (
+							{showAdminMenu && adminMenuGroups.length > 0 && (
 								<Accordion
 									className="w-full"
 									defaultValue={adminActive ? ['admin'] : []}
@@ -450,41 +592,11 @@ export function Navigation2({
 											</span>
 										</AccordionTrigger>
 										<AccordionContent className="[&_a]:no-underline">
-											{adminMenuGroups.map((group) => {
-												const GroupIcon = group.icon;
-												return (
-													<div key={group.key} className="mt-3 first:mt-0">
-														<p className="flex items-center gap-1.5 px-2 pb-1 text-xs font-semibold uppercase tracking-[0.08em] text-primary/80">
-															<GroupIcon
-																className="size-3.5 shrink-0"
-																aria-hidden="true"
-															/>
-															{group.name}
-														</p>
-														<div className="flex flex-col gap-0.5">
-															{group.items.map((item) => {
-																const active = pathMatches(pathname, item.href);
-																const ItemIcon = item.icon;
-																return (
-																	<Link
-																		key={`${group.key}-${item.href}`}
-																		href={item.href}
-																		onClick={closeMobile}
-																		aria-current={active ? 'page' : undefined}
-																		className={mobileSubmenuLinkClass(active)}
-																	>
-																		<ItemIcon
-																			className="size-4 shrink-0 text-primary/60"
-																			aria-hidden="true"
-																		/>
-																		{item.name}
-																	</Link>
-																);
-															})}
-														</div>
-													</div>
-												);
-											})}
+											<MobileGroupedMenu
+												groups={adminMenuGroups}
+												pathname={pathname}
+												onNavigate={closeMobile}
+											/>
 										</AccordionContent>
 									</AccordionItem>
 								</Accordion>

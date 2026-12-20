@@ -1,7 +1,7 @@
 'use client';
 
 import Image from 'next/image';
-import { capProjectDays } from '@/lib/timesheet-cap';
+import { capProjectDays, timesheetHourRows } from '@/lib/timesheet-cap';
 import {
 	hasApplicationLeave,
 	leaveDaysForStatus,
@@ -410,111 +410,36 @@ export default function TimesheetGrid({ data, employee }: TimesheetGridProps) {
 							</tr>
 						);
 					})}
-					<tr style={{ height: '18px' }}>
-						<td colSpan={9} className="border border-black px-1 py-0" />
-						<td
-							colSpan={20}
-							className="border border-black px-1 py-0 text-center font-semibold text-blue-700"
+					{timesheetHourRows(data.hours).map((row) => (
+						<tr
+							key={row.label}
+							className={row.combined ? 'font-bold' : undefined}
+							style={{ height: '18px' }}
 						>
-							Over Time Hours
-						</td>
-						<td
-							colSpan={11}
-							className="border border-black px-1 py-0 text-right font-normal"
-						>
-							Sub-Total Of Normal Hours
-						</td>
-						<td className="border border-black px-1 py-0 text-right tabular-nums">
-							{formatElapsed(data.hours.normal)}
-						</td>
-					</tr>
-
-					{Array.from({ length: 6 }, (_, rowIndex) => {
-						const project = displayedProjectRows[rowIndex] ?? null;
-						return (
-							<tr key={`overtime-${rowIndex}`} style={{ height: '15px' }}>
-								<td
-									colSpan={4}
-									className="border border-black px-1 py-0 align-middle whitespace-nowrap overflow-hidden text-ellipsis"
-									title={
-										rowIndex === 0 ? project?.project_code || '' : undefined
-									}
-								>
-									{rowIndex === 0 ? project?.project_code || '' : ''}
-								</td>
-								<td
-									colSpan={4}
-									className="border border-black px-1 py-0 text-center align-middle whitespace-nowrap overflow-hidden text-ellipsis"
-									title={
-										rowIndex === 0 ? project?.activity_name || '' : undefined
-									}
-								>
-									{rowIndex === 0 ? project?.activity_name || '' : ''}
-								</td>
-								<td className="border border-black px-1 py-0 text-center align-middle" />
-								{days.map((day) => {
-									const otValue = data.hours.overtime_daily[day.date];
-									return (
-										<td
-											key={day.date}
-											title={
-												otValue ? formatClock(otValue) : leaveDayTooltip(day)
-											}
-											className={`border border-black px-0 py-0 text-center align-middle tabular-nums whitespace-nowrap overflow-hidden text-ellipsis ${isBlueDay(day) ? 'bg-[#0070C0] text-white' : 'bg-white text-blue-700'}`}
-										>
-											{rowIndex === 0 && otValue ? formatClock(otValue) : ''}
-										</td>
-									);
-								})}
-								<td className="border border-black px-1 py-0 text-right tabular-nums text-blue-700 font-semibold">
-									{rowIndex === 0
-										? formatElapsed(data.hours.overtime)
-										: '0:00:00'}
-								</td>
-							</tr>
-						);
-					})}
-
+							<td colSpan={9} className="border border-black px-1 py-0">
+								{row.label}
+							</td>
+							{days.map((day) => {
+								const hours = row.daily(day.date);
+								const text = hours ? formatClock(hours) : '';
+								return (
+									<td
+										key={day.date}
+										title={text || leaveDayTooltip(day)}
+										className={`border border-black px-0 py-0 text-center tabular-nums ${isBlueDay(day) ? 'bg-[#0070C0] text-white' : 'bg-white'}`}
+									>
+										{text}
+									</td>
+								);
+							})}
+							<td className="border border-black px-1 py-0 text-right tabular-nums">
+								{formatElapsed(row.total)}
+							</td>
+						</tr>
+					))}
 					<tr style={{ height: '18px' }}>
 						<td
-							colSpan={9}
-							className="border border-black px-1 py-0 font-normal"
-						>
-							Daily Man Hours
-						</td>
-						{days.map((day) => {
-							const dailyValue = data.hours.daily[day.date];
-							return (
-								<td
-									key={day.date}
-									title={
-										dailyValue ? formatClock(dailyValue) : leaveDayTooltip(day)
-									}
-									className={`border border-black px-0 py-0 text-center align-middle tabular-nums whitespace-nowrap overflow-hidden text-ellipsis ${isBlueDay(day) ? 'bg-[#0070C0] text-white' : 'bg-white'}`}
-								>
-									{dailyValue ? formatClock(dailyValue) : ''}
-								</td>
-							);
-						})}
-						<td className="border border-black px-1 py-0 text-right tabular-nums">
-							{formatElapsed(data.hours.normal)}
-						</td>
-					</tr>
-
-					<tr style={{ height: '18px' }}>
-						<td
-							colSpan={40}
-							className="border border-black px-1 py-0 text-right font-normal"
-						>
-							Sub-Total Of Over Time Hours
-						</td>
-						<td className="border border-black px-1 py-0 text-right tabular-nums">
-							{formatElapsed(data.hours.overtime)}
-						</td>
-					</tr>
-					<tr style={{ height: '18px' }}>
-						<td
-							colSpan={40}
+							colSpan={9 + days.length}
 							className="border border-black px-1 py-0 text-right font-normal"
 						>
 							Total Monthly Hours
@@ -537,7 +462,7 @@ export default function TimesheetGrid({ data, employee }: TimesheetGridProps) {
 							Prepared By
 						</td>
 						<td
-							colSpan={13}
+							colSpan={days.length - 18}
 							className="border border-black px-2 py-1 text-center align-bottom"
 						>
 							<span className="block border-b border-black pb-1">&nbsp;</span>

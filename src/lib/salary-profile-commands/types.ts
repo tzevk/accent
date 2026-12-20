@@ -7,6 +7,7 @@
  */
 
 import type { SalaryAgreementSource } from '@/lib/salary-profile-timeline';
+import type { SalaryPayTerms } from '@/lib/salary-pay-terms';
 
 export type SalaryCommandOperation =
 	| 'create-initial'
@@ -16,6 +17,15 @@ export type SalaryCommandOperation =
 
 /** Writable supported agreement settings. Omitted fields are preserved/copied. */
 export interface SalaryCommandSettingsInput {
+	/**
+	 * Explicit Pay Basis (#504), chosen independently of Salary Type. Omitted
+	 * preserves the stored value; `monthly` requires `monthly_earnings`,
+	 * `hourly` requires `hourly_wage`, and the other basis amount is cleared.
+	 * No basis with no basis amount is the legacy agreement.
+	 */
+	pay_basis?: 'monthly' | 'hourly' | null;
+	monthly_earnings?: number | string | null;
+	hourly_wage?: number | string | null;
 	other_allowances?: number | string | null;
 	remarks?: string | null;
 	is_manual_override?: boolean | number | string | null;
@@ -29,6 +39,22 @@ export interface SalaryCommandSettingsInput {
 	monthly_bonus?: boolean | number | string | null;
 	incentive_applicable?: boolean | number | string | null;
 	insurance_applicable?: boolean | number | string | null;
+	/** India statutory evidence (#511); HR-recorded, copied on revision. */
+	employment_state?: string | null;
+	employee_gender?: string | null;
+	date_of_birth?: string | null;
+	eps_member?: boolean | number | string | null;
+	contribute_on_actual_pf_wage?: boolean | number | string | null;
+	is_person_with_disability?: boolean | number | string | null;
+	lwf_exempted?: boolean | number | string | null;
+	pt_exempted?: boolean | number | string | null;
+	/**
+	 * `15000` = period statutory ceiling, `actual` = actual PF wage.
+	 * Stored on canonical agreements as `contribute_on_actual_pf_wage`
+	 * (1 for `actual`, 0 for `15000`); there is no canonical
+	 * `pf_wage_ceiling` column.
+	 */
+	pf_wage_ceiling?: string | null;
 	basic_plus_da?: number | string | null;
 	da?: number | string | null;
 	basic?: number | string | null;
@@ -49,7 +75,6 @@ export interface SalaryCommandSettingsInput {
 	hourly_rate?: number | string | null;
 	std_in_time?: string | null;
 	std_out_time?: string | null;
-	ot_multiplier?: number | string | null;
 	daily_rate?: number | string | null;
 	std_working_days?: number | string | null;
 	contract_duration?: string | null;
@@ -221,6 +246,8 @@ export interface SalaryTimelineAgreementDto {
 	actions: SalaryAction[];
 	action_blockers: SalaryActionBlocker[];
 	ctc: SalaryCtcDto;
+	/** Explicit Pay Basis terms; legacy agreements project every term as missing. */
+	pay_terms: SalaryPayTerms;
 	settings: Record<string, unknown>;
 	legacy_amounts: SalaryLegacyAmountsDto;
 }

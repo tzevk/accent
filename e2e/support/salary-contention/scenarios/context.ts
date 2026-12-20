@@ -118,13 +118,35 @@ export async function createInitialAgreement(
 		includePayrollSettings?: boolean;
 	}
 ): Promise<SalaryCommandSuccess> {
+	const employerCost = input.employerCost ?? 30_000;
 	const command: SalaryCommandInput = {
 		operation: 'create-initial',
 		employee_id: fixture.employeeId,
 		expected_timeline_version: 0,
 		effective_from: input.effectiveFrom,
-		employer_cost: input.employerCost ?? 30_000,
+		employer_cost: employerCost,
+		// Explicit Pay Basis terms (#510): generation prices these, never CTC.
+		pay_basis: 'monthly',
+		monthly_earnings: employerCost,
 		std_hours_per_day: 8,
+		// Explicit statutory eligibility (#510): every statutory flag off, so
+		// generation prices the explicit monthly terms above. Omitting these
+		// would inherit the column defaults (PF and ESIC applicable), and PF
+		// applicable with no Basic/DA earning component blocks generation at
+		// the PF wage-base guard instead of pricing a guessed base. Omitted
+		// flags are preserved/copied by later correct/revise commands, so the
+		// correction scenarios keep this eligibility too.
+		pf_applicable: false,
+		esic_applicable: false,
+		pt_applicable: false,
+		mlwf_applicable: false,
+		retention_applicable: false,
+		insurance_applicable: false,
+		// Explicit zero TDS decision (#512): generation refuses to price
+		// income tax from a missing rate or a default zero, so record 0%
+		// explicitly. Like the flags above, an omitted tds_percentage is
+		// preserved by correct and copied by revise.
+		tds_percentage: 0,
 		...(input.includePayrollSettings === false
 			? {}
 			: { salary_type: 'monthly', pl_total: 20 }),

@@ -8,14 +8,32 @@
  * flow into the next month's run.
  */
 
-import { R, add, sub, toNumber } from '@/lib/money';
-import { ptAdjustmentFor, slipFigures } from '@/lib/payroll';
+import { R, add, flagEnabled, moneyOrNull, toNumber } from '@/lib/money';
+import { hasDeputationStamp } from '@/lib/payroll-deputation';
+import { slipFigures } from '@/lib/payroll';
 import { withTransaction } from '@/utils/database';
 import { SALARY_WRITE_ISOLATION } from '@/lib/salary-write-isolation';
 import {
+	buildFrozenPayrollRunRosterReview,
+	buildPayrollRunRosterReview,
 	loadFrozenPayrollRunRoster,
 	loadPayrollRunRoster,
+	payrollRunPayStream,
 } from '@/lib/payroll-run-roster';
+import {
+	PAY_TERMS_ISSUES,
+	payTermsIssueOfProfile,
+} from '@/lib/salary-pay-terms';
+import {
+	findStalePayrollEmployees,
+	loadPayrollDraftCalculation,
+	loadStalePayrollEmployees,
+	staleReasonForSlip,
+} from '@/server/payroll-drafts';
+
+// Stale-draft comparison seam (#510): Finalize (#514) calls the async
+// loader under the run lock; readiness below uses the same definition.
+export { findStalePayrollEmployees, staleReasonForSlip };
 
 /** Run statuses that lock the month against regenerating its Payroll Slips. */
 const LOCKED_STATUSES = ['finalized', 'paid'];
@@ -26,6 +44,14 @@ export const SALARY_ISSUE = Object.freeze({
 	AMBIGUOUS_PROFILE: 'salary_profile_ambiguous',
 	MISSING_CTC: 'salary_ctc_missing',
 	INVALID_CTC: 'salary_ctc_invalid',
+	// Explicit Pay Basis readiness (#514): the codes generation refuses on.
+	// The CTC codes above stay for cost reporting; payroll readiness and
+	// finalization gate on these instead. Values come from the one
+	// pay-terms issue switch in `salary-pay-terms`.
+	PAY_BASIS_MISSING: PAY_TERMS_ISSUES.PAY_BASIS_MISSING,
+	MONTHLY_EARNINGS_MISSING: PAY_TERMS_ISSUES.MONTHLY_EARNINGS_MISSING,
+	HOURLY_WAGE_MISSING: PAY_TERMS_ISSUES.HOURLY_WAGE_MISSING,
+	PAY_BASIS_CONFLICTING: PAY_TERMS_ISSUES.PAY_BASIS_CONFLICTING,
 });
 
 /**
@@ -36,6 +62,22 @@ export const SALARY_ISSUE = Object.freeze({
 export function salaryIssueOf(member) {
 	if (member.salary_issue) return member.salary_issue;
 	return member.salary_profile ? null : SALARY_ISSUE.MISSING_PROFILE;
+}
+
+/**
+ * The member's explicit Pay Basis issue (#514), or null when its selected
+ * agreement prices the month. `pay_terms_issue` wins when the roster carries
+ * it; older/hand-built shapes derive it from the selected profile, so a
+ * CTC-only agreement reads as missing terms instead of ready. Unresolved
+ * agreements (missing/ambiguous) return null here — they are named by
+ * `salaryIssueOf`, never double-counted as unpriced.
+ */
+export function payTermsIssueOf(member) {
+	if (!member) return null;
+	if (member.pay_terms_issue !== undefined) return member.pay_terms_issue;
+	// The one switch in `salary-pay-terms`, so hand-built/older members
+	// agree with the roster loader that recorded `pay_terms_issue`.
+	return payTermsIssueOfProfile(member.salary_profile ?? null);
 }
 
 /** The roster's salary issue code as a sentence a route can return. */
@@ -49,6 +91,14 @@ export function salaryIssueLabel(issue) {
 			return 'the Salary Profile has no monthly CTC';
 		case SALARY_ISSUE.INVALID_CTC:
 			return 'the Salary Profile monthly CTC is invalid';
+		case SALARY_ISSUE.PAY_BASIS_MISSING:
+			return 'no explicit Pay Basis is recorded — payroll never infers pay from CTC';
+		case SALARY_ISSUE.MONTHLY_EARNINGS_MISSING:
+			return 'no explicit Monthly earnings amount is recorded';
+		case SALARY_ISSUE.HOURLY_WAGE_MISSING:
+			return 'no explicit Hourly wage amount is recorded';
+		case SALARY_ISSUE.PAY_BASIS_CONFLICTING:
+			return 'conflicting pay terms are recorded';
 		default:
 			return 'the Salary Profile cannot price the month';
 	}
@@ -80,6 +130,26 @@ export function payrollPeriod(month) {
 		// rather than the caller's raw string — payroll_slips.month is a DATE.
 		month: `${match[1]}-${match[2]}-01`,
 	};
+}
+
+/**
+ * The one `YYYY-MM` month parser for payroll preview/review routes:
+ * accepts `YYYY-MM` or `YYYY-MM-01` (built on `payrollPeriod`, so the
+ * month range rule lives in exactly one place) and returns `YYYY-MM`
+ * or null. A day other than the 01st is not a payroll month.
+ */
+export function normalizePayrollMonth(raw) {
+	if (raw == null) return null;
+	const text = String(raw).trim();
+	if (text.length === 10 && text.slice(8) !== '01') return null;
+	const period = payrollPeriod(text);
+	return period ? period.month.slice(0, 7) : null;
+}
+
+/** The one positive-integer employee-id parser for payroll routes. */
+export function parsePayrollEmployeeId(raw) {
+	const value = Number(raw);
+	return Number.isInteger(value) && value > 0 ? value : null;
 }
 
 /**
@@ -244,6 +314,8 @@ export async function findMonthSlips(db, month) {
               ps.payment_reference, ps.gross, ps.total_earnings,
               ps.total_deductions, ps.net_pay, ps.pt,
               ps.total_employer_contributions,
+              ps.calculation_snapshot, ps.salary_profile_id,
+              ps.salary_profile_source,
               e.employee_id AS employee_code,
               CONCAT(e.first_name, ' ', e.last_name) AS name
        FROM payroll_slips ps
@@ -268,11 +340,28 @@ export async function findMonthSlips(db, month) {
  * stored on the run, so the run header cannot disagree with per-slip truth — if
  * one slip leaves `paid`, this returns to false. A month with no slips is not
  * paid.
+ *
+ * `regular_payment` splits out the slips the regular batch and individual
+ * payment actions may pay (#520): every slip whose calculation snapshot
+ * carries no deputation stamp at all (`hasDeputationStamp` in
+ * `src/lib/payroll-deputation.ts` — the same fail-closed presence classifier
+ * the payment guards use, so this payable set is exactly theirs). Absence of
+ * the stamp is the legacy regular shape, so pre-deputation months read
+ * entirely as regular. The whole-run figures above stay whole-run;
+ * `regular_payment.unpaid_net_pay` and `outstanding` (id, name,
+ * employee_code) cover only regular slips still unpaid, so the confirmation
+ * can name exactly what its batch pays.
  */
 export function summarizeSlipRows(slips, month) {
-	const sum = (pick) =>
-		toNumber(slips.reduce((total, slip) => add(total, pick(slip)), R(0)));
+	const sum = (pick, rows = slips) =>
+		toNumber(rows.reduce((total, slip) => add(total, pick(slip)), R(0)));
 	const paidSlips = slips.filter(
+		(slip) => slip.payment_status === 'paid'
+	).length;
+	const regularSlips = slips.filter(
+		(slip) => !hasDeputationStamp(slip.calculation_snapshot)
+	);
+	const regularPaidSlips = regularSlips.filter(
 		(slip) => slip.payment_status === 'paid'
 	).length;
 
@@ -283,30 +372,79 @@ export function summarizeSlipRows(slips, month) {
 	// is the full-month contractual gross, not what the month earned, so it is
 	// not the total here.
 	//
-	// February's PT is a flat FEBRUARY_PT for everyone, so the deductions carry
-	// the same correction the dashboard shows per slip; a summary that skipped it
-	// would disagree with that screen for one month a year.
+	// Stored amounts verbatim, February included: no reader re-prices PT (or
+	// any statutory amount) at display time (#513), so a February slip whose
+	// stored PT is not ₹300 summarises at its stored figures.
 	const gross = sum((slip) => slipFigures(slip).gross);
-	const deductions = sum((slip) =>
-		add(slipFigures(slip).deductions, ptAdjustmentFor(slip, month))
-	);
+	const deductions = sum((slip) => slipFigures(slip).deductions);
 
 	return {
 		headcount: slips.length,
 		total_gross: gross,
 		total_deductions: deductions,
-		total_net_pay: toNumber(sub(gross, deductions)),
+		total_net_pay: sum((slip) => slipFigures(slip).net),
+		unpaid_net_pay: sum((slip) =>
+			slip.payment_status === 'paid' ? 0 : slipFigures(slip).net
+		),
 		total_employer_contribution: sum(
 			(slip) => slip.total_employer_contributions
 		),
 		paid_slips: paidSlips,
 		is_paid: slips.length > 0 && paidSlips === slips.length,
+		regular_payment: {
+			headcount: regularSlips.length,
+			paid_slips: regularPaidSlips,
+			unpaid_net_pay: sum(
+				(slip) => (slip.payment_status === 'paid' ? 0 : slipFigures(slip).net),
+				regularSlips
+			),
+			outstanding: regularSlips
+				.filter((slip) => slip.payment_status !== 'paid')
+				.map((slip) => ({
+					id: slip.id,
+					name: slip.name ?? null,
+					employee_code: slip.employee_code ?? null,
+				})),
+		},
 	};
 }
 
 /** Headcount, money totals and payment progress of the month's Payroll Slips. */
 export async function summarizeMonthSlips(db, month) {
 	return summarizeSlipRows(await findMonthSlips(db, month), month);
+}
+
+const DRAFT_BLOCKER_ACTION_FALLBACK =
+	'Review the employee record, attendance, time evidence, Salary Profile terms and statutory evidence, then reload the Payroll Run.';
+
+/**
+ * Group a blocked draft's per-day time blockers by code for the roster list.
+ * The message keeps the first occurrence and counts the remaining days.
+ */
+function summarizeDraftBlockers(blockers) {
+	const grouped = new Map();
+	for (const blocker of blockers) {
+		const code = String(blocker?.code ?? 'payroll_draft_blocked');
+		const existing = grouped.get(code);
+		if (existing) {
+			existing.count += 1;
+			continue;
+		}
+		grouped.set(code, {
+			code,
+			message: String(blocker?.message ?? 'Payroll draft is blocked'),
+			action:
+				typeof blocker?.action === 'string' && blocker.action.trim() !== ''
+					? blocker.action
+					: DRAFT_BLOCKER_ACTION_FALLBACK,
+			count: 1,
+		});
+	}
+	return [...grouped.values()].map(({ code, message, action, count }) => ({
+		code,
+		message: count > 1 ? `${message} — ${count} days affected` : message,
+		action,
+	}));
 }
 
 /**
@@ -326,9 +464,27 @@ export async function summarizeMonthSlips(db, month) {
  *
  * Salary gaps are counted apart from `employment_issue_count`: a missing
  * agreement (`missing_profile_count`), competing covering agreements
- * (`ambiguous_salary_count`) and an existing agreement with no usable CTC
- * (`unpriced_salary_count`). Salary ambiguity is never reported as an
- * employment-date problem.
+ * (`ambiguous_salary_count`) and an existing agreement without explicit Pay
+ * Basis terms (`unpriced_salary_count`, #514 — never inferred from CTC).
+ * Salary ambiguity is never reported as an employment-date problem.
+ *
+ * Issue #506 adds the whole-month roster review beside the counts: `roster`
+ * (both streams, employment dates, partial months, excluded employees),
+ * `blockers` (every blocker named for its employee with the corrective
+ * action), `stream_counts` and `partial_month_count`. The review is never
+ * stream-filtered, so the dashboard's Payroll/Contract slips filter cannot
+ * hide a whole-month readiness problem. A frozen run's review is built from
+ * the saved snapshot alone; a legacy run invents no roster at all.
+ *
+ * Issue #510 adds `stale_employees` on the live basis: saved slips whose
+ * calculation snapshot no longer matches the current agreement terms or
+ * classified time, named by employee for explicit regeneration. Frozen and
+ * legacy bases always return an empty list — history is never stale.
+ *
+ * A live missing-slip employee whose read-only draft calculation is blocked
+ * is named by those draft blockers (grouped per code) instead of the bare
+ * missing-slip prompt, so HR sees the attendance, time, agreement, statutory
+ * and income-tax fixes before clicking Generate.
  */
 export async function loadPayrollRunReadiness(db, period, run, slips) {
 	const slipEmployeeIds = new Set(
@@ -342,6 +498,11 @@ export async function loadPayrollRunReadiness(db, period, run, slips) {
 			const memberIds = new Set(
 				frozen.members.map((member) => Number(member.employee_id))
 			);
+			// Frozen history: the review reads the saved snapshot, never the
+			// live roster, so later employee/profile edits cannot rewrite it.
+			const review = buildFrozenPayrollRunRosterReview(frozen, [
+				...slipEmployeeIds,
+			]);
 			return {
 				basis: 'frozen',
 				eligible_count: frozen.members.length,
@@ -358,6 +519,18 @@ export async function loadPayrollRunReadiness(db, period, run, slips) {
 				).length,
 				excluded_count: 0,
 				can_finalize: false,
+				stale_employees: [],
+				roster: {
+					...review,
+					basis: 'frozen',
+					run_id: frozen.run_id,
+					version: frozen.version,
+					frozen_at: frozen.frozen_at,
+				},
+				blockers: review.blockers,
+				stream_counts: review.stream_counts,
+				partial_month_count: review.partial_month_count,
+				bonus_candidates: [],
 			};
 		}
 
@@ -374,6 +547,20 @@ export async function loadPayrollRunReadiness(db, period, run, slips) {
 			unexpected_slip_count: 0,
 			excluded_count: 0,
 			can_finalize: false,
+			stale_employees: [],
+			roster: {
+				month: period.month,
+				basis: 'legacy',
+				members: [],
+				blockers: [],
+				stream_counts: { payroll: 0, contract: 0, unresolved: 0 },
+				partial_month_count: 0,
+				excluded: [],
+			},
+			blockers: [],
+			stream_counts: { payroll: 0, contract: 0, unresolved: 0 },
+			partial_month_count: 0,
+			bonus_candidates: [],
 		};
 	}
 
@@ -387,15 +574,20 @@ export async function loadPayrollRunReadiness(db, period, run, slips) {
 	const ambiguousSalaryCount = salaryReady.filter(
 		(member) => salaryIssueOf(member) === SALARY_ISSUE.AMBIGUOUS_PROFILE
 	).length;
-	const unpricedSalaryCount = salaryReady.filter((member) => {
+	// #514: readiness prices from explicit Pay Basis terms only. A
+	// terms-complete agreement is eligible even when its legacy CTC fields
+	// are empty; a CTC-only agreement is unpriced, named by its terms gap.
+	const unpricedSalaryCount = salaryReady.filter(
+		(member) => payTermsIssueOf(member) !== null
+	).length;
+	const eligible = salaryReady.filter((member) => {
 		const issue = salaryIssueOf(member);
 		return (
-			issue === SALARY_ISSUE.MISSING_CTC || issue === SALARY_ISSUE.INVALID_CTC
+			issue !== SALARY_ISSUE.MISSING_PROFILE &&
+			issue !== SALARY_ISSUE.AMBIGUOUS_PROFILE &&
+			payTermsIssueOf(member) === null
 		);
-	}).length;
-	const eligible = salaryReady.filter(
-		(member) => salaryIssueOf(member) === null
-	);
+	});
 	const memberIds = new Set(
 		members.map((member) => Number(member.employee_id))
 	);
@@ -405,6 +597,85 @@ export async function loadPayrollRunReadiness(db, period, run, slips) {
 	const unexpectedSlipCount = slips.filter(
 		(slip) => !memberIds.has(Number(slip.employee_id))
 	).length;
+
+	// Whole-month review across both streams (issue #506): the slips table's
+	// stream filter must never hide a blocker found here.
+	const review = buildPayrollRunRosterReview(roster, [...slipEmployeeIds]);
+
+	// For every eligible employee still missing a slip, price a read-only
+	// draft to name the blockers that would refuse Generate. Replace the bare
+	// missing-slip prompt with those blockers (grouped per code) so HR sees the
+	// required fixes before clicking; a ready draft keeps the missing-slip
+	// blocker and its Generate action.
+	const missingSlipMembers = eligible.filter(
+		(member) => !slipEmployeeIds.has(Number(member.employee_id))
+	);
+	const draftBlockersByEmployee = new Map();
+	for (const member of missingSlipMembers) {
+		let draftBlockers = [];
+		try {
+			const draft = await loadPayrollDraftCalculation(db, member, period.month);
+			if (draft?.status === 'blocked' && Array.isArray(draft.blockers)) {
+				draftBlockers = summarizeDraftBlockers(draft.blockers);
+			}
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			draftBlockers = [
+				{
+					code: 'payroll_draft_unavailable',
+					message: `Payroll readiness could not be calculated: ${message}`,
+					action:
+						'Reload the Payroll Run; if the problem persists, report the unavailable payroll draft.',
+				},
+			];
+		}
+		if (draftBlockers.length > 0) {
+			draftBlockersByEmployee.set(Number(member.employee_id), draftBlockers);
+		}
+	}
+	const blockers = review.blockers.flatMap((blocker) => {
+		if (blocker.code !== 'missing_slip') return [blocker];
+		const draftBlockers = draftBlockersByEmployee.get(
+			Number(blocker.employee_id)
+		);
+		if (!draftBlockers || draftBlockers.length === 0) return [blocker];
+		return draftBlockers.map((draftBlocker) => ({
+			...blocker,
+			code: draftBlocker.code,
+			message: draftBlocker.message,
+			action: draftBlocker.action,
+		}));
+	});
+
+	// Stale drafts (#510): a saved slip whose snapshot no longer matches the
+	// current agreement terms or classified time must be explicitly
+	// regenerated before the month can finalize. Frozen/legacy runs above
+	// never flag history stale.
+	const staleEmployees = await loadStalePayrollEmployees(
+		db,
+		period.month,
+		members,
+		slips
+	);
+
+	// Bonus selection is an explicit Generate option (#516 follow-up): list
+	// only employees whose covering agreement has a positive bonus and mark
+	// the pay stream so the Generate dialog can filter to the active tab.
+	const bonusCandidates = eligible.flatMap((member) => {
+		const profile = member.salary_profile;
+		if (!profile || !flagEnabled(profile.bonus_applicable)) return [];
+		const bonus = moneyOrNull(profile.bonus);
+		if (bonus === null || bonus <= 0) return [];
+		return [
+			{
+				employee_id: member.employee_id,
+				employee_code: member.employee_code,
+				name: member.name,
+				pay_stream: payrollRunPayStream(member.salary_type),
+				bonus,
+			},
+		];
+	});
 
 	return {
 		basis: 'live',
@@ -426,6 +697,13 @@ export async function loadPayrollRunReadiness(db, period, run, slips) {
 			ambiguousSalaryCount === 0 &&
 			unpricedSalaryCount === 0 &&
 			reviewCount === 0 &&
-			unexpectedSlipCount === 0,
+			unexpectedSlipCount === 0 &&
+			staleEmployees.length === 0,
+		stale_employees: staleEmployees,
+		bonus_candidates: bonusCandidates,
+		roster: { ...review, blockers, basis: 'live' },
+		blockers,
+		stream_counts: review.stream_counts,
+		partial_month_count: review.partial_month_count,
 	};
 }
