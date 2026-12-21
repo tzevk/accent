@@ -17,6 +17,7 @@ import TimesheetGrid, {
 	monthLabel,
 	type TimesheetGridData,
 	type TsEmployee,
+	type TsExternal,
 } from './timesheet-grid';
 import { PayrollTimeReviewPanel } from './time-review-panel';
 
@@ -31,6 +32,7 @@ import { PayrollTimeReviewPanel } from './time-review-panel';
 
 interface TimesheetMeta {
 	employees: TsEmployee[];
+	externals: TsExternal[];
 	/** YYYY-MM months that have data, newest first */
 	months: string[];
 	/** Newest month with data, or null when none */
@@ -66,10 +68,15 @@ function TimesheetReportPageInner() {
 
 	const searchParams = useSearchParams();
 	// Deep-link defaults so sibling reports (e.g. utilization) can drill
-	// through with ?employee_id=&month=; validated against metadata below.
-	const [employeeId, setEmployeeId] = useState(
-		() => searchParams.get('employee_id') ?? ''
-	);
+	// through with ?employee_id=&month=; external links use ?externalUserId=.
+	// Both are validated against metadata below.
+	const [subject, setSubject] = useState(() => {
+		const employeeParam = searchParams.get('employee_id');
+		if (employeeParam) return `employee:${employeeParam}`;
+		const externalParam = searchParams.get('externalUserId');
+		if (externalParam) return `external:${externalParam}`;
+		return '';
+	});
 	const [month, setMonth] = useState(() => searchParams.get('month') ?? '');
 	const [exporting, setExporting] = useState(false);
 
@@ -82,17 +89,23 @@ function TimesheetReportPageInner() {
 
 	const meta = metaQuery.data?.meta;
 	const employees = useMemo(() => meta?.employees ?? [], [meta]);
+	const externals = useMemo(() => meta?.externals ?? [], [meta]);
 	const months = useMemo(() => meta?.months ?? [], [meta]);
 
-	const employeeOptions = useMemo(
-		() =>
-			employees.map((employee) => ({
-				value: String(employee.id),
+	const subjectOptions = useMemo(
+		() => [
+			...employees.map((employee) => ({
+				value: `employee:${employee.id}`,
 				label: `${employee.name}${
 					employee.employee_id ? ` (${employee.employee_id})` : ''
 				}`,
 			})),
-		[employees]
+			...externals.map((external) => ({
+				value: `external:${external.user_id}`,
+				label: `External — ${external.name} (${external.vendor_name})`,
+			})),
+		],
+		[employees, externals]
 	);
 
 	const monthOptions = useMemo(
@@ -100,12 +113,25 @@ function TimesheetReportPageInner() {
 		[months]
 	);
 
+	const selectedSubject = useMemo(() => {
+		const [kind, rawId] = subject.split(':');
+		const id = Number(rawId);
+		if (
+			(kind !== 'employee' && kind !== 'external') ||
+			!Number.isInteger(id) ||
+			id <= 0
+		) {
+			return null;
+		}
+		return { kind, id } as { kind: 'employee' | 'external'; id: number };
+	}, [subject]);
+
 	useEffect(() => {
 		if (!meta) return;
-		setEmployeeId((previous) =>
-			previous && employees.some((e) => String(e.id) === previous)
+		setSubject((previous) =>
+			previous && subjectOptions.some((option) => option.value === previous)
 				? previous
-				: String(employees[0]?.id ?? '')
+				: (subjectOptions[0]?.value ?? '')
 		);
 		setMonth((previous) =>
 			previous && months.includes(previous) ? previous : meta.latest_month || ''
@@ -115,20 +141,29 @@ function TimesheetReportPageInner() {
 	}, [meta]);
 
 	const dataQuery = useQuery<ApiResponse>({
-		queryKey: ['reports', 'timesheet-report', 'data', employeeId, month],
-		queryFn: () =>
-			apiGet(
-				`/api/reports/timesheet-report?employee_id=${employeeId}&month=${month}`
-			),
-		enabled: !!employeeId && !!month,
+		queryKey: ['reports', 'timesheet-report', 'data', subject, month],
+		queryFn: () => {
+			if (!selectedSubject) {
+				return Promise.reject(new Error('No timesheet subject selected'));
+			}
+			const selector =
+				selectedSubject.kind === 'external'
+					? `externalUserId=${selectedSubject.id}`
+					: `employee_id=${selectedSubject.id}`;
+			return apiGet(`/api/reports/timesheet-report?${selector}&month=${month}`);
+		},
+		enabled: !!selectedSubject && !!month,
 		refetchOnWindowFocus: false,
 		staleTime: 30_000,
 	});
 
 	const data = dataQuery.data?.data ?? null;
 	const selectedEmployee =
-		employees.find((employee) => String(employee.id) === employeeId) ??
-		data?.employee;
+		selectedSubject?.kind === 'employee'
+			? (employees.find((employee) => employee.id === selectedSubject.id) ??
+				data?.employee ??
+				null)
+			: null;
 
 	const isSuperAdmin =
 		user?.is_super_admin === true || user?.is_super_admin === 1;
@@ -152,11 +187,15 @@ function TimesheetReportPageInner() {
 		dataQuery.isLoading || (dataQuery.isFetching && !dataQuery.data);
 
 	const handleExport = async () => {
-		if (!employeeId || !month) return;
+		if (!selectedSubject || !month) return;
 		setExporting(true);
 		try {
+			const selector =
+				selectedSubject.kind === 'external'
+					? `externalUserId=${selectedSubject.id}`
+					: `employee_id=${selectedSubject.id}`;
 			const response = await fetch(
-				`/api/reports/timesheet-report/download?employee_id=${employeeId}&month=${month}`,
+				`/api/reports/timesheet-report/download?${selector}&month=${month}`,
 				{ credentials: 'include' }
 			);
 			if (!response.ok) {
@@ -224,10 +263,10 @@ function TimesheetReportPageInner() {
 				<div className="@container/report h-full overflow-y-auto rounded-lg bg-white print:h-auto print:overflow-visible">
 					<div className="flex flex-wrap items-center gap-3 border-b border-gray-200 p-4 print:hidden">
 						<SearchableSelect
-							options={employeeOptions}
-							value={employeeId}
-							onChange={(val) => setEmployeeId(String(val))}
-							placeholder="Select an employee"
+							options={subjectOptions}
+							value={subject}
+							onChange={(val) => setSubject(String(val))}
+							placeholder="Select an employee or external team member"
 							className="min-w-0 grow basis-52"
 							aria-label="Employee"
 						/>
@@ -261,10 +300,10 @@ function TimesheetReportPageInner() {
 						</div>
 					</div>
 					<div className="p-4 @lg/report:p-6 print:p-0">
-						{employeeId && month ? (
+						{selectedSubject?.kind === 'employee' && month ? (
 							<div className="print:hidden">
 								<PayrollTimeReviewPanel
-									employeeId={employeeId}
+									employeeId={String(selectedSubject.id)}
 									month={month}
 									canReview={canReviewPayrollTime}
 								/>
@@ -288,7 +327,8 @@ function TimesheetReportPageInner() {
 							</div>
 						) : !data ? (
 							<div className="flex min-h-[300px] items-center justify-center rounded-lg border border-gray-200 p-4 text-center text-sm text-gray-500">
-								Select an employee and month to view their timesheet.
+								Select an employee or external team member and month to view
+								their timesheet.
 							</div>
 						) : (
 							<div

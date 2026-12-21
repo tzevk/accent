@@ -125,6 +125,49 @@ describe('GET /api/projects/[id]/work-logs', () => {
 		});
 	});
 
+	it('includes External Team Member logged hours with no Employee link', async () => {
+		grantAccess(true);
+		mockExecute.mockResolvedValue([
+			[
+				{
+					id: 'external-assignment',
+					user_id: 77,
+					employee_id: null,
+					user_vendor_id: 5,
+					vendor_name: 'Vendor Co',
+					activity_name: 'Survey',
+					discipline_name: 'Civil',
+					daily_entries: JSON.stringify([
+						{ date: '2026-01-12', hours: 3.5, qty_done: 2 },
+					]),
+					work_period_entries: '[]',
+					actual_hours: 3.5,
+					qty_completed: 2,
+					full_name: 'Vendor Worker',
+				},
+			],
+		]);
+
+		const response = await GET(request(), params());
+		const body = await response.json();
+
+		expect(response.status).toBe(200);
+		expect(body.data.users).toHaveLength(1);
+		expect(body.data.users[0]).toMatchObject({
+			user_id: 77,
+			full_name: 'Vendor Worker',
+			member_kind: 'external',
+			vendor_name: 'Vendor Co',
+			total_logs: 1,
+			total_time_minutes: 210,
+		});
+		expect(body.data.users[0].dates[0]).toMatchObject({
+			date: '2026-01-12',
+			day_time_minutes: 210,
+			day_qty_total: 2,
+		});
+	});
+
 	it('denies work logs when project_activity is not readable', async () => {
 		grantAccess(false);
 

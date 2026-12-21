@@ -8,8 +8,9 @@ import {
 	deleteWorkPeriod,
 	getWorkPeriod,
 	insertWorkPeriod,
-	lockWorkPeriodEmployee,
+	lockWorkPeriodOwner,
 	updateWorkPeriod,
+	type WorkPeriodOwner,
 	type WorkPeriodRecord,
 } from '@/server/work-periods/store';
 import {
@@ -49,9 +50,30 @@ export type LinkedEmployee = {
 	employeeName: string;
 };
 
+export type WorkPeriodWorker =
+	| {
+			kind: 'employee';
+			employeeId: number;
+			name: string;
+			active: boolean;
+	  }
+	| {
+			kind: 'external';
+			externalUserId: number;
+			vendorId: number;
+			vendorName: string;
+			name: string;
+			active: boolean;
+	  };
+
 export type ManagerAssignment = {
 	id: string;
 	employeeName: string;
+	memberKind: 'employee' | 'external';
+	employeeId: number | null;
+	externalUserId: number | null;
+	vendorId: number | null;
+	vendorName: string | null;
 	activityName: string;
 	subActivityName: string;
 };
@@ -64,7 +86,7 @@ type WorkPeriodDrizzleDb = MySql2Database<Record<string, never>>;
 type AssignmentRow = Row & {
 	id: string;
 	user_id: number;
-	employee_id: number;
+	employee_id: number | null;
 	project_id: number | string;
 	activity_id: string;
 	activity_name: string;
@@ -89,6 +111,7 @@ type CreateOptions = {
 	input: WorkPeriodInput;
 	manager: boolean;
 	employeeId?: number;
+	externalUserId?: number;
 	assignmentId?: string;
 	disciplineId?: string;
 	activityId?: string;
@@ -104,6 +127,7 @@ type ExistingMutationOptions = {
 	id: string;
 	manager: boolean;
 	employeeId?: number;
+	externalUserId?: number;
 	input?: WorkPeriodInput;
 	activityStatus?: WorkPeriodActivityStatus;
 };
@@ -160,6 +184,77 @@ function employeeName(row: Row): string {
 		.join(' ')
 		.trim();
 	return name || text(row.full_name).trim() || text(row.username).trim();
+}
+
+function workerDisplayName(row: Row): string {
+	return employeeName(row) || text(row.email).trim();
+}
+
+function optionalNumber(value: unknown): number | null {
+	if (value === null || value === undefined || value === '') return null;
+	const parsed = Number(value);
+	return Number.isFinite(parsed) ? parsed : null;
+}
+
+function isActiveAccountRow(row: Row): boolean {
+	const activeRaw = row.linked_user_active ?? row.is_active;
+	const statusRaw = row.linked_user_status ?? row.status;
+	const active =
+		activeRaw === null || activeRaw === undefined || Number(activeRaw) === 1;
+	const status =
+		statusRaw === null ||
+		statusRaw === undefined ||
+		normalizedLabel(statusRaw) === 'active';
+	return active && status;
+}
+
+function ownerOfPeriod(period: WorkPeriodRecord): WorkPeriodOwner {
+	if (period.externalUserId !== null && period.externalUserId !== undefined) {
+		return { kind: 'external', externalUserId: period.externalUserId };
+	}
+	if (period.employeeId !== null && period.employeeId !== undefined) {
+		return { kind: 'employee', employeeId: period.employeeId };
+	}
+	throw commandError(
+		500,
+		'WORK_PERIOD_WRITE_FAILED',
+		'Work Period ownership is invalid'
+	);
+}
+
+function sameOwner(left: WorkPeriodOwner, right: WorkPeriodOwner): boolean {
+	if (left.kind === 'employee' && right.kind === 'employee') {
+		return left.employeeId === right.employeeId;
+	}
+	if (left.kind === 'external' && right.kind === 'external') {
+		return left.externalUserId === right.externalUserId;
+	}
+	return false;
+}
+
+function overlapOwnerFields(owner: WorkPeriodOwner): {
+	employeeId: number | null;
+	externalUserId: number | null;
+} {
+	return owner.kind === 'employee'
+		? { employeeId: owner.employeeId, externalUserId: null }
+		: { employeeId: null, externalUserId: owner.externalUserId };
+}
+
+function externalAccountRequired(): WorkPeriodCommandError {
+	return commandError(
+		403,
+		'EXTERNAL_ACCOUNT_REQUIRED',
+		'Your User Account must be an active vendor-linked account. Contact an administrator.'
+	);
+}
+
+function employeeLinkRequired(): WorkPeriodCommandError {
+	return commandError(
+		403,
+		'EMPLOYEE_LINK_REQUIRED',
+		'Your User Account is not linked to an active Employee. Contact an administrator.'
+	);
 }
 
 function projectIdOf(project: Project): number {
@@ -273,6 +368,74 @@ export async function getLinkedEmployee(
 	};
 }
 
+async function loadWorkPeriodWorker(
+	ddb: WorkPeriodDrizzleDb,
+	userId: number,
+	options: { includeInactive?: boolean } = {}
+): Promise<WorkPeriodWorker | null> {
+	const result = await ddb.execute(sql`
+		SELECT u.id, u.full_name, u.username, u.email,
+		       u.employee_id, u.vendor_id,
+		       u.is_active, u.status, u.isDelete,
+		       e.id AS linked_employee_id,
+		       e.first_name, e.last_name,
+		       v.id AS linked_vendor_id, v.vendor_name
+		FROM users u
+		LEFT JOIN employees e ON e.id = u.employee_id AND e.isDelete = 0
+		LEFT JOIN vendors v ON v.id = u.vendor_id AND v.isDelete = 0
+		WHERE u.id = ${userId}
+		LIMIT 1
+	`);
+	const row = rowsOf(result)[0];
+	if (!row) return null;
+
+	const userLive = Number(row.isDelete ?? 0) === 0;
+	const activeUser = isActiveAccountRow(row);
+	const employeeId = optionalNumber(row.employee_id);
+	const linkedEmployeeId = optionalNumber(row.linked_employee_id);
+	const vendorId = optionalNumber(row.vendor_id);
+	const linkedVendorId = optionalNumber(row.linked_vendor_id);
+	const includeInactive = options.includeInactive === true;
+
+	if (
+		employeeId !== null &&
+		linkedEmployeeId !== null &&
+		employeeId === linkedEmployeeId
+	) {
+		const active = userLive && activeUser;
+		if (!includeInactive && !active) return null;
+		return {
+			kind: 'employee',
+			employeeId,
+			name: workerDisplayName(row),
+			active,
+		};
+	}
+
+	if (employeeId === null && vendorId !== null) {
+		const active = userLive && activeUser && linkedVendorId !== null;
+		if (!includeInactive && !active) return null;
+		return {
+			kind: 'external',
+			externalUserId: userId,
+			vendorId,
+			vendorName: text(row.vendor_name),
+			name: workerDisplayName(row),
+			active,
+		};
+	}
+	return null;
+}
+
+export async function resolveWorkPeriodWorker(
+	db: Db,
+	userId: number,
+	options: { includeInactive?: boolean } = {}
+): Promise<WorkPeriodWorker | null> {
+	const ddb = drizzle({ client: db });
+	return loadWorkPeriodWorker(ddb, userId, options);
+}
+
 export async function listCurrentProjectIds(
 	db: Db,
 	userId: number,
@@ -306,15 +469,21 @@ async function loadValidAssignment(
 		SELECT uaa.*,
 		       u.email AS linked_user_email,
 		       u.full_name AS linked_user_name,
+		       u.employee_id AS linked_user_employee_id,
+		       u.vendor_id AS linked_user_vendor_id,
+		       u.is_active AS linked_user_active,
+		       u.status AS linked_user_status,
+		       e.id AS linked_employee_id,
 		       e.first_name AS first_name,
-		       e.last_name AS last_name
+		       e.last_name AS last_name,
+		       v.id AS linked_vendor_id,
+		       v.vendor_name AS linked_vendor_name
 		FROM user_activity_assignments uaa
 		JOIN users u ON u.id = uaa.user_id AND u.isDelete = 0
-		JOIN employees e ON e.id = uaa.employee_id AND e.isDelete = 0
+		LEFT JOIN employees e ON e.id = uaa.employee_id AND e.isDelete = 0
+		LEFT JOIN vendors v ON v.id = u.vendor_id AND v.isDelete = 0
 		WHERE uaa.id = ${assignmentId}
 		  AND uaa.project_id = ${projectId}
-		  AND u.employee_id = uaa.employee_id
-		  AND uaa.employee_id IS NOT NULL
 		  AND uaa.activity_id IS NOT NULL
 		  AND uaa.activity_id != ''
 		LIMIT 1
@@ -323,27 +492,77 @@ async function loadValidAssignment(
 	return (rowsOf(result)[0] as AssignmentRow | undefined) ?? null;
 }
 
+const activeManagerUser = sql`
+	(u.is_active = 1 OR u.is_active IS NULL)
+	AND (u.status = 'active' OR u.status IS NULL)`;
+
+const activeEmployeeAssignee = sql`
+	u.employee_id IS NOT NULL
+	AND e.id IS NOT NULL
+	AND e.status = 'active'
+	AND ${activeManagerUser}
+	AND (uaa.employee_id IS NULL OR uaa.employee_id = e.id)`;
+
+const activeExternalAssignee = sql`
+	u.employee_id IS NULL
+	AND u.vendor_id IS NOT NULL
+	AND v.id IS NOT NULL
+	AND uaa.employee_id IS NULL
+	AND ${activeManagerUser}`;
+
+const activeManagerAssignee = sql`(${activeEmployeeAssignee} OR ${activeExternalAssignee})`;
+
 const managerAssignmentSource = sql`
 	FROM user_activity_assignments uaa
 	JOIN users u ON u.id = uaa.user_id AND u.isDelete = 0
-	JOIN employees e ON e.id = u.employee_id AND e.isDelete = 0`;
+	LEFT JOIN employees e ON e.id = u.employee_id AND e.isDelete = 0
+	LEFT JOIN vendors v ON v.id = u.vendor_id AND v.isDelete = 0`;
 
-const managerAssignmentEligible = sql`
-	uaa.activity_id IS NOT NULL AND uaa.activity_id != ''
-	AND (uaa.employee_id IS NULL OR uaa.employee_id = e.id)`;
-
-const activeManagerAssignee = sql`
-	(u.is_active = 1 OR u.is_active IS NULL)
-	AND (u.status = 'active' OR u.status IS NULL)
-	AND e.status = 'active'`;
-
-type ManagerCreateAssignment = {
+type ManagerCreateAssignment = Row & {
 	id: string;
 	user_id: number;
 	linked_user_email: string | null;
-	linked_employee_id: number;
 	employee_id: number | null;
+	worker: WorkPeriodOwner;
 };
+
+function assignmentWorkerFromRow(row: Row): WorkPeriodOwner | null {
+	const assignmentEmployeeId = optionalNumber(row.employee_id);
+	const linkedEmployeeId = optionalNumber(row.linked_employee_id);
+	const hasUserEmployeeField = 'linked_user_employee_id' in row;
+	const userEmployeeId = hasUserEmployeeField
+		? optionalNumber(row.linked_user_employee_id)
+		: (linkedEmployeeId ?? assignmentEmployeeId);
+
+	if (linkedEmployeeId !== null) {
+		if (
+			assignmentEmployeeId !== null &&
+			assignmentEmployeeId !== linkedEmployeeId
+		) {
+			return null;
+		}
+		if (userEmployeeId !== null && userEmployeeId !== linkedEmployeeId) {
+			return null;
+		}
+		return { kind: 'employee', employeeId: linkedEmployeeId };
+	}
+	if (assignmentEmployeeId !== null) {
+		if ('linked_employee_id' in row && linkedEmployeeId === null) return null;
+		if (userEmployeeId === assignmentEmployeeId) {
+			return { kind: 'employee', employeeId: assignmentEmployeeId };
+		}
+		return null;
+	}
+
+	const hasUserVendorField = 'linked_user_vendor_id' in row;
+	const vendorId = hasUserVendorField
+		? optionalNumber(row.linked_user_vendor_id)
+		: optionalNumber(row.vendor_id);
+	if (hasUserEmployeeField && userEmployeeId !== null) return null;
+	if (hasUserVendorField && vendorId === null) return null;
+	if (vendorId === null) return null;
+	return { kind: 'external', externalUserId: Number(row.user_id) };
+}
 
 async function loadManagerCreateAssignment(
 	ddb: WorkPeriodDrizzleDb,
@@ -352,18 +571,39 @@ async function loadManagerCreateAssignment(
 	forUpdate = false
 ): Promise<ManagerCreateAssignment> {
 	const result = await ddb.execute(sql`
-		SELECT uaa.id, uaa.user_id, u.email AS linked_user_email,
-		       e.id AS linked_employee_id, uaa.employee_id
+		SELECT uaa.id, uaa.user_id, uaa.employee_id,
+		       u.email AS linked_user_email,
+		       u.full_name AS linked_user_name,
+		       u.username AS linked_user_username,
+		       u.employee_id AS linked_user_employee_id,
+		       u.vendor_id AS linked_user_vendor_id,
+		       u.is_active AS linked_user_active,
+		       u.status AS linked_user_status,
+		       e.id AS linked_employee_id,
+		       e.first_name, e.last_name,
+		       v.id AS linked_vendor_id,
+		       v.vendor_name AS linked_vendor_name
 		${managerAssignmentSource}
 		WHERE uaa.project_id = ${projectId}
 		  AND uaa.id = ${assignmentId}
-		  AND ${managerAssignmentEligible}
+		  AND uaa.activity_id IS NOT NULL
+		  AND uaa.activity_id != ''
 		  AND ${activeManagerAssignee}
 		LIMIT 1
 		${forUpdate ? sql`FOR UPDATE` : sql``}
 	`);
-	const assignment = rowsOf(result)[0] as ManagerCreateAssignment | undefined;
-	if (!assignment) throw managerAssignmentUnavailable();
+	const row = rowsOf(result)[0];
+	if (!row) throw managerAssignmentUnavailable();
+	const worker = assignmentWorkerFromRow(row);
+	if (!worker) throw managerAssignmentUnavailable();
+	const assignment: ManagerCreateAssignment = {
+		...row,
+		id: text(row.id),
+		user_id: Number(row.user_id),
+		linked_user_email: text(row.linked_user_email) || null,
+		employee_id: optionalNumber(row.employee_id),
+		worker,
+	};
 	return assignment;
 }
 
@@ -374,6 +614,7 @@ export async function listManagerAssignments(
 ): Promise<{
 	assignments: ManagerAssignment[];
 	correctionEmployeeIds: Map<string, number>;
+	correctionExternalUserIds: Map<string, number>;
 }> {
 	const ddb = drizzle({ client: db });
 	const result = await ddb.execute(sql`
@@ -385,38 +626,68 @@ export async function listManagerAssignments(
 		       e.first_name,
 		       e.last_name,
 		       u.full_name,
+		       u.username,
 		       uaa.employee_id,
+		       u.employee_id AS linked_user_employee_id,
+		       u.vendor_id AS linked_user_vendor_id,
+		       u.is_active AS linked_user_active,
+		       u.status AS linked_user_status,
+		       e.id AS linked_employee_id,
+		       v.id AS linked_vendor_id,
+		       v.vendor_name AS linked_vendor_name,
 		       (${activeManagerAssignee}) AS can_create
 		${managerAssignmentSource}
 		WHERE uaa.project_id = ${projectId}
-		  AND ${managerAssignmentEligible}
+		  AND uaa.activity_id IS NOT NULL
+		  AND uaa.activity_id != ''
 		ORDER BY u.full_name, uaa.activity_name, uaa.id
 	`);
 	const assignments: ManagerAssignment[] = [];
 	const correctionEmployeeIds = new Map<string, number>();
+	const correctionExternalUserIds = new Map<string, number>();
 	for (const row of rowsOf(result)) {
+		const userId = Number(row.user_id);
 		if (
-			!isUserInProjectTeam(
-				projectTeam,
-				Number(row.user_id),
-				text(row.linked_user_email)
-			)
+			!isUserInProjectTeam(projectTeam, userId, text(row.linked_user_email))
 		) {
 			continue;
 		}
 		const id = text(row.id);
-		if (row.employee_id !== null)
-			correctionEmployeeIds.set(id, Number(row.employee_id));
+		const worker = assignmentWorkerFromRow(row);
+		if (!worker) continue;
+
+		if (worker.kind === 'employee') {
+			if (row.employee_id !== null && row.employee_id !== undefined) {
+				correctionEmployeeIds.set(id, worker.employeeId);
+			}
+		} else if (
+			isActiveAccountRow(row) &&
+			optionalNumber(row.linked_vendor_id) !== null
+		) {
+			correctionExternalUserIds.set(id, worker.externalUserId);
+		}
+
 		if (row.can_create) {
+			const external = worker.kind === 'external';
 			assignments.push({
 				id,
 				employeeName: employeeName(row),
+				memberKind: worker.kind,
+				employeeId: worker.kind === 'employee' ? worker.employeeId : null,
+				externalUserId:
+					worker.kind === 'external' ? worker.externalUserId : null,
+				vendorId: external ? optionalNumber(row.linked_user_vendor_id) : null,
+				vendorName: external ? text(row.linked_vendor_name) || null : null,
 				activityName: text(row.activity_name),
 				subActivityName: text(row.sub_activity_name),
 			});
 		}
 	}
-	return { assignments, correctionEmployeeIds };
+	return {
+		assignments,
+		correctionEmployeeIds,
+		correctionExternalUserIds,
+	};
 }
 
 async function lockProject(
@@ -656,16 +927,20 @@ async function persistMissingCatalogIdentity(
 async function findSelfAssignment(
 	ddb: WorkPeriodDrizzleDb,
 	userId: number,
-	employeeId: number,
+	owner: WorkPeriodOwner,
 	projectId: number,
 	catalog: CatalogSelection,
 	blobActivity: Row | undefined
 ): Promise<AssignmentRow | null> {
+	const employeeFilter =
+		owner.kind === 'employee'
+			? sql`AND employee_id = ${owner.employeeId}`
+			: sql`AND employee_id IS NULL`;
 	const result = await ddb.execute(sql`
 		SELECT *
 		FROM user_activity_assignments
 		WHERE user_id = ${userId}
-		  AND employee_id = ${employeeId}
+		  ${employeeFilter}
 		  AND project_id = ${projectId}
 		ORDER BY created_at, id
 		FOR UPDATE
@@ -774,7 +1049,7 @@ async function insertAssignment(
 		assignmentId: string;
 		activityId: string;
 		userId: number;
-		employeeId: number;
+		employeeId: number | null;
 		projectId: number;
 		actorId: number;
 		catalog: CatalogSelection;
@@ -817,14 +1092,15 @@ async function resolveSelfAssignment(
 	ddb: WorkPeriodDrizzleDb,
 	options: CreateOptions,
 	lockedProject: LockedProject,
-	catalog: CatalogSelection
+	catalog: CatalogSelection,
+	owner: WorkPeriodOwner
 ): Promise<{ assignment: AssignmentRow; projectBlob: string }> {
 	const activities = parseJsonArray(lockedProject.project_activities_list);
 	const blobActivity = findBlobActivity(activities, catalog);
 	const existing = await findSelfAssignment(
 		ddb,
 		options.actor.id,
-		options.employeeId as number,
+		owner,
 		options.projectId,
 		catalog,
 		blobActivity
@@ -881,7 +1157,7 @@ async function resolveSelfAssignment(
 		assignmentId: randomUUID(),
 		activityId,
 		userId: options.actor.id,
-		employeeId: options.employeeId as number,
+		employeeId: owner.kind === 'employee' ? owner.employeeId : null,
 		projectId: options.projectId,
 		actorId: options.actor.id,
 		catalog,
@@ -1086,30 +1362,36 @@ export async function createWorkPeriod(
 	const managerAssignmentId = manager
 		? requireIdentifier(options.assignmentId, 'Assignment')
 		: null;
-	const employeeId =
+	const prelookupDb = drizzle({ client: db });
+	const managerAssignment =
 		managerAssignmentId === null
-			? requireSelfEmployee(options.employeeId)
-			: (
-					await loadManagerCreateAssignment(
-						drizzle({ client: db }),
-						managerAssignmentId,
-						projectId
-					)
-				).linked_employee_id;
+			? null
+			: await loadManagerCreateAssignment(
+					prelookupDb,
+					managerAssignmentId,
+					projectId
+				);
+	const worker: WorkPeriodOwner = managerAssignment
+		? managerAssignment.worker
+		: selfOwnerFromOptions(options);
 
 	return transaction(db, async () => {
 		const ddb = drizzle({ client: db });
-		const locked = await lockWorkPeriodEmployee(ddb, employeeId);
+		const locked = await lockWorkPeriodOwner(ddb, worker);
 		if (!locked) {
 			throw manager
 				? managerAssignmentUnavailable()
-				: commandError(
-						403,
-						'EMPLOYEE_LINK_REQUIRED',
-						'Your User Account is not linked to an active Employee. Contact an administrator.'
-					);
+				: worker.kind === 'external'
+					? externalAccountRequired()
+					: employeeLinkRequired();
 		}
-		if (!manager) await assertSelfEmployeeLink(ddb, actor.id, employeeId);
+		if (!manager) {
+			if (worker.kind === 'external') {
+				await assertSelfExternalLink(ddb, actor.id, worker.externalUserId);
+			} else {
+				await assertSelfEmployeeLink(ddb, actor.id, worker.employeeId);
+			}
+		}
 		const lockedProject = await lockProject(ddb, projectId);
 		if (!lockedProject) {
 			throw commandError(
@@ -1130,7 +1412,7 @@ export async function createWorkPeriod(
 				true
 			);
 			requireAssignmentTeam(lockedProject, assignment);
-			if (assignment.linked_employee_id !== employeeId) {
+			if (!sameOwner(assignment.worker, worker)) {
 				throw commandError(
 					409,
 					'WORK_PERIOD_WRITE_FAILED',
@@ -1138,7 +1420,8 @@ export async function createWorkPeriod(
 				);
 			}
 			assignmentId = assignment.id;
-			needsEmployeeLink = assignment.employee_id === null;
+			needsEmployeeLink =
+				worker.kind === 'employee' && assignment.employee_id === null;
 			projectBlob = JSON.stringify(
 				parseJsonArray(lockedProject.project_activities_list)
 			);
@@ -1165,14 +1448,15 @@ export async function createWorkPeriod(
 				ddb,
 				options,
 				lockedProject,
-				catalog
+				catalog,
+				worker
 			);
 			assignmentId = resolved.assignment.id;
 			projectBlob = resolved.projectBlob;
 		}
 
 		const clear = await assertNoWorkPeriodOverlap(ddb, {
-			employeeId,
+			...overlapOwnerFields(worker),
 			startMs: input.startMs,
 			endMs: input.endMs,
 		});
@@ -1183,12 +1467,13 @@ export async function createWorkPeriod(
 				'This Work Period overlaps another Work Period. Adjust the Start or End.'
 			);
 		}
-		// Logged Hours readers still use the assignment Employee. Fill a blank
-		// only on a successful manager save, after locking and checking the link.
-		if (needsEmployeeLink) {
+		// Employee attribution is backfilled only on a successful manager save,
+		// after locking and checking the link. External Team Members never get
+		// an Employee link.
+		if (needsEmployeeLink && worker.kind === 'employee') {
 			await ddb.execute(sql`
 				UPDATE user_activity_assignments
-				SET employee_id = ${employeeId}
+				SET employee_id = ${worker.employeeId}
 				WHERE id = ${assignmentId}
 			`);
 		}
@@ -1197,7 +1482,8 @@ export async function createWorkPeriod(
 		const saved = await insertWorkPeriod(ddb, {
 			id,
 			assignmentId,
-			employeeId,
+			employeeId: worker.kind === 'employee' ? worker.employeeId : null,
+			externalUserId: worker.kind === 'external' ? worker.externalUserId : null,
 			startMs: input.startMs,
 			endMs: input.endMs,
 			quantity: input.quantity,
@@ -1225,14 +1511,36 @@ export async function createWorkPeriod(
 }
 
 function requireSelfEmployee(employeeId?: number): number {
-	if (employeeId === undefined) {
-		throw commandError(
-			403,
-			'EMPLOYEE_LINK_REQUIRED',
-			'Your User Account is not linked to an active Employee. Contact an administrator.'
-		);
-	}
+	if (employeeId === undefined) throw employeeLinkRequired();
 	return employeeId;
+}
+
+function requireSelfExternal(externalUserId?: number): number {
+	if (externalUserId === undefined) throw externalAccountRequired();
+	return externalUserId;
+}
+
+function selfOwnerFromOptions(options: {
+	actor: WorkPeriodActor;
+	employeeId?: number;
+	externalUserId?: number;
+}): WorkPeriodOwner {
+	if (
+		options.employeeId !== undefined &&
+		options.externalUserId !== undefined
+	) {
+		invalid('Choose one worker identity.');
+	}
+	if (options.externalUserId !== undefined) {
+		if (options.externalUserId !== options.actor.id) {
+			throw externalAccountRequired();
+		}
+		return { kind: 'external', externalUserId: options.externalUserId };
+	}
+	if (options.employeeId !== undefined) {
+		return { kind: 'employee', employeeId: options.employeeId };
+	}
+	throw employeeLinkRequired();
 }
 
 async function assertSelfEmployeeLink(
@@ -1250,20 +1558,82 @@ async function assertSelfEmployeeLink(
 		  AND e.isDelete = 0
 		LIMIT 1
 	`);
-	if (rowsOf(result).length === 0) {
-		throw commandError(
-			403,
-			'EMPLOYEE_LINK_REQUIRED',
-			'Your User Account is not linked to an active Employee. Contact an administrator.'
+	if (rowsOf(result).length === 0) throw employeeLinkRequired();
+}
+
+async function assertSelfExternalLink(
+	ddb: WorkPeriodDrizzleDb,
+	userId: number,
+	externalUserId: number
+): Promise<void> {
+	if (userId !== externalUserId) throw externalAccountRequired();
+	const result = await ddb.execute(sql`
+		SELECT u.id
+		FROM users u
+		JOIN vendors v ON v.id = u.vendor_id AND v.isDelete = 0
+		WHERE u.id = ${userId}
+		  AND u.employee_id IS NULL
+		  AND u.vendor_id IS NOT NULL
+		  AND u.isDelete = 0
+		  AND (u.is_active = 1 OR u.is_active IS NULL)
+		  AND (u.status = 'active' OR u.status IS NULL)
+		LIMIT 1
+	`);
+	if (rowsOf(result).length === 0) throw externalAccountRequired();
+}
+
+function assignmentOwner(row: Row): WorkPeriodOwner | null {
+	const assignmentEmployeeId = optionalNumber(row.employee_id);
+	const linkedEmployeeId = optionalNumber(row.linked_employee_id);
+	const hasUserEmployeeField = 'linked_user_employee_id' in row;
+	const userEmployeeId = hasUserEmployeeField
+		? optionalNumber(row.linked_user_employee_id)
+		: assignmentEmployeeId;
+
+	if (assignmentEmployeeId !== null) {
+		if (userEmployeeId !== null && userEmployeeId !== assignmentEmployeeId) {
+			return null;
+		}
+		if (hasUserEmployeeField && userEmployeeId === null) return null;
+		if (
+			linkedEmployeeId !== null &&
+			linkedEmployeeId !== assignmentEmployeeId
+		) {
+			return null;
+		}
+		if ('linked_employee_id' in row && linkedEmployeeId === null) return null;
+		return { kind: 'employee', employeeId: assignmentEmployeeId };
+	}
+
+	const hasUserVendorField = 'linked_user_vendor_id' in row;
+	const vendorId = hasUserVendorField
+		? optionalNumber(row.linked_user_vendor_id)
+		: optionalNumber(row.vendor_id);
+	if (hasUserEmployeeField && userEmployeeId !== null) return null;
+	if (hasUserVendorField && vendorId === null) return null;
+	if (vendorId === null) return null;
+	return { kind: 'external', externalUserId: Number(row.user_id) };
+}
+
+function assignmentMatchesPeriod(row: Row, period: WorkPeriodRecord): boolean {
+	const owner = assignmentOwner(row);
+	if (!owner) return false;
+	const periodOwner = ownerOfPeriod(period);
+	if (!sameOwner(owner, periodOwner)) return false;
+	if (owner.kind === 'external') {
+		return (
+			isActiveAccountRow(row) && optionalNumber(row.linked_vendor_id) !== null
 		);
 	}
+	return true;
 }
 
 async function requireManagerAssignment(
 	ddb: WorkPeriodDrizzleDb,
 	assignmentId: string,
 	projectId: number,
-	lockedProject: LockedProject
+	lockedProject: LockedProject,
+	period: WorkPeriodRecord
 ): Promise<AssignmentRow> {
 	const assignment = await loadValidAssignment(
 		ddb,
@@ -1271,7 +1641,9 @@ async function requireManagerAssignment(
 		projectId,
 		true
 	);
-	if (!assignment) throw managerAssignmentUnavailable();
+	if (!assignment || !assignmentMatchesPeriod(assignment, period)) {
+		throw managerAssignmentUnavailable();
+	}
 	requireAssignmentTeam(lockedProject, assignment);
 	return assignment;
 }
@@ -1314,17 +1686,28 @@ async function locateExistingPeriod(
 	if (
 		!assignment ||
 		Number(assignment.project_id) !== options.projectId ||
-		Number(assignment.employee_id) !== period.employeeId
+		!assignmentMatchesPeriod(assignment, period)
 	) {
 		throw workPeriodNotFound();
 	}
 	if (!options.manager) {
-		const employeeId = requireSelfEmployee(options.employeeId);
-		if (
-			period.employeeId !== employeeId ||
-			Number(assignment.user_id) !== options.actor.id
-		) {
-			throw workPeriodNotFound();
+		const owner = ownerOfPeriod(period);
+		if (owner.kind === 'external') {
+			const externalUserId = requireSelfExternal(options.externalUserId);
+			if (
+				owner.externalUserId !== externalUserId ||
+				Number(assignment.user_id) !== options.actor.id
+			) {
+				throw workPeriodNotFound();
+			}
+		} else {
+			const employeeId = requireSelfEmployee(options.employeeId);
+			if (
+				owner.employeeId !== employeeId ||
+				Number(assignment.user_id) !== options.actor.id
+			) {
+				throw workPeriodNotFound();
+			}
 		}
 	}
 	return { period, assignment };
@@ -1342,13 +1725,22 @@ export async function updateWorkPeriodCommand(
 	const prelookupDb = drizzle({ client: db });
 	const located = await locateExistingPeriod(prelookupDb, options);
 	if (!input) invalid('Start and End are required.');
+	const locatedOwner = ownerOfPeriod(located.period);
 
 	return transaction(db, async () => {
 		const ddb = drizzle({ client: db });
-		const locked = await lockWorkPeriodEmployee(ddb, located.period.employeeId);
+		const locked = await lockWorkPeriodOwner(ddb, locatedOwner);
 		if (!locked) throw workPeriodNotFound();
 		if (!manager) {
-			await assertSelfEmployeeLink(ddb, actor.id, located.period.employeeId);
+			if (locatedOwner.kind === 'external') {
+				await assertSelfExternalLink(
+					ddb,
+					actor.id,
+					locatedOwner.externalUserId
+				);
+			} else {
+				await assertSelfEmployeeLink(ddb, actor.id, locatedOwner.employeeId);
+			}
 		}
 		const lockedProject = await lockProject(ddb, projectId);
 		if (!lockedProject) {
@@ -1359,6 +1751,7 @@ export async function updateWorkPeriodCommand(
 			);
 		}
 		const current = await locateExistingPeriod(ddb, options, true);
+		const currentOwner = ownerOfPeriod(current.period);
 		if (!manager) {
 			requireTeam(lockedProject, actor);
 		} else {
@@ -1366,12 +1759,13 @@ export async function updateWorkPeriodCommand(
 				ddb,
 				current.assignment.id,
 				projectId,
-				lockedProject
+				lockedProject,
+				current.period
 			);
 		}
 
 		const clear = await assertNoWorkPeriodOverlap(ddb, {
-			employeeId: current.period.employeeId,
+			...overlapOwnerFields(currentOwner),
 			startMs: input.startMs,
 			endMs: input.endMs,
 			excludeId: options.id,
@@ -1384,12 +1778,13 @@ export async function updateWorkPeriodCommand(
 			);
 		}
 
-		// Employee attribution belongs to the canonical period. A correction
+		// Worker attribution belongs to the canonical period. A correction
 		// never adopts mutable assignment metadata or caller-supplied identity.
 		const saved = await updateWorkPeriod(ddb, {
 			id: options.id,
 			assignmentId: current.period.assignmentId,
-			employeeId: current.period.employeeId,
+			employeeId: current.period.employeeId ?? null,
+			externalUserId: current.period.externalUserId ?? null,
 			startMs: input.startMs,
 			endMs: input.endMs,
 			quantity: input.quantity,
@@ -1424,13 +1819,22 @@ export async function deleteWorkPeriodCommand(
 	const projectId = projectIdOf(project);
 	const prelookupDb = drizzle({ client: db });
 	const located = await locateExistingPeriod(prelookupDb, options);
+	const locatedOwner = ownerOfPeriod(located.period);
 
 	return transaction(db, async () => {
 		const ddb = drizzle({ client: db });
-		const locked = await lockWorkPeriodEmployee(ddb, located.period.employeeId);
+		const locked = await lockWorkPeriodOwner(ddb, locatedOwner);
 		if (!locked) throw workPeriodNotFound();
 		if (!manager) {
-			await assertSelfEmployeeLink(ddb, actor.id, located.period.employeeId);
+			if (locatedOwner.kind === 'external') {
+				await assertSelfExternalLink(
+					ddb,
+					actor.id,
+					locatedOwner.externalUserId
+				);
+			} else {
+				await assertSelfEmployeeLink(ddb, actor.id, locatedOwner.employeeId);
+			}
 		}
 		const lockedProject = await lockProject(ddb, projectId);
 		if (!lockedProject) {
@@ -1448,7 +1852,8 @@ export async function deleteWorkPeriodCommand(
 				ddb,
 				current.assignment.id,
 				projectId,
-				lockedProject
+				lockedProject,
+				current.period
 			);
 		}
 
@@ -1458,7 +1863,7 @@ export async function deleteWorkPeriodCommand(
 			assignmentId: current.assignment.id,
 			projectId,
 			userId: current.assignment.user_id,
-			employeeId: current.period.employeeId,
+			employeeId: current.period.employeeId ?? null,
 			deletedBy: actor.id,
 			activityName: current.assignment.activity_name,
 			subActivityName: current.assignment.sub_activity_name,
@@ -1475,6 +1880,18 @@ export async function deleteWorkPeriodCommand(
 		);
 		return { id: options.id };
 	});
+}
+
+function requireLegacyAccountWritable(row: Row): void {
+	const vendorId = optionalNumber(row.linked_user_vendor_id);
+	const linkedEmployeeId = optionalNumber(row.linked_user_employee_id);
+	if (vendorId === null || linkedEmployeeId !== null) return;
+	if (
+		!isActiveAccountRow(row) ||
+		optionalNumber(row.linked_vendor_id) === null
+	) {
+		throw externalAccountRequired();
+	}
 }
 
 export async function deleteLegacyDailyEntry({
@@ -1507,9 +1924,15 @@ export async function deleteLegacyDailyEntry({
 		const result = await ddb.execute(sql`
 			SELECT uaa.activity_name, uaa.sub_activity_name,
 			       COALESCE(uaa.employee_id, u.employee_id) AS employee_id,
+			       u.employee_id AS linked_user_employee_id,
+			       u.vendor_id AS linked_user_vendor_id,
+			       u.is_active AS linked_user_active,
+			       u.status AS linked_user_status,
+			       v.id AS linked_vendor_id,
 			       CASE WHEN JSON_VALID(uaa.daily_entries) THEN uaa.daily_entries END AS daily_entries
 			FROM user_activity_assignments uaa
 			JOIN users u ON u.id = uaa.user_id AND u.isDelete = 0
+			LEFT JOIN vendors v ON v.id = u.vendor_id AND v.isDelete = 0
 			WHERE uaa.id = ${assignmentId}
 			  AND uaa.project_id = ${projectId}
 			  AND uaa.user_id = ${actor.id}
@@ -1517,6 +1940,7 @@ export async function deleteLegacyDailyEntry({
 		`);
 		const assignment = rowsOf(result)[0];
 		if (!assignment) throw managerAssignmentUnavailable();
+		requireLegacyAccountWritable(assignment);
 		const entries: unknown = assignment.daily_entries
 			? JSON.parse(String(assignment.daily_entries))
 			: [];
@@ -1617,9 +2041,15 @@ export async function updateLegacyDailyEntry({
 		requireTeam(lockedProject, actor);
 
 		const result = await ddb.execute(sql`
-			SELECT CASE WHEN JSON_VALID(uaa.daily_entries) THEN uaa.daily_entries END AS daily_entries
+			SELECT CASE WHEN JSON_VALID(uaa.daily_entries) THEN uaa.daily_entries END AS daily_entries,
+			       u.employee_id AS linked_user_employee_id,
+			       u.vendor_id AS linked_user_vendor_id,
+			       u.is_active AS linked_user_active,
+			       u.status AS linked_user_status,
+			       v.id AS linked_vendor_id
 			FROM user_activity_assignments uaa
 			JOIN users u ON u.id = uaa.user_id AND u.isDelete = 0
+			LEFT JOIN vendors v ON v.id = u.vendor_id AND v.isDelete = 0
 			WHERE uaa.id = ${assignmentId}
 			  AND uaa.project_id = ${projectId}
 			  AND uaa.user_id = ${actor.id}
@@ -1627,6 +2057,7 @@ export async function updateLegacyDailyEntry({
 		`);
 		const assignment = rowsOf(result)[0];
 		if (!assignment) throw managerAssignmentUnavailable();
+		requireLegacyAccountWritable(assignment);
 		const entries: unknown = assignment.daily_entries
 			? JSON.parse(String(assignment.daily_entries))
 			: [];

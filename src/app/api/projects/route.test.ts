@@ -163,6 +163,83 @@ describe('DELETE /api/projects collection', () => {
 	});
 });
 
+describe('GET /api/projects collection', () => {
+	const externalMember = {
+		...lead,
+		id: 77,
+		email: 'external@example.com',
+	};
+	const externalProject = {
+		...project,
+		project_team: JSON.stringify([
+			{
+				member_kind: 'external',
+				user_id: 77,
+				employee_id: null,
+				vendor_id: 9,
+				vendor_name: 'Acme Staffing',
+				email: 'external@example.com',
+				role: 'Team Member',
+			},
+		]),
+	};
+
+	function getRequest(): Request {
+		return new Request('http://localhost/api/projects');
+	}
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		mockDbConnect.mockResolvedValue(mockDb);
+		mockGetCurrentUser.mockResolvedValue(lead);
+		mockGetTableColumns.mockResolvedValue(
+			new Set(['project_id', 'project_code', 'project_team'])
+		);
+	});
+
+	it('omits projects where the actor is only an External Team Member', async () => {
+		mockGetCurrentUser.mockResolvedValue(externalMember);
+		mockExecute
+			.mockResolvedValueOnce([[externalProject], []])
+			.mockResolvedValueOnce([[{ sections: '{}' }], []]);
+
+		const response = await route.GET(getRequest());
+		const body = await response.json();
+
+		expect(response.status).toBe(200);
+		expect(body.data).toEqual([]);
+	});
+
+	it('keeps projects open for an internal team member', async () => {
+		mockGetCurrentUser.mockResolvedValue({
+			...lead,
+			id: 42,
+			email: 'member@example.com',
+		});
+		mockExecute
+			.mockResolvedValueOnce([
+				[
+					{
+						...project,
+						project_team: JSON.stringify([
+							{ id: 42, email: 'member@example.com', role: 'Team Member' },
+						]),
+					},
+				],
+				[],
+			])
+			.mockResolvedValueOnce([[{ sections: '{}' }], []]);
+
+		const response = await route.GET(getRequest());
+		const body = await response.json();
+
+		expect(response.status).toBe(200);
+		expect(body.data).toHaveLength(1);
+		expect(body.data[0].rights.canOpen).toBe(true);
+		expect(body.data[0].rights.isMember).toBe(true);
+	});
+});
+
 describe('collection lifecycle writes', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();

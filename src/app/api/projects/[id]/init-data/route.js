@@ -47,13 +47,13 @@ export async function GET(request) {
 		let vendors = [];
 		try {
 			const [rows] = await db.execute(
-				"SELECT id, vendor_name, contact_person, email, phone, city, gst_vat_tax_id, status FROM vendors WHERE status != 'deleted' ORDER BY vendor_name ASC"
+				"SELECT id, vendor_name, contact_person, email, phone, city, gst_vat_tax_id, status FROM vendors WHERE isDelete = 0 AND status != 'deleted' ORDER BY vendor_name ASC"
 			);
 			vendors = rows;
 		} catch {
 			try {
 				const [rows] = await db.execute(
-					"SELECT id, vendor_name, contact_person, email, phone, city, status FROM vendors WHERE status != 'deleted' ORDER BY vendor_name ASC"
+					"SELECT id, vendor_name, contact_person, email, phone, city, status FROM vendors WHERE isDelete = 0 AND status != 'deleted' ORDER BY vendor_name ASC"
 				);
 				vendors = rows;
 			} catch {
@@ -106,13 +106,24 @@ export async function GET(request) {
                 e.employee_id as employee_code,
                 e.department as employee_department,
                 e.position as employee_position,
+                v.vendor_name,
+                CASE
+                  WHEN u.account_type = 'vendor'
+                    AND u.vendor_id IS NOT NULL
+                    AND v.id IS NOT NULL
+                    AND u.employee_id IS NULL
+                  THEN 'external'
+                  ELSE 'employee'
+                END AS member_kind,
                 r.role_name as role_name,
                 r.role_code as role_key,
                 r.role_hierarchy
          FROM users u
          LEFT JOIN employees e ON u.employee_id = e.id AND e.isDelete = 0
+         LEFT JOIN vendors v ON u.vendor_id = v.id AND v.isDelete = 0
          LEFT JOIN roles_master r ON u.role_id = r.id
          WHERE u.is_active = 1 AND u.isDelete = 0
+           AND (u.status IS NULL OR u.status = 'active')
          ORDER BY u.created_at DESC`
 			);
 			users = rows;
@@ -124,7 +135,7 @@ export async function GET(request) {
 			// Fallback: simpler query if JOINs fail (tables may not exist)
 			try {
 				const [rows] = await db.execute(
-					'SELECT id, username, full_name, email, department, status, is_super_admin, employee_id, role_id, vendor_id, account_type FROM users WHERE is_active = 1 AND isDelete = 0 ORDER BY created_at DESC'
+					"SELECT id, username, full_name, email, department, status, is_super_admin, employee_id, role_id, vendor_id, account_type, CASE WHEN account_type = 'vendor' AND vendor_id IS NOT NULL AND employee_id IS NULL THEN 'external' ELSE 'employee' END AS member_kind FROM users WHERE is_active = 1 AND isDelete = 0 AND (status IS NULL OR status = 'active') ORDER BY created_at DESC"
 				);
 				users = rows;
 			} catch (simpleFail) {

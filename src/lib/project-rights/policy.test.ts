@@ -194,6 +194,115 @@ describe('resolveProjectRights workspace entry', () => {
 	});
 });
 
+describe('resolveProjectRights external team members', () => {
+	const EXTERNAL_TEAM = [
+		{
+			member_kind: 'external',
+			user_id: 77,
+			employee_id: null,
+			vendor_id: 9,
+			vendor_name: 'Acme Staffing',
+			name: 'External Person',
+			email: 'external@example.com',
+			role: 'Team Member',
+		},
+		...TEAM,
+	];
+	const externalUser = user({
+		id: 77,
+		email: 'external@example.com',
+	});
+
+	it('grants activity participation only and denies workspace access', () => {
+		const rights = resolveProjectRights({
+			user: externalUser,
+			project: { project_team: EXTERNAL_TEAM },
+		});
+
+		expect(rights.canOpen).toBe(false);
+		expect(rights.canParticipate).toBe(true);
+		expect(rights.isMember).toBe(false);
+		expect(rights.isExternalTeamMember).toBe(true);
+		expect(rights.isLead).toBe(false);
+		expect(rights.canContribute).toBe(false);
+		expect(rights.readableSections).toEqual([]);
+		expect(rights.editableSections).toEqual([]);
+		expect(
+			Object.values(rights.sections).every(
+				(section) => !section.read && !section.edit
+			)
+		).toBe(true);
+		expect(rights.canManageTeam).toBe(false);
+		expect(rights.canChangeLeadDesignation).toBe(false);
+		expect(rights.canClearFinalLead).toBe(false);
+		expect(rights.canAssignActivity).toBe(false);
+		expect(rights.canPerform).toEqual({
+			create: false,
+			delete: false,
+			close: false,
+			reopen: false,
+		});
+	});
+
+	it('treats a legacy vendor-linked member as external participation only', () => {
+		const legacyTeam = [
+			{
+				id: 77,
+				employee_id: 77,
+				vendor_id: 9,
+				vendor_name: 'Acme Staffing',
+				email: 'external@example.com',
+				role: 'Project Lead',
+			},
+			...TEAM,
+		];
+
+		const rights = resolveProjectRights({
+			user: externalUser,
+			project: { project_team: JSON.stringify(legacyTeam) },
+		});
+
+		expect(rights.canOpen).toBe(false);
+		expect(rights.canParticipate).toBe(true);
+		expect(rights.isMember).toBe(false);
+		expect(rights.isExternalTeamMember).toBe(true);
+		expect(rights.isLead).toBe(false);
+		expect(rights.readableSections).toEqual([]);
+		expect(rights.canManageTeam).toBe(false);
+		expect(rights.canAssignActivity).toBe(false);
+	});
+
+	it('keeps an internal member with an explicit employee kind unchanged', () => {
+		const rights = resolveProjectRights({
+			user: user(),
+			project: {
+				project_team: [{ ...TEAM[0], member_kind: 'employee' }, TEAM[1]],
+			},
+		});
+
+		expect(rights.canOpen).toBe(true);
+		expect(rights.canParticipate).toBe(true);
+		expect(rights.isMember).toBe(true);
+		expect(rights.isExternalTeamMember).toBe(false);
+		expect(rights.readableSections).toContain('project_team');
+	});
+
+	it('keeps an internal lead unchanged alongside external members', () => {
+		const rights = resolveProjectRights({
+			user: user({ id: 43, email: 'lead@example.com' }),
+			project: { project_team: EXTERNAL_TEAM },
+		});
+
+		expect(rights.canOpen).toBe(true);
+		expect(rights.isLead).toBe(true);
+		expect(rights.isMember).toBe(true);
+		expect(rights.isExternalTeamMember).toBe(false);
+		expect(rights.canManageTeam).toBe(true);
+		expect(rights.canAssignActivity).toBe(true);
+		expect(rights.editableSections).toHaveLength(16);
+	});
+});
+
 describe('resolveProjectRights scopes', () => {
 	it('read scope led opens a led project and reads every work section', () => {
 		const rights = resolveProjectRights({

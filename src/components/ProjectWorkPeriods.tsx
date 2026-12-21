@@ -14,6 +14,8 @@ interface ManagerAssignment {
 	employeeName: string;
 	activityName: string;
 	subActivityName: string | null;
+	memberKind?: 'employee' | 'external' | string | null;
+	vendorName?: string | null;
 }
 
 interface WorkPeriodRow {
@@ -29,6 +31,8 @@ interface WorkPeriodRow {
 	activityName: string;
 	subActivityName: string | null;
 	employeeName: string;
+	memberKind?: 'employee' | 'external' | string | null;
+	vendorName?: string | null;
 	start: string;
 	end: string;
 	quantity: string | number;
@@ -96,11 +100,30 @@ function formatDuration(seconds: number) {
 	return minutes === 0 ? `${hours}h` : `${hours}h ${minutes}m`;
 }
 
+function externalBadgeLabel(vendorName?: string | null) {
+	const vendor = vendorName?.trim();
+	return vendor ? `External · ${vendor}` : 'External';
+}
+
+function isExternalMember(
+	member:
+		| {
+				memberKind?: string | null;
+		  }
+		| null
+		| undefined
+) {
+	return member?.memberKind === 'external';
+}
+
 function assignmentLabel(assignment: ManagerAssignment) {
 	const activity = assignment.subActivityName
 		? `${assignment.activityName} / ${assignment.subActivityName}`
 		: assignment.activityName;
-	return `${assignment.employeeName} — ${activity}`;
+	const name = isExternalMember(assignment)
+		? `${assignment.employeeName} (${externalBadgeLabel(assignment.vendorName)})`
+		: assignment.employeeName;
+	return `${name} — ${activity}`;
 }
 
 function fieldsFromPeriod(period: WorkPeriodRow): WorkPeriodFieldsValue {
@@ -343,7 +366,13 @@ export default function ProjectWorkPeriods({ projectId }: { projectId: Id }) {
 				</h3>
 				{editing ? (
 					<p className="mt-1 text-sm text-gray-700">
-						{editing.employeeName} — {editing.activityName}
+						{editing.employeeName}
+						{isExternalMember(editing) && (
+							<span className="ml-2 inline-block rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-900">
+								{externalBadgeLabel(editing.vendorName)}
+							</span>
+						)}{' '}
+						— {editing.activityName}
 						{editing.subActivityName ? ` / ${editing.subActivityName}` : ''}
 					</p>
 				) : (
@@ -531,7 +560,14 @@ export default function ProjectWorkPeriods({ projectId }: { projectId: Id }) {
 										scope="row"
 										className="px-3 py-3 font-medium text-gray-900"
 									>
-										<span className="block">{period.employeeName}</span>
+										<span className="flex flex-wrap items-center gap-1.5">
+											<span>{period.employeeName}</span>
+											{isExternalMember(period) && (
+												<span className="inline-block rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[0.6875rem] font-semibold leading-tight text-amber-900">
+													{externalBadgeLabel(period.vendorName)}
+												</span>
+											)}
+										</span>
 										<span className="block text-xs font-normal text-gray-600">
 											{period.activityName}
 											{period.subActivityName

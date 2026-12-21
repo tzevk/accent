@@ -6,18 +6,22 @@ import { hasProjectActivitiesFieldPermission } from '@/utils/report-permissions'
 import {
 	fetchTimesheetMeta,
 	fetchTimesheetData,
+	fetchExternalTimesheetData,
 } from '@/app/reports/timesheet-report/data-source';
 
 /**
  * GET /api/reports/timesheet-report
  *
- * Monthly timesheet report for one employee.
+ * Monthly timesheet report for one Employee or External Team Member.
  *
- * Without params            → meta (active employees + months with data) for
- *                             the filter bar.
+ * Without params            → meta (active employees, eligible External Team
+ *                             Members + months with data) for the filter bar.
  * ?employee_id=&month=      → the full timesheet matrix for that employee and
  *                             month (days, statuses, hours, holidays,
  *                             project assignments, summary).
+ * ?externalUserId=&month=   → the project-hours-only timesheet for that
+ *                             External Team Member. Mutually exclusive with
+ *                             employee_id.
  *
  * Access: super admins, users with reports:read, or users with the
  * `project_activities` report field permission (view/edit) — the same gate
@@ -60,24 +64,56 @@ export async function GET(request: Request) {
 
 		const url = new URL(request.url);
 		const employeeIdParam = url.searchParams.get('employee_id');
+		const externalUserIdParam = url.searchParams.get('externalUserId');
 		const month = url.searchParams.get('month');
+		const hasEmployee = Boolean(employeeIdParam);
+		const hasExternal = Boolean(externalUserIdParam);
+
+		if (hasEmployee && hasExternal) {
+			return NextResponse.json(
+				{
+					success: false,
+					error: 'Provide either employee_id or externalUserId, not both',
+				},
+				{ status: 400 }
+			);
+		}
 
 		// Meta-only request: fill the filter bar.
-		if (!employeeIdParam || !month) {
+		if ((!hasEmployee && !hasExternal) || !month) {
 			const meta = await fetchTimesheetMeta();
 			return NextResponse.json({ success: true, meta, data: null });
+		}
+
+		if (!/^\d{4}-\d{2}$/.test(month)) {
+			return NextResponse.json(
+				{ success: false, error: 'Invalid month (expected YYYY-MM)' },
+				{ status: 400 }
+			);
+		}
+
+		if (hasExternal) {
+			const externalUserId = Number(externalUserIdParam);
+			if (!Number.isInteger(externalUserId) || externalUserId <= 0) {
+				return NextResponse.json(
+					{ success: false, error: 'Invalid externalUserId' },
+					{ status: 400 }
+				);
+			}
+			const data = await fetchExternalTimesheetData(externalUserId, month);
+			if (!data) {
+				return NextResponse.json(
+					{ success: false, error: 'External Team Member not found' },
+					{ status: 404 }
+				);
+			}
+			return NextResponse.json({ success: true, data });
 		}
 
 		const employeeId = Number(employeeIdParam);
 		if (!Number.isInteger(employeeId) || employeeId <= 0) {
 			return NextResponse.json(
 				{ success: false, error: 'Invalid employee_id' },
-				{ status: 400 }
-			);
-		}
-		if (!/^\d{4}-\d{2}$/.test(month)) {
-			return NextResponse.json(
-				{ success: false, error: 'Invalid month (expected YYYY-MM)' },
 				{ status: 400 }
 			);
 		}

@@ -28,6 +28,8 @@ This route family is the entry to the project workspace. It composes views from 
 
 The pages do not re-derive project authority from global `can()` results where a server rights payload exists. The list page is the exception for its own row actions: it consumes the rights returned beside each row.
 
+External Team Members are not workspace viewers. Their membership sets `rights.canParticipate` but not `rights.canOpen`, so the list API omits those projects and the detail/edit routes stay closed. Internal viewers see External Team Members in the team display with an External badge and vendor name. The edit workspace manages external membership through the Project Team tab; see the [edit guide](%5Bid%5D/edit/README.md).
+
 ## List page behaviour
 
 - The list defaults to active projects. A project whose status contains `complet` is hidden unless the status filter is set; the Completed stat card toggles the `completed` filter and switches to the list.
@@ -70,5 +72,5 @@ Do not restore this file as a route. Use the current list page and its tests as 
 ## Related context
 
 - [Project detail workspace](%5Bid%5D/README.md), [edit workspace](%5Bid%5D/edit/README.md), and [cost budgets](%5Bid%5D/cost-budgets/README.md).
-- [ADR-0034: project membership, lead policy, and explicit scopes](../../../../adr/0034-project-membership-lead-policy-and-explicit-scopes.md) and the [permissions design](../../../../app/projects/permissions-design.md).
+- [ADR-0034: project membership, lead policy, and explicit scopes](../../../../adr/0034-project-membership-lead-policy-and-explicit-scopes.md), ADR-0042: External Team Members, and the [permissions design](../../../../app/projects/permissions-design.md).
 - [Repository map](../../../README.md), [app routes](../README.md), and [coding standards](../../../../../CODING_STANDARDS.md).

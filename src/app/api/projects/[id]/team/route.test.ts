@@ -6,6 +6,7 @@ import type {
 } from '@/lib/project-rights/policy';
 
 const mockExecute = vi.fn();
+const mockQuery = vi.fn();
 const mockBeginTransaction = vi.fn();
 const mockCommit = vi.fn();
 const mockRollback = vi.fn();
@@ -20,6 +21,7 @@ const { mockLoadLeadPolicy } = vi.hoisted(() => ({
 
 const mockDb = {
 	execute: mockExecute,
+	query: mockQuery,
 	beginTransaction: mockBeginTransaction,
 	commit: mockCommit,
 	rollback: mockRollback,
@@ -52,9 +54,7 @@ vi.mock('@/lib/project-rights', async (importOriginal) => {
 
 // Policy decisions stay real; only the lead-designation authority can be
 // narrowed for the refusal test, mirroring a policy that separates the two.
-let rightsOverride:
-	| ((rights: ProjectRights) => ProjectRights)
-	| null = null;
+let rightsOverride: ((rights: ProjectRights) => ProjectRights) | null = null;
 
 vi.mock('@/lib/project-rights/policy', async (importOriginal) => {
 	const actual =
@@ -86,6 +86,61 @@ const STORED_TEAM = [
 		role: 'Project Lead',
 	},
 ];
+
+const TARGET_LOOKUP_FIELDS = [
+	'user_id',
+	'username',
+	'full_name',
+	'email',
+	'department',
+	'employee_id',
+	'vendor_id',
+	'account_type',
+	'is_active',
+	'status',
+	'user_is_deleted',
+	'vendor_row_id',
+	'vendor_name',
+	'vendor_is_deleted',
+	'employee_row_id',
+	'employee_code',
+	'first_name',
+	'last_name',
+	'employee_department',
+	'employee_position',
+] as const;
+
+function mockTargetLookup(row: Record<string, unknown> | null) {
+	const values = row
+		? TARGET_LOOKUP_FIELDS.map((field) =>
+				Object.prototype.hasOwnProperty.call(row, field) ? row[field] : null
+			)
+		: [];
+	mockQuery.mockResolvedValueOnce([[values], []]);
+}
+
+const INTERNAL_ROW = {
+	user_id: 44,
+	username: 'newcomer',
+	full_name: 'Newcomer',
+	email: 'newcomer@example.com',
+	department: 'Engineering',
+	employee_id: 44,
+	vendor_id: null,
+	account_type: 'employee',
+	is_active: 1,
+	status: 'active',
+	user_is_deleted: 0,
+	vendor_row_id: null,
+	vendor_name: null,
+	vendor_is_deleted: null,
+	employee_row_id: 44,
+	employee_code: 'E44',
+	first_name: 'New',
+	last_name: 'Comer',
+	employee_department: 'Engineering',
+	employee_position: 'Engineer',
+};
 
 const project = {
 	id: 10,
@@ -139,6 +194,7 @@ describe('POST /api/projects/[id]/team', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		mockExecute.mockReset();
+		mockQuery.mockReset();
 		rightsOverride = null;
 		mockDbConnect.mockResolvedValue(mockDb);
 		mockGetCurrentUser.mockResolvedValue(assignManager);
@@ -169,6 +225,7 @@ describe('POST /api/projects/[id]/team', () => {
 
 	it('lets an assign-only manager add a member and returns fresh rights', async () => {
 		mockStoredTeam();
+		mockTargetLookup(INTERNAL_ROW);
 
 		const response = await POST(
 			request({
@@ -190,6 +247,9 @@ describe('POST /api/projects/[id]/team', () => {
 		expect(body.data.project_team).toHaveLength(3);
 		expect(body.data.project_team[2]).toMatchObject({
 			id: 44,
+			user_id: 44,
+			member_kind: 'employee',
+			employee_id: 44,
 			role: 'Engineer',
 		});
 		expect(body.data.rights.canManageTeam).toBe(true);
@@ -234,22 +294,20 @@ describe('POST /api/projects/[id]/team', () => {
 			field_permissions: {},
 		};
 		mockGetCurrentUser.mockResolvedValue(lead);
-		mockExecute
-			.mockResolvedValueOnce([[project], []])
-			.mockResolvedValueOnce([
-				[
-					{
-						project_team: JSON.stringify([
-							{
-								id: 42,
-								email: 'member@example.com',
-								role: 'Team Member',
-							},
-						]),
-					},
-				],
-				[],
-			]);
+		mockExecute.mockResolvedValueOnce([[project], []]).mockResolvedValueOnce([
+			[
+				{
+					project_team: JSON.stringify([
+						{
+							id: 42,
+							email: 'member@example.com',
+							role: 'Team Member',
+						},
+					]),
+				},
+			],
+			[],
+		]);
 
 		const response = await POST(
 			request({
@@ -334,7 +392,24 @@ describe('POST /api/projects/[id]/team', () => {
 	it('refuses a duplicate member', async () => {
 		mockExecute
 			.mockResolvedValueOnce([[project], []])
-			.mockResolvedValueOnce([[{ project_team: JSON.stringify(STORED_TEAM) }], []]);
+			.mockResolvedValueOnce([
+				[{ project_team: JSON.stringify(STORED_TEAM) }],
+				[],
+			]);
+		mockTargetLookup({
+			...INTERNAL_ROW,
+			user_id: 42,
+			employee_id: null,
+			employee_row_id: null,
+			employee_code: null,
+			first_name: null,
+			last_name: null,
+			full_name: 'Member',
+			email: 'member@example.com',
+			department: '',
+			employee_department: '',
+			employee_position: '',
+		});
 
 		const response = await POST(
 			request({
@@ -351,7 +426,10 @@ describe('POST /api/projects/[id]/team', () => {
 	it('refuses an invalid role', async () => {
 		mockExecute
 			.mockResolvedValueOnce([[project], []])
-			.mockResolvedValueOnce([[{ project_team: JSON.stringify(STORED_TEAM) }], []]);
+			.mockResolvedValueOnce([
+				[{ project_team: JSON.stringify(STORED_TEAM) }],
+				[],
+			]);
 
 		const response = await POST(
 			request({ operation: 'update_role', memberId: 42, role: 'manager' }),
@@ -397,7 +475,10 @@ describe('POST /api/projects/[id]/team', () => {
 		});
 		mockExecute
 			.mockResolvedValueOnce([[project], []])
-			.mockResolvedValueOnce([[{ project_team: JSON.stringify(STORED_TEAM) }], []]);
+			.mockResolvedValueOnce([
+				[{ project_team: JSON.stringify(STORED_TEAM) }],
+				[],
+			]);
 
 		const response = await POST(
 			request({ operation: 'update_role', memberId: 42, role: 'Project Lead' }),
@@ -457,9 +538,7 @@ describe('POST /api/projects/[id]/team', () => {
 		);
 
 		expect(response.status).toBe(409);
-		expect((await response.json()).code).toBe(
-			'LAST_LEAD_REQUIRES_REPLACEMENT'
-		);
+		expect((await response.json()).code).toBe('LAST_LEAD_REQUIRES_REPLACEMENT');
 	});
 
 	it('promotes a named replacement and returns the exact lead set', async () => {
@@ -540,10 +619,7 @@ describe('POST /api/projects/[id]/team', () => {
 				[{ ...project, project_team: JSON.stringify(twoLeads) }],
 				[],
 			])
-			.mockResolvedValueOnce([
-				[{ project_team: JSON.stringify(twoLeads) }],
-				[],
-			])
+			.mockResolvedValueOnce([[{ project_team: JSON.stringify(twoLeads) }], []])
 			.mockResolvedValueOnce([{ affectedRows: 1 }, []]);
 
 		const first = await POST(
@@ -617,5 +693,531 @@ describe('POST /api/projects/[id]/team', () => {
 			expect(String(sql)).not.toContain('user_activity_assignments');
 			expect(String(sql)).not.toContain('_list');
 		}
+	});
+});
+
+const EXTERNAL_ROW = {
+	user_id: 46,
+	username: 'external.person',
+	full_name: 'External Person',
+	email: 'external@example.com',
+	department: 'Site',
+	employee_id: null,
+	account_type: 'vendor',
+	is_active: 1,
+	status: 'active',
+	user_is_deleted: 0,
+	vendor_id: 7,
+	vendor_row_id: 7,
+	vendor_name: 'Acme Staffing',
+	vendor_is_deleted: 0,
+	employee_row_id: null,
+	employee_code: null,
+	first_name: null,
+	last_name: null,
+	employee_department: null,
+	employee_position: null,
+};
+
+const EXTERNAL_TEAM_MEMBER = {
+	id: 46,
+	user_id: 46,
+	member_kind: 'external',
+	employee_id: null,
+	vendor_id: 7,
+	vendor_name: 'Acme Staffing',
+	name: 'External Person',
+	email: 'external@example.com',
+	role: 'Team Member',
+};
+
+function mockExternalAdd(
+	row: Record<string, unknown> = EXTERNAL_ROW,
+	team: unknown = STORED_TEAM
+) {
+	mockExecute
+		.mockResolvedValueOnce([[project], []])
+		.mockResolvedValueOnce([[{ project_team: JSON.stringify(team) }], []])
+		.mockResolvedValueOnce([{ affectedRows: 1 }, []]);
+	mockTargetLookup(row);
+}
+
+function mockExternalRefusal(
+	row: Record<string, unknown> = EXTERNAL_ROW,
+	team: unknown = STORED_TEAM
+) {
+	mockExecute
+		.mockResolvedValueOnce([[project], []])
+		.mockResolvedValueOnce([[{ project_team: JSON.stringify(team) }], []]);
+	mockTargetLookup(row);
+}
+
+function externalAddRequest(member: Record<string, unknown> = {}) {
+	return request({
+		operation: 'add_member',
+		member: {
+			member_kind: 'external',
+			user_id: 46,
+			id: 46,
+			name: 'Client Snapshot',
+			email: 'forged@example.com',
+			employee_id: 999,
+			vendor_id: 999,
+			vendor_name: 'Forged Vendor',
+			role: 'Team Member',
+			...member,
+		},
+	});
+}
+
+describe('POST /api/projects/[id]/team — external team members', () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+		mockExecute.mockReset();
+		mockQuery.mockReset();
+		rightsOverride = null;
+		mockDbConnect.mockResolvedValue(mockDb);
+		mockGetCurrentUser.mockResolvedValue(assignManager);
+		mockGetTableColumns.mockResolvedValue(
+			new Set(['project_id', 'id', 'project_code', 'project_team'])
+		);
+		mockBeginTransaction.mockResolvedValue(undefined);
+		mockCommit.mockResolvedValue(undefined);
+		mockRollback.mockResolvedValue(undefined);
+		mockLogActivity.mockResolvedValue(undefined);
+		mockLoadLeadPolicy.mockResolvedValue({ sections: {} });
+	});
+
+	it('stores the authoritative live vendor snapshot and clears the employee reference', async () => {
+		mockExternalAdd();
+
+		const response = await POST(externalAddRequest(), params());
+		const body = await response.json();
+
+		expect(response.status).toBe(200);
+		expect(body.success).toBe(true);
+		expect(body.data.project_team).toHaveLength(3);
+		expect(body.data.project_team[2]).toEqual({
+			member_kind: 'external',
+			user_id: 46,
+			id: 46,
+			vendor_id: 7,
+			vendor_name: 'Acme Staffing',
+			employee_id: null,
+			account_type: 'vendor',
+			name: 'External Person',
+			email: 'external@example.com',
+			department: 'Site',
+			position: '',
+			role: 'Team Member',
+		});
+
+		const lookup = mockQuery.mock.calls.find(([payload]) =>
+			String(
+				payload && typeof payload === 'object' && 'sql' in payload
+					? payload.sql
+					: payload
+			)
+				.toLowerCase()
+				.includes('left join `vendors`')
+		);
+		expect(lookup).toBeDefined();
+		expect(lookup?.[1]?.[0]).toBe(46);
+		const updateCall = mockExecute.mock.calls[2];
+		expect(updateCall[0]).toBe(
+			'UPDATE projects SET project_team = ? WHERE id = ? AND isDelete = 0'
+		);
+		expect(JSON.parse(updateCall[1][0])[2]).toMatchObject({
+			member_kind: 'external',
+			user_id: 46,
+			vendor_id: 7,
+			vendor_name: 'Acme Staffing',
+			employee_id: null,
+		});
+		expect(mockCommit).toHaveBeenCalledTimes(1);
+	});
+
+	it.each([
+		['a disabled account', { ...EXTERNAL_ROW, is_active: 0 }],
+		['an inactive status account', { ...EXTERNAL_ROW, status: 'inactive' }],
+		['a deleted account', { ...EXTERNAL_ROW, user_is_deleted: 1 }],
+		['a non-vendor account', { ...EXTERNAL_ROW, account_type: 'employee' }],
+		[
+			'a vendor account with an employee link',
+			{ ...EXTERNAL_ROW, employee_id: 12 },
+		],
+		[
+			'a missing vendor row',
+			{
+				...EXTERNAL_ROW,
+				vendor_id: null,
+				vendor_row_id: null,
+				vendor_name: null,
+			},
+		],
+		['a deleted vendor row', { ...EXTERNAL_ROW, vendor_is_deleted: 1 }],
+		[
+			'a vendor account with no vendor name',
+			{ ...EXTERNAL_ROW, vendor_name: '' },
+		],
+	])('refuses %s with a typed refusal and no write', async (_label, row) => {
+		mockExternalRefusal(row);
+
+		const response = await POST(externalAddRequest(), params());
+		const body = await response.json();
+
+		expect(response.status).toBe(409);
+		expect(body.code).toBe('EXTERNAL_MEMBER_NOT_ELIGIBLE');
+		expect(body.error).toContain('active vendor-linked User Account');
+		expect(mockRollback).toHaveBeenCalledTimes(1);
+		expect(mockCommit).not.toHaveBeenCalled();
+		expect(
+			mockExecute.mock.calls.some(([sql]) =>
+				String(sql).startsWith('UPDATE projects')
+			)
+		).toBe(false);
+	});
+
+	it('refuses adding an external member as Project Lead', async () => {
+		mockExternalAdd();
+
+		const response = await POST(
+			externalAddRequest({ role: 'Project Lead' }),
+			params()
+		);
+		const body = await response.json();
+
+		expect(response.status).toBe(409);
+		expect(body.code).toBe('EXTERNAL_CANNOT_BE_LEAD');
+		expect(body.error).toContain('External Team Member');
+		expect(mockRollback).toHaveBeenCalledTimes(1);
+		expect(
+			mockExecute.mock.calls.some(([sql]) =>
+				String(sql).startsWith('UPDATE projects')
+			)
+		).toBe(false);
+	});
+
+	it('refuses promoting a stored external member to Project Lead', async () => {
+		mockStoredTeam([...STORED_TEAM, EXTERNAL_TEAM_MEMBER]);
+
+		const response = await POST(
+			request({ operation: 'update_role', memberId: 46, role: 'Project Lead' }),
+			params()
+		);
+		const body = await response.json();
+
+		expect(response.status).toBe(409);
+		expect(body.code).toBe('EXTERNAL_CANNOT_BE_LEAD');
+		expect(mockRollback).toHaveBeenCalledTimes(1);
+	});
+
+	it('refuses an external member as the replacement Project Lead', async () => {
+		mockStoredTeam([...STORED_TEAM, EXTERNAL_TEAM_MEMBER]);
+
+		const response = await POST(
+			request({
+				operation: 'remove_member',
+				memberId: 43,
+				replacementLeadId: 46,
+			}),
+			params()
+		);
+		const body = await response.json();
+
+		expect(response.status).toBe(409);
+		expect(body.code).toBe('EXTERNAL_CANNOT_BE_LEAD');
+		expect(mockRollback).toHaveBeenCalledTimes(1);
+		expect(
+			mockExecute.mock.calls.some(([sql]) =>
+				String(sql).startsWith('UPDATE projects')
+			)
+		).toBe(false);
+	});
+
+	it('refuses any non-Team-Member role change for an external member', async () => {
+		mockStoredTeam([...STORED_TEAM, EXTERNAL_TEAM_MEMBER]);
+
+		const response = await POST(
+			request({ operation: 'update_role', memberId: 46, role: 'Designer' }),
+			params()
+		);
+		const body = await response.json();
+
+		expect(response.status).toBe(409);
+		expect(body.code).toBe('INVALID_ROLE');
+		expect(body.error).toContain('External Team Member');
+		expect(mockRollback).toHaveBeenCalledTimes(1);
+		expect(
+			mockExecute.mock.calls.some(([sql]) =>
+				String(sql).startsWith('UPDATE projects')
+			)
+		).toBe(false);
+	});
+
+	it('refuses a non-Team-Member role when adding an external member', async () => {
+		mockExternalAdd();
+
+		const response = await POST(
+			externalAddRequest({ role: 'Designer' }),
+			params()
+		);
+		const body = await response.json();
+
+		expect(response.status).toBe(409);
+		expect(body.code).toBe('INVALID_ROLE');
+		expect(body.error).toContain('External Team Member');
+		expect(mockRollback).toHaveBeenCalledTimes(1);
+		expect(
+			mockExecute.mock.calls.some(([sql]) =>
+				String(sql).startsWith('UPDATE projects')
+			)
+		).toBe(false);
+	});
+
+	it('resolves an omitted external member kind from the User Account', async () => {
+		mockExternalAdd();
+
+		const response = await POST(
+			request({
+				operation: 'add_member',
+				member: { id: 46, role: 'Team Member' },
+			}),
+			params()
+		);
+		const body = await response.json();
+
+		expect(response.status).toBe(200);
+		expect(body.data.project_team[2]).toEqual({
+			member_kind: 'external',
+			user_id: 46,
+			id: 46,
+			vendor_id: 7,
+			vendor_name: 'Acme Staffing',
+			employee_id: null,
+			account_type: 'vendor',
+			name: 'External Person',
+			email: 'external@example.com',
+			department: 'Site',
+			position: '',
+			role: 'Team Member',
+		});
+	});
+
+	it('ignores a vendor account claiming employee kind to become Project Lead', async () => {
+		mockExternalAdd();
+
+		const response = await POST(
+			externalAddRequest({
+				member_kind: 'employee',
+				vendor_id: null,
+				account_type: 'employee',
+				employee_id: 44,
+				role: 'Project Lead',
+			}),
+			params()
+		);
+		const body = await response.json();
+
+		expect(response.status).toBe(409);
+		expect(body.code).toBe('EXTERNAL_CANNOT_BE_LEAD');
+		expect(mockRollback).toHaveBeenCalledTimes(1);
+		expect(
+			mockExecute.mock.calls.some(([sql]) =>
+				String(sql).startsWith('UPDATE projects')
+			)
+		).toBe(false);
+	});
+
+	it('resolves an email-only external identity authoritatively', async () => {
+		mockExternalAdd();
+
+		const response = await POST(
+			request({
+				operation: 'add_member',
+				member: { email: 'external@example.com', role: 'Team Member' },
+			}),
+			params()
+		);
+		const body = await response.json();
+
+		expect(response.status).toBe(200);
+		expect(body.data.project_team[2]).toMatchObject({
+			member_kind: 'external',
+			user_id: 46,
+			id: 46,
+			vendor_id: 7,
+			employee_id: null,
+		});
+		const lookup = mockQuery.mock.calls[0];
+		expect(lookup?.[1]?.[0]).toBe('external@example.com');
+	});
+
+	it.each([
+		[
+			'no identity',
+			{ operation: 'add_member', member: { role: 'Team Member' } },
+		],
+		[
+			'conflicting ids',
+			{
+				operation: 'add_member',
+				member: { user_id: 46, id: 44, role: 'Team Member' },
+			},
+		],
+		[
+			'invalid id',
+			{
+				operation: 'add_member',
+				member: { id: 'E46', role: 'Team Member' },
+			},
+		],
+	])('fails closed for %s', async (_label, body) => {
+		mockExecute
+			.mockResolvedValueOnce([[project], []])
+			.mockResolvedValueOnce([
+				[{ project_team: JSON.stringify(STORED_TEAM) }],
+				[],
+			]);
+
+		const response = await POST(request(body), params());
+		const payload = await response.json();
+
+		expect(response.status).toBe(409);
+		expect(payload.code).toBe('INVALID_MEMBER');
+		expect(mockQuery).not.toHaveBeenCalled();
+		expect(mockRollback).toHaveBeenCalledTimes(1);
+		expect(
+			mockExecute.mock.calls.some(([sql]) =>
+				String(sql).startsWith('UPDATE projects')
+			)
+		).toBe(false);
+	});
+
+	it('fails closed when the target User Account does not exist', async () => {
+		mockExecute
+			.mockResolvedValueOnce([[project], []])
+			.mockResolvedValueOnce([
+				[{ project_team: JSON.stringify(STORED_TEAM) }],
+				[],
+			]);
+		mockTargetLookup(null);
+
+		const response = await POST(externalAddRequest(), params());
+		const body = await response.json();
+
+		expect(response.status).toBe(409);
+		expect(body.code).toBe('INVALID_MEMBER');
+		expect(mockRollback).toHaveBeenCalledTimes(1);
+		expect(
+			mockExecute.mock.calls.some(([sql]) =>
+				String(sql).startsWith('UPDATE projects')
+			)
+		).toBe(false);
+	});
+
+	it.each([
+		['a disabled internal account', { ...INTERNAL_ROW, is_active: 0 }],
+		['an inactive internal account', { ...INTERNAL_ROW, status: 'inactive' }],
+		['a deleted internal account', { ...INTERNAL_ROW, user_is_deleted: 1 }],
+	])('refuses %s with a typed refusal and no write', async (_label, row) => {
+		mockExecute
+			.mockResolvedValueOnce([[project], []])
+			.mockResolvedValueOnce([
+				[{ project_team: JSON.stringify(STORED_TEAM) }],
+				[],
+			]);
+		mockTargetLookup(row);
+
+		const response = await POST(
+			request({
+				operation: 'add_member',
+				member: { id: 44, role: 'Engineer' },
+			}),
+			params()
+		);
+		const body = await response.json();
+
+		expect(response.status).toBe(409);
+		expect(body.code).toBe('INVALID_MEMBER');
+		expect(mockRollback).toHaveBeenCalledTimes(1);
+		expect(mockCommit).not.toHaveBeenCalled();
+		expect(
+			mockExecute.mock.calls.some(([sql]) =>
+				String(sql).startsWith('UPDATE projects')
+			)
+		).toBe(false);
+	});
+
+	it('stores canonical internal employee metadata and ignores forged fields', async () => {
+		mockStoredTeam();
+		mockTargetLookup({
+			...INTERNAL_ROW,
+			email: 'real.employee@example.com',
+			full_name: 'Real Employee',
+			first_name: 'Real',
+			last_name: 'Employee',
+			employee_department: 'Delivery',
+			employee_position: 'Engineer',
+		});
+
+		const response = await POST(
+			request({
+				operation: 'add_member',
+				member: {
+					id: 44,
+					user_id: 44,
+					member_kind: 'employee',
+					employee_id: 999,
+					employee_code: 'FAKE',
+					name: 'Forged Name',
+					email: 'forged@example.com',
+					department: 'Forged Department',
+					position: 'Forged Position',
+					vendor_id: 999,
+					account_type: 'vendor',
+					role: 'Engineer',
+				},
+			}),
+			params()
+		);
+		const body = await response.json();
+
+		expect(response.status).toBe(200);
+		expect(body.data.project_team[2]).toEqual({
+			member_kind: 'employee',
+			user_id: 44,
+			id: 44,
+			employee_id: 44,
+			employee_pk: 44,
+			employee_code: 'E44',
+			account_type: 'employee',
+			vendor_id: null,
+			name: 'Real Employee',
+			email: 'real.employee@example.com',
+			department: 'Delivery',
+			position: 'Engineer',
+			role: 'Engineer',
+		});
+	});
+
+	it('removes an external member and keeps history untouched', async () => {
+		mockStoredTeam([...STORED_TEAM, EXTERNAL_TEAM_MEMBER]);
+
+		const response = await POST(
+			request({ operation: 'remove_member', memberId: 46 }),
+			params()
+		);
+		const body = await response.json();
+
+		expect(response.status).toBe(200);
+		expect(body.data.project_team).toEqual(STORED_TEAM);
+		const writes = mockExecute.mock.calls.filter(([sql]) =>
+			/^(UPDATE|INSERT|DELETE)\b/i.test(String(sql))
+		);
+		expect(writes).toHaveLength(1);
+		expect(writes[0][0]).toBe(
+			'UPDATE projects SET project_team = ? WHERE id = ? AND isDelete = 0'
+		);
 	});
 });

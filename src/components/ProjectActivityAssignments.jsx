@@ -746,6 +746,11 @@ function errorMessage(error, fallback) {
 	return error?.message || fallback;
 }
 
+function externalBadgeLabel(vendorName) {
+	const vendor = typeof vendorName === 'string' ? vendorName.trim() : '';
+	return vendor ? `External · ${vendor}` : 'External';
+}
+
 // The dashboard's own failed legacy fetch stays silent; its error line owns
 // the message (#340).
 export default function ProjectActivityAssignments({ userId, ...props }) {
@@ -1097,6 +1102,13 @@ function ProjectActivityAssignmentsForUser({
 	rows.forEach(pushProject);
 	const canLog = historyData?.canLog === true;
 	const readOnly = historyData?.readOnly === true;
+	const noTeam = historyData?.noTeam === true;
+	const workerKind = historyData?.workerKind ?? null;
+	const workerExternal = workerKind === 'external';
+	const workerName =
+		typeof historyData?.workerName === 'string' ? historyData.workerName : '';
+	const workerVendorName =
+		typeof historyData?.vendorName === 'string' ? historyData.vendorName : '';
 	const totalCount = numberValue(historyData?.totalCount);
 	const totalManhours = numberValue(historyData?.totalManhours);
 	const totalQuantity = numberValue(historyData?.totalQuantity);
@@ -1938,6 +1950,12 @@ function ProjectActivityAssignmentsForUser({
 					<h3 className="text-sm font-bold text-[#4A1254]">
 						My Project Activities
 					</h3>
+					{workerExternal && (
+						<span className="inline-flex flex-wrap items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[0.6875rem] font-semibold leading-tight text-amber-900">
+							{workerName && <span>{workerName}</span>}
+							<span>{externalBadgeLabel(workerVendorName)}</span>
+						</span>
+					)}
 				</div>
 				{hasAnyData && canLog && (
 					<button
@@ -1960,8 +1978,11 @@ function ProjectActivityAssignmentsForUser({
 						aria-hidden="true"
 					/>
 					<p>
-						Work Period logging is unavailable for this account. Ask your
-						manager or support to link your User Account to an Employee.
+						{noTeam
+							? 'You are not on any current Project Team. Ask your Project Lead to add you to a Project Team to log work.'
+							: workerExternal
+								? 'Work Period logging is unavailable for this account. Ask your Project Lead to check your External Team Member access.'
+								: 'Work Period logging is unavailable for this account. Ask your manager or support to link your User Account to an Employee.'}
 					</p>
 				</div>
 			)}
@@ -2237,6 +2258,12 @@ function ProjectActivityAssignmentsForUser({
 											return renderLegacyEditForm();
 										const activityName = row.activityName || 'Unnamed Activity';
 										const documentsName = projectDocumentsName(row);
+										const rowMemberKind =
+											row.memberKind ?? row.period?.memberKind ?? null;
+										const rowVendorName =
+											row.vendorName ?? row.period?.vendorName ?? '';
+										const showRowExternal =
+											rowMemberKind === 'external' && !workerExternal;
 										const canEdit = Boolean(
 											row.kind === 'period' &&
 											row.period?.editable &&
@@ -2312,6 +2339,11 @@ function ProjectActivityAssignmentsForUser({
 														value={activityName}
 														className="font-semibold text-[#4A1254]"
 													/>
+													{showRowExternal && (
+														<span className="mt-0.5 inline-block rounded-full border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[0.625rem] font-semibold leading-tight text-amber-900">
+															{externalBadgeLabel(rowVendorName)}
+														</span>
+													)}
 												</td>
 												<td className="py-1 px-2 text-center align-middle">
 													<ActivityTextValue

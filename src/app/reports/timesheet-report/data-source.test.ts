@@ -13,8 +13,11 @@ import {
 	monthLabel,
 	buildProjectRows,
 	computeMonthlyHours,
+	computeProjectMonthlyHours,
+	buildExternalSummary,
 	fetchTimesheetMeta,
 	fetchTimesheetData,
+	fetchExternalTimesheetData,
 } from '@/app/reports/timesheet-report/data-source';
 
 const mocks = vi.hoisted(() => ({ query: vi.fn() }));
@@ -1013,5 +1016,471 @@ describe('computeMonthlyHours', () => {
 		expect(hours.daily['2026-04-01']).toBe(8); // 8.5h logged → 8 normal + 0.5 overtime
 		expect(hours.normal).toBe(8);
 		expect(hours.overtime).toBe(0.5);
+	});
+});
+
+describe('external timesheet helpers', () => {
+	it('computes project hours only, even when no hours are logged', () => {
+		const empty = computeProjectMonthlyHours([]);
+		expect(empty).toMatchObject({
+			daily: {},
+			normal: 0,
+			overtime_daily: {},
+			overtime: 0,
+			total: 0,
+			source: 'project',
+		});
+
+		const project = {
+			project_id: 9,
+			project_code: 'PRJ-EXT',
+			project_name: 'External Project',
+			activity_name: 'Audit',
+			discipline_name: null,
+			status: 'Active',
+			estimated_hours: 20,
+			actual_hours: 12,
+			qty_assigned: 5,
+			qty_completed: 3,
+			start_date: null,
+			due_date: null,
+			days: { '2026-09-03': 9.5, '2026-09-10': 2.5 },
+			total_hours: 12,
+		};
+		const hours = computeProjectMonthlyHours([project], {
+			standard_working_hours: 8,
+			half_day_hours: 4,
+		});
+		expect(hours).toEqual({
+			daily: { '2026-09-03': 8, '2026-09-10': 2.5 },
+			normal: 10.5,
+			overtime_daily: { '2026-09-03': 1.5, '2026-09-10': 0 },
+			overtime: 1.5,
+			total: 12,
+			source: 'project',
+		});
+		const summary = buildExternalSummary(hours);
+		expect(summary).toMatchObject({
+			present_days: 0,
+			half_days: 0,
+			weekly_offs: 0,
+			holidays: 0,
+			absent_days: 0,
+			leave_days: 0,
+			standard_hours: 10.5,
+			overtime_hours: 1.5,
+			total_hours: 12,
+			worked_days: 2,
+		});
+	});
+});
+
+describe('fetchTimesheetMeta — External Team Member picker', () => {
+	it('offers active vendor-linked accounts on a live team or with logged hours only', async () => {
+		mocks.query.mockReset();
+		let externalUsersSql = '';
+		let projectsSql = '';
+		mocks.query.mockImplementation(async (sql: string) => {
+			if (sql.includes('FROM employees')) {
+				return [[{ id: 7, employee_id: 'EMP-007', name: 'Asha' }]];
+			}
+			if (sql.includes('FROM employee_attendance')) return [[]];
+			if (
+				sql.includes('SELECT daily_entries FROM logged_activity_assignments')
+			) {
+				return [[]];
+			}
+			if (sql.includes('FROM users u') && sql.includes('JOIN vendors v')) {
+				externalUsersSql = sql;
+				return [
+					[
+						{
+							user_id: 44,
+							name: 'Neha Vendor',
+							vendor_id: 7,
+							vendor_name: 'Acme Staffing',
+						},
+						{
+							user_id: 45,
+							name: 'Ravi Contractor',
+							vendor_id: 8,
+							vendor_name: 'Beta Works',
+						},
+						{
+							user_id: 46,
+							name: 'Supplier Contact',
+							vendor_id: 9,
+							vendor_name: 'Gamma Supply',
+						},
+					],
+				];
+			}
+			if (sql.includes('team_members')) {
+				projectsSql = sql;
+				return [
+					[
+						{
+							project_id: 10,
+							project_team: JSON.stringify([
+								{
+									member_kind: 'external',
+									user_id: 44,
+									vendor_id: 7,
+									vendor_name: 'Acme Staffing',
+									employee_id: null,
+									role: 'Team Member',
+								},
+								{
+									member_kind: 'employee',
+									user_id: 45,
+									employee_id: 99,
+									role: 'Team Member',
+								},
+							]),
+							team_members: null,
+						},
+					],
+				];
+			}
+			if (sql.includes('user_id IN')) {
+				return [
+					[
+						{
+							user_id: 45,
+							daily_entries: JSON.stringify([
+								{ date: '2026-09-02', hours: 2.5 },
+							]),
+						},
+						{
+							user_id: 46,
+							daily_entries: JSON.stringify([{ date: '2026-09-02', hours: 0 }]),
+						},
+					],
+				];
+			}
+			return [[]];
+		});
+
+		const meta = await fetchTimesheetMeta();
+
+		expect(meta.externals).toEqual([
+			{
+				user_id: 44,
+				name: 'Neha Vendor',
+				vendor_id: 7,
+				vendor_name: 'Acme Staffing',
+			},
+			{
+				user_id: 45,
+				name: 'Ravi Contractor',
+				vendor_id: 8,
+				vendor_name: 'Beta Works',
+			},
+		]);
+		expect(meta.externals[0]).not.toHaveProperty('employee_id');
+		expect(externalUsersSql).toContain('u.vendor_id IS NOT NULL');
+		expect(externalUsersSql).toContain('u.employee_id IS NULL');
+		expect(externalUsersSql).toContain('u.isDelete = 0');
+		expect(externalUsersSql).toContain("u.status = 'active'");
+		expect(externalUsersSql).toContain('u.is_active = 1');
+		expect(externalUsersSql).toContain('v.isDelete = 0');
+		expect(projectsSql).toContain('isDelete = 0');
+	});
+
+	it('still returns metadata when the external picker reads fail', async () => {
+		mocks.query.mockReset();
+		mocks.query
+			.mockResolvedValueOnce([
+				[{ id: 7, employee_id: 'EMP-007', name: 'Asha' }],
+			])
+			.mockResolvedValueOnce([[]])
+			.mockResolvedValueOnce([[]])
+			.mockRejectedValueOnce(new Error('users unavailable'));
+
+		const meta = await fetchTimesheetMeta();
+
+		expect(meta.employees).toHaveLength(1);
+		expect(meta.externals).toEqual([]);
+		expect(meta.months.length).toBeGreaterThan(0);
+	});
+});
+
+describe('fetchExternalTimesheetData', () => {
+	const externalUser = {
+		user_id: 44,
+		name: 'Neha Vendor',
+		vendor_id: 7,
+		vendor_name: 'Acme Staffing',
+	};
+
+	const projectRow = {
+		project_id: 9,
+		project_code: 'PRJ-EXT',
+		project_name: 'External Project',
+		activity_name: 'Audit',
+		discipline_name: null,
+		status: 'Active',
+		estimated_hours: 20,
+		qty_assigned: 5,
+		daily_entries: JSON.stringify([
+			{ date: '2026-09-03', hours: 6, qty_done: 2 },
+			{ date: '2026-09-03', hours: 3.5, work_period_id: 'wp-1' },
+			{ date: '2026-09-10', hours: 2.5 },
+			{ date: '2026-08-31', hours: 4 },
+		]),
+		start_date: '2026-09-01',
+		due_date: '2026-09-30',
+	};
+
+	function mockExternalFetch({
+		users = [externalUser],
+		projects = [projectRow],
+		holidays = [] as { name: string; date: string }[],
+		settings = [{ standard_working_hours: 8, half_day_hours: 4 }],
+		calls,
+	}: {
+		users?: unknown[];
+		projects?: unknown[];
+		holidays?: { name: string; date: string }[];
+		settings?: unknown[];
+		calls?: string[];
+	}) {
+		mocks.query.mockReset();
+		mocks.query.mockImplementation(async (sql: string) => {
+			calls?.push(sql);
+			if (sql.includes('FROM users u') && sql.includes('LEFT JOIN vendors v')) {
+				return [users];
+			}
+			if (sql.includes('FROM holiday_master')) return [holidays];
+			if (sql.includes('FROM attendance_settings')) return [settings];
+			if (sql.includes('FROM logged_activity_assignments uaa')) {
+				return [projects];
+			}
+			return [[]];
+		});
+	}
+
+	it('reads project Logged Hours with derived worked days, overtime split, and no attendance', async () => {
+		const calls: string[] = [];
+		mockExternalFetch({
+			holidays: [{ name: 'Holiday', date: '2026-09-15' }],
+			calls,
+		});
+
+		const data = await fetchExternalTimesheetData(44, '2026-09');
+
+		expect(data).not.toBeNull();
+		expect(data).toMatchObject({
+			subject_kind: 'external',
+			external: externalUser,
+			employee: null,
+			month: '2026-09',
+			month_label: 'September 2026',
+		});
+		expect(data?.days).toHaveLength(30);
+		expect(data?.days.every((day) => day.status === null)).toBe(true);
+		expect(data?.days.every((day) => day.leave_days === 0)).toBe(true);
+		expect(data?.days[2]).toMatchObject({
+			date: '2026-09-03',
+			status: null,
+			hours: 8,
+			overtime_hours: 1.5,
+		});
+		expect(data?.days[9]).toMatchObject({
+			date: '2026-09-10',
+			status: null,
+			hours: 2.5,
+			overtime_hours: 0,
+		});
+		expect(data?.days[14]).toMatchObject({
+			date: '2026-09-15',
+			day_type: 'holiday',
+			status: null,
+		});
+		expect(data?.days[0]).toMatchObject({
+			date: '2026-09-01',
+			status: null,
+			hours: 0,
+		});
+
+		expect(data?.hours).toEqual({
+			daily: { '2026-09-03': 8, '2026-09-10': 2.5 },
+			normal: 10.5,
+			overtime_daily: { '2026-09-03': 1.5, '2026-09-10': 0 },
+			overtime: 1.5,
+			total: 12,
+			source: 'project',
+		});
+		expect(data?.summary).toEqual({
+			present_days: 0,
+			half_days: 0,
+			weekly_offs: 0,
+			holidays: 0,
+			absent_days: 0,
+			leave_days: 0,
+			standard_hours: 10.5,
+			overtime_hours: 1.5,
+			total_hours: 12,
+			worked_days: 2,
+		});
+		expect(data?.projects).toHaveLength(1);
+		expect(data?.projects[0]).toMatchObject({
+			project_code: 'PRJ-EXT',
+			days: { '2026-09-03': 9.5, '2026-09-10': 2.5 },
+			total_hours: 12,
+			actual_hours: 16,
+		});
+
+		expect(calls.some((sql) => sql.includes('FROM employee_attendance'))).toBe(
+			false
+		);
+		const projectSql = calls.find((sql) =>
+			sql.includes('FROM logged_activity_assignments uaa')
+		);
+		expect(projectSql).toContain('uaa.user_id = ?');
+		expect(projectSql).toContain('uaa.employee_id IS NULL');
+		expect(projectSql).toContain('u.vendor_id IS NOT NULL');
+		expect(projectSql).toContain('u.employee_id IS NULL');
+		expect(projectSql).toContain("uaa.status <> 'Cancelled'");
+	});
+
+	it('renders a zero-hour timesheet when the external month has no Logged Hours', async () => {
+		mockExternalFetch({ projects: [] });
+
+		const data = await fetchExternalTimesheetData(44, '2026-09');
+
+		expect(data).not.toBeNull();
+		expect(data?.days).toHaveLength(30);
+		expect(data?.days.every((day) => day.status === null)).toBe(true);
+		expect(data?.projects).toEqual([]);
+		expect(data?.hours).toEqual({
+			daily: {},
+			normal: 0,
+			overtime_daily: {},
+			overtime: 0,
+			total: 0,
+			source: 'project',
+		});
+		expect(data?.summary).toMatchObject({
+			present_days: 0,
+			half_days: 0,
+			weekly_offs: 0,
+			holidays: 0,
+			absent_days: 0,
+			leave_days: 0,
+			standard_hours: 0,
+			overtime_hours: 0,
+			total_hours: 0,
+			worked_days: 0,
+		});
+	});
+
+	it('keeps historical Timesheets readable for a disabled or deleted vendor account', async () => {
+		const calls: string[] = [];
+		mockExternalFetch({ calls });
+
+		const data = await fetchExternalTimesheetData(44, '2026-09');
+
+		expect(data).not.toBeNull();
+		expect(data?.external).toEqual(externalUser);
+		expect(data?.hours.total).toBe(12);
+
+		const userSql = calls.find(
+			(sql) =>
+				sql.includes('FROM users u') && sql.includes('LEFT JOIN vendors v')
+		);
+		expect(userSql).not.toMatch(/u\.isDelete|u\.status|u\.is_active/i);
+		const projectSql = calls.find((sql) =>
+			sql.includes('FROM logged_activity_assignments uaa')
+		);
+		expect(projectSql).not.toMatch(/u\.isDelete|u\.status|u\.is_active/i);
+	});
+
+	it('returns null for an account that is not a vendor-linked User Account', async () => {
+		mockExternalFetch({ users: [] });
+
+		await expect(fetchExternalTimesheetData(44, '2026-09')).resolves.toBeNull();
+
+		expect(mocks.query).toHaveBeenCalledTimes(1);
+		const userSql = String(mocks.query.mock.calls[0][0]);
+		expect(userSql).toContain('u.vendor_id IS NOT NULL');
+		expect(userSql).toContain('u.employee_id IS NULL');
+	});
+});
+
+describe('Employee Timesheet boundary', () => {
+	it('stays attendance-backed and never adopts an external User Account id', async () => {
+		mocks.query.mockReset();
+		const calls: string[] = [];
+		let projectParams: unknown[] = [];
+		mocks.query.mockImplementation(async (sql: string, params?: unknown[]) => {
+			calls.push(sql);
+			if (sql.includes('FROM employees')) {
+				return [
+					[
+						{
+							id: 7,
+							employee_id: 'EMP-007',
+							name: 'Asha Employee',
+							department: 'Engineering',
+							position: 'Engineer',
+							designation: null,
+						},
+					],
+				];
+			}
+			if (sql.includes('FROM employee_attendance')) {
+				return [
+					[
+						{
+							date: '2026-09-04',
+							status: 'P',
+							leave_days: 0,
+							overtime_hours: 1,
+							is_weekly_off: 0,
+							is_holiday: 0,
+						},
+					],
+				];
+			}
+			if (sql.includes('FROM holiday_master')) return [[]];
+			if (sql.includes('FROM attendance_settings')) {
+				return [[{ standard_working_hours: 8, half_day_hours: 4 }]];
+			}
+			if (sql.includes('FROM logged_activity_assignments uaa')) {
+				projectParams = params ?? [];
+				return [[]];
+			}
+			return [[]];
+		});
+
+		const data = await fetchTimesheetData(7, '2026-09');
+
+		expect(data).toMatchObject({
+			subject_kind: 'employee',
+			external: null,
+			employee: { id: 7, employee_id: 'EMP-007' },
+		});
+		expect(data.days[3]).toMatchObject({
+			date: '2026-09-04',
+			status: 'P',
+			hours: 8,
+			overtime_hours: 1,
+		});
+		expect(data.summary).toMatchObject({
+			present_days: 1,
+			overtime_hours: 1,
+			standard_hours: 8,
+			total_hours: 9,
+		});
+		expect(data.hours.source).toBe('attendance');
+		expect(calls.some((sql) => sql.includes('FROM employee_attendance'))).toBe(
+			true
+		);
+		const projectSql = calls.find((sql) =>
+			sql.includes('FROM logged_activity_assignments uaa')
+		);
+		expect(projectSql).not.toContain('uaa.user_id = ?');
+		expect(projectParams).toEqual([7, 7]);
 	});
 });

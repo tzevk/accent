@@ -29,13 +29,25 @@ const PROJECT_NAME_SQL = sql`COALESCE(NULLIF(p.project_title, ''), NULLIF(p.name
 
 const EMPLOYEE_NAME_SQL = sql`TRIM(CONCAT(COALESCE(e.first_name, ''), ' ', COALESCE(e.last_name, '')))`;
 
+/** Internal Employee name, or the External Team Member's User Account name. */
+const WORKER_NAME_SQL = sql`COALESCE(
+	NULLIF(${EMPLOYEE_NAME_SQL}, ''),
+	NULLIF(TRIM(COALESCE(eu.full_name, '')), ''),
+	''
+)`;
+
+const VENDOR_NAME_SQL = sql`NULLIF(TRIM(COALESCE(v.vendor_name, '')), '')`;
+
 const CANONICAL_PAGE_EXTRAS = sql`
 	wp.id AS period_id,
 	wp.assignment_id AS period_assignment_id,
 	uaa.activity_id AS period_activity_id,
 	wp.employee_id AS period_employee_id,
+	wp.external_user_id AS period_external_user_id,
+	CASE WHEN wp.external_user_id IS NULL THEN 'employee' ELSE 'external' END AS period_member_kind,
 	uaa.user_id AS period_user_id,
-	${EMPLOYEE_NAME_SQL} AS employee_name,
+	${WORKER_NAME_SQL} AS employee_name,
+	${VENDOR_NAME_SQL} AS period_vendor_name,
 	NULL AS entry_index,
 	NULL AS entry_json,
 	NULL AS legacy_raw,
@@ -50,8 +62,11 @@ const LEGACY_PAGE_EXTRAS = sql`
 	uaa.id AS period_assignment_id,
 	NULL AS period_activity_id,
 	NULL AS period_employee_id,
+	NULL AS period_external_user_id,
+	NULL AS period_member_kind,
 	NULL AS period_user_id,
 	NULL AS employee_name,
+	NULL AS period_vendor_name,
 	(jt.ord - 1) AS entry_index,
 	jt.entry_json AS entry_json,
 	uaa.daily_entries AS legacy_raw,
@@ -66,7 +81,10 @@ export interface DashboardHistoryPeriod {
 	assignmentId: string;
 	projectId: number | null;
 	activityId: string | null;
-	employeeId: number;
+	employeeId: number | null;
+	externalUserId: number | null;
+	memberKind: 'employee' | 'external';
+	vendorName: string | null;
 	userId: number;
 	start: string;
 	end: string;
@@ -94,6 +112,8 @@ export interface DashboardHistoryRow {
 	entryIndex: number | null;
 	revision: string | null;
 	deletable: boolean;
+	memberKind: 'employee' | 'external';
+	vendorName: string | null;
 	entry: Record<string, unknown> | null;
 	projectId: number | null;
 	projectCode: string;
@@ -116,8 +136,15 @@ export interface DashboardHistoryRow {
 
 export interface ReadDashboardHistoryOptions {
 	userId: number;
-	/** Canonical periods require the target account's live Employee link. */
+	/**
+	 * Canonical periods belong to exactly one worker identity: the target
+	 * account's live Employee link or its External Team Member User Account.
+	 */
 	employeeId?: number | null;
+	externalUserId?: number | null;
+	/** Dashboard worker identity for legacy rows and fallbacks. */
+	memberKind?: 'employee' | 'external';
+	vendorName?: string | null;
 	offset: number;
 	limit: number;
 	sort: WorkPeriodHistorySort;
@@ -299,10 +326,16 @@ function baseHistorySql(
 		uaa.discipline_name,
 		uaa.activity_name,
 		uaa.sub_activity_name,
-		${EMPLOYEE_NAME_SQL},
+		${WORKER_NAME_SQL},
+		${VENDOR_NAME_SQL},
 		wp.remarks,
 		uaa.status
 	))`;
+
+	const canonicalOwnerFilter =
+		options.externalUserId !== undefined && options.externalUserId !== null
+			? sql`wp.external_user_id = ${options.externalUserId}`
+			: sql`wp.employee_id = ${options.employeeId ?? null}`;
 
 	const canonicalRangeFilter = bounds.hasRange
 		? sql` AND (
@@ -376,7 +409,9 @@ function baseHistorySql(
 			ON p.project_id = uaa.project_id
 			AND (p.isDelete = 0 OR p.isDelete IS NULL)
 		LEFT JOIN employees AS e ON e.id = wp.employee_id
-		WHERE wp.employee_id = ${options.employeeId ?? null}${canonicalRangeFilter}
+		LEFT JOIN users AS eu ON eu.id = wp.external_user_id
+		LEFT JOIN vendors AS v ON v.id = eu.vendor_id
+		WHERE ${canonicalOwnerFilter}${canonicalRangeFilter}
 		UNION ALL
 		SELECT
 			'legacy' AS kind,
@@ -529,12 +564,22 @@ function periodHistoryRow(
 		options.canLog !== false
 	);
 	const editable = deletable;
+	const memberKind: 'employee' | 'external' =
+		text(row.period_member_kind) === 'external'
+			? 'external'
+			: (options.memberKind ?? 'employee');
+	const vendorName =
+		optionalText(row.period_vendor_name) ??
+		(memberKind === 'external' ? (options.vendorName ?? null) : null);
 	const period: DashboardHistoryPeriod = {
 		id,
 		assignmentId,
 		projectId,
 		activityId: optionalText(row.period_activity_id),
-		employeeId: numberValue(row.period_employee_id),
+		employeeId: optionalNumber(row.period_employee_id),
+		externalUserId: optionalNumber(row.period_external_user_id),
+		memberKind,
+		vendorName,
 		userId: numberValue(row.period_user_id),
 		start,
 		end,
@@ -561,6 +606,8 @@ function periodHistoryRow(
 		entryIndex: null,
 		revision: null,
 		deletable,
+		memberKind,
+		vendorName,
 		entry: null,
 		projectId,
 		projectCode,
@@ -599,6 +646,11 @@ function legacyHistoryRow(
 		? legacyRevisionFor(row, options, revisionCache)
 		: null;
 	const dateCompleted = text(row.date_completed);
+	const memberKind: 'employee' | 'external' =
+		options.memberKind ??
+		(options.externalUserId !== undefined && options.externalUserId !== null
+			? 'external'
+			: 'employee');
 	return {
 		kind: 'legacy',
 		key: text(row.row_key),
@@ -607,6 +659,8 @@ function legacyHistoryRow(
 		entryIndex: optionalInteger(row.entry_index),
 		revision,
 		deletable: revision !== null,
+		memberKind,
+		vendorName: memberKind === 'external' ? (options.vendorName ?? null) : null,
 		entry: entry,
 		projectId: optionalNumber(row.project_id),
 		projectCode: text(row.project_code),

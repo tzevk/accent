@@ -251,6 +251,12 @@ function EmployeeListPanel({
 	);
 }
 
+function isExternalTeamMemberRecord(member) {
+	if (!member) return false;
+	if (member.member_kind) return member.member_kind === 'external';
+	return member.account_type === 'vendor' || Boolean(member.vendor_id);
+}
+
 function employeeItemLabel(item, fallback) {
 	if (item && typeof item === 'object') {
 		return (
@@ -1069,12 +1075,25 @@ export default function ProjectViewPage() {
 													key={member.id || member.user_id || index}
 													className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm"
 												>
-													<h3 className="text-sm font-semibold text-gray-900">
-														{employeeItemLabel(
-															member,
-															`Team member ${index + 1}`
-														)}
-													</h3>
+													<div className="flex flex-wrap items-center gap-2">
+														<h3 className="text-sm font-semibold text-gray-900">
+															{employeeItemLabel(
+																member,
+																`Team member ${index + 1}`
+															)}
+														</h3>
+														{isExternalTeamMemberRecord(member) ? (
+															<span className="inline-flex items-center rounded-full border border-purple-200 bg-purple-50 px-1.5 py-0.5 text-[10px] font-semibold text-purple-800">
+																External
+															</span>
+														) : null}
+													</div>
+													{isExternalTeamMemberRecord(member) &&
+													member.vendor_name ? (
+														<p className="mt-1 text-xs text-gray-600">
+															{member.vendor_name}
+														</p>
+													) : null}
 													{member.role || member.designation ? (
 														<p className="mt-1 text-xs text-gray-500">
 															{member.role || member.designation}
@@ -2723,36 +2742,58 @@ export default function ProjectViewPage() {
 															</tr>
 														</thead>
 														<tbody className="divide-y divide-gray-100">
-															{parsedTeamMembers.map((member, index) => (
-																<tr
-																	key={member.id || member.user_id || index}
-																	className="hover:bg-gray-50 transition-colors"
-																>
-																	<td className="px-3 py-2 text-gray-600">
-																		{index + 1}
-																	</td>
-																	<td className="px-3 py-2 text-gray-900 font-mono text-xs">
-																		{member.employee_id ||
-																			member.employee_code ||
-																			'—'}
-																	</td>
-																	<td className="px-3 py-2 text-gray-900 font-medium">
-																		{member.name || member.employee_name || '—'}
-																	</td>
-																	<td className="px-3 py-2 text-gray-600 text-xs">
-																		{member.email || '—'}
-																	</td>
-																	<td className="px-3 py-2 text-gray-600">
-																		{member.department || '—'}
-																	</td>
-																	<td className="px-3 py-2 text-gray-600">
-																		{member.position || '—'}
-																	</td>
-																	<td className="px-3 py-2 text-gray-600">
-																		{member.role || member.designation || '—'}
-																	</td>
-																</tr>
-															))}
+															{parsedTeamMembers.map((member, index) => {
+																const external =
+																	isExternalTeamMemberRecord(member);
+																return (
+																	<tr
+																		key={member.id || member.user_id || index}
+																		className="hover:bg-gray-50 transition-colors"
+																	>
+																		<td className="px-3 py-2 text-gray-600">
+																			{index + 1}
+																		</td>
+																		<td className="px-3 py-2 text-gray-900 font-mono text-xs">
+																			{external
+																				? '-'
+																				: member.employee_id ||
+																					member.employee_code ||
+																					'—'}
+																		</td>
+																		<td className="px-3 py-2 text-gray-900 font-medium">
+																			<div className="flex flex-wrap items-center gap-1.5">
+																				<span>
+																					{member.name ||
+																						member.employee_name ||
+																						'—'}
+																				</span>
+																				{external ? (
+																					<span className="inline-flex items-center rounded-full border border-purple-200 bg-purple-50 px-1.5 py-0.5 text-[10px] font-semibold text-purple-800">
+																						External
+																					</span>
+																				) : null}
+																			</div>
+																			{external && member.vendor_name ? (
+																				<p className="mt-0.5 text-xs font-normal text-gray-600">
+																					{member.vendor_name}
+																				</p>
+																			) : null}
+																		</td>
+																		<td className="px-3 py-2 text-gray-600 text-xs">
+																			{member.email || '—'}
+																		</td>
+																		<td className="px-3 py-2 text-gray-600">
+																			{member.department || '—'}
+																		</td>
+																		<td className="px-3 py-2 text-gray-600">
+																			{member.position || '—'}
+																		</td>
+																		<td className="px-3 py-2 text-gray-600">
+																			{member.role || member.designation || '—'}
+																		</td>
+																	</tr>
+																);
+															})}
 														</tbody>
 													</table>
 												</div>

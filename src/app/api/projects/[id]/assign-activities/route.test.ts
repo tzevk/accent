@@ -67,19 +67,21 @@ function access(
 		memberIds?: number[];
 		canAssignActivity?: boolean;
 		projectActivityRead?: boolean;
+		projectTeam?: string;
 	} = {}
 ) {
 	const {
 		memberIds = [42],
 		canAssignActivity = true,
 		projectActivityRead = true,
+		projectTeam,
 	} = options;
 	return {
 		user: { id: 1, email: 'manager@example.com', is_super_admin: 0 },
 		project: {
 			project_id: 1,
 			title: 'Project One',
-			project_team: team(memberIds),
+			project_team: projectTeam ?? team(memberIds),
 		},
 		rights: {
 			canAssignActivity,
@@ -186,6 +188,58 @@ describe('POST project activity assignments', () => {
 		expect(teamWrite).toBeUndefined();
 	});
 
+	it('persists the modal activity_id as the stable catalog identity', async () => {
+		mocks.mockExecute
+			.mockResolvedValueOnce(
+				identityRows([
+					{
+						id: 42,
+						full_name: 'Mona Member',
+						email: 'member@example.com',
+					},
+				])
+			)
+			.mockResolvedValueOnce([
+				[{ id: 42, username: 'mona', vendor_id: null, employee_id: 7 }],
+			])
+			.mockResolvedValueOnce([[]])
+			.mockResolvedValueOnce([{ affectedRows: 1 }])
+			.mockResolvedValueOnce([{ affectedRows: 1 }]);
+
+		const response = await POST(
+			request({
+				activities: [
+					{
+						user_id: 42,
+						activity_id: 'catalog-activity-1',
+						activity_name: 'RCC Check',
+						discipline_id: 'discipline-1',
+						discipline_name: 'Civil',
+					},
+				],
+			}),
+			params()
+		);
+
+		expect(response.status).toBe(201);
+		const insert = mocks.mockExecute.mock.calls.find(([sql]) =>
+			String(sql).includes('INSERT INTO user_activity_assignments')
+		);
+		expect(insert).toBeDefined();
+		const match = String(insert[0]).match(
+			/INSERT INTO user_activity_assignments \(([\s\S]*?)\) VALUES/
+		);
+		expect(match).not.toBeNull();
+		const columns = match[1].split(',').map((column) => column.trim());
+		expect(columns).toContain('catalog_activity_id');
+		expect(insert[1][columns.indexOf('catalog_activity_id')]).toBe(
+			'catalog-activity-1'
+		);
+		expect(insert[1][columns.indexOf('activity_id')]).toBe(
+			'catalog-activity-1'
+		);
+	});
+
 	it('keeps an unlinked team member assignable with a null Employee ID', async () => {
 		mocks.mockExecute
 			.mockResolvedValueOnce(
@@ -212,6 +266,53 @@ describe('POST project activity assignments', () => {
 		);
 
 		expect(response.status).toBe(201);
+		const insert = mocks.mockExecute.mock.calls.find(([sql]) =>
+			String(sql).includes('INSERT INTO user_activity_assignments')
+		);
+		expect(insert[1][2]).toBeNull();
+	});
+
+	it('keeps a vendor-linked External Team Member assignment with a null Employee ID', async () => {
+		mocks.mockRequireProjectAccess.mockResolvedValue(
+			access({
+				projectTeam: JSON.stringify([
+					{
+						member_kind: 'external',
+						user_id: 42,
+						employee_id: null,
+						vendor_id: 9,
+						vendor_name: 'Vendor Co',
+						role: 'Team Member',
+						email: 'member@example.com',
+					},
+				]),
+			})
+		);
+		mocks.mockExecute
+			.mockResolvedValueOnce(
+				identityRows([
+					{ id: 42, full_name: 'Eve External', email: 'member@example.com' },
+				])
+			)
+			.mockResolvedValueOnce([
+				[{ id: 42, username: 'eve', vendor_id: 9, employee_id: 7 }],
+			])
+			.mockResolvedValueOnce([[]])
+			.mockResolvedValueOnce([{ affectedRows: 1 }])
+			.mockResolvedValueOnce([{ affectedRows: 1 }]);
+
+		const response = await POST(
+			request({
+				activities: [
+					{ user_id: 42, employee_id: 7, activity_name: 'External work' },
+				],
+			}),
+			params()
+		);
+		const body = await response.json();
+
+		expect(response.status).toBe(201);
+		expect(body.assigned).toBe(1);
 		const insert = mocks.mockExecute.mock.calls.find(([sql]) =>
 			String(sql).includes('INSERT INTO user_activity_assignments')
 		);
@@ -327,6 +428,7 @@ describe('PUT project activity assignments', () => {
 					},
 				])
 			)
+			.mockResolvedValueOnce([[{ id: 42, vendor_id: null, employee_id: 5 }]])
 			.mockResolvedValueOnce([[{ user_id: 7 }]])
 			.mockResolvedValueOnce([[]])
 			.mockResolvedValueOnce([{ affectedRows: 1 }])
@@ -340,6 +442,42 @@ describe('PUT project activity assignments', () => {
 
 		expect(response.status).toBe(200);
 		expect(body.updated).toBe(1);
+		const update = mocks.mockExecute.mock.calls.find(([sql]) =>
+			String(sql).includes('UPDATE user_activity_assignments')
+		);
+		expect(update[1][1]).toBe(5);
+	});
+
+	it('clears the Employee ID when reassigning to a vendor-linked External Team Member', async () => {
+		mocks.mockExecute
+			.mockResolvedValueOnce(
+				identityRows([
+					{
+						id: 42,
+						full_name: 'Eve External',
+						email: 'member@example.com',
+					},
+				])
+			)
+			.mockResolvedValueOnce([[{ id: 42, vendor_id: 9, employee_id: 7 }]])
+			.mockResolvedValueOnce([[{ user_id: 7 }]])
+			.mockResolvedValueOnce([[]])
+			.mockResolvedValueOnce([{ affectedRows: 1 }])
+			.mockResolvedValueOnce([{ affectedRows: 1 }]);
+
+		const response = await PUT(
+			request({ updates: [{ assignment_id: 'a1', user_id: 42 }] }, 'PUT'),
+			params()
+		);
+		const body = await response.json();
+
+		expect(response.status).toBe(200);
+		expect(body.updated).toBe(1);
+		const update = mocks.mockExecute.mock.calls.find(([sql]) =>
+			String(sql).includes('UPDATE user_activity_assignments')
+		);
+		expect(update[0]).toContain('employee_id = ?');
+		expect(update[1][1]).toBeNull();
 	});
 
 	it('rejects reassignment when recorded Work Periods would lose their assignee link', async () => {
@@ -353,6 +491,7 @@ describe('PUT project activity assignments', () => {
 					},
 				])
 			)
+			.mockResolvedValueOnce([[{ id: 42, vendor_id: null, employee_id: 7 }]])
 			.mockResolvedValueOnce([[{ user_id: 7 }]])
 			.mockResolvedValueOnce([[{ id: 'period-1' }]]);
 
@@ -372,7 +511,7 @@ describe('PUT project activity assignments', () => {
 		expect(mocks.mockBeginTransaction).toHaveBeenCalledOnce();
 		expect(mocks.mockRollback).toHaveBeenCalledOnce();
 		expect(mocks.mockCommit).not.toHaveBeenCalled();
-		expect(mocks.mockExecute).toHaveBeenCalledTimes(3);
+		expect(mocks.mockExecute).toHaveBeenCalledTimes(4);
 	});
 
 	it('allows metadata edits without treating the same assignee as reassignment', async () => {
@@ -386,6 +525,7 @@ describe('PUT project activity assignments', () => {
 					},
 				])
 			)
+			.mockResolvedValueOnce([[{ id: 42, vendor_id: null, employee_id: 7 }]])
 			.mockResolvedValueOnce([[{ user_id: 42 }]])
 			.mockResolvedValueOnce([{ affectedRows: 1 }])
 			.mockResolvedValueOnce([{ affectedRows: 1 }]);

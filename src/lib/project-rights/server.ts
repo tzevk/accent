@@ -53,6 +53,12 @@ export type ProjectAccessOptions = {
 	 * A read-only non-member opens the workspace but cannot contribute.
 	 */
 	requireContribution?: boolean;
+	/**
+	 * Allow a current External Team Member to resolve access for activity
+	 * participation (Work Periods, legacy Daily Activity Entries) while
+	 * `rights.canOpen` stays false. Workspace routes keep the default false.
+	 */
+	allowExternalParticipation?: boolean;
 	financialPermissions?: {
 		quotation?: boolean;
 		purchase_order?: boolean;
@@ -272,7 +278,9 @@ export async function resolveProjectAccess(
 				opts.financialPermissions ?? financialAreasFromUser(user),
 		});
 
-		if (!rights.canOpen) {
+		const externalParticipationAllowed =
+			opts.allowExternalParticipation === true && rights.canParticipate;
+		if (!rights.canOpen && !externalParticipationAllowed) {
 			console.warn('[project-rights] access denied', {
 				projectId,
 				userId: user.id,

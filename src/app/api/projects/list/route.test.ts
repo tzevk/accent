@@ -97,6 +97,49 @@ describe('GET /api/projects/list project-rights sweep', () => {
 		expect(mockDbConnect).not.toHaveBeenCalled();
 	});
 
+	it('omits a project where the actor is only an External Team Member', async () => {
+		mockGetCurrentUser.mockResolvedValueOnce({
+			...member,
+			id: 77,
+			email: 'external@example.com',
+		});
+		mockExecute.mockReset();
+		mockExecute.mockResolvedValueOnce([
+			[
+				{
+					...rows[0],
+					project_id: 'PRJ-EXT',
+					id: 3,
+					name: 'External only',
+					project_team: JSON.stringify([
+						{
+							member_kind: 'external',
+							user_id: 77,
+							employee_id: null,
+							vendor_id: 9,
+							vendor_name: 'Acme Staffing',
+							email: 'external@example.com',
+							role: 'Team Member',
+						},
+					]),
+				},
+			],
+			[],
+		]);
+		mockExecute.mockImplementation(async (sql: string) =>
+			sql.includes('FROM project_lead_policy')
+				? [[{ sections: '{}' }], []]
+				: [[], []]
+		);
+
+		const response = await GET(request());
+		const body = await response.json();
+
+		expect(response.status).toBe(200);
+		expect(body.data).toEqual([]);
+		expect(body.stats.total).toBe(0);
+	});
+
 	it('reads only non-deleted projects so a deleted row leaves the list', async () => {
 		await GET(request());
 

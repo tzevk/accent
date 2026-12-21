@@ -104,6 +104,26 @@ import DocumentsReceivedTab from './tabs/DocumentsReceivedTab';
 import DocumentUpload from '@/components/DocumentUpload';
 import ProjectWorkPeriods from '@/components/ProjectWorkPeriods';
 
+function isExternalAccount(record) {
+	return (
+		record?.member_kind === 'external' ||
+		record?.account_type === 'vendor' ||
+		Boolean(record?.vendor_id)
+	);
+}
+
+function withVendorNames(users, vendors) {
+	const vendorNames = new Map(
+		(vendors || []).map((vendor) => [String(vendor.id), vendor.vendor_name])
+	);
+	return (users || []).map((user) => {
+		if (!isExternalAccount(user)) return user;
+		const vendorName =
+			user.vendor_name || vendorNames.get(String(user.vendor_id)) || '';
+		return vendorName ? { ...user, vendor_name: vendorName } : user;
+	});
+}
+
 const INITIAL_FORM = {
 	// Scope & Annexure fields
 	scope_of_work: '',
@@ -1045,8 +1065,9 @@ export default function EditProjectForm() {
 					setFunctions(d.functions || []);
 					setActivities(d.activities || []);
 					setSubActivities(d.subActivities || []);
-					setUserMaster(d.users || []);
-					setAllUsers(d.users || []);
+					const initUsers = withVendorNames(d.users || [], d.vendors || []);
+					setUserMaster(initUsers);
+					setAllUsers(initUsers);
 					setSoftwareCategories(d.softwareCategories || []);
 					setDocMaster(d.docMaster || []);
 
@@ -1058,8 +1079,9 @@ export default function EditProjectForm() {
 						try {
 							const usersRes = await fetchJSON('/api/users?limit=500');
 							if (usersRes.success && usersRes.data) {
-								setUserMaster(usersRes.data);
-								setAllUsers(usersRes.data);
+								const users = withVendorNames(usersRes.data, []);
+								setUserMaster(users);
+								setAllUsers(users);
 							}
 						} catch (ue) {
 							console.error('Fallback users fetch failed:', ue);
@@ -1076,8 +1098,9 @@ export default function EditProjectForm() {
 						try {
 							const usersRes = await fetchJSON('/api/users?limit=500');
 							if (usersRes.success && usersRes.data) {
-								setUserMaster(usersRes.data);
-								setAllUsers(usersRes.data);
+								const users = withVendorNames(usersRes.data, []);
+								setUserMaster(users);
+								setAllUsers(users);
 							}
 						} catch (ue) {
 							console.error('Fallback users fetch failed:', ue);
@@ -1098,8 +1121,9 @@ export default function EditProjectForm() {
 					try {
 						const usersRes = await fetchJSON('/api/users?limit=500');
 						if (usersRes.success && usersRes.data) {
-							setUserMaster(usersRes.data);
-							setAllUsers(usersRes.data);
+							const users = withVendorNames(usersRes.data, []);
+							setUserMaster(users);
+							setAllUsers(users);
 						}
 					} catch (ue) {
 						console.error('Fallback users fetch failed:', ue);
@@ -2651,25 +2675,62 @@ export default function EditProjectForm() {
 	};
 
 	const addTeamMember = async (user) => {
-		const exists = projectTeamMembers.some((member) => member.id === user.id);
+		const exists = projectTeamMembers.some(
+			(member) =>
+				[member?.id, member?.user_id, member?.employee_id]
+					.filter((value) => value !== null && value !== undefined)
+					.some((value) => String(value) === String(user.id)) ||
+				(member?.email &&
+					user.email &&
+					String(member.email).toLowerCase() ===
+						String(user.email).toLowerCase())
+		);
 		if (exists) {
 			setTeamError('This user is already in the team');
 			return;
 		}
 
-		const teamMember = {
-			id: user.id,
-			employee_id: user.employee_id || user.id,
-			employee_pk: user.employee_id || null,
-			employee_code: user.employee_code || null,
-			account_type: user.account_type || 'employee',
-			vendor_id: user.vendor_id || null,
-			name: user.employee_name || user.full_name || user.username,
-			email: user.email,
-			department: user.employee_department || user.department || '',
-			position: user.employee_position || user.role_name || '',
-			role: 'Team Member',
-		};
+		const displayName =
+			user.employee_name ||
+			user.full_name ||
+			user.username ||
+			user.email ||
+			'Team Member';
+		const department = user.employee_department || user.department || '';
+		const position =
+			user.employee_position || user.position || user.role_name || '';
+		const teamMember = isExternalAccount(user)
+			? {
+					id: user.id,
+					user_id: user.id,
+					member_kind: 'external',
+					employee_id: null,
+					employee_pk: null,
+					employee_code: null,
+					account_type: 'vendor',
+					vendor_id: user.vendor_id || null,
+					vendor_name: user.vendor_name || '',
+					name: displayName,
+					email: user.email || '',
+					department,
+					position,
+					role: 'Team Member',
+				}
+			: {
+					id: user.id,
+					user_id: user.id,
+					member_kind: 'employee',
+					employee_id: user.employee_id || user.id,
+					employee_pk: user.employee_id || null,
+					employee_code: user.employee_code || null,
+					account_type: user.account_type || 'employee',
+					vendor_id: user.vendor_id || null,
+					name: displayName,
+					email: user.email || '',
+					department,
+					position,
+					role: 'Team Member',
+				};
 
 		await submitTeamOperation('add_member', { member: teamMember });
 	};
@@ -2754,24 +2815,50 @@ export default function EditProjectForm() {
 	};
 
 	// Get filtered users for team selection (only show those not already in team)
-	const availableUsers = allUsers.filter(
-		(user) => !projectTeamMembers.some((member) => member.id === user.id)
-	);
+	const availableUsers = allUsers.filter((user) => {
+		const alreadyOnTeam = projectTeamMembers.some(
+			(member) =>
+				[member?.id, member?.user_id, member?.employee_id]
+					.filter((value) => value !== null && value !== undefined)
+					.some((value) => String(value) === String(user.id)) ||
+				(member?.email &&
+					user.email &&
+					String(member.email).toLowerCase() ===
+						String(user.email).toLowerCase())
+		);
+		if (alreadyOnTeam) return false;
+		if (isExternalAccount(user)) {
+			return Boolean(user.vendor_id && user.vendor_name);
+		}
+		return true;
+	});
 
 	// Get project team members for use in other tabs (replaces full user list)
 	// This ensures only assigned team members appear in dropdowns throughout the project
 	const getProjectTeamForDropdown = () => {
-		return projectTeamMembers.map((member) => ({
-			id: member.id,
-			employee_id: member.employee_id,
-			name: member.name,
-			first_name: member.name.split(' ')[0],
-			last_name: member.name.split(' ').slice(1).join(' '),
-			email: member.email,
-			department: member.department,
-			position: member.position,
-			project_role: member.role,
-		}));
+		return projectTeamMembers.map((member) => {
+			const name =
+				member.name ||
+				member.full_name ||
+				member.email ||
+				`Team member ${member.id ?? ''}`.trim();
+			const external = isExternalAccount(member);
+			return {
+				id: member.id ?? member.user_id,
+				user_id: member.user_id ?? member.id,
+				member_kind: external ? 'external' : 'employee',
+				employee_id: external ? null : member.employee_id,
+				vendor_id: member.vendor_id || null,
+				vendor_name: member.vendor_name || '',
+				name,
+				first_name: name.split(' ')[0],
+				last_name: name.split(' ').slice(1).join(' '),
+				email: member.email,
+				department: member.department,
+				position: member.position,
+				project_role: member.role,
+			};
+		});
 	};
 
 	const removeSoftwareItem = (id) => {

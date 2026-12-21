@@ -135,12 +135,19 @@ export default function TeamTab({
 												className="w-full rounded-lg border border-input bg-background px-3 py-2 text-xs font-medium text-foreground transition-all duration-300 focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/20"
 											>
 												<option value="">Select Team Member</option>
-												{getProjectTeamForDropdown().map((emp) => (
-													<option key={emp.id} value={emp.id}>
-														{emp.name}{' '}
-														{emp.project_role && `(${emp.project_role})`}
-													</option>
-												))}
+												{getProjectTeamForDropdown().map((emp) => {
+													const external =
+														emp.member_kind === 'external' ||
+														Boolean(emp.vendor_id);
+													return (
+														<option key={emp.id} value={emp.id}>
+															{external
+																? `External — ${emp.name} (${emp.vendor_name || 'Vendor'})`
+																: emp.name}
+															{emp.project_role && ` (${emp.project_role})`}
+														</option>
+													);
+												})}
 											</select>
 										</td>
 										<td className="py-2 px-3">

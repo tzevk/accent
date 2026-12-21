@@ -32,7 +32,7 @@ import {
 } from '@/lib/logged-hours';
 
 import {
-	resolveLoggedHoursEmployeeId,
+	resolveLoggedHoursAttribution,
 	type AssignmentResolutionRow,
 } from '@/lib/logged-hours-source';
 import {
@@ -730,8 +730,9 @@ export function buildBillingRows(
 	// 2. Process assignment rows (timesheet daily task entries)
 	const assignmentHoursByEmployee = new Map<number, number>();
 	for (const row of assignmentRows) {
-		const employeeId = resolveLoggedHoursEmployeeId(row);
-		if (!employeeId) continue;
+		const attribution = resolveLoggedHoursAttribution(row);
+		if (attribution.kind !== 'employee') continue;
+		const employeeId = attribution.employeeId;
 
 		const { total_hours } = sumMonthlyHours(row.daily_entries, month);
 		if (total_hours <= 0) continue;
@@ -982,7 +983,11 @@ export function buildAnnualBillingRows(
 			if (h <= 0 && isInternal) {
 				const calMonth = fyCalendarMonthMap[mKey];
 				for (const asg of assignmentRows) {
-					if (resolveLoggedHoursEmployeeId(asg) === numEmpId) {
+					const attribution = resolveLoggedHoursAttribution(asg);
+					if (
+						attribution.kind === 'employee' &&
+						attribution.employeeId === numEmpId
+					) {
 						const res = sumMonthlyHours(asg.daily_entries, calMonth);
 						h += res.total_hours;
 					}
@@ -1077,7 +1082,11 @@ export function buildAnnualBillingRows(
 			const calMonth = fyCalendarMonthMap[mKey];
 			let h = 0;
 			for (const asg of assignmentRows) {
-				if (resolveLoggedHoursEmployeeId(asg) === emp.employee_id) {
+				const attribution = resolveLoggedHoursAttribution(asg);
+				if (
+					attribution.kind === 'employee' &&
+					attribution.employeeId === emp.employee_id
+				) {
 					const res = sumMonthlyHours(asg.daily_entries, calMonth);
 					h += res.total_hours;
 				}
@@ -1281,10 +1290,21 @@ export async function fetchBillingMeta(
 
 	try {
 		const [asgRows] = (await query(
-			`SELECT daily_entries FROM logged_activity_assignments
-			 WHERE daily_entries IS NOT NULL AND daily_entries NOT IN ('', '[]')`
+			`SELECT uaa.employee_id, uaa.daily_entries, uaa.user_id,
+			        u.employee_id AS user_employee_id,
+			        u.vendor_id AS user_vendor_id
+			 FROM logged_activity_assignments uaa
+			 LEFT JOIN users u ON u.id = uaa.user_id
+			 WHERE uaa.daily_entries IS NOT NULL AND uaa.daily_entries NOT IN ('', '[]')`
 		)) as [DbRow[], unknown];
 		for (const row of asgRows) {
+			const attribution = resolveLoggedHoursAttribution({
+				employee_id: n(row, 'employee_id') || null,
+				user_employee_id: n(row, 'user_employee_id') || null,
+				user_id: n(row, 'user_id') || null,
+				user_vendor_id: n(row, 'user_vendor_id') || null,
+			});
+			if (attribution.kind !== 'employee') continue;
 			for (const { date } of parseDailyEntryRecords(row.daily_entries)) {
 				if (date.length < 7) continue;
 				const m = date.slice(0, 7);
@@ -1421,7 +1441,8 @@ export async function fetchBillingData(
 	try {
 		const [rows] = (await query(
 			`SELECT uaa.id, uaa.user_id, uaa.employee_id, uaa.daily_entries,
-			        u.employee_id AS user_employee_id
+			        u.employee_id AS user_employee_id,
+			        u.vendor_id AS user_vendor_id
 			 FROM logged_activity_assignments uaa
 			 LEFT JOIN users u ON u.id = uaa.user_id
 			 WHERE uaa.project_id = ?
@@ -1546,7 +1567,8 @@ export async function fetchAnnualBillingData(
 	try {
 		const [rows] = (await query(
 			`SELECT uaa.id, uaa.user_id, uaa.employee_id, uaa.daily_entries,
-			        u.employee_id AS user_employee_id
+			        u.employee_id AS user_employee_id,
+			        u.vendor_id AS user_vendor_id
 			 FROM logged_activity_assignments uaa
 			 LEFT JOIN users u ON u.id = uaa.user_id
 			 WHERE uaa.project_id = ?

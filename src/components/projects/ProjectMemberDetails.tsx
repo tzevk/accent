@@ -91,7 +91,7 @@ function text(value: unknown): string {
 }
 
 function memberLabel(member: Record<string, unknown>): string {
-	return text(
+	const name = text(
 		member.name ||
 			member.employee_name ||
 			member.full_name ||
@@ -99,6 +99,13 @@ function memberLabel(member: Record<string, unknown>): string {
 			member.email ||
 			member.id
 	);
+	const external =
+		member.member_kind === 'external' ||
+		member.account_type === 'vendor' ||
+		Boolean(member.vendor_id);
+	if (!external) return name;
+	const vendorName = text(member.vendor_name) || 'Vendor';
+	return `External — ${name} (${vendorName})`;
 }
 
 function FieldError({ id, message }: { id: string; message?: string }) {

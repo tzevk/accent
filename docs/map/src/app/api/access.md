@@ -6,16 +6,16 @@ These endpoints decide who can sign in and what an authenticated account may do.
 
 ## Entry points
 
-| Route                            | Source                                                                                    | Contract                                                                                                                      |
-| -------------------------------- | ----------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `GET/POST/PUT/DELETE /api/users` | [users/route.js](../../../../../src/app/api/users/route.js)                               | Lists active users; creates Employee or Vendor accounts; updates grants and account state; soft deletes and revokes sessions. |
-| `GET/PUT/DELETE /api/users/[id]` | [users/[id]/route.js](../../../../../src/app/api/users/[id]/route.js)                     | Single account read and update. Ownership columns are immutable here; deactivation and deletion revoke sessions.              |
-| `GET /api/users/list`            | [users/list/route.js](../../../../../src/app/api/users/list/route.js)                     | List-page projection with stats, joining the legacy `roles` table rather than `roles_master`.                                 |
-| `POST /api/users/reset-password` | [users/reset-password/route.js](../../../../../src/app/api/users/reset-password/route.js) | Admin password reset with target hierarchy checks, bcrypt hash, session revocation, and cache invalidation.                   |
-| `GET/POST/PUT /api/permissions`  | [permissions/route.js](../../../../../src/app/api/permissions/route.js)                   | Permission catalog and per-user/per-role reads. Mutations are super-admin-only; PUT is a bulk transactional form.             |
-| `GET/POST/PUT /api/roles-master` | [roles-master/route.js](../../../../../src/app/api/roles-master/route.js)                 | Role CRUD against `roles_master`, including role permissions and hierarchy.                                                   |
-| `GET /api/roles/list`            | [roles/list/route.js](../../../../../src/app/api/roles/list/route.js)                     | Auth-only id/name/code list for account forms.                                                                                |
-| `GET/POST/PUT/DELETE /api/roles` | [roles/route.js](../../../../../src/app/api/roles/route.js)                               | Legacy `roles` table CRUD. Used by older account forms; clearance changes the whole user cache.                               |
+| Route                            | Source                                                                                    | Contract                                                                                                                                                                                       |
+| -------------------------------- | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET/POST/PUT/DELETE /api/users` | [users/route.js](../../../../../src/app/api/users/route.js)                               | Lists active users; creates Employee or Vendor accounts; updates grants and account state; soft deletes and revokes sessions. GET joins the live Vendor and emits `vendor_name`/`member_kind`. |
+| `GET/PUT/DELETE /api/users/[id]` | [users/[id]/route.js](../../../../../src/app/api/users/[id]/route.js)                     | Single account read and update. Ownership columns are immutable here; deactivation and deletion revoke sessions.                                                                               |
+| `GET /api/users/list`            | [users/list/route.js](../../../../../src/app/api/users/list/route.js)                     | List-page projection with stats, joining the legacy `roles` table rather than `roles_master`; also emits `vendor_name`/`member_kind` from the live Vendor.                                     |
+| `POST /api/users/reset-password` | [users/reset-password/route.js](../../../../../src/app/api/users/reset-password/route.js) | Admin password reset with target hierarchy checks, bcrypt hash, session revocation, and cache invalidation.                                                                                    |
+| `GET/POST/PUT /api/permissions`  | [permissions/route.js](../../../../../src/app/api/permissions/route.js)                   | Permission catalog and per-user/per-role reads. Mutations are super-admin-only; PUT is a bulk transactional form.                                                                              |
+| `GET/POST/PUT /api/roles-master` | [roles-master/route.js](../../../../../src/app/api/roles-master/route.js)                 | Role CRUD against `roles_master`, including role permissions and hierarchy.                                                                                                                    |
+| `GET /api/roles/list`            | [roles/list/route.js](../../../../../src/app/api/roles/list/route.js)                     | Auth-only id/name/code list for account forms.                                                                                                                                                 |
+| `GET/POST/PUT/DELETE /api/roles` | [roles/route.js](../../../../../src/app/api/roles/route.js)                               | Legacy `roles` table CRUD. Used by older account forms; clearance changes the whole user cache.                                                                                                |
 
 ## Account ownership and grants
 
@@ -31,6 +31,8 @@ These endpoints decide who can sign in and what an authenticated account may do.
 `canModifyTargetUser` separately blocks modification or deletion of super admins and of equal-or-higher hierarchy users. [SEC-04 tests](../../../../../src/app/api/users/sec04-privilege-escalation.test.ts) cover these cases, including reset-password.
 
 Creation validates `account_type`. Employee accounts require a numeric `employee_id` and forbid `vendor_id`. Vendor accounts require `vendor_id` and forbid `employee_id`. An Employee can own only one live account; the check runs under `FOR UPDATE`.
+
+Both user projections (`GET /api/users` and `GET /api/users/list`) left-join `vendors` on the account's `vendor_id` with `isDelete = 0` and emit the live `vendor_name` plus a computed `member_kind`: `'external'` only when `account_type = 'vendor'`, `vendor_id` is set, a live Vendor row exists, and `employee_id` is null; otherwise `'employee'`. These fields feed Project Team and assignment candidate pickers; do not substitute client-supplied vendor names or drop the live-vendor join. [Vendor-candidate tests](../../../../../src/app/api/users/vendor-candidate-fields.test.ts) prove both projections emit the fields. The collection GET returns only active/status-active accounts; `users/list` keeps inactive rows for its stats, so the two candidate sources differ.
 
 ## Permission editor
 
@@ -74,6 +76,8 @@ User projections never select `password_hash`. [SEC-07 tests](../../../../../src
 
 The generic PUT allowlist excludes `password_hash`. Do not add it: password changes belong to [settings/password](identity.md) and reset-password.
 
+`member_kind` is a read-time projection, not a stored user column. A vendor account with a missing/deleted Vendor or an Employee link reads as `'employee'` with a null `vendor_name`; External Team Member eligibility is enforced again by the project-team route.
+
 `permissions` PUT uses raw `START TRANSACTION`/`COMMIT`/`ROLLBACK` on one connection and releases it inside an inner `finally`. A thrown operation rolls back, but error handling is duplicated between the inner and outer blocks.
 
 The permission-editor audit IP trusts only `x-vercel-forwarded-for`; absent that header it records `unknown`. Do not substitute a client-controlled header.
@@ -84,6 +88,6 @@ The permission-editor audit IP trusts only `x-vercel-forwarded-for`; absent that
 
 - [People](people.md) owns Employee records and linked-account deletion rules.
 - [Identity](identity.md) owns login, logout, session caching, and self-service password changes.
-- [Project rights](../../../../../src/lib/project-rights/index.ts) and [ADR-0034](../../../../../docs/adr/0034-project-membership-lead-policy-and-explicit-scopes.md) own project-scope behavior stored in `field_permissions`.
+- [Project rights](../../../../../src/lib/project-rights/index.ts), [ADR-0034](../../../../../docs/adr/0034-project-membership-lead-policy-and-explicit-scopes.md), and ADR-0042 own project-scope behavior and External Team Member participation.
 - [Authentication and security](../../../../../CODING_STANDARDS.md#authentication-and-security) owns the enforceable rules.
 - [Existing verification coverage](../../../../agents/verification-map.md) locates runtime proof.

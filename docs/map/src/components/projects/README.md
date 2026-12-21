@@ -14,7 +14,7 @@
 - `activeSection` maps to four fixed sections. A null value renders nothing; the parent tab controls which section is visible.
 - The required field differs per section: `assumption_description`, `description`, `query_description`, or `what_was_new`. Validation focuses that control and announces the message through its field error.
 - The contributor label comes from `currentUser.full_name` or `username`; it is explanatory copy only. The POST body carries only the section and entry, so the server owns attribution.
-- Team-member options for the discussion's responsible person are deduplicated labels from `projectTeamMembers`. No member id is sent; the form submits the label.
+- Team-member options for the discussion's responsible person are deduplicated labels from `projectTeamMembers`. External Team Members are labelled `External — name (vendor)` (falling back to `Vendor` when the vendor name is absent); internal members keep their name. No member id is sent; the form submits the label.
 - Save success prepends the returned entry, resets only the active section's form, and leaves other section drafts intact.
 
 ## Workarounds and traps
@@ -24,10 +24,11 @@
 - `fieldRefs` is a single map keyed by field name. Because only one section renders at a time, field names from different sections can coexist without collision.
 - The panel has `role="tabpanel"` and expects the parent to own matching `id`/`aria-labelledby` tab controls (`panel-<section>` and `tab-<section>`).
 - The route may return `queryLog`, while the UI label is "Query Log". Preserve the response key names when changing the API contract.
+- External detection accepts explicit `member_kind: 'external'`, vendor `account_type`, or a `vendor_id`; this labels the responsible-person picker only and does not grant project access. See ADR-0042.
 
 ## Related context
 
 - Parent page: [src/app/projects/[id]/page.jsx](../../../../../src/app/projects/[id]/page.jsx).
 - Shared HTTP helper: [src/utils/http.js](../../../../../src/utils/http.js).
-- Project membership policy: [ADR-0034](../../../../adr/0034-project-membership-lead-policy-and-explicit-scopes.md).
+- Project membership policy: [ADR-0034](../../../../adr/0034-project-membership-lead-policy-and-explicit-scopes.md) and ADR-0042.
 - [Components root](../README.md).

@@ -211,11 +211,16 @@ export async function fetchProjectRoster(
 					? parseMembers(raw.project_team)
 					: parseMembers(raw.team_members);
 			for (const m of members) {
-				const uid = s(m, 'id');
+				// Explicit External Team Member records carry `user_id`; legacy
+				// internal records may carry `id` or `user_id`.
+				const uid = s(m, 'user_id') || s(m, 'id');
 				if (!uid) continue;
 				roster.set(
 					String(uid),
-					s(m, 'name') || s(m, 'full_name') || `User ${uid}`
+					s(m, 'name') ||
+						s(m, 'full_name') ||
+						s(m, 'vendor_name') ||
+						`User ${uid}`
 				);
 			}
 		}

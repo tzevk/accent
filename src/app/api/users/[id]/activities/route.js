@@ -1,12 +1,60 @@
 import { dbConnect } from '@/utils/database';
 import { NextResponse } from 'next/server';
-import { RESOURCES, PERMISSIONS } from '@/utils/api-permissions';
+import {
+	ensurePermission,
+	RESOURCES,
+	PERMISSIONS,
+} from '@/utils/api-permissions';
 import { hasPermission } from '@/utils/rbac';
 import { randomUUID } from 'crypto';
 import {
 	effectiveLoggedHours,
 	parseDailyEntryRecords,
 } from '@/lib/logged-hours';
+import {
+	ASSIGNEE_NOT_PROJECT_MEMBER,
+	PROJECT_ACCESS_DENIED,
+	assigneeNotMemberMessage,
+	findNonMemberTargets,
+	requireProjectAccess,
+} from '@/lib/project-rights';
+
+function isVendorLinkedUser(user) {
+	const vendorId = user?.vendor_id;
+	return (
+		vendorId !== null &&
+		vendorId !== undefined &&
+		String(vendorId).trim() !== ''
+	);
+}
+
+/**
+ * The canonical Employee link for an assignment target. Vendor-linked
+ * External Team Members keep the Employee reference empty; a client-supplied
+ * employee_id is never trusted.
+ */
+function canonicalEmployeeId(user) {
+	if (!user || isVendorLinkedUser(user)) return null;
+	const value = user.employee_id;
+	if (value === null || value === undefined || value === '') return null;
+	const id = Number(value);
+	return Number.isFinite(id) ? id : null;
+}
+
+function projectKey(project) {
+	return project?.project_id ?? project?.id ?? null;
+}
+
+function membershipConflict(name) {
+	return NextResponse.json(
+		{
+			success: false,
+			code: ASSIGNEE_NOT_PROJECT_MEMBER,
+			error: assigneeNotMemberMessage(name),
+		},
+		{ status: 409 }
+	);
+}
 
 /**
  * GET /api/users/[id]/activities
@@ -252,6 +300,7 @@ export async function POST(request, { params }) {
 			RESOURCES.ACTIVITIES,
 			PERMISSIONS.ASSIGN
 		);
+		if (auth instanceof Response) return auth;
 		if (!auth.authorized)
 			return NextResponse.json(
 				{ success: false, error: 'Unauthorized' },
@@ -264,7 +313,6 @@ export async function POST(request, { params }) {
 		const data = await request.json();
 
 		const {
-			employee_id,
 			project_id,
 			activity_id,
 			activity_name,
@@ -285,12 +333,42 @@ export async function POST(request, { params }) {
 				{ status: 400 }
 			);
 		}
+		if (
+			project_id === undefined ||
+			project_id === null ||
+			String(project_id).trim() === ''
+		) {
+			return NextResponse.json(
+				{
+					success: false,
+					error: 'project_id is required',
+				},
+				{ status: 400 }
+			);
+		}
 
 		db = await dbConnect();
 
-		// Verify user exists
+		// Assignment authority belongs to the project, never to a global
+		// activity grant alone. An External Team Member or ordinary member
+		// cannot create assignments for themselves.
+		const access = await requireProjectAccess(request, project_id, { db });
+		if ('response' in access) return access.response;
+		if (!access.rights.canAssignActivity) {
+			return NextResponse.json(
+				{ success: false, error: PROJECT_ACCESS_DENIED },
+				{ status: 403 }
+			);
+		}
+
+		// Verify user exists and resolve the canonical Employee link.
 		const [userCheck] = await db.execute(
-			'SELECT id FROM users WHERE id = ? AND is_active = 1',
+			`SELECT u.id, u.full_name, u.username, u.email, u.vendor_id,
+              e.id AS employee_id
+       FROM users u
+       LEFT JOIN employees e ON e.id = u.employee_id AND e.isDelete = 0
+       WHERE u.id = ? AND u.is_active = 1 AND u.isDelete = 0
+       LIMIT 1`,
 			[userId]
 		);
 
@@ -304,24 +382,18 @@ export async function POST(request, { params }) {
 			);
 		}
 
-		// If project_id is provided, verify it exists
-		if (project_id) {
-			const [projectCheck] = await db.execute(
-				'SELECT project_id FROM projects WHERE project_id = ?',
-				[project_id]
-			);
+		const target = userCheck[0];
+		const nonMembers = findNonMemberTargets(access.project.project_team, [
+			{
+				userId,
+				email: target.email,
+				name: target.full_name || target.username || target.email,
+			},
+		]);
+		if (nonMembers.length > 0) return membershipConflict(nonMembers[0].name);
 
-			if (projectCheck.length === 0) {
-				return NextResponse.json(
-					{
-						success: false,
-						error: 'Project not found',
-					},
-					{ status: 404 }
-				);
-			}
-		}
-
+		const resolvedProjectId = projectKey(access.project) ?? project_id;
+		const employeeId = canonicalEmployeeId(target);
 		const assignmentId = randomUUID();
 
 		await db.execute(
@@ -335,8 +407,8 @@ export async function POST(request, { params }) {
 			[
 				assignmentId,
 				userId,
-				employee_id || null,
-				project_id || null,
+				employeeId,
+				resolvedProjectId,
 				activity_id || null,
 				activity_name,
 				discipline_id || null,
@@ -407,6 +479,7 @@ export async function PUT(request, { params }) {
 			RESOURCES.ACTIVITIES,
 			PERMISSIONS.UPDATE
 		);
+		if (auth instanceof Response) return auth;
 		if (!auth.authorized)
 			return NextResponse.json(
 				{ success: false, error: 'Unauthorized' },
@@ -452,6 +525,17 @@ export async function PUT(request, { params }) {
 					error: 'Activity not found or does not belong to this user',
 				},
 				{ status: 404 }
+			);
+		}
+
+		const access = await requireProjectAccess(request, current[0].project_id, {
+			db,
+		});
+		if ('response' in access) return access.response;
+		if (!access.rights.canAssignActivity) {
+			return NextResponse.json(
+				{ success: false, error: PROJECT_ACCESS_DENIED },
+				{ status: 403 }
 			);
 		}
 
@@ -587,6 +671,7 @@ export async function DELETE(request, { params }) {
 			RESOURCES.ACTIVITIES,
 			PERMISSIONS.DELETE
 		);
+		if (auth instanceof Response) return auth;
 		if (!auth.authorized)
 			return NextResponse.json(
 				{ success: false, error: 'Unauthorized' },
@@ -612,7 +697,8 @@ export async function DELETE(request, { params }) {
 
 		// Verify activity belongs to user
 		const [activity] = await db.execute(
-			'SELECT id FROM user_activity_assignments WHERE id = ? AND user_id = ?',
+			`SELECT id, project_id FROM user_activity_assignments
+       WHERE id = ? AND user_id = ?`,
 			[activityId, userId]
 		);
 
@@ -623,6 +709,17 @@ export async function DELETE(request, { params }) {
 					error: 'Activity not found or does not belong to this user',
 				},
 				{ status: 404 }
+			);
+		}
+
+		const access = await requireProjectAccess(request, activity[0].project_id, {
+			db,
+		});
+		if ('response' in access) return access.response;
+		if (!access.rights.canAssignActivity) {
+			return NextResponse.json(
+				{ success: false, error: PROJECT_ACCESS_DENIED },
+				{ status: 403 }
 			);
 		}
 

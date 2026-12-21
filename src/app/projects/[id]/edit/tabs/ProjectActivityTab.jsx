@@ -13,6 +13,28 @@ import {
 	TrashIcon,
 } from '@heroicons/react/24/outline';
 
+function isExternalMemberRecord(member) {
+	if (!member) return false;
+	if (member.member_kind) return member.member_kind === 'external';
+	return member.account_type === 'vendor' || Boolean(member.vendor_id);
+}
+
+function memberDisplayName(record) {
+	const name =
+		record?.full_name ||
+		record?.employee_name ||
+		record?.name ||
+		record?.username ||
+		record?.email ||
+		'?';
+	if (!isExternalMemberRecord(record)) return name;
+	const vendorName =
+		record?.vendor_name ||
+		record?.vendorName ||
+		(record?.vendor_id ? `Vendor ${record.vendor_id}` : 'Vendor');
+	return `External — ${name} (${vendorName})`;
+}
+
 export default function ProjectActivityTab({
 	projectActivities,
 	getActivityTotalPlanned,
@@ -517,20 +539,16 @@ export default function ProjectActivityTab({
 																			const teamMember = !user
 																				? projectTeamMembers.find(
 																						(m) =>
-																							String(m.id) === String(odUserId)
+																							String(m.id) ===
+																								String(odUserId) ||
+																							String(m.user_id) ===
+																								String(odUserId)
 																					)
 																				: null;
 																			name = user
-																				? user.full_name ||
-																					user.employee_name ||
-																					user.username ||
-																					user.email ||
-																					'?'
+																				? memberDisplayName(user)
 																				: teamMember
-																					? teamMember.name ||
-																						teamMember.full_name ||
-																						teamMember.email ||
-																						'?'
+																					? memberDisplayName(teamMember)
 																					: '?';
 																		}
 
@@ -934,7 +952,8 @@ export default function ProjectActivityTab({
 																																(user) =>
 																																	!isUserAssigned(
 																																		act.assigned_users,
-																																		user.id
+																																		user.id ??
+																																			user.user_id
 																																	)
 																															)
 																															.map((user) => (
@@ -943,7 +962,8 @@ export default function ProjectActivityTab({
 																																	onClick={() => {
 																																		toggleUserForActivity(
 																																			act.id,
-																																			user.id
+																																			user.id ??
+																																				user.user_id
 																																		);
 																																		setOpenUserSelectorForActivity(
 																																			null
@@ -952,12 +972,9 @@ export default function ProjectActivityTab({
 																																	className="px-3 py-2 cursor-pointer text-xs text-gray-700 hover:bg-blue-50 border-b border-gray-100 last:border-b-0 flex items-center gap-2"
 																																>
 																																	<UserIcon className="h-3.5 w-3.5 text-gray-400 flex-shrink-0" />
-																																	{user.name ||
-																																		user.full_name ||
-																																		user.employee_name ||
-																																		user.username ||
-																																		user.email ||
-																																		'Unknown'}
+																																	{memberDisplayName(
+																																		user
+																																	)}
 																																</div>
 																															))}
 																														{projectTeamMembers.filter(

@@ -129,4 +129,37 @@ describe('GET /api/me/timesheet — the signed-in employee\u2019s own Timesheet'
 			'2026-07'
 		);
 	});
+
+	it('keeps the no-Employee empty state for a vendor-linked account with no External self-service Timesheet', async () => {
+		mockLinkedEmployee(null);
+
+		// A vendor account has no Employee link; externalUserId cannot open a
+		// self-service Timesheet through this route.
+		const res = await get(`?externalUserId=44&month=${CURRENT_MONTH}`);
+		const body = await res.json();
+
+		expect(res.status).toBe(200);
+		expect(body).toEqual({
+			success: true,
+			meta: { months: [CURRENT_MONTH], current_month: CURRENT_MONTH },
+			data: null,
+		});
+		expect(mocks.mockFetchTimesheetData).not.toHaveBeenCalled();
+	});
+
+	it('ignores externalUserId and reads only the session user\u2019s linked Employee', async () => {
+		mockLinkedEmployee(LINKED_EMPLOYEE_ID);
+
+		await get(`?externalUserId=44&month=${CURRENT_MONTH}`);
+
+		expect(mocks.mockFetchTimesheetData).toHaveBeenCalledTimes(1);
+		expect(mocks.mockFetchTimesheetData).toHaveBeenCalledWith(
+			LINKED_EMPLOYEE_ID,
+			CURRENT_MONTH
+		);
+		expect(mocks.mockFetchTimesheetData).not.toHaveBeenCalledWith(
+			44,
+			expect.anything()
+		);
+	});
 });

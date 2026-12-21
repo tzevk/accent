@@ -107,4 +107,58 @@ describe('fetchProjectActivitiesData', () => {
 			actual_hours: 1.25,
 		});
 	});
+
+	it('includes External Team Member logged hours in project activity totals', async () => {
+		mockQuery.mockImplementation((sql: string) => {
+			if (sql.includes('FROM projects p')) {
+				return Promise.resolve([
+					[
+						{
+							project_id: 10,
+							project_name: 'Project',
+							project_code: 'P-010',
+						},
+					],
+				]);
+			}
+			if (sql.includes('FROM users')) {
+				return Promise.resolve([[{ id: 51, full_name: 'Vendor Worker' }]]);
+			}
+			if (sql.includes('FROM employees')) return Promise.resolve([[]]);
+			if (sql.includes('FROM project_activities')) return Promise.resolve([[]]);
+			if (sql.includes('FROM logged_activity_assignments')) {
+				return Promise.resolve([
+					[
+						{
+							project_id: 10,
+							activity_id: 7,
+							activity_name: 'Engineering',
+							user_id: 51,
+							employee_id: null,
+							user_vendor_id: 9,
+							qty_assigned: 10,
+							qty_completed: 999,
+							actual_hours: 999,
+							work_period_entries: '[]',
+							daily_entries: JSON.stringify([
+								{ date: '2026-10-01', hours: 3.5, qty_done: 4 },
+							]),
+						},
+					],
+				]);
+			}
+			return Promise.resolve([[]]);
+		});
+
+		const projects = await fetchProjectActivitiesData();
+		const members = projects[0].activities[0].members!;
+
+		expect(members).toHaveLength(1);
+		expect(members[0]).toMatchObject({
+			user_id: '51',
+			user_name: 'Vendor Worker',
+			qty_completed: 4,
+			actual_hours: 3.5,
+		});
+	});
 });

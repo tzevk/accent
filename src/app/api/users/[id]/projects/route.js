@@ -7,6 +7,7 @@ import {
 	resolveProjectRights,
 } from '@/lib/project-rights';
 import { effectiveLoggedHours } from '@/lib/logged-hours';
+import { isUserInProjectTeam } from '@/utils/project-access';
 
 /**
  * GET /api/users/[id]/projects
@@ -99,31 +100,25 @@ export async function GET(request, { params }) {
           ORDER BY p.start_date DESC
         `);
 
-				// Filter projects where user is in the project_team JSON
-				projects = allProjects.filter((project) => {
-					try {
-						const team =
-							typeof project.project_team === 'string'
-								? JSON.parse(project.project_team)
-								: project.project_team;
-						if (Array.isArray(team)) {
-							// Check if user id matches any team member's id
-							return team.some((member) => member.id === requestedUserId);
-						}
-						return false;
-					} catch {
-						return false;
-					}
-				});
+				// Filter projects where the requested user is a current team member:
+				// internal members and External Team Members both participate.
+				projects = allProjects.filter((project) =>
+					isUserInProjectTeam(
+						project.project_team,
+						requestedUserId,
+						isOwnData ? currentUser.email : undefined
+					)
+				);
 			} catch (err) {
 				console.log('project_team JSON query failed:', err.message);
 			}
 		}
 
-		// Policy shaping: only projects the acting user may open are returned,
-		// and every row is filtered for unreadable sections and protected
-		// commercial columns. `project_team` is membership evidence, never part
-		// of this endpoint's row shape.
+		// Policy shaping: internal membership or explicit grants open a project;
+		// an External Team Member reading their own assigned projects gets only
+		// allowlisted identity/summary fields and no commercial columns.
+		// `project_team` is membership evidence, never part of this endpoint's
+		// row shape.
 		const permittedProjects = [];
 		const leadPolicy = await loadLeadPolicy(db);
 		for (const project of projects) {
@@ -132,7 +127,12 @@ export async function GET(request, { params }) {
 				project,
 				leadPolicy,
 			});
-			if (!rights.canOpen) continue;
+			// An External Team Member reading their own assigned projects keeps
+			// activity participation without opening the workspace: the allowlist
+			// filter returns identity/summary fields only and no commercial data.
+			const externalAssignedRead =
+				isOwnData && rights.canParticipate && rights.isExternalTeamMember;
+			if (!rights.canOpen && !externalAssignedRead) continue;
 			const filtered = filterProjectForRights({ ...project }, rights);
 			delete filtered.project_team;
 			permittedProjects.push(filtered);

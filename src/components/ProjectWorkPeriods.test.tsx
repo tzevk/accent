@@ -34,6 +34,15 @@ const assignment = {
 	subActivityName: 'BIM coordination',
 };
 
+const externalAssignment = {
+	id: 'assignment-external',
+	employeeName: 'Neha Singh',
+	activityName: 'Site survey',
+	subActivityName: null,
+	memberKind: 'external',
+	vendorName: 'Acme Staffing',
+};
+
 const period = {
 	id: 'period-1',
 	assignmentId: 'assignment-1',
@@ -369,6 +378,153 @@ describe('ProjectWorkPeriods', () => {
 		});
 		expect(within(table).getByText('Asha Rao')).toBeInTheDocument();
 		expect(fetchMock).toHaveBeenCalledTimes(2);
+	});
+
+	it('offers External Team Member assignments with the vendor name', async () => {
+		fetchMock.mockImplementation(() =>
+			Promise.resolve(
+				jsonResponse(200, payload([], [assignment, externalAssignment]))
+			)
+		);
+		renderWorkspace();
+
+		await screen.findByText(/no work periods recorded/i);
+		const select = screen.getByLabelText(/employee and activity/i);
+		expect(
+			within(select).getByRole('option', {
+				name: /Neha Singh.*External.*Acme Staffing.*Site survey/,
+			})
+		).toBeInTheDocument();
+		expect(
+			within(select).getByRole('option', {
+				name: /Asha Rao — Structural design/,
+			})
+		).toBeInTheDocument();
+	});
+
+	it('records work for an External Team Member assignment without an Employee id', async () => {
+		fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+			if (init?.method === 'POST') {
+				return Promise.resolve(
+					jsonResponse(200, mutationPayload('period-ext'))
+				);
+			}
+			return Promise.resolve(
+				jsonResponse(200, payload([], [assignment, externalAssignment]))
+			);
+		});
+		renderWorkspace();
+		await screen.findByText(/no work periods recorded/i);
+
+		fireEvent.change(screen.getByLabelText(/employee and activity/i), {
+			target: { value: 'assignment-external' },
+		});
+		fireEvent.change(screen.getByLabelText(/^start/i), {
+			target: { value: '2026-10-01T09:00' },
+		});
+		fireEvent.change(screen.getByLabelText(/^end/i), {
+			target: { value: '2026-10-01T11:00' },
+		});
+		fireEvent.change(screen.getByLabelText(/^quantity/i), {
+			target: { value: '2' },
+		});
+		fireEvent.change(screen.getByLabelText(/^remarks/i), {
+			target: { value: 'External site survey' },
+		});
+		fireEvent.click(screen.getByRole('button', { name: 'Add work period' }));
+
+		await waitFor(() => {
+			expect(fetchMock).toHaveBeenCalledWith(
+				'/api/work-periods',
+				expect.objectContaining({ method: 'POST' })
+			);
+		});
+		const body = JSON.parse(
+			String(
+				fetchMock.mock.calls.find(([, init]) => init?.method === 'POST')?.[1]
+					?.body
+			)
+		);
+		expect(body).toEqual({
+			manager: true,
+			projectId: '17',
+			assignmentId: 'assignment-external',
+			start: '2026-10-01T09:00',
+			end: '2026-10-01T11:00',
+			quantity: '2',
+			dateCompleted: '2026-10-01',
+			remarks: 'External site survey',
+		});
+		expect(body).not.toHaveProperty('employeeId');
+	});
+
+	it('shows External and the vendor name and keeps the recorded worker on correction', async () => {
+		const externalPeriod = {
+			...period,
+			id: 'period-ext',
+			assignmentId: 'assignment-external',
+			employeeId: null,
+			employeeName: 'Neha Singh',
+			activityName: 'Site survey',
+			subActivityName: '',
+			remarks: 'External original',
+			memberKind: 'external',
+			vendorName: 'Acme Staffing',
+		};
+		fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+			if (init?.method === 'PUT') {
+				return Promise.resolve(
+					jsonResponse(200, mutationPayload('period-ext'))
+				);
+			}
+			return Promise.resolve(
+				jsonResponse(200, payload([externalPeriod], [externalAssignment]))
+			);
+		});
+		renderWorkspace();
+		const table = await screen.findByRole('table', {
+			name: /recorded work periods/i,
+		});
+		expect(within(table).getByText('Neha Singh')).toBeInTheDocument();
+		expect(
+			within(table).getByText('External · Acme Staffing')
+		).toBeInTheDocument();
+
+		fireEvent.click(
+			screen.getByRole('button', { name: /^edit work period for Neha Singh/i })
+		);
+		expect(
+			screen.getAllByText('External · Acme Staffing').length
+		).toBeGreaterThan(0);
+		fireEvent.change(screen.getByLabelText(/^end/i), {
+			target: { value: '2026-10-20T12:00' },
+		});
+		fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+
+		await waitFor(() => {
+			expect(fetchMock).toHaveBeenCalledWith(
+				'/api/work-periods',
+				expect.objectContaining({ method: 'PUT' })
+			);
+		});
+		const body = JSON.parse(
+			String(
+				fetchMock.mock.calls.find(([, init]) => init?.method === 'PUT')?.[1]
+					?.body
+			)
+		);
+		expect(body).toEqual({
+			manager: true,
+			projectId: '17',
+			id: 'period-ext',
+			start: '2026-10-20T09:00',
+			end: '2026-10-20T12:00',
+			quantity: '2.5',
+			dateCompleted: '2026-10-20',
+			remarks: 'External original',
+		});
+		expect(body).not.toHaveProperty('employeeId');
+		expect(body).not.toHaveProperty('assignmentId');
 	});
 
 	it('browses older manager weeks and keeps their corrections reachable', async () => {

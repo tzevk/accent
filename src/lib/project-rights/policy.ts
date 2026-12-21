@@ -52,7 +52,19 @@ export type ProjectRights = {
 	canContribute: boolean;
 	/** The existing super-admin bypass; reads keep the full project row. */
 	isSuperAdmin?: boolean;
+	/**
+	 * Internal team membership. External Team Member participation never sets
+	 * this and never opens the workspace or reads sections on its own.
+	 */
 	isMember: boolean;
+	/** True when the actor is an External Team Member of this project. */
+	isExternalTeamMember: boolean;
+	/**
+	 * Current team membership for activity participation: own Project
+	 * Activities, Work Period logging, and assignment visibility. Both internal
+	 * and External Team Members participate; workspace access stays separate.
+	 */
+	canParticipate: boolean;
 	isLead: boolean;
 	sections: Record<SectionId, SectionRight>;
 	readableSections: SectionId[];
@@ -123,7 +135,10 @@ export function resolveProjectRights({
 		user?.id ?? '',
 		user?.email ?? undefined
 	);
-	const { isMember, isLead } = membership;
+	const teamMember = membership.isMember;
+	const isMember = membership.isInternal;
+	const isExternalTeamMember = membership.isExternal;
+	const isLead = membership.isLead;
 
 	const directScopes: Partial<Record<ProjectAction, ProjectScope>> = {};
 	for (const action of PROJECT_ACTIONS) {
@@ -137,7 +152,10 @@ export function resolveProjectRights({
 	const closeScope = resolveProjectActionScope(user, 'close');
 	const reopenScope = resolveProjectActionScope(user, 'reopen');
 
-	const relationships = { isMember, isLead };
+	// Explicit `assigned` grants follow current team membership for both kinds;
+	// team membership itself still opens the workspace only for internal
+	// members because `canOpen` uses `isMember` (internal) below.
+	const relationships = { isMember: teamMember, isLead };
 	const readCovers = scopeCovers(readScope, relationships);
 	const updateCovers = scopeCovers(updateScope, relationships);
 	const assignCovers = scopeCovers(assignScope, relationships);
@@ -246,8 +264,9 @@ export function resolveProjectRights({
 				invoice: Boolean(financialPermissions?.invoice),
 			};
 
-	// Membership and the update action both allow contributions; a read,
-	// assign, financial, or lifecycle grant alone does not.
+	// Internal membership and the update action both allow contributions; a
+	// read, assign, financial, or lifecycle grant alone does not. External
+	// participation never opens workspace contributions.
 	const canContribute = isSuperAdmin || isMember || isLead || updateCovers;
 
 	return {
@@ -255,6 +274,8 @@ export function resolveProjectRights({
 		canContribute,
 		isSuperAdmin,
 		isMember,
+		isExternalTeamMember,
+		canParticipate: isSuperAdmin || teamMember,
 		isLead,
 		sections,
 		readableSections,

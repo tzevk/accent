@@ -15,7 +15,7 @@ Edit one project through the shared 19-tab registry. The page loads a section-aw
 
 ## Load and authority
 
-The form calls `GET /api/projects/[id]/detail`. If the response succeeds but `rights.canOpen` is false, it stops with an explicit error. Otherwise it stores `rights` and the project row.
+The form calls `GET /api/projects/[id]/detail`. If the response succeeds but `rights.canOpen` is false, it stops with an explicit error. Otherwise it stores `rights` and the project row. External Team Member membership does not satisfy `canOpen` by itself, so external-only membership cannot open this workspace; internal managers edit their membership through the Project Team tab.
 
 - `rights.editableSections` decides which work section accepts edits.
 - `rights.readableSections` decides which work-section tabs render.
@@ -27,6 +27,8 @@ The form calls `GET /api/projects/[id]/detail`. If the response succeeds but `ri
 Per-section editability is checked with `canEditSection(sectionId)`. The whole tab panel is wrapped in a disabled `fieldset` except the Project Team tab, whose mutations use the dedicated team endpoint.
 
 `refreshSession()` runs on mount so later permission changes are reflected in tab visibility. The page also displays `Edit Project`, the project name, code, client, and status from the loaded row.
+
+Project Team candidates come from the active users payload plus the live vendor list. The form carries `member_kind` and `vendor_name` onto vendor-linked accounts, excludes users already on the team by `id`, `user_id`, `employee_id`, or email, and offers an external candidate only when it has a vendor reference and vendor name. Adding an external candidate builds `{ member_kind: 'external', user_id, vendor_id, vendor_name, employee_id: null, role: 'Team Member' }`; adding an internal user keeps the employee shape. The team endpoint replaces the client vendor snapshot with the live account/vendor values.
 
 ## Tab composition
 
@@ -55,7 +57,7 @@ The page no longer submits the whole project form.
 
 If no section changed, the page shows "No changes to save." If some sections fail, the alert reports how many saved and lists each failure. There is no transaction across sections.
 
-`project_team` is a sub-resource section: its write definition has no project columns. Team changes are never sent through this save loop.
+`project_team` is a sub-resource section: its write definition has no project columns. Team changes are never sent through this save loop; external Team Member records use the dedicated team endpoint and its explicit member kind and vendor reference.
 
 ## Linked proposal overlay
 
@@ -97,6 +99,8 @@ The header exposes Import Excel, an export-section selector, Export Section, and
 
 ## Workarounds and traps
 
+- External Team Member candidates need an active vendor-linked account and a live vendor name. Disabled accounts, accounts with an Employee link, and vendor accounts without a live Vendor are refused by the server with `EXTERNAL_MEMBER_NOT_ELIGIBLE`; External Team Members can never be `Project Lead` (`EXTERNAL_CANNOT_BE_LEAD`).
+- `withVendorNames` fills the vendor display name from the init-data `vendors` list; fallback `/api/users` fetches must supply `vendor_name` on vendor-linked rows, otherwise those accounts are not offered as external candidates.
 - The proposal overlay can generate first-save changes; it is not part of the initial snapshot.
 - The tab strip uses `aria-pressed` buttons, not the ARIA tab pattern used by the view page.
 - The form contains dead local-state helpers for month-grouped manhours (`generateMonthRange`, `addMonthSections`, `addManhourEntry`, and related state). The loader still supports the format; the creation UI does not call these helpers.
@@ -111,5 +115,5 @@ The header exposes Import Excel, an export-section selector, Export Section, and
 
 - [Tab inventory and shared patterns](tabs/README.md).
 - [View workspace](../README.md) for the read-only counterpart.
-- [ADR-0034](../../../../../../adr/0034-project-membership-lead-policy-and-explicit-scopes.md), [project permissions design](../../../../../../app/projects/permissions-design.md), and [Manhours implementation note](../../../../../../app/projects/tabs/ProjectManhoursTab.md).
+- [ADR-0034](../../../../../../adr/0034-project-membership-lead-policy-and-explicit-scopes.md), ADR-0042, [project permissions design](../../../../../../app/projects/permissions-design.md), and [Manhours implementation note](../../../../../../app/projects/tabs/ProjectManhoursTab.md).
 - [Project routes](../../README.md) and [repository map](../../../../../README.md).

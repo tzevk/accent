@@ -36,7 +36,7 @@ import {
 	recordPayrollAudit,
 } from '@/app/api/payroll/_lib/payroll-audit';
 import { parseDailyEntries, sumLoggedHoursForMonth } from '@/lib/logged-hours';
-import { resolveLoggedHoursEmployeeId } from '@/lib/logged-hours-source';
+import { resolveLoggedHoursAttribution } from '@/lib/logged-hours-source';
 import type { FrappePayTerms } from '@/lib/payroll-frappe-components';
 import type { FrappeIndiaConfig } from '@/lib/payroll-frappe-india';
 import type {
@@ -755,8 +755,9 @@ async function canonicalLoggedHours(
 	assignments: FrappeTimesheetApprovalSource['assignments'];
 }> {
 	const [result] = await db.execute(
-		`SELECT uaa.id AS assignment_id, uaa.employee_id,
-          u.employee_id AS user_employee_id, uaa.daily_entries
+		`SELECT uaa.id AS assignment_id, uaa.employee_id, uaa.user_id,
+          u.employee_id AS user_employee_id,
+          u.vendor_id AS user_vendor_id, uaa.daily_entries
        FROM logged_activity_assignments uaa
        LEFT JOIN users u ON u.id = uaa.user_id AND u.isDelete = 0
       WHERE (uaa.employee_id = ? OR u.employee_id = ?)
@@ -768,7 +769,18 @@ async function canonicalLoggedHours(
 	const payloads: unknown[] = [];
 	const assignments: FrappeTimesheetApprovalSource['assignments'] = [];
 	for (const row of rowsOf(result)) {
-		if (resolveLoggedHoursEmployeeId(row) !== employeeId) continue;
+		const attribution = resolveLoggedHoursAttribution({
+			employee_id: (row.employee_id as number | string | null) ?? null,
+			user_employee_id:
+				(row.user_employee_id as number | string | null) ?? null,
+			user_id: (row.user_id as number | string | null) ?? null,
+			user_vendor_id: (row.user_vendor_id as number | string | null) ?? null,
+		});
+		if (
+			attribution.kind !== 'employee' ||
+			attribution.employeeId !== employeeId
+		)
+			continue;
 		payloads.push(row.daily_entries);
 		const entries = parseDailyEntries(row.daily_entries).filter((entry) =>
 			entry.date.startsWith(key)

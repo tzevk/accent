@@ -15,6 +15,21 @@ import {
 	CalculatorIcon,
 } from '@heroicons/react/24/outline';
 
+function isExternalLogUser(user) {
+	return (
+		user?.member_kind === 'external' ||
+		user?.is_external_team_member === true ||
+		Boolean(user?.vendor_name)
+	);
+}
+
+function logUserName(user) {
+	if (!user) return 'Unknown';
+	return isExternalLogUser(user)
+		? `External — ${user.full_name || user.name || user.email || 'Team member'} (${user.vendor_name || 'Vendor'})`
+		: user.full_name || user.name || user.username || user.email || 'Unknown';
+}
+
 /**
  * ProjectActivityTab — day-wise work-log display for every team member
  * on a given project.  Used in the super-admin project detail page
@@ -144,7 +159,11 @@ export default function ProjectActivityTab({
 	const users = data?.users || [];
 	const totalLogs = data?.total_logs || 0;
 	const totalQty = data?.total_qty || 0;
-	const allUserNames = users.map((u) => ({ id: u.user_id, name: u.full_name }));
+	const allUserNames = users.map((u) => ({
+		id: u.user_id,
+		name: logUserName(u),
+		external: isExternalLogUser(u),
+	}));
 
 	/* ---- render: loading ---- */
 	if (loading) {
@@ -285,9 +304,21 @@ export default function ProjectActivityTab({
 												<UserIcon className="w-4 h-4 text-[#7F2487]" />
 											</div>
 											<div>
-												<p className="font-semibold text-gray-800 text-sm">
-													{user.full_name}
-												</p>
+												<div className="flex flex-wrap items-center gap-1.5">
+													<p className="font-semibold text-gray-800 text-sm">
+														{user.full_name}
+													</p>
+													{isExternalLogUser(user) ? (
+														<span className="inline-flex items-center rounded-full border border-purple-200 bg-purple-50 px-1.5 py-0.5 text-[10px] font-semibold text-purple-800">
+															External
+														</span>
+													) : null}
+												</div>
+												{isExternalLogUser(user) && user.vendor_name ? (
+													<p className="text-xs text-gray-600">
+														{user.vendor_name}
+													</p>
+												) : null}
 												<p className="text-xs text-gray-500">
 													{user.total_logs} log
 													{user.total_logs !== 1 ? 's' : ''} ·{' '}

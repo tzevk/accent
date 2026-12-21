@@ -64,6 +64,48 @@ function recordedWorkConflict(message) {
 		{ status: 409 }
 	);
 }
+function isVendorLinkedUser(user) {
+	const vendorId = user?.vendor_id;
+	return (
+		vendorId !== null &&
+		vendorId !== undefined &&
+		String(vendorId).trim() !== ''
+	);
+}
+
+/**
+ * The canonical Employee link for an assignment target. A vendor-linked
+ * External Team Member carries the User Account identity and keeps the
+ * Employee reference empty, even if a legacy row carries a stale link.
+ */
+function canonicalEmployeeId(user) {
+	if (!user || isVendorLinkedUser(user)) return null;
+	const value = user.employee_id;
+	if (value === null || value === undefined || value === '') return null;
+	const id = Number(value);
+	return Number.isFinite(id) ? id : null;
+}
+
+/**
+ * The modal sends the Activity Master id as activity_id. Persist it as the
+ * stable catalog identity too so self-service Work Period matching reuses the
+ * assignment instead of creating a duplicate.
+ */
+function canonicalCatalogActivityId(assignment) {
+	const explicit = assignment?.catalog_activity_id;
+	if (
+		explicit !== null &&
+		explicit !== undefined &&
+		String(explicit).trim() !== ''
+	) {
+		return explicit;
+	}
+	const value = assignment?.activity_id;
+	if (value === null || value === undefined || String(value).trim() === '') {
+		return null;
+	}
+	return value;
+}
 
 function isRecordedWorkDeleteError(error) {
 	if (!error || typeof error !== 'object') return false;
@@ -218,7 +260,7 @@ export async function POST(request, { params }) {
 				// manager Work Periods require the assignment to carry the same
 				// live Employee link as the User Account.
 				const targetResult = await ddb.execute(sql`
-					SELECT u.id, u.username, e.id AS employee_id
+					SELECT u.id, u.username, u.vendor_id, e.id AS employee_id
 					FROM users u
 					LEFT JOIN employees e ON e.id = u.employee_id AND e.isDelete = 0
 					WHERE u.id = ${assignment.user_id}
@@ -236,10 +278,7 @@ export async function POST(request, { params }) {
 					continue;
 				}
 
-				const employeeId =
-					target.employee_id === null || target.employee_id === undefined
-						? null
-						: Number(target.employee_id);
+				const employeeId = canonicalEmployeeId(target);
 
 				// Check if similar assignment already exists (same user, project, activity)
 				const [existingCheck] = await db.execute(
@@ -264,10 +303,11 @@ export async function POST(request, { params }) {
 				await db.execute(
 					`
           INSERT INTO user_activity_assignments (
-            id, user_id, employee_id, project_id, activity_id, activity_name,
+            id, user_id, employee_id, project_id, activity_id,
+            catalog_activity_id, activity_name,
             discipline_id, discipline_name, assigned_by, due_date, priority,
             estimated_hours, notes
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `,
 					[
 						assignmentId,
@@ -275,6 +315,7 @@ export async function POST(request, { params }) {
 						employeeId,
 						projectId,
 						assignment.activity_id || null,
+						canonicalCatalogActivityId(assignment),
 						assignment.activity_name,
 						assignment.discipline_id || null,
 						assignment.discipline_name || null,
@@ -505,12 +546,33 @@ export async function PUT(request, { params }) {
 						continue;
 					}
 
+					let canonicalEmployeeForUpdate = null;
+					if (update.user_id) {
+						const [targetRows] = await db.execute(
+							`SELECT u.id, u.vendor_id, e.id AS employee_id
+               FROM users u
+               LEFT JOIN employees e ON e.id = u.employee_id AND e.isDelete = 0
+               WHERE u.id = ? AND u.is_active = 1 AND u.isDelete = 0
+               LIMIT 1`,
+							[update.user_id]
+						);
+						const target = rowsOf([targetRows])[0] || null;
+						if (!target) {
+							errors.push({
+								index: i,
+								error: `User ${update.user_id} not found or inactive`,
+							});
+							continue;
+						}
+						canonicalEmployeeForUpdate = canonicalEmployeeId(target);
+					}
+
 					const updateFields = [];
 					const values = [];
 
 					if (update.user_id) {
-						updateFields.push('user_id = ?');
-						values.push(update.user_id);
+						updateFields.push('user_id = ?', 'employee_id = ?');
+						values.push(update.user_id, canonicalEmployeeForUpdate);
 					}
 					if (update.due_date !== undefined) {
 						updateFields.push('due_date = ?');

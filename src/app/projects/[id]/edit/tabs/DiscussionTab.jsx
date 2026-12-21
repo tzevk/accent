@@ -215,11 +215,23 @@ export default function DiscussionTab({
 										className="w-full px-2 py-1 border border-gray-300 rounded text-sm focus:ring-purple-500 focus:border-purple-500"
 									>
 										<option value="">Select...</option>
-										{projectTeamMembers.map((member) => (
-											<option key={member.id} value={member.name}>
-												{member.name}
-											</option>
-										))}
+										{projectTeamMembers.map((member) => {
+											const external =
+												member.member_kind === 'external' ||
+												member.account_type === 'vendor' ||
+												Boolean(member.vendor_id);
+											const label = external
+												? `External — ${member.name} (${member.vendor_name || 'Vendor'})`
+												: member.name;
+											return (
+												<option
+													key={member.id ?? member.user_id}
+													value={member.name}
+												>
+													{label}
+												</option>
+											);
+										})}
 									</select>
 								</td>
 								<td className="px-3 py-2">

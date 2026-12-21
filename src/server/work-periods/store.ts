@@ -22,7 +22,8 @@ export type WorkPeriodStoreDb = Pick<
 export interface WorkPeriodRecord {
 	id: string;
 	assignmentId: string;
-	employeeId: number;
+	employeeId: number | null;
+	externalUserId: number | null;
 	startMs: number;
 	endMs: number;
 	quantity: string;
@@ -34,6 +35,8 @@ export interface WorkPeriodListingRecord extends WorkPeriodRecord {
 	projectId: number | null;
 	activityId: string | null;
 	userId: number;
+	memberKind: 'employee' | 'external';
+	vendorName: string | null;
 	projectCode: string | null;
 	projectName: string | null;
 	discipline: string | null;
@@ -47,7 +50,8 @@ export interface WorkPeriodListingRecord extends WorkPeriodRecord {
 export interface WorkPeriodWriteData {
 	id: string;
 	assignmentId: string;
-	employeeId: number;
+	employeeId: number | null;
+	externalUserId: number | null;
 	startMs: number;
 	endMs: number;
 	quantity: string | number;
@@ -57,6 +61,7 @@ export interface WorkPeriodWriteData {
 
 export interface ReadWorkPeriodsOptions {
 	employeeId?: number;
+	externalUserId?: number;
 	projectId?: number;
 	/** Epoch milliseconds, inclusive lower bound for overlap. */
 	weekStart?: number;
@@ -64,9 +69,13 @@ export interface ReadWorkPeriodsOptions {
 	weekEnd?: number;
 }
 
+export type WorkPeriodOwner =
+	| { kind: 'employee'; employeeId: number }
+	| { kind: 'external'; externalUserId: number };
+
 type SqlRow = Record<string, unknown>;
 
-const WORK_PERIOD_COLUMNS = `id, assignment_id, employee_id, start_ms, end_ms,
+const WORK_PERIOD_COLUMNS = `id, assignment_id, employee_id, external_user_id, start_ms, end_ms,
   quantity, date_completed, remarks`;
 
 /** Normalize Drizzle/mysql2's row-or-header result tuple for this store. */
@@ -105,6 +114,11 @@ function requiredText(value: unknown, field: string): string {
 	return value;
 }
 
+function optionalInteger(value: unknown, field: string): number | null {
+	if (value === null || value === undefined) return null;
+	return requiredInteger(value, field);
+}
+
 function optionalText(value: unknown): string | null {
 	return value === null || value === undefined ? null : String(value);
 }
@@ -140,10 +154,19 @@ function decimalText(value: unknown): string {
 }
 
 function workPeriodRecord(row: SqlRow): WorkPeriodRecord {
+	const employeeId = optionalInteger(row.employee_id, 'employee_id');
+	const externalUserId = optionalInteger(
+		row.external_user_id,
+		'external_user_id'
+	);
+	if ((employeeId === null) === (externalUserId === null)) {
+		throw new Error('Invalid Work Period ownership');
+	}
 	return {
 		id: requiredText(row.id, 'id'),
 		assignmentId: requiredText(row.assignment_id, 'assignment_id'),
-		employeeId: requiredInteger(row.employee_id, 'employee_id'),
+		employeeId,
+		externalUserId,
 		startMs: requiredInteger(row.start_ms, 'start_ms'),
 		endMs: requiredInteger(row.end_ms, 'end_ms'),
 		quantity: decimalText(row.quantity),
@@ -157,6 +180,8 @@ function listingRecord(row: SqlRow): WorkPeriodListingRecord {
 	const employeeName = optionalText(row.employee_name)?.trim() || null;
 	return {
 		...record,
+		memberKind: record.externalUserId !== null ? 'external' : 'employee',
+		vendorName: optionalText(row.vendor_name),
 		projectId:
 			row.project_id === null || row.project_id === undefined
 				? null
@@ -183,22 +208,46 @@ function affectedRowsOf(value: unknown): number {
 }
 
 /**
- * Take the per-Employee mutex before any consistent read used by a write.
- * Returns false when the Employee does not exist or is deleted.
+ * Take the per-worker mutex before any consistent read used by a write.
+ * Employees lock their employees row; External Team Members lock their
+ * vendor-linked users row. Returns false when the identity row is missing or
+ * deleted.
  */
-export async function lockWorkPeriodEmployee(
+export async function lockWorkPeriodOwner(
 	db: WorkPeriodStoreDb,
-	employeeId: number
+	owner: WorkPeriodOwner
 ): Promise<boolean> {
-	const [result] = await execute(
-		db,
-		sql`SELECT id FROM employees WHERE id = ${employeeId} AND isDelete = 0 FOR UPDATE`
-	);
+	const [result] =
+		owner.kind === 'employee'
+			? await execute(
+					db,
+					sql`SELECT id FROM employees WHERE id = ${owner.employeeId} AND isDelete = 0 FOR UPDATE`
+				)
+			: await execute(
+					db,
+					sql`SELECT id FROM users WHERE id = ${owner.externalUserId} AND isDelete = 0 FOR UPDATE`
+				);
 	return rowsOf(result).length > 0;
 }
 
+function ownerFromInput(input: {
+	employeeId?: number | null;
+	externalUserId?: number | null;
+}): WorkPeriodOwner {
+	const employeeId = input.employeeId ?? null;
+	const externalUserId = input.externalUserId ?? null;
+	if (employeeId !== null && externalUserId !== null) {
+		throw new Error('Invalid Work Period ownership');
+	}
+	if (employeeId !== null) return { kind: 'employee', employeeId };
+	if (externalUserId !== null) {
+		return { kind: 'external', externalUserId };
+	}
+	throw new Error('Invalid Work Period ownership');
+}
+
 /**
- * Check overlap for the half-open interval [startMs, endMs). An Employee row
+ * Check overlap for the half-open interval [startMs, endMs). The worker row
  * lock serializes writes across Projects. READ COMMITTED sees the last save
  * after acquiring that lock without locking the Work Period index range.
  */
@@ -206,24 +255,31 @@ export async function assertNoWorkPeriodOverlap(
 	db: WorkPeriodStoreDb,
 	{
 		employeeId,
+		externalUserId,
 		startMs,
 		endMs,
 		excludeId,
 	}: {
-		employeeId: number;
+		employeeId?: number | null;
+		externalUserId?: number | null;
 		startMs: number;
 		endMs: number;
 		excludeId?: string;
 	}
 ): Promise<boolean> {
-	if (!(await lockWorkPeriodEmployee(db, employeeId))) return false;
+	const owner = ownerFromInput({ employeeId, externalUserId });
+	if (!(await lockWorkPeriodOwner(db, owner))) return false;
 
+	const ownerFilter =
+		owner.kind === 'employee'
+			? sql`employee_id = ${owner.employeeId}`
+			: sql`external_user_id = ${owner.externalUserId}`;
 	const excludeSql =
 		excludeId === undefined ? sql`` : sql` AND id <> ${excludeId}`;
 	const [result] = await execute(
 		db,
 		sql`SELECT id FROM work_periods
-		    WHERE employee_id = ${employeeId} AND start_ms < ${endMs} AND end_ms > ${startMs}${excludeSql}
+		    WHERE ${ownerFilter} AND start_ms < ${endMs} AND end_ms > ${startMs}${excludeSql}
 		    LIMIT 1`
 	);
 	return rowsOf(result).length === 0;
@@ -242,6 +298,9 @@ export async function readWorkPeriods(
 
 	if (options.employeeId !== undefined) {
 		filters.push(sql`wp.employee_id = ${options.employeeId}`);
+	}
+	if (options.externalUserId !== undefined) {
+		filters.push(sql`wp.external_user_id = ${options.externalUserId}`);
 	}
 	if (options.projectId !== undefined) {
 		filters.push(sql`uaa.project_id = ${options.projectId}`);
@@ -269,18 +328,25 @@ export async function readWorkPeriods(
 	const [result] = await execute(
 		db,
 		sql`SELECT
-		   wp.id, wp.assignment_id, wp.employee_id, wp.start_ms, wp.end_ms,
-		   wp.quantity, wp.date_completed, wp.remarks,
+		   wp.id, wp.assignment_id, wp.employee_id, wp.external_user_id,
+		   wp.start_ms, wp.end_ms, wp.quantity, wp.date_completed, wp.remarks,
 		   uaa.user_id, uaa.project_id, uaa.activity_id,
 		   p.project_code, p.project_title AS project_name,
 		   uaa.discipline_name AS discipline, uaa.activity_name,
 		   uaa.sub_activity_name,
 		   uaa.default_manhours, uaa.status,
- 		   TRIM(CONCAT(COALESCE(e.first_name, ''), ' ', COALESCE(e.last_name, ''))) AS employee_name
+		   v.vendor_name AS vendor_name,
+		   COALESCE(
+		     NULLIF(TRIM(CONCAT(COALESCE(e.first_name, ''), ' ', COALESCE(e.last_name, ''))), ''),
+		     NULLIF(TRIM(u.full_name), ''),
+		     ''
+		   ) AS employee_name
 		 FROM work_periods AS wp
 		 INNER JOIN user_activity_assignments AS uaa ON uaa.id = wp.assignment_id
 		 INNER JOIN projects AS p
 		   ON p.project_id = uaa.project_id AND (p.isDelete = 0 OR p.isDelete IS NULL)
+		 LEFT JOIN users AS u ON u.id = uaa.user_id
+		 LEFT JOIN vendors AS v ON v.id = u.vendor_id
 		 LEFT JOIN employees AS e ON e.id = wp.employee_id${whereSql}
 		 ORDER BY wp.start_ms ASC, wp.id ASC`
 	);
@@ -306,11 +372,12 @@ export async function insertWorkPeriod(
 	db: WorkPeriodStoreDb,
 	data: WorkPeriodWriteData
 ): Promise<WorkPeriodRecord> {
+	ownerFromInput(data);
 	const [result] = await execute(
 		db,
 		sql`INSERT INTO work_periods
-		    (id, assignment_id, employee_id, start_ms, end_ms, date_completed, quantity, remarks)
-		    VALUES (${data.id}, ${data.assignmentId}, ${data.employeeId}, ${data.startMs},
+		    (id, assignment_id, employee_id, external_user_id, start_ms, end_ms, date_completed, quantity, remarks)
+		    VALUES (${data.id}, ${data.assignmentId}, ${data.employeeId}, ${data.externalUserId}, ${data.startMs},
 		            ${data.endMs}, ${data.dateCompleted}, ${data.quantity}, ${data.remarks})`
 	);
 	if (affectedRowsOf(result) !== 1) {
@@ -331,10 +398,12 @@ export async function updateWorkPeriod(
 	const existing = await getWorkPeriod(db, data.id);
 	if (existing === null) return null;
 
+	ownerFromInput(data);
 	await execute(
 		db,
 		sql`UPDATE work_periods
 		    SET assignment_id = ${data.assignmentId}, employee_id = ${data.employeeId},
+		        external_user_id = ${data.externalUserId},
 		        start_ms = ${data.startMs}, end_ms = ${data.endMs},
 		        date_completed = ${data.dateCompleted}, quantity = ${data.quantity},
 		        remarks = ${data.remarks}

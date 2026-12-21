@@ -9,7 +9,7 @@ Show one project through the tabs the actor may read. The page has two layouts:
 - A full project workspace when the actor can read `project_details`.
 - An employee workspace when `rights.sections.project_details.read` is false. It exposes the fixed employee section subset plus any financial area granted to that actor.
 
-Both layouts read authority from the server's `rights` payload. The page never grants edit authority.
+Both layouts read authority from the server's `rights` payload. The page never grants edit authority. An External Team Member's participation does not satisfy `canOpen`, so external-only membership never renders this workspace or its tabs.
 
 ## Entry points
 
@@ -44,11 +44,11 @@ A financial tab is visible only because `rights.financialAreas` grants it. A cli
 | Project Manhours                      | The same fiscal-year columns as edit, with no inputs.                                                                                                                                                             |
 | Query Log, Assumption, Lessons Learnt | Card lists from their project JSON columns.                                                                                                                                                                       |
 | Schedule                              | Rows from `project_schedule_list`; a plain `project_schedule` string becomes one fallback row.                                                                                                                    |
-| Project Activity                      | The shared `ProjectActivityTab` component, which shows day-wise work logs from `GET /api/projects/[id]/work-logs`.                                                                                                |
+| Project Activity                      | The shared `ProjectActivityTab` component, which shows day-wise work logs from `GET /api/projects/[id]/work-logs` and labels External Team Member log groups with an External badge and vendor name.              |
 | Software                              | Read-only software items.                                                                                                                                                                                         |
 | Discussion                            | The shared `ProjectMemberDetails` component, using the `discussion` section.                                                                                                                                      |
 | Upload Documents                      | The shared `DocumentUpload` component for project documents.                                                                                                                                                      |
-| Project Team                          | Manager, client, assignee, and the parsed team table.                                                                                                                                                             |
+| Project Team                          | Manager, client, assignee, and the parsed team table with an External badge and vendor name (employee code shown as `—`) for External Team Members.                                                               |
 | Quotation and Invoice                 | Placeholder panels that state the data is managed in the edit view. They do not read quotation or invoice rows.                                                                                                   |
 | Purchase Order                        | The real `ProjectOrdersPanel`, backed by `/api/admin/orders`.                                                                                                                                                     |
 
@@ -57,6 +57,7 @@ In the employee workspace, `ProjectMemberDetails` also owns Assumption, Discussi
 ## Authority and denial
 
 - A successful response without `rights` is denied. A fetch error is shown as text; it is not rendered as an object.
+- External Team Members are display data only on this workspace. They never open the page, read a tab, or manage the team from team membership.
 - `canOpen` is already established by the API. The page does not add a second project-access derivation.
 - Edit Project appears only when `rights.editableSections` is non-empty. Configure Activity Library is hidden in the employee workspace; the back link goes to `/user/dashboard` there.
 - The cost-budget link is shown from the client check `other_expenses:read` (via `can`), not from the project rights payload. The server page repeats its own check.
@@ -66,6 +67,7 @@ In the employee workspace, `ProjectMemberDetails` also owns Assumption, Discussi
 
 - The employee workspace's read-only panels contain no inputs or selects; [page.test.tsx](../../../../../../src/app/projects/%5Bid%5D/page.test.tsx) asserts this for Scope, Schedule, Project Team, Input Document, and Deliverables.
 - The employee tab test expects exactly ten tabs, including Upload Documents. Older project documents that list nine are stale.
+- Team display detects External from explicit `member_kind: 'external'`, a vendor account type, or a `vendor_id`; internal members keep their existing employee-code display.
 - The read-only manhours panel multiplies missing employee rates as zero. The edit tab deliberately discloses a missing rate as unavailable instead. Do not treat the view's Employee Cost as proof of a complete cost when rows have no rate.
 - Legacy rate inversion is normalized on read: `rate_company`/`rate_accent` become `rate_employee`/`rate_client`.
 - The page still renders hidden sections for `commercial`, `activities`, `procurement`, `construction`, `risk`, and `closeout`. Those ids are absent from the canonical registry and employee subset, so the panels are unreachable. They are retained for symmetry with the older edit page.
