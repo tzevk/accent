@@ -1199,7 +1199,7 @@ describe('fetchTimesheetMeta — External Team Member picker', () => {
 		expect(projectsSql).toContain('isDelete = 0');
 	});
 
-	it('still returns metadata when the external picker reads fail', async () => {
+	it('propagates external user read failures instead of dropping candidates', async () => {
 		mocks.query.mockReset();
 		mocks.query
 			.mockResolvedValueOnce([
@@ -1209,11 +1209,217 @@ describe('fetchTimesheetMeta — External Team Member picker', () => {
 			.mockResolvedValueOnce([[]])
 			.mockRejectedValueOnce(new Error('users unavailable'));
 
+		await expect(fetchTimesheetMeta()).rejects.toMatchObject({
+			cause: expect.objectContaining({ message: 'users unavailable' }),
+		});
+	});
+
+	it('propagates external project team read failures', async () => {
+		mocks.query.mockReset();
+		mocks.query.mockImplementation(async (sql: string) => {
+			if (sql.includes('FROM employees')) {
+				return [[{ id: 7, employee_id: 'EMP-007', name: 'Asha' }]];
+			}
+			if (
+				sql.includes('SELECT daily_entries FROM logged_activity_assignments')
+			) {
+				return [[]];
+			}
+			if (sql.includes('FROM users u') && sql.includes('JOIN vendors v')) {
+				return [
+					[
+						{
+							user_id: 44,
+							name: 'Neha Vendor',
+							vendor_id: 7,
+							vendor_name: 'Acme Staffing',
+						},
+					],
+				];
+			}
+			if (sql.includes('team_members')) {
+				throw new Error('projects unavailable');
+			}
+			return [[]];
+		});
+
+		await expect(fetchTimesheetMeta()).rejects.toMatchObject({
+			cause: expect.objectContaining({ message: 'projects unavailable' }),
+		});
+	});
+
+	it('propagates external logged-hours read failures', async () => {
+		mocks.query.mockReset();
+		mocks.query.mockImplementation(async (sql: string) => {
+			if (sql.includes('FROM employees')) {
+				return [[{ id: 7, employee_id: 'EMP-007', name: 'Asha' }]];
+			}
+			if (
+				sql.includes('SELECT daily_entries FROM logged_activity_assignments')
+			) {
+				return [[]];
+			}
+			if (sql.includes('FROM users u') && sql.includes('JOIN vendors v')) {
+				return [
+					[
+						{
+							user_id: 44,
+							name: 'Neha Vendor',
+							vendor_id: 7,
+							vendor_name: 'Acme Staffing',
+						},
+					],
+				];
+			}
+			if (sql.includes('team_members')) return [[]];
+			if (sql.includes('user_id IN')) {
+				throw new Error('assignments unavailable');
+			}
+			return [[]];
+		});
+
+		await expect(fetchTimesheetMeta()).rejects.toMatchObject({
+			cause: expect.objectContaining({ message: 'assignments unavailable' }),
+		});
+	});
+
+	it('offers only non-cancelled assignments with positive effective hours', async () => {
+		mocks.query.mockReset();
+		let assignmentSql = '';
+		mocks.query.mockImplementation(async (sql: string) => {
+			if (sql.includes('FROM employees')) {
+				return [[{ id: 7, employee_id: 'EMP-007', name: 'Asha' }]];
+			}
+			if (
+				sql.includes('SELECT daily_entries FROM logged_activity_assignments')
+			) {
+				return [[]];
+			}
+			if (sql.includes('FROM users u') && sql.includes('JOIN vendors v')) {
+				return [
+					[
+						{
+							user_id: 44,
+							name: 'Zero Hours',
+							vendor_id: 7,
+							vendor_name: 'Acme Staffing',
+						},
+						{
+							user_id: 45,
+							name: 'Quantity Only',
+							vendor_id: 7,
+							vendor_name: 'Acme Staffing',
+						},
+						{
+							user_id: 46,
+							name: 'Cancelled Work',
+							vendor_id: 7,
+							vendor_name: 'Acme Staffing',
+						},
+						{
+							user_id: 47,
+							name: 'Positive Hours',
+							vendor_id: 7,
+							vendor_name: 'Acme Staffing',
+						},
+					],
+				];
+			}
+			if (sql.includes('team_members')) return [[]];
+			if (sql.includes('user_id IN')) {
+				assignmentSql = sql;
+				const rows = [
+					{
+						user_id: 44,
+						status: 'Active',
+						daily_entries: JSON.stringify([{ date: '2026-09-02', hours: 0 }]),
+					},
+					{
+						user_id: 45,
+						status: 'Active',
+						daily_entries: JSON.stringify([
+							{ date: '2026-09-02', qty_done: 3 },
+						]),
+					},
+					{
+						user_id: 46,
+						status: 'Cancelled',
+						daily_entries: JSON.stringify([{ date: '2026-09-02', hours: 2 }]),
+					},
+					{
+						user_id: 47,
+						status: 'Active',
+						daily_entries: JSON.stringify([{ date: '2026-09-02', hours: 2 }]),
+					},
+				];
+				return [
+					rows.filter(
+						(row) =>
+							!sql.includes("status <> 'Cancelled'") ||
+							row.status !== 'Cancelled'
+					),
+				];
+			}
+			return [[]];
+		});
+
 		const meta = await fetchTimesheetMeta();
 
-		expect(meta.employees).toHaveLength(1);
-		expect(meta.externals).toEqual([]);
-		expect(meta.months.length).toBeGreaterThan(0);
+		expect(meta.externals.map((external) => external.user_id)).toEqual([47]);
+		expect(assignmentSql).toContain("uaa.status <> 'Cancelled'");
+		expect(assignmentSql).toContain('uaa.employee_id IS NULL');
+		expect(assignmentSql).toContain('u.vendor_id IS NOT NULL');
+		expect(assignmentSql).toContain('u.employee_id IS NULL');
+	});
+
+	it('skips assignment reads for candidates already on a live team', async () => {
+		mocks.query.mockReset();
+		const calls: string[] = [];
+		mocks.query.mockImplementation(async (sql: string) => {
+			calls.push(sql);
+			if (sql.includes('FROM employees')) {
+				return [[{ id: 7, employee_id: 'EMP-007', name: 'Asha' }]];
+			}
+			if (
+				sql.includes('SELECT daily_entries FROM logged_activity_assignments')
+			) {
+				return [[]];
+			}
+			if (sql.includes('FROM users u') && sql.includes('JOIN vendors v')) {
+				return [
+					[
+						{
+							user_id: 44,
+							name: 'Neha Vendor',
+							vendor_id: 7,
+							vendor_name: 'Acme Staffing',
+						},
+					],
+				];
+			}
+			if (sql.includes('team_members')) {
+				return [
+					[
+						{
+							project_id: 10,
+							project_team: JSON.stringify([
+								{ member_kind: 'external', user_id: 44 },
+							]),
+							team_members: null,
+						},
+					],
+				];
+			}
+			if (sql.includes('user_id IN')) {
+				throw new Error('assignment read was unnecessary');
+			}
+			return [[]];
+		});
+
+		const meta = await fetchTimesheetMeta();
+
+		expect(meta.externals.map((external) => external.user_id)).toEqual([44]);
+		expect(calls.some((sql) => sql.includes('user_id IN'))).toBe(false);
 	});
 });
 
@@ -1417,6 +1623,27 @@ describe('fetchExternalTimesheetData', () => {
 		const userSql = String(mocks.query.mock.calls[0][0]);
 		expect(userSql).toContain('u.vendor_id IS NOT NULL');
 		expect(userSql).toContain('u.employee_id IS NULL');
+	});
+
+	it('propagates project Logged Hours read failures instead of inventing a zero report', async () => {
+		mocks.query.mockReset();
+		mocks.query.mockImplementation(async (sql: string) => {
+			if (sql.includes('FROM users u') && sql.includes('LEFT JOIN vendors v')) {
+				return [[externalUser]];
+			}
+			if (sql.includes('FROM holiday_master')) return [[]];
+			if (sql.includes('FROM attendance_settings')) return [[]];
+			if (sql.includes('FROM logged_activity_assignments uaa')) {
+				throw new Error('assignments unavailable');
+			}
+			return [[]];
+		});
+
+		await expect(
+			fetchExternalTimesheetData(44, '2026-09')
+		).rejects.toMatchObject({
+			cause: expect.objectContaining({ message: 'assignments unavailable' }),
+		});
 	});
 });
 

@@ -681,109 +681,106 @@ export async function fetchTimesheetMeta(): Promise<TimesheetMeta> {
 	const currentMonth = istDate(Date.now()).slice(0, 7);
 	if (!months.includes(currentMonth)) months.push(currentMonth);
 
-	let externals: TsExternal[] = [];
-	try {
-		externals = await withDb(async (connection) => {
-			const ddb = drizzle({ client: connection as unknown as PoolConnection });
-			const externalRows = rowsOf(
+	const externals: TsExternal[] = await withDb(async (connection) => {
+		const ddb = drizzle({ client: connection as unknown as PoolConnection });
+		const externalRows = rowsOf(
+			await ddb.execute(sql`
+				SELECT u.id AS user_id,
+				       COALESCE(NULLIF(TRIM(u.full_name), ''), NULLIF(TRIM(u.username), ''), CONCAT('User ', u.id)) AS name,
+				       u.vendor_id AS vendor_id,
+				       COALESCE(v.vendor_name, '') AS vendor_name
+				FROM users u
+				JOIN vendors v ON v.id = u.vendor_id AND v.isDelete = 0
+				WHERE u.isDelete = 0
+				  AND u.vendor_id IS NOT NULL
+				  AND u.employee_id IS NULL
+				  AND (u.status = 'active' OR u.status IS NULL)
+				  AND (u.is_active = 1 OR u.is_active IS NULL)
+				ORDER BY name, u.id
+			`)
+		);
+
+		const candidates: TsExternal[] = externalRows.map((r) => ({
+			user_id: n(r, 'user_id'),
+			name: s(r, 'name') || `User ${s(r, 'user_id')}`,
+			vendor_id: n(r, 'vendor_id'),
+			vendor_name: s(r, 'vendor_name'),
+		}));
+		const candidateIds = new Set(
+			candidates.map((candidate) => String(candidate.user_id))
+		);
+		const eligible = new Set<string>();
+
+		if (candidateIds.size > 0) {
+			// Current team membership: external team records only. Legacy
+			// vendor-linked records are recognized by their vendor reference.
+			const projectRows = rowsOf(
 				await ddb.execute(sql`
-					SELECT u.id AS user_id,
-					       COALESCE(NULLIF(TRIM(u.full_name), ''), NULLIF(TRIM(u.username), ''), CONCAT('User ', u.id)) AS name,
-					       u.vendor_id AS vendor_id,
-					       COALESCE(v.vendor_name, '') AS vendor_name
-					FROM users u
-					JOIN vendors v ON v.id = u.vendor_id AND v.isDelete = 0
-					WHERE u.isDelete = 0
-					  AND u.vendor_id IS NOT NULL
-					  AND u.employee_id IS NULL
-					  AND (u.status = 'active' OR u.status IS NULL)
-					  AND (u.is_active = 1 OR u.is_active IS NULL)
-					ORDER BY name, u.id
+					SELECT project_id, project_team, team_members
+					FROM projects
+					WHERE isDelete = 0
+					  AND (
+					    (project_team IS NOT NULL AND project_team <> '')
+					    OR (team_members IS NOT NULL AND team_members <> '')
+					  )
 				`)
 			);
-
-			const candidates: TsExternal[] = externalRows.map((r) => ({
-				user_id: n(r, 'user_id'),
-				name: s(r, 'name') || `User ${s(r, 'user_id')}`,
-				vendor_id: n(r, 'vendor_id'),
-				vendor_name: s(r, 'vendor_name'),
-			}));
-			const candidateIds = new Set(
-				candidates.map((candidate) => String(candidate.user_id))
-			);
-			const eligible = new Set<string>();
-
-			if (candidateIds.size > 0) {
-				// Current team membership: external team records only. Legacy
-				// vendor-linked records are recognized by their vendor reference.
-				try {
-					const projectRows = rowsOf(
-						await ddb.execute(sql`
-							SELECT project_id, project_team, team_members
-							FROM projects
-							WHERE isDelete = 0
-							  AND (
-							    (project_team IS NOT NULL AND project_team <> '')
-							    OR (team_members IS NOT NULL AND team_members <> '')
-							  )
-						`)
-					);
-					for (const row of projectRows) {
-						const parsed = parseProjectTeam(row.project_team);
-						const team =
-							parsed.length > 0 ? parsed : parseProjectTeam(row.team_members);
-						for (const member of team) {
-							if (!isExternalTeamMemberRecord(member)) continue;
-							const ids = [member.user_id, member.id, member.employee_id]
-								.filter((value) => value !== null && value !== undefined)
-								.map((value) => String(value).trim());
-							for (const id of ids) {
-								if (candidateIds.has(id)) eligible.add(id);
-							}
-						}
+			for (const row of projectRows) {
+				const parsed = parseProjectTeam(row.project_team);
+				const team =
+					parsed.length > 0 ? parsed : parseProjectTeam(row.team_members);
+				for (const member of team) {
+					if (!isExternalTeamMemberRecord(member)) continue;
+					const ids = [member.user_id, member.id, member.employee_id]
+						.filter((value) => value !== null && value !== undefined)
+						.map((value) => String(value).trim());
+					for (const id of ids) {
+						if (candidateIds.has(id)) eligible.add(id);
 					}
-				} catch {
-					/* project table may not expose team columns */
-				}
-
-				// Effective Logged Hours: any positive entry in the merged
-				// projection, including Work Period attribution.
-				try {
-					const ids = Array.from(candidateIds)
-						.map(Number)
-						.filter((id) => Number.isSafeInteger(id) && id > 0);
-					if (ids.length > 0) {
-						const assignmentRows = rowsOf(
-							await ddb.execute(sql`
-								SELECT user_id, daily_entries
-								FROM logged_activity_assignments
-								WHERE employee_id IS NULL
-								  AND user_id IN (${sql.join(
-										ids.map((id) => sql`${id}`),
-										sql`, `
-									)})
-							`)
-						);
-						for (const row of assignmentRows) {
-							const userId = String(n(row, 'user_id'));
-							if (!candidateIds.has(userId)) continue;
-							if (parseDailyEntries(row.daily_entries).length > 0) {
-								eligible.add(userId);
-							}
-						}
-					}
-				} catch {
-					/* view may not exist */
 				}
 			}
 
-			return candidates.filter((candidate) =>
-				eligible.has(String(candidate.user_id))
+			// Effective Logged Hours: any positive entry in the merged
+			// projection, including Work Period attribution. Skip candidates
+			// already eligible from team membership.
+			const remainingIds = Array.from(candidateIds).filter(
+				(id) => !eligible.has(id)
 			);
-		});
-	} catch {
-		/* users/vendors tables may not be readable */
-	}
+			if (remainingIds.length > 0) {
+				const ids = remainingIds
+					.map(Number)
+					.filter((id) => Number.isSafeInteger(id) && id > 0);
+				if (ids.length > 0) {
+					const assignmentRows = rowsOf(
+						await ddb.execute(sql`
+							SELECT uaa.user_id, uaa.daily_entries
+							FROM logged_activity_assignments uaa
+							JOIN users u ON u.id = uaa.user_id
+							WHERE uaa.status <> 'Cancelled'
+							  AND uaa.employee_id IS NULL
+							  AND uaa.user_id IN (${sql.join(
+									ids.map((id) => sql`${id}`),
+									sql`, `
+								)})
+							  AND u.vendor_id IS NOT NULL
+							  AND u.employee_id IS NULL
+						`)
+					);
+					for (const row of assignmentRows) {
+						const userId = String(n(row, 'user_id'));
+						if (!candidateIds.has(userId)) continue;
+						if (parseDailyEntries(row.daily_entries).length > 0) {
+							eligible.add(userId);
+						}
+					}
+				}
+			}
+		}
+
+		return candidates.filter((candidate) =>
+			eligible.has(String(candidate.user_id))
+		);
+	});
 
 	return {
 		employees,
@@ -926,35 +923,30 @@ export async function fetchExternalTimesheetData(
 	const settings = await loadAttendanceSettings();
 	const days = buildDays(month, [], holidays, settings);
 
-	let projects: TsProject[] = [];
-	try {
-		const projectRows = await withDb(async (connection) => {
-			const ddb = drizzle({ client: connection as unknown as PoolConnection });
-			return rowsOf(
-				await ddb.execute(sql`
-					SELECT uaa.project_id, uaa.activity_name, uaa.discipline_name, uaa.status,
-					       uaa.estimated_hours,
-					       uaa.qty_assigned, uaa.daily_entries,
-					       DATE_FORMAT(uaa.start_date, '%Y-%m-%d') AS start_date,
-					       DATE_FORMAT(uaa.due_date, '%Y-%m-%d') AS due_date,
-					       p.project_code,
-					       COALESCE(NULLIF(p.project_title, ''), NULLIF(p.name, ''), '') AS project_name
-					FROM logged_activity_assignments uaa
-					LEFT JOIN projects p ON p.project_id = uaa.project_id
-					JOIN users u ON u.id = uaa.user_id
-					WHERE uaa.status <> 'Cancelled'
-					  AND uaa.user_id = ${externalUserId}
-					  AND uaa.employee_id IS NULL
-					  AND u.vendor_id IS NOT NULL
-					  AND u.employee_id IS NULL
-					ORDER BY uaa.updated_at DESC
-				`)
-			);
-		});
-		projects = buildProjectRows(projectRows, month);
-	} catch {
-		/* view may not exist */
-	}
+	const projectRows = await withDb(async (connection) => {
+		const ddb = drizzle({ client: connection as unknown as PoolConnection });
+		return rowsOf(
+			await ddb.execute(sql`
+				SELECT uaa.project_id, uaa.activity_name, uaa.discipline_name, uaa.status,
+				       uaa.estimated_hours,
+				       uaa.qty_assigned, uaa.daily_entries,
+				       DATE_FORMAT(uaa.start_date, '%Y-%m-%d') AS start_date,
+				       DATE_FORMAT(uaa.due_date, '%Y-%m-%d') AS due_date,
+				       p.project_code,
+				       COALESCE(NULLIF(p.project_title, ''), NULLIF(p.name, ''), '') AS project_name
+				FROM logged_activity_assignments uaa
+				LEFT JOIN projects p ON p.project_id = uaa.project_id
+				JOIN users u ON u.id = uaa.user_id
+				WHERE uaa.status <> 'Cancelled'
+				  AND uaa.user_id = ${externalUserId}
+				  AND uaa.employee_id IS NULL
+				  AND u.vendor_id IS NOT NULL
+				  AND u.employee_id IS NULL
+				ORDER BY uaa.updated_at DESC
+			`)
+		);
+	});
+	const projects = buildProjectRows(projectRows, month);
 
 	const hours = computeProjectMonthlyHours(projects, settings);
 	for (const day of days) {
