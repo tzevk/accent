@@ -457,11 +457,11 @@ async function setEndpoint(user, label, hour, minute, meridiem) {
 		['Minute', minute],
 		['AM/PM', meridiem],
 	]) {
-		await user.click(
-			within(picker.getByRole('group', { name })).getByRole('radio', {
-				name: option,
-			})
+		const radio = within(picker.getByRole('group', { name })).getByRole(
+			'radio',
+			{ name: option }
 		);
+		fireEvent.click(radio);
 	}
 	await user.click(picker.getByRole('button', { name: 'OK' }));
 }
