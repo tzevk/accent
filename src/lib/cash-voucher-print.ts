@@ -7,12 +7,14 @@
  *
  * Money: each line is amount_rs + amount_ps / 100 via shared helpers; the
  * stored voucher.total_amount stays authoritative and is never recalculated.
+ * Amount-in-words uses the shared `Rs <words> Only` formatter from the total.
  * Every stored value is escaped at the sink with escapeHtml.
  */
 
 import { formatCurrency, formatDate, formatNumber } from '@/lib/format';
 import { escapeHtml } from '@/lib/escape-html';
 import { add, div, toNumber } from '@/lib/money';
+import { numberToWords } from '@/lib/number-to-words';
 
 export interface CashVoucherPrintLineItem {
 	sr_no?: unknown;
@@ -25,6 +27,7 @@ export interface CashVoucherPrintLineItem {
 }
 
 export interface CashVoucherPrintVoucher {
+	id?: unknown;
 	voucher_number?: unknown;
 	voucher_date?: unknown;
 	paid_to?: unknown;
@@ -38,9 +41,19 @@ export interface CashVoucherPrintVoucher {
 	receiver_signature?: unknown;
 }
 
+export interface CashVoucherPrintOption {
+	id?: unknown;
+	voucher_number?: unknown;
+	voucher_date?: unknown;
+	paid_to?: unknown;
+}
+
 export interface CashVoucherPrintInput {
 	voucher: CashVoucherPrintVoucher;
 	lineItems: CashVoucherPrintLineItem[];
+	secondVoucher?: CashVoucherPrintVoucher | null;
+	secondLineItems?: CashVoucherPrintLineItem[];
+	voucherOptions?: CashVoucherPrintOption[];
 	/** Retained for route compatibility; the paper form has no logo image. */
 	logoSrc?: string | null;
 }
@@ -88,17 +101,32 @@ function splitAmount(total: number): { rs: string; ps: string } {
 
 /*
  * Print geometry, derived from the A4 sheet rather than hand-tuned values:
- * - A4 portrait is 210mm x 297mm; 4mm margins leave 202mm x 289mm.
- * - The voucher occupies the top half: 202mm x 144.5mm.
- * - The frame border and padding leave 195mm x 138.5mm of content.
- * - Header, footer and gaps are fixed; the table gets the remainder.
- * - Two header rows, seven minimum body rows and the total row sum to it.
- * Table columns are percentages of the 195mm content width so the preview
+ * - A4 portrait is 210mm x 297mm.
+ * - ISO 838 binder holes: 12mm centre from the binding edge, 6mm diameter.
+ *   The hole's inner edge reaches 12 + 6/2 = 15mm; a 5mm clearance puts the
+ *   voucher border at 20mm from the left edge. Tolerances (centre 12±1mm,
+ *   diameter 6±0.5mm) still leave 3.75mm of clearance.
+ * - Top, right and bottom page margins stay 4mm, leaving 186mm x 289mm.
+ * - The A4 midpoint is 148.5mm. Reserving 4mm clear on each side of that
+ *   cut line leaves a 140.5mm voucher height; two vouchers plus the 8mm gap
+ *   fill the 289mm printable height exactly for two-on-one-page printing.
+ * - The frame border and padding leave 179mm x 134.5mm of content.
+ * - Header, footer and gaps are fixed; the table's seven 10.5mm body rows,
+ *   two 6mm header rows and 11mm total row fill the remainder.
+ * Table columns are percentages of the 179mm content width so the preview
  * scales on narrow screens and the print resolves to exact millimetres.
  */
 const PAGE_WIDTH_MM = 210;
 const PAGE_HEIGHT_MM = 297;
 const PAGE_MARGIN_MM = 4;
+const BINDING_HOLE_CENTER_MM = 12;
+const BINDING_HOLE_DIAMETER_MM = 6;
+const BINDING_HOLE_CLEARANCE_MM = 5;
+const BINDING_MARGIN_MM =
+	BINDING_HOLE_CENTER_MM +
+	BINDING_HOLE_DIAMETER_MM / 2 +
+	BINDING_HOLE_CLEARANCE_MM;
+const CUT_CLEARANCE_MM = 4;
 const SHEET_BORDER_MM = 0.5;
 const SHEET_PADDING_X_MM = 3;
 const SHEET_PADDING_Y_MM = 2.5;
@@ -109,13 +137,15 @@ const FOOTER_HEIGHT_MM = 14;
 const TABLE_HEAD_ROW_MM = 6;
 const TOTAL_ROW_MM = 11;
 const MIN_BODY_ROWS = 7;
-const HEADER_FIXED_COLUMNS_MM = [73, 50] as const;
+const HEADER_FIXED_COLUMNS_MM = [66, 41] as const;
 const TABLE_FIXED_COLUMNS_MM = [12, 19, 19, 29, 22, 14] as const;
 
 export interface CashVoucherPrintLayout {
 	pageWidthMm: number;
 	pageHeightMm: number;
 	pageMarginMm: number;
+	bindingMarginMm: number;
+	cutClearanceMm: number;
 	printableWidthMm: number;
 	printableHeightMm: number;
 	sheetWidthMm: number;
@@ -139,9 +169,9 @@ export interface CashVoucherPrintLayout {
 }
 
 function computeLayout(): CashVoucherPrintLayout {
-	const printableWidthMm = PAGE_WIDTH_MM - PAGE_MARGIN_MM * 2;
+	const printableWidthMm = PAGE_WIDTH_MM - BINDING_MARGIN_MM - PAGE_MARGIN_MM;
 	const printableHeightMm = PAGE_HEIGHT_MM - PAGE_MARGIN_MM * 2;
-	const sheetHeightMm = printableHeightMm / 2;
+	const sheetHeightMm = PAGE_HEIGHT_MM / 2 - CUT_CLEARANCE_MM * 2;
 	const contentWidthMm =
 		printableWidthMm - (SHEET_BORDER_MM + SHEET_PADDING_X_MM) * 2;
 	const contentHeightMm =
@@ -156,6 +186,8 @@ function computeLayout(): CashVoucherPrintLayout {
 		pageWidthMm: PAGE_WIDTH_MM,
 		pageHeightMm: PAGE_HEIGHT_MM,
 		pageMarginMm: PAGE_MARGIN_MM,
+		bindingMarginMm: BINDING_MARGIN_MM,
+		cutClearanceMm: CUT_CLEARANCE_MM,
 		printableWidthMm,
 		printableHeightMm,
 		sheetWidthMm: printableWidthMm,
@@ -218,6 +250,7 @@ body {
   line-height: 1.3;
 }
 .toolbar { max-width: ${mm(L.sheetWidthMm)}; margin: 0 auto; padding: 12px 12px 0; }
+.toolbar-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 .toolbar button {
   display: inline-block;
   padding: 9px 20px;
@@ -230,12 +263,38 @@ body {
   cursor: pointer;
 }
 .toolbar button:hover { background: #52105a; }
+.add-voucher {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #222222;
+}
+.add-voucher select {
+  max-width: min(60vw, 360px);
+  padding: 8px 10px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #111111;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
 .print-hint { margin: 10px 0 0; max-width: 80ch; font-size: 13px; color: #444444; }
-.sheet {
+.sheets {
+  position: relative;
   width: ${mm(L.sheetWidthMm)};
   max-width: calc(100vw - 24px);
+  margin: 0 auto;
+  padding-bottom: 24px;
+}
+.sheet {
+  width: 100%;
+  max-width: none;
   min-height: ${mm(L.sheetHeightMm)};
-  margin: 12px auto 32px;
+  margin: 12px auto 0;
   padding: ${mm(L.sheetPaddingYMm)} ${mm(L.sheetPaddingXMm)};
   background: #fffef5;
   border: ${mm(L.sheetBorderMm)} solid #171717;
@@ -245,13 +304,37 @@ body {
   flex-direction: column;
   gap: ${mm(L.sectionGapMm)};
 }
+.cut-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(12px + ${mm(L.sheetHeightMm + L.cutClearanceMm)});
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  gap: 2mm;
+  color: #555555;
+  font-size: 6.5pt;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  pointer-events: none;
+  z-index: 1;
+}
+.cut-line::before,
+.cut-line::after {
+  content: "";
+  flex: 1 1 0;
+  border-top: 0.35mm dotted #666666;
+}
+.sheet + .sheet { margin-top: ${mm(L.cutClearanceMm * 2)}; }
 .voucher-head {
   display: grid;
   grid-template-columns: ${companyColumn} ${titleColumn} ${metaColumn};
+  height: ${mm(L.headerHeightMm)};
   border: 0.4mm solid #171717;
   border-radius: 1.8mm;
   overflow: hidden;
-  min-height: ${mm(L.headerHeightMm)};
 }
 .company {
   padding: 1.8mm 1.6mm 1.2mm;
@@ -460,11 +543,18 @@ body {
 @media (max-width: 640px) {
   .sheet { padding: 2mm; }
 }
-@page { size: A4 portrait; margin: ${mm(L.pageMarginMm)}; }
+@page { size: A4 portrait; margin: ${mm(L.pageMarginMm)} ${mm(L.pageMarginMm)} ${mm(L.pageMarginMm)} ${mm(L.bindingMarginMm)}; }
 @media print {
   html, body { background: #ffffff; }
   body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   .no-print { display: none !important; }
+  .sheets {
+    width: ${mm(L.sheetWidthMm)};
+    max-width: none;
+    margin: 0;
+    padding-bottom: 0;
+  }
+  .cut-line { top: ${mm(L.sheetHeightMm + L.cutClearanceMm)}; }
   .sheet {
     width: ${mm(L.sheetWidthMm)};
     max-width: none;
@@ -476,8 +566,7 @@ body {
     border-radius: ${mm(L.sheetRadiusMm)};
     box-shadow: none;
   }
-  .sheet { page-break-after: always; }
-  .sheet:last-of-type { page-break-after: auto; }
+  .sheet + .sheet { margin-top: ${mm(L.cutClearanceMm * 2)}; }
   .voucher-head,
   .voucher-foot,
   .total-row { break-inside: avoid; }
@@ -494,6 +583,17 @@ const PRINT_SCRIPT = `
     } catch (e) {
       return null;
     }
+  }
+  var addVoucher = document.getElementById('add-voucher');
+  if (addVoucher) {
+    addVoucher.addEventListener('change', function () {
+      try {
+        var url = new URL(window.location.href);
+        if (addVoucher.value) url.searchParams.set('secondId', addVoucher.value);
+        else url.searchParams.delete('secondId');
+        window.location.assign(url.toString());
+      } catch (e) {}
+    });
   }
   if (getParam('print') !== 'true') return;
   var done = false;
@@ -523,18 +623,31 @@ const PRINT_SCRIPT = `
 })();
 `.trim();
 
-/**
- * Render the full standalone print document for one cash voucher.
- * Stored total and stored words are shown verbatim; line amounts combine
- * rupees and paise. Returns a complete HTML page string.
- */
-export function renderCashVoucherPrintDocument(
-	input: CashVoucherPrintInput
-): string {
-	const { voucher, lineItems } = input;
+function renderOptionLabel(option: CashVoucherPrintOption): string {
+	const id =
+		option.id === null || option.id === undefined
+			? ''
+			: String(option.id).trim();
+	const number = String(option.voucher_number ?? '').trim() || `#${id}`;
+	const parts = [number];
+	const paidTo = String(option.paid_to ?? '').trim();
+	if (paidTo) parts.push(paidTo);
+	const date = formatDate(option.voucher_date);
+	if (date !== '—') parts.push(date);
+	return escapeHtml(parts.join(' — '));
+}
 
+function renderVoucherSheet(
+	voucher: CashVoucherPrintVoucher,
+	lineItems: CashVoucherPrintLineItem[]
+): string {
 	const minRows = CASH_VOUCHER_PRINT_LAYOUT.minBodyRows;
 	const totalDisplay = formatCurrency(voucher.total_amount);
+	const totalAmount = toMoneyNumber(voucher.total_amount);
+	const wordsHtml =
+		totalAmount > 0
+			? escapeHtml(numberToWords(totalAmount))
+			: text(voucher.amount_in_words);
 
 	const rows = lineItems
 		.map((item, index) => {
@@ -600,22 +713,12 @@ export function renderCashVoucherPrintDocument(
 		lineItems.length === 0
 			? 'Cash voucher line items. No line items on this voucher.'
 			: 'Cash voucher line items';
+	const number = String(voucher.voucher_number ?? '').trim();
+	const sheetLabel = number
+		? `Cash voucher ${escapeHtml(number)}`
+		: 'Cash voucher';
 
-	return `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Cash Voucher - ${text(voucher.voucher_number)}</title>
-  <style>${STYLES}</style>
-</head>
-<body>
-  <div class="toolbar no-print" role="toolbar" aria-label="Print actions">
-    <button type="button" aria-describedby="print-guidance" onclick="window.print()">Print / Save as PDF</button>
-    <p id="print-guidance" class="print-hint"><strong>Printing tip:</strong> In Chrome or Edge, open <strong>More settings</strong> in the print dialog and turn off <strong>Headers and footers</strong>. The voucher prints on the top half of an A4 sheet at A5 landscape size.</p>
-  </div>
-
-  <main class="sheet">
+	return `<section class="sheet" aria-label="${sheetLabel}">
     <header class="voucher-head">
       <div class="company">
         <p class="company-name">Accent Techno Solutions Pvt. Ltd.</p>
@@ -676,7 +779,7 @@ export function renderCashVoucherPrintDocument(
           <td colspan="2" class="total-value">${escapeHtml(totalDisplay)}</td>
           <td class="words-cell">
             <span class="words-label">Rs. (in Words)</span>
-            <span class="words-value">${text(voucher.amount_in_words)}</span>
+            <span class="words-value">${wordsHtml}</span>
           </td>
         </tr>
       </tfoot>
@@ -685,6 +788,78 @@ export function renderCashVoucherPrintDocument(
     <footer class="voucher-foot" aria-label="Signatures">
       ${signatureHtml}
     </footer>
+  </section>`;
+}
+
+/**
+ * Render the full standalone print document for one or two cash vouchers.
+ * Stored total is authoritative and drives both the numeric total and the
+ * `Rs <words> Only` amount in words; line amounts combine rupees and paise.
+ * A second voucher is stacked in the bottom half of the same A4 sheet.
+ */
+export function renderCashVoucherPrintDocument(
+	input: CashVoucherPrintInput
+): string {
+	const {
+		voucher,
+		lineItems,
+		secondVoucher,
+		secondLineItems,
+		voucherOptions = [],
+	} = input;
+
+	const sheets = [renderVoucherSheet(voucher, lineItems)];
+	if (secondVoucher) {
+		sheets.push(renderVoucherSheet(secondVoucher, secondLineItems ?? []));
+	}
+
+	const secondId = secondVoucher?.id;
+	const optionHtml = voucherOptions
+		.map((option) => {
+			const value =
+				option.id === null || option.id === undefined
+					? ''
+					: String(option.id).trim();
+			if (!value) return '';
+			const selected =
+				secondId !== null &&
+				secondId !== undefined &&
+				String(secondId) === value
+					? ' selected'
+					: '';
+			return `<option value="${escapeHtml(value)}"${selected}>${renderOptionLabel(option)}</option>`;
+		})
+		.filter(Boolean)
+		.join('');
+	const showVoucherPicker = optionHtml !== '' || Boolean(secondVoucher);
+	const voucherPicker = showVoucherPicker
+		? `\n      <label class="add-voucher">
+        <span>Add another voucher</span>
+        <select id="add-voucher">
+          <option value="">${secondVoucher ? 'Remove second voucher' : 'Select voucher…'}</option>${optionHtml}
+        </select>
+      </label>`
+		: '';
+
+	return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cash Voucher - ${text(voucher.voucher_number)}</title>
+  <style>${STYLES}</style>
+</head>
+<body>
+  <div class="toolbar no-print" role="toolbar" aria-label="Print actions">
+    <div class="toolbar-row">
+      <button type="button" aria-describedby="print-guidance" onclick="window.print()">Print / Save as PDF</button>${voucherPicker}
+    </div>
+    <p id="print-guidance" class="print-hint"><strong>Printing tip:</strong> In Chrome or Edge, open <strong>More settings</strong> in the print dialog and turn off <strong>Headers and footers</strong>. The voucher prints on the top half of an A4 sheet, with 4mm clear above and below the centre cut and 20mm clear on the left for binder holes. Use Add another voucher to print a second voucher below it on the same sheet.</p>
+  </div>
+
+  <main class="sheets">
+    <div class="cut-line" aria-hidden="true"><span>Cut here</span></div>
+    ${sheets.join('\n    ')}
   </main>
 
   <script>${PRINT_SCRIPT}</script>

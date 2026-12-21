@@ -24,14 +24,14 @@ No UI path in this folder creates a receipt voucher.
 - `GET /api/admin/cash-vouchers/next-number` supplies the draft number.
 - Lookup reads: `/api/employee-master/list` (paid to), `/api/projects/list` (optional project), `/api/masters/descriptions` and `/api/masters/account-heads` (active rows only). Stored values stay visible even when their master row is inactive or absent.
 - `POST /api/admin/cash-vouchers` creates; `PUT /api/admin/cash-vouchers/{id}` updates; `DELETE /api/admin/cash-vouchers?id={id}` deletes from the list.
-- Printing is a same-origin link to `/api/admin/cash-vouchers/download?id={id}&print=true`. Browser navigation sends the session cookie and keeps normal link behavior. The print document is a half-A4 (A5 landscape) paper voucher placed on the top half of an A4 portrait page, matching the edit form.
+- Printing is a same-origin link to `/api/admin/cash-vouchers/download?id={id}&print=true`. Browser navigation sends the session cookie and keeps normal link behavior. The print document is a half-A4 paper voucher placed on the top half of an A4 portrait page with a 20mm left binding margin; the print toolbar can add another voucher below it (`?secondId={otherId}`).
 
 ## Money and text
 
 Line items keep `amount_rs` and `amount_ps` as separate raw strings.
 Only the computed total passes through `src/lib/money`: whole rupees plus paise divided by 100.
 Invalid input counts as zero for the total, while the raw strings persist untouched.
-The shared `numberToWords` helper in `src/lib/number-to-words.ts` converts totals to Indian-numbering words, omitting zero groups and supporting crore counts above 999.
+The shared `numberToWords` helper in `src/lib/number-to-words.ts` formats totals as Indian-numbering words in `Rs <words> Only` form, omitting zero groups and supporting crore counts above 999.
 `amount_in_words` is cleared when the total is zero.
 
 ## Workarounds and traps

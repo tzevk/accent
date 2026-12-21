@@ -31,7 +31,7 @@ export const VOUCHER_PAISE = 87;
 export const VOUCHER_TOTAL = '4321.87';
 export const VOUCHER_TOTAL_DISPLAY = '₹4,321.87';
 export const VOUCHER_AMOUNT_IN_WORDS =
-	'Four Thousand Three Hundred Twenty One Rupees and Eighty Seven Paise Only';
+	'Rs Four Thousand Three Hundred Twenty One and Eighty Seven Paise Only';
 
 export interface CashVoucherFixture {
 	userId: number;

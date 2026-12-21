@@ -35,7 +35,7 @@ const voucher = {
 	project_number: null,
 	payment_mode: 'cash',
 	total_amount: '535.00',
-	amount_in_words: 'Five Hundred Thirty Five Rupees Only',
+	amount_in_words: 'Rs Five Hundred Thirty Five Only',
 	prepared_by: 'Accent Admin',
 	checked_by: 'Harshada Vajranti',
 	approved_by_name: 'Santosh Mestry',
@@ -116,5 +116,8 @@ describe('EditCashVoucherPage', () => {
 			screen.getByRole('button', { name: 'Item 1 description' })
 		).toHaveTextContent('Being cash paid for evening snacks for staff');
 		expect(await screen.findByText('₹535.00')).toBeInTheDocument();
+		expect(
+			await screen.findByText('Rs Five Hundred Thirty Five Only')
+		).toBeInTheDocument();
 	});
 });

@@ -16,7 +16,7 @@ const formData: VoucherFormData = {
 	project_number: '',
 	payment_mode: 'cash',
 	total_amount: 535,
-	amount_in_words: 'Five Hundred Thirty Five Rupees Only',
+	amount_in_words: 'Rs Five Hundred Thirty Five Only',
 	prepared_by: 'Accent Admin',
 	checked_by: 'Harshada Vajranti',
 	approved_by: 'Santosh Mestry',

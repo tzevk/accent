@@ -83,22 +83,23 @@ function indianIntegerWords(value: number): string {
 	return parts.join(' ');
 }
 
-/** Indian-numbering currency words for a voucher amount, including paise. */
+/** Indian-numbering currency words as `Rs <amount> Only`, including paise. */
 export function numberToWords(amount: number): string {
 	if (!Number.isFinite(amount) || amount < 0) return '';
 
 	const totalPaise = Math.round(amount * 100);
-	if (totalPaise === 0) return 'Zero';
+	if (totalPaise === 0) return 'Rs Zero Only';
 
 	const wholePart = Math.floor(totalPaise / 100);
 	const decimalPart = totalPaise - wholePart * 100;
-	const wholeWords = wholePart > 0 ? indianIntegerWords(wholePart) : 'Zero';
+	const parts: string[] = [];
 
-	let result = `${wholeWords} ${wholePart === 1 ? 'Rupee' : 'Rupees'}`;
-
+	if (wholePart > 0) {
+		parts.push(indianIntegerWords(wholePart));
+	}
 	if (decimalPart > 0) {
-		result += ` and ${indianIntegerWords(decimalPart)} Paise`;
+		parts.push(`${indianIntegerWords(decimalPart)} Paise`);
 	}
 
-	return `${result} Only`;
+	return `Rs ${parts.join(' and ')} Only`;
 }
