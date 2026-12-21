@@ -733,25 +733,16 @@ test('a Project Lead adds an External Team Member, they log work, and the admin 
 		await expect(externalAccordion).toContainText('3h 30m total');
 		await expect(externalAccordion).toContainText('2 days');
 
-		// Both logged days are present: the newest opens by default, and the
-		// older day expands to reveal its corrected log entry.
-		const externalCard = externalAccordion.locator('xpath=..');
+		// Both logged days and their entries are visible in the day-wise view.
 		await expect(
-			externalCard.getByText(selfRemarks, { exact: true })
-		).toBeVisible();
-		const olderDayToggle = externalCard
-			.getByRole('button')
-			.filter({ hasText: /\b2h\b/ });
-		await expect(olderDayToggle).toHaveCount(1);
-		await olderDayToggle.click();
-		await expect(
-			externalCard.getByText(correctedRemarks, { exact: true })
+			page.getByRole('button', { name: /Qty: 2 2h$/ })
 		).toBeVisible();
 		await expect(
-			externalCard.getByText('1h 30m', { exact: true }).first()
+			page.getByRole('button', { name: /Qty: 1 1h 30m$/ })
 		).toBeVisible();
+		await expect(page.getByText(selfRemarks, { exact: true })).toBeVisible();
 		await expect(
-			externalCard.getByText('2h', { exact: true }).first()
+			page.getByText(correctedRemarks, { exact: true })
 		).toBeVisible();
 
 		// ── Reporting user: admin Timesheet Report for the External member ──
