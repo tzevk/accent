@@ -40,18 +40,19 @@ Follow [map maintenance](../CODING_STANDARDS.md#architecture-map) when that cont
 - Each line has a rupees input. It allows decimals.
 - Each line has a paise input. It takes whole numbers 0-99.
 - Each line has a description from the list.
-- Choose cash or cheque. Total and words fill in by themselves.
+- Choose cash or cheque. Total and amount in words fill in by themselves.
 - Sign-off has prepared, checked, approved, and receiver fields.
 - Print opens the voucher in a new tab. It starts printing.
 - Use Print or Save as PDF in the print window.
 - In Chrome or Edge, open **More settings** and turn off **Headers and footers**.
 - This removes the browser's date, title, URL, and page number.
 - The preview shows this printing tip. The tip does not appear on the printed voucher.
-- The sheet is A4 portrait with 4mm page margins.
-- The framed voucher occupies the top half at half-A4 (A5 landscape) size: 202mm wide by 144.5mm tall.
+- The sheet is A4 portrait with 4mm top, right, and bottom margins and a 20mm left binding margin for ISO 838 binder holes.
+- The framed voucher occupies the top half at 186mm wide by 140.5mm tall, leaving 4mm clear before the centre cut.
+- In the print preview, tick **Two on one page** to print a second copy in the bottom half. The copies are 8mm apart, centred on the half-page cut.
 - Long vouchers run across pages. Table headers repeat.
 - Each printed line shows rupees and paise in separate columns.
-- The total strip shows the currency total and the amount in words.
+- The total strip shows the currency total and the amount in words as `Rs ... Only`.
 - The voucher keeps its outer frame when printed.
 - The sheet keeps the four signature boxes.
 - Printed vouchers omit the Project row when no project is set.

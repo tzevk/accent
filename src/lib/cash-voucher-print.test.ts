@@ -18,7 +18,7 @@ function makeInput(
 			project_number: 'PRJ-7',
 			payment_mode: 'cash',
 			total_amount: '1500.50',
-			amount_in_words: 'One Thousand Five Hundred Rupees and Fifty Paise Only',
+			amount_in_words: 'Rs One Thousand Five Hundred and Fifty Paise Only',
 			prepared_by: 'Meera',
 			checked_by: 'Arjun',
 			approved_by_name: 'Kavita',
@@ -107,7 +107,7 @@ describe('renderCashVoucherPrintDocument', () => {
 		expect(visibleText(html)).toContain('1,000.25');
 	});
 
-	it('shows the stored total verbatim, not the sum of lines', () => {
+	it('shows the stored total verbatim with Rs words derived from it', () => {
 		const html = renderCashVoucherPrintDocument(
 			makeInput({
 				voucher: {
@@ -122,7 +122,10 @@ describe('renderCashVoucherPrintDocument', () => {
 		);
 		const text = visibleText(html);
 		expect(text).toContain('9,99,999.99');
-		expect(text).toContain('Stored words win');
+		expect(text).toContain(
+			'Rs Nine Lakh Ninety Nine Thousand Nine Hundred Ninety Nine and Ninety Nine Paise Only'
+		);
+		expect(text).not.toContain('Stored words win');
 		expect(text).toContain('1.00');
 	});
 
@@ -237,20 +240,38 @@ describe('renderCashVoucherPrintDocument', () => {
 		);
 	});
 
-	it('lays out the half-A4 voucher on the top half of an A4 portrait page', () => {
+	it('lays out the half-A4 voucher with binder and cut clearance', () => {
 		const html = renderCashVoucherPrintDocument(makeInput());
-		expect(html).toContain('@page { size: A4 portrait; margin: 4mm; }');
 		expect(html).toContain(
-			'The voucher prints on the top half of an A4 sheet at A5 landscape size.'
+			'@page { size: A4 portrait; margin: 4mm 4mm 4mm 20mm; }'
+		);
+		expect(html).toContain(
+			'The voucher prints on the top half of an A4 sheet, with 4mm clear above and below the centre cut and 20mm clear on the left for binder holes.'
 		);
 
 		const layout = CASH_VOUCHER_PRINT_LAYOUT;
-		expect(layout.printableWidthMm).toBe(202);
+		expect(layout.pageWidthMm).toBe(210);
+		expect(layout.pageHeightMm).toBe(297);
+		expect(layout.pageMarginMm).toBe(4);
+		expect(layout.bindingMarginMm).toBe(20);
+		expect(layout.cutClearanceMm).toBe(4);
+		expect(layout.printableWidthMm).toBe(186);
 		expect(layout.printableHeightMm).toBe(289);
-		expect(layout.sheetWidthMm).toBe(202);
-		expect(layout.sheetHeightMm).toBe(144.5);
-		expect(layout.contentWidthMm).toBe(195);
-		expect(layout.contentHeightMm).toBe(138.5);
+		expect(layout.sheetWidthMm).toBe(186);
+		expect(layout.sheetHeightMm).toBe(140.5);
+		expect(layout.contentWidthMm).toBe(179);
+		expect(layout.contentHeightMm).toBe(134.5);
+		expect(layout.tableHeightMm).toBeCloseTo(96.5, 6);
+		expect(layout.bodyRowMm).toBeCloseTo(10.5, 6);
+		expect(
+			layout.bindingMarginMm + layout.sheetWidthMm + layout.pageMarginMm
+		).toBe(layout.pageWidthMm);
+		expect(layout.sheetHeightMm + layout.cutClearanceMm * 2).toBe(
+			layout.pageHeightMm / 2
+		);
+		expect(layout.sheetHeightMm * 2 + layout.cutClearanceMm * 2).toBe(
+			layout.printableHeightMm
+		);
 		expect(
 			layout.headerColumnMm.reduce((sum, width) => sum + width, 0)
 		).toBeCloseTo(layout.contentWidthMm, 6);
@@ -276,10 +297,11 @@ describe('renderCashVoucherPrintDocument', () => {
 		const styles = /<style>([\s\S]*?)<\/style>/i.exec(html)?.[1] ?? '';
 		const printRules = styles.slice(styles.indexOf('@media print'));
 
-		expect(printRules).toContain('width: 202mm;');
-		expect(printRules).toContain('min-height: 144.5mm;');
+		expect(printRules).toContain('width: 186mm;');
+		expect(printRules).toContain('min-height: 140.5mm;');
 		expect(printRules).toContain('border: 0.5mm solid #171717;');
 		expect(printRules).not.toContain('border: 0;');
+		expect(printRules).toContain('.sheet + .sheet { margin-top: 8mm; }');
 		expect(styles).toContain(
 			'.total-row .words-cell {\n  padding: 0.9mm 1.6mm;'
 		);
@@ -289,7 +311,18 @@ describe('renderCashVoucherPrintDocument', () => {
 		const wordsCell = document.querySelector('tfoot .words-cell');
 		expect(wordsCell?.textContent).toContain('Rs. (in Words)');
 		expect(wordsCell?.textContent).toContain(
-			'One Thousand Five Hundred Rupees and Fifty Paise Only'
+			'Rs One Thousand Five Hundred and Fifty Paise Only'
 		);
+	});
+
+	it('offers a two-on-one-page print choice without duplicating by default', () => {
+		const html = renderCashVoucherPrintDocument(makeInput());
+		const document = new DOMParser().parseFromString(html, 'text/html');
+		const toggle = document.getElementById('two-per-page');
+		expect(toggle).not.toBeNull();
+		expect(toggle?.getAttribute('type')).toBe('checkbox');
+		expect(toggle?.closest('label')?.textContent).toContain('Two on one page');
+		expect(document.querySelectorAll('.sheet')).toHaveLength(1);
+		expect(html).toContain("getParam('twoUp')");
 	});
 });

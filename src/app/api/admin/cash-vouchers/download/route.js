@@ -7,10 +7,11 @@ import {
 import { renderCashVoucherPrintDocument } from '@/lib/cash-voucher-print';
 
 /**
- * GET /api/admin/cash-vouchers/download?id=X[&print=true]
- * Standalone half-A4 (A5 landscape) paper voucher print document with a
- * manual Print / Save as PDF toolbar. `print=true` auto-prints once fonts
- * finish loading; a plain open stays a preview. Deleted vouchers return 404.
+ * GET /api/admin/cash-vouchers/download?id=X[&print=true][&twoUp=1]
+ * Standalone half-A4 paper voucher print document with a manual Print /
+ * Save as PDF toolbar and a `twoUp=1` choice for two copies on one page.
+ * `print=true` auto-prints once fonts finish loading; a plain open stays a
+ * preview. Deleted vouchers return 404.
  */
 export async function GET(request) {
 	let db;

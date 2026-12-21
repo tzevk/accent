@@ -684,6 +684,12 @@
 	}
 }
 
+/* 20mm left binding margin: 12mm ISO 838 hole centre + 3mm radius + 5mm clearance. */
+@page {
+	size: A4 portrait;
+	margin: 4mm 4mm 4mm 20mm;
+}
+
 @media print {
 	.cv-toolbar,
 	.cv-project-picker,
