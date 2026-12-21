@@ -6,6 +6,7 @@ import {
 	CheckIcon,
 } from '@heroicons/react/24/outline';
 import { add, sub, mul, toNumber } from '@/lib/money';
+import { isExternalTeamMemberRecord } from '@/utils/project-access';
 
 /**
  * A stored employee rate is known when it is present, including an explicit
@@ -45,6 +46,7 @@ export default function ProjectManhoursTab({
 		const employeeName = normalizeKey(emp.name);
 
 		return (projectTeamMembers || []).some((member) => {
+			if (isExternalTeamMemberRecord(member)) return false;
 			const memberEmployeeIds = [
 				member.employee_id,
 				member.employeeId,
@@ -86,7 +88,7 @@ export default function ProjectManhoursTab({
 
 	const externalTeamMembers = (projectTeamMembers || [])
 		.filter((member) => {
-			if (member.account_type === 'vendor' || member.vendor_id) return true;
+			if (isExternalTeamMemberRecord(member)) return true;
 
 			const memberEmail = normalizeKey(member.email);
 			const memberName = normalizeKey(member.name);
@@ -123,19 +125,32 @@ export default function ProjectManhoursTab({
 
 			return !hasEmployeeMatch;
 		})
-		.map((member) => ({
-			id: `team:${member.id}`,
-			option_id: `team:${member.id}`,
-			employee_id: member.employee_id || '',
-			name: member.name || member.email || `Team member ${member.id}`,
-			display_name: member.name || member.email || `Team member ${member.id}`,
-			email: member.email || '',
-			department: member.department || '',
-			workplace: member.account_type === 'vendor' ? 'Vendor' : 'Project Team',
-			rate: 0,
-			salary_type: 'custom',
-			is_external_team_member: true,
-		}));
+		.map((member) => {
+			const memberId = member.id ?? member.user_id;
+			const name =
+				member.name ||
+				member.full_name ||
+				member.email ||
+				`Team member ${memberId}`;
+			const external =
+				member.member_kind === 'external' ||
+				member.account_type === 'vendor' ||
+				Boolean(member.vendor_id);
+			const vendorName = member.vendor_name || 'Vendor';
+			return {
+				id: `team:${memberId}`,
+				option_id: `team:${memberId}`,
+				employee_id: member.employee_id || '',
+				name,
+				display_name: external ? `External — ${name} (${vendorName})` : name,
+				email: member.email || '',
+				department: member.department || '',
+				workplace: external ? 'Vendor' : 'Project Team',
+				rate: 0,
+				salary_type: 'custom',
+				is_external_team_member: true,
+			};
+		});
 
 	const teamManhourPeople = [...teamEmployees, ...externalTeamMembers];
 	const unknownEmployeeRateCount = projectManhours.filter(

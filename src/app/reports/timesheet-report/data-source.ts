@@ -5,8 +5,9 @@
  *   - GET /api/reports/timesheet-report          (JSON, route.ts)
  *   - GET /api/reports/timesheet-report/download (Excel, download/route.ts)
  *
- * The report renders a monthly timesheet matrix for one employee, in the
- * same shape as the Excel monthly-timesheet template used by the company
+ * The report renders a monthly timesheet matrix for one Employee or one
+ * External Team Member, in the same shape as the Excel monthly-timesheet
+ * template used by the company
  * (see docs/extras/*_TIMESHEET_*). Day-level values come from
  * `employee_attendance` (status, leave fraction, overtime), holiday names from
  * `holiday_master`, and the project/activity rows from
@@ -15,9 +16,16 @@
  * (`statusKind`, `hoursForStatus`, `buildSummary`, …) are exported for unit tests.
  */
 
-import { query } from '@/utils/database';
+import { sql } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/mysql2';
+import type { PoolConnection } from 'mysql2/promise';
+import { query, withDb } from '@/utils/database';
 import { isWeeklyOff } from '@/utils/weekly-off';
 import { parseDailyEntries, parseDailyEntryRecords } from '@/lib/logged-hours';
+import {
+	isExternalTeamMemberRecord,
+	parseProjectTeam,
+} from '@/utils/project-access';
 import {
 	hasApplicationLeave,
 	leaveDaysForStatus,
@@ -45,6 +53,16 @@ export interface TsEmployee {
 	position: string | null;
 	designation: string | null;
 }
+
+/** A vendor-linked User Account included in a Project Team. */
+export interface TsExternal {
+	user_id: number;
+	name: string;
+	vendor_id: number;
+	vendor_name: string;
+}
+
+export type TimesheetSubjectKind = 'employee' | 'external';
 
 export interface TsDay {
 	/** YYYY-MM-DD */
@@ -123,6 +141,8 @@ export interface TsSummary {
 	standard_hours: number;
 	overtime_hours: number;
 	total_hours: number;
+	/** External Timesheet only: days with Logged Hours. */
+	worked_days?: number;
 }
 
 export interface TsSettings {
@@ -131,6 +151,10 @@ export interface TsSettings {
 }
 
 export interface TimesheetData {
+	/** Explicit subject kind; external selectors never overload an Employee id. */
+	subject_kind?: TimesheetSubjectKind;
+	/** Present for an External Team Member; null for an Employee. */
+	external?: TsExternal | null;
 	employee: TsEmployee | null;
 	/** YYYY-MM */
 	month: string;
@@ -148,10 +172,22 @@ export interface TimesheetData {
 
 export interface TimesheetMeta {
 	employees: TsEmployee[];
+	/** Active vendor-linked User Accounts eligible for an External Timesheet. */
+	externals: TsExternal[];
 	/** YYYY-MM months with attendance or effective Logged Hours, newest first */
 	months: string[];
 	/** Newest available month, or the current month when none exists */
 	latest_month: string | null;
+}
+
+/** Normalize Drizzle/mysql2's row-or-header result tuple for this module. */
+function rowsOf(result: unknown): DbRow[] {
+	if (!Array.isArray(result)) return [];
+	const rows = Array.isArray(result[0]) ? result[0] : result;
+	return rows.filter(
+		(row): row is DbRow =>
+			row !== null && typeof row === 'object' && !Array.isArray(row)
+	);
 }
 
 // ─── Constants ──────────────────────────────────────────────────────
@@ -455,36 +491,28 @@ export function buildProjectRows(rawRows: DbRow[], month: string): TsProject[] {
  * Otherwise fall back to attendance-derived hours (status → 8h/4h) with
  * the attendance `overtime_hours` column.
  */
-export function computeMonthlyHours(
+export function computeProjectMonthlyHours(
 	projects: TsProject[],
-	days: TsDay[],
 	settings: TsSettings = DEFAULT_SETTINGS
 ): TsMonthlyHours {
 	const withProjectHours = projects.filter((p) => p.total_hours > 0);
 	const daily: Record<string, number> = {};
 	const overtimeDaily: Record<string, number> = {};
 
-	if (withProjectHours.length > 0) {
-		for (const p of withProjectHours) {
-			for (const [date, hours] of Object.entries(p.days)) {
-				daily[date] = (daily[date] ?? 0) + hours;
-			}
+	for (const p of withProjectHours) {
+		for (const [date, hours] of Object.entries(p.days)) {
+			daily[date] = (daily[date] ?? 0) + hours;
 		}
-		// Rules: the man-hours grid shows at most the standard working day
-		// per day; anything logged above the cap goes to overtime.
-		const std =
-			settings.standard_working_hours > 0
-				? settings.standard_working_hours
-				: DEFAULT_SETTINGS.standard_working_hours;
-		for (const [date, hours] of Object.entries(daily)) {
-			overtimeDaily[date] = Math.max(0, hours - std);
-			daily[date] = Math.min(hours, std);
-		}
-	} else {
-		for (const day of days) {
-			if (day.hours > 0) daily[day.date] = day.hours;
-			if (day.overtime_hours > 0) overtimeDaily[day.date] = day.overtime_hours;
-		}
+	}
+	// Rules: the man-hours grid shows at most the standard working day per
+	// day; anything logged above the cap goes to overtime.
+	const std =
+		settings.standard_working_hours > 0
+			? settings.standard_working_hours
+			: DEFAULT_SETTINGS.standard_working_hours;
+	for (const [date, hours] of Object.entries(daily)) {
+		overtimeDaily[date] = Math.max(0, hours - std);
+		daily[date] = Math.min(hours, std);
 	}
 
 	const normal = Object.values(daily).reduce((a, b) => a + b, 0);
@@ -495,11 +523,105 @@ export function computeMonthlyHours(
 		overtime_daily: overtimeDaily,
 		overtime,
 		total: normal + overtime,
-		source: withProjectHours.length > 0 ? 'project' : 'attendance',
+		source: 'project',
+	};
+}
+
+export function computeMonthlyHours(
+	projects: TsProject[],
+	days: TsDay[],
+	settings: TsSettings = DEFAULT_SETTINGS
+): TsMonthlyHours {
+	if (projects.some((p) => p.total_hours > 0)) {
+		return computeProjectMonthlyHours(projects, settings);
+	}
+
+	const daily: Record<string, number> = {};
+	const overtimeDaily: Record<string, number> = {};
+	for (const day of days) {
+		if (day.hours > 0) daily[day.date] = day.hours;
+		if (day.overtime_hours > 0) overtimeDaily[day.date] = day.overtime_hours;
+	}
+
+	const normal = Object.values(daily).reduce((a, b) => a + b, 0);
+	const overtime = Object.values(overtimeDaily).reduce((a, b) => a + b, 0);
+	return {
+		daily,
+		normal,
+		overtime_daily: overtimeDaily,
+		overtime,
+		total: normal + overtime,
+		source: 'attendance',
+	};
+}
+
+/**
+ * External Timesheet summary: project hours only, no attendance counts.
+ * Worked days are the distinct dates with Logged Hours.
+ */
+export function buildExternalSummary(hours: TsMonthlyHours): TsSummary {
+	const workedDates = new Set<string>();
+	for (const [date, value] of Object.entries(hours.daily)) {
+		if (value > 0) workedDates.add(date);
+	}
+	for (const [date, value] of Object.entries(hours.overtime_daily)) {
+		if (value > 0) workedDates.add(date);
+	}
+	return {
+		present_days: 0,
+		half_days: 0,
+		weekly_offs: 0,
+		holidays: 0,
+		absent_days: 0,
+		leave_days: 0,
+		standard_hours: round2(hours.normal),
+		overtime_hours: round2(hours.overtime),
+		total_hours: round2(hours.total),
+		worked_days: workedDates.size,
 	};
 }
 
 // ─── Server data fetch ──────────────────────────────────────────────
+
+async function loadHolidays(
+	month: string
+): Promise<{ name: string; date: string }[]> {
+	const bounds = monthBounds(month);
+	if (!bounds) return [];
+	const [holidayRows] = (await query(
+		`SELECT name, DATE_FORMAT(date, '%Y-%m-%d') AS date
+		 FROM holiday_master
+		 WHERE is_active = 1 AND COALESCE(is_optional, 0) = 0
+		    AND date BETWEEN ? AND ?
+		 ORDER BY date`,
+		[bounds.start, bounds.end]
+	)) as [DbRow[], unknown];
+	return holidayRows.map((r) => ({
+		name: s(r, 'name'),
+		date: s(r, 'date'),
+	}));
+}
+
+async function loadAttendanceSettings(): Promise<TsSettings> {
+	let settings: TsSettings = { ...DEFAULT_SETTINGS };
+	try {
+		const [settingsRows] = (await query(
+			'SELECT standard_working_hours, half_day_hours FROM attendance_settings LIMIT 1'
+		)) as [DbRow[], unknown];
+		if (settingsRows.length > 0) {
+			const std = n(settingsRows[0], 'standard_working_hours');
+			const half = n(settingsRows[0], 'half_day_hours');
+			settings = {
+				standard_working_hours:
+					std > 0 ? std : DEFAULT_SETTINGS.standard_working_hours,
+				half_day_hours: half > 0 ? half : DEFAULT_SETTINGS.half_day_hours,
+			};
+		}
+	} catch {
+		/* table may not exist */
+	}
+	return settings;
+}
 
 /** Employees + available months for the filter bar. */
 export async function fetchTimesheetMeta(): Promise<TimesheetMeta> {
@@ -559,7 +681,113 @@ export async function fetchTimesheetMeta(): Promise<TimesheetMeta> {
 	const currentMonth = istDate(Date.now()).slice(0, 7);
 	if (!months.includes(currentMonth)) months.push(currentMonth);
 
-	return { employees, months, latest_month: months[0] ?? currentMonth };
+	const externals: TsExternal[] = await withDb(async (connection) => {
+		const ddb = drizzle({ client: connection as unknown as PoolConnection });
+		const externalRows = rowsOf(
+			await ddb.execute(sql`
+				SELECT u.id AS user_id,
+				       COALESCE(NULLIF(TRIM(u.full_name), ''), NULLIF(TRIM(u.username), ''), CONCAT('User ', u.id)) AS name,
+				       u.vendor_id AS vendor_id,
+				       COALESCE(v.vendor_name, '') AS vendor_name
+				FROM users u
+				JOIN vendors v ON v.id = u.vendor_id AND v.isDelete = 0
+				WHERE u.isDelete = 0
+				  AND u.vendor_id IS NOT NULL
+				  AND u.employee_id IS NULL
+				  AND (u.status = 'active' OR u.status IS NULL)
+				  AND (u.is_active = 1 OR u.is_active IS NULL)
+				ORDER BY name, u.id
+			`)
+		);
+
+		const candidates: TsExternal[] = externalRows.map((r) => ({
+			user_id: n(r, 'user_id'),
+			name: s(r, 'name') || `User ${s(r, 'user_id')}`,
+			vendor_id: n(r, 'vendor_id'),
+			vendor_name: s(r, 'vendor_name'),
+		}));
+		const candidateIds = new Set(
+			candidates.map((candidate) => String(candidate.user_id))
+		);
+		const eligible = new Set<string>();
+
+		if (candidateIds.size > 0) {
+			// Current team membership: external team records only. Legacy
+			// vendor-linked records are recognized by their vendor reference.
+			const projectRows = rowsOf(
+				await ddb.execute(sql`
+					SELECT project_id, project_team, team_members
+					FROM projects
+					WHERE isDelete = 0
+					  AND (
+					    (project_team IS NOT NULL AND project_team <> '')
+					    OR (team_members IS NOT NULL AND team_members <> '')
+					  )
+				`)
+			);
+			for (const row of projectRows) {
+				const parsed = parseProjectTeam(row.project_team);
+				const team =
+					parsed.length > 0 ? parsed : parseProjectTeam(row.team_members);
+				for (const member of team) {
+					if (!isExternalTeamMemberRecord(member)) continue;
+					const ids = [member.user_id, member.id, member.employee_id]
+						.filter((value) => value !== null && value !== undefined)
+						.map((value) => String(value).trim());
+					for (const id of ids) {
+						if (candidateIds.has(id)) eligible.add(id);
+					}
+				}
+			}
+
+			// Effective Logged Hours: any positive entry in the merged
+			// projection, including Work Period attribution. Skip candidates
+			// already eligible from team membership.
+			const remainingIds = Array.from(candidateIds).filter(
+				(id) => !eligible.has(id)
+			);
+			if (remainingIds.length > 0) {
+				const ids = remainingIds
+					.map(Number)
+					.filter((id) => Number.isSafeInteger(id) && id > 0);
+				if (ids.length > 0) {
+					const assignmentRows = rowsOf(
+						await ddb.execute(sql`
+							SELECT uaa.user_id, uaa.daily_entries
+							FROM logged_activity_assignments uaa
+							JOIN users u ON u.id = uaa.user_id
+							WHERE uaa.status <> 'Cancelled'
+							  AND uaa.employee_id IS NULL
+							  AND uaa.user_id IN (${sql.join(
+									ids.map((id) => sql`${id}`),
+									sql`, `
+								)})
+							  AND u.vendor_id IS NOT NULL
+							  AND u.employee_id IS NULL
+						`)
+					);
+					for (const row of assignmentRows) {
+						const userId = String(n(row, 'user_id'));
+						if (!candidateIds.has(userId)) continue;
+						if (parseDailyEntries(row.daily_entries).length > 0) {
+							eligible.add(userId);
+						}
+					}
+				}
+			}
+		}
+
+		return candidates.filter((candidate) =>
+			eligible.has(String(candidate.user_id))
+		);
+	});
+
+	return {
+		employees,
+		externals,
+		months,
+		latest_month: months[0] ?? currentMonth,
+	};
 }
 
 /** Full timesheet payload for one employee + month. */
@@ -598,41 +826,8 @@ export async function fetchTimesheetData(
 		[employeeId, month]
 	)) as [DbRow[], unknown];
 
-	const bounds = monthBounds(month);
-	let holidays: { name: string; date: string }[] = [];
-	if (bounds) {
-		const [holidayRows] = (await query(
-			`SELECT name, DATE_FORMAT(date, '%Y-%m-%d') AS date
-			 FROM holiday_master
-			 WHERE is_active = 1 AND COALESCE(is_optional, 0) = 0
-			    AND date BETWEEN ? AND ?
-			 ORDER BY date`,
-			[bounds.start, bounds.end]
-		)) as [DbRow[], unknown];
-		holidays = holidayRows.map((r) => ({
-			name: s(r, 'name'),
-			date: s(r, 'date'),
-		}));
-	}
-
-	// attendance_settings is optional; fall back to the standard defaults.
-	let settings: TsSettings = { ...DEFAULT_SETTINGS };
-	try {
-		const [settingsRows] = (await query(
-			'SELECT standard_working_hours, half_day_hours FROM attendance_settings LIMIT 1'
-		)) as [DbRow[], unknown];
-		if (settingsRows.length > 0) {
-			const std = n(settingsRows[0], 'standard_working_hours');
-			const half = n(settingsRows[0], 'half_day_hours');
-			settings = {
-				standard_working_hours:
-					std > 0 ? std : DEFAULT_SETTINGS.standard_working_hours,
-				half_day_hours: half > 0 ? half : DEFAULT_SETTINGS.half_day_hours,
-			};
-		}
-	} catch {
-		/* table may not exist */
-	}
+	const holidays = await loadHolidays(month);
+	const settings = await loadAttendanceSettings();
 
 	const days = buildDays(month, attendanceRows, holidays, settings);
 	const summary = buildSummary(days);
@@ -669,7 +864,101 @@ export async function fetchTimesheetData(
 
 	const y = Number(month.split('-')[0]);
 	return {
+		subject_kind: 'employee',
+		external: null,
 		employee,
+		month,
+		year: y || 0,
+		month_label: monthLabel(month),
+		days,
+		holidays,
+		projects,
+		summary,
+		hours,
+		settings,
+	};
+}
+
+/**
+ * Full timesheet payload for one External Team Member + month.
+ *
+ * Reads project Logged Hours only: no attendance rows, no attendance fallback,
+ * and no absent/leave/weekly-off counts. The identity lookup deliberately does
+ * not filter account status or deletion so disabling or deleting a vendor-
+ * linked User Account preserves historical Timesheets; the picker is where
+ * active-only eligibility lives. Returns null when the id is not a
+ * vendor-linked User Account.
+ */
+export async function fetchExternalTimesheetData(
+	externalUserId: number,
+	month: string
+): Promise<TimesheetData | null> {
+	const userRows = await withDb(async (connection) => {
+		const ddb = drizzle({ client: connection as unknown as PoolConnection });
+		return rowsOf(
+			await ddb.execute(sql`
+				SELECT u.id AS user_id,
+				       COALESCE(NULLIF(TRIM(u.full_name), ''), NULLIF(TRIM(u.username), ''), CONCAT('User ', u.id)) AS name,
+				       u.vendor_id AS vendor_id,
+				       COALESCE(v.vendor_name, '') AS vendor_name
+				FROM users u
+				LEFT JOIN vendors v ON v.id = u.vendor_id
+				WHERE u.id = ${externalUserId}
+				  AND u.vendor_id IS NOT NULL
+				  AND u.employee_id IS NULL
+				LIMIT 1
+			`)
+		);
+	});
+
+	if (userRows.length === 0) return null;
+	const external: TsExternal = {
+		user_id: n(userRows[0], 'user_id'),
+		name: s(userRows[0], 'name') || `User ${externalUserId}`,
+		vendor_id: n(userRows[0], 'vendor_id'),
+		vendor_name: s(userRows[0], 'vendor_name'),
+	};
+
+	const holidays = await loadHolidays(month);
+	const settings = await loadAttendanceSettings();
+	const days = buildDays(month, [], holidays, settings);
+
+	const projectRows = await withDb(async (connection) => {
+		const ddb = drizzle({ client: connection as unknown as PoolConnection });
+		return rowsOf(
+			await ddb.execute(sql`
+				SELECT uaa.project_id, uaa.activity_name, uaa.discipline_name, uaa.status,
+				       uaa.estimated_hours,
+				       uaa.qty_assigned, uaa.daily_entries,
+				       DATE_FORMAT(uaa.start_date, '%Y-%m-%d') AS start_date,
+				       DATE_FORMAT(uaa.due_date, '%Y-%m-%d') AS due_date,
+				       p.project_code,
+				       COALESCE(NULLIF(p.project_title, ''), NULLIF(p.name, ''), '') AS project_name
+				FROM logged_activity_assignments uaa
+				LEFT JOIN projects p ON p.project_id = uaa.project_id
+				JOIN users u ON u.id = uaa.user_id
+				WHERE uaa.status <> 'Cancelled'
+				  AND uaa.user_id = ${externalUserId}
+				  AND uaa.employee_id IS NULL
+				  AND u.vendor_id IS NOT NULL
+				  AND u.employee_id IS NULL
+				ORDER BY uaa.updated_at DESC
+			`)
+		);
+	});
+	const projects = buildProjectRows(projectRows, month);
+
+	const hours = computeProjectMonthlyHours(projects, settings);
+	for (const day of days) {
+		day.hours = hours.daily[day.date] ?? 0;
+		day.overtime_hours = hours.overtime_daily[day.date] ?? 0;
+	}
+	const summary = buildExternalSummary(hours);
+	const y = Number(month.split('-')[0]);
+	return {
+		subject_kind: 'external',
+		external,
+		employee: null,
 		month,
 		year: y || 0,
 		month_label: monthLabel(month),

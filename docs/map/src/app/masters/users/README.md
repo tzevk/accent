@@ -45,6 +45,7 @@ The employee hub uses this link to reveal a linked account.
   It offers employees without an account and vendors without an account.
   An employee with `linked_user_id` is excluded even when no account page contains it.
   The dialog creates an employee or vendor account with `POST /api/users`, an empty permission list, and the selected owner.
+  The server locks the Employee or Vendor row and refuses a second live account for the same owner with 409.
   Success redirects to `/masters/users/<id>/permissions`.
   The `CreateUserModal` function is still in the file but is not rendered.
 - **Edit.** `EditUserModal` sends `PUT /api/users` with `id`, username, email, full name, status, department, and `role_id`.

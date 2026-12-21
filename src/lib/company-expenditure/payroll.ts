@@ -24,10 +24,7 @@
 import Decimal from 'decimal.js';
 import { add, div, mul, R, toNumber } from '@/lib/money';
 import { sumLoggedHoursForMonth } from '@/lib/logged-hours';
-import {
-	resolveLoggedHoursEmployeeId,
-	type AssignmentResolutionRow,
-} from '@/lib/logged-hours-source';
+import { resolveLoggedHoursAttribution } from '@/lib/logged-hours-source';
 import {
 	loadFrozenPayrollRunRoster,
 	loadPayrollRunRoster,
@@ -372,8 +369,9 @@ async function loadMonthHours(
 ): Promise<MonthHours> {
 	const monthPrefix = monthDay.slice(0, 7);
 	const [assignmentRows] = await db.execute(
-		`SELECT uaa.employee_id, uaa.project_id, uaa.daily_entries,
+		`SELECT uaa.employee_id, uaa.project_id, uaa.daily_entries, uaa.user_id,
             u.employee_id AS user_employee_id,
+            u.vendor_id AS user_vendor_id,
             p.project_code, COALESCE(p.project_title, p.name) AS project_name,
             p.client_name
        FROM logged_activity_assignments uaa
@@ -385,10 +383,14 @@ async function loadMonthHours(
 
 	const byEmployee = new Map<number, Map<string, PayrollHourLine>>();
 	for (const row of assignmentRows as DbRow[]) {
-		const employeeId = resolveLoggedHoursEmployeeId(
-			row as unknown as AssignmentResolutionRow
-		);
-		if (!employeeId) continue;
+		const attribution = resolveLoggedHoursAttribution({
+			employee_id: num(row, 'employee_id'),
+			user_employee_id: num(row, 'user_employee_id'),
+			user_id: num(row, 'user_id'),
+			user_vendor_id: num(row, 'user_vendor_id'),
+		});
+		if (attribution.kind !== 'employee') continue;
+		const employeeId = attribution.employeeId;
 		const hours = sumLoggedHoursForMonth([row.daily_entries], monthPrefix);
 		if (hours <= 0) continue;
 		const projectCode = str(row, 'project_code');

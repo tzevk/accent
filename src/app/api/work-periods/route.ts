@@ -1,5 +1,4 @@
 import {
-	getLinkedEmployee,
 	listCurrentProjectIds,
 	listManagerAssignments,
 	parseWorkPeriodInput,
@@ -8,7 +7,9 @@ import {
 	deleteWorkPeriodCommand,
 	deleteLegacyDailyEntry,
 	updateLegacyDailyEntry,
+	resolveWorkPeriodWorker,
 	WorkPeriodCommandError,
+	type WorkPeriodWorker,
 } from '@/server/work-periods/commands';
 import {
 	createManagerWorkPeriodSchema,
@@ -48,7 +49,47 @@ import { drizzle } from 'drizzle-orm/mysql2';
 
 type JsonBody = Record<string, unknown>;
 
+type ResolvedWorker = WorkPeriodWorker;
+
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+const EMPLOYEE_LINK_MESSAGE =
+	'Your User Account is not linked to an active Employee. Contact an administrator.';
+const EXTERNAL_ACCOUNT_MESSAGE =
+	'Your User Account must be an active vendor-linked account. Contact an administrator.';
+
+function workerCanLog(worker: ResolvedWorker | null): boolean {
+	return Boolean(worker?.active);
+}
+
+function workerScope(worker: ResolvedWorker): {
+	employeeId?: number;
+	externalUserId?: number;
+} {
+	return worker.kind === 'external'
+		? { externalUserId: worker.externalUserId }
+		: { employeeId: worker.employeeId };
+}
+
+function workerIdentity(worker: ResolvedWorker | null) {
+	return {
+		workerKind: worker?.kind ?? null,
+		workerName: worker?.name ?? null,
+		vendorName: worker?.kind === 'external' ? worker.vendorName : null,
+	};
+}
+
+function requireSelfWorker(worker: ResolvedWorker | null): Response | null {
+	if (!worker) {
+		return jsonError(403, 'EMPLOYEE_LINK_REQUIRED', EMPLOYEE_LINK_MESSAGE);
+	}
+	if (!worker.active) {
+		return worker.kind === 'external'
+			? jsonError(403, 'EXTERNAL_ACCOUNT_REQUIRED', EXTERNAL_ACCOUNT_MESSAGE)
+			: jsonError(403, 'EMPLOYEE_LINK_REQUIRED', EMPLOYEE_LINK_MESSAGE);
+	}
+	return null;
+}
 
 function jsonError(status: number, code: string, error: string): Response {
 	return Response.json({ success: false, error, code }, { status });
@@ -158,7 +199,10 @@ function periodRow(
 		assignmentId: record.assignmentId,
 		projectId: record.projectId,
 		activityId: record.activityId,
-		employeeId: record.employeeId,
+		employeeId: record.employeeId ?? null,
+		externalUserId: record.externalUserId ?? null,
+		memberKind: record.memberKind ?? 'employee',
+		vendorName: record.vendorName ?? null,
 		userId: record.userId,
 		projectCode: record.projectCode ?? '',
 		projectName: record.projectName ?? '',
@@ -231,11 +275,23 @@ export async function GET(request: Request): Promise<Response> {
 
 			db = await dbConnect();
 			const ddb = drizzle({ client: db });
-			const employee = await getLinkedEmployee(db, targetUserId);
-			const canLog = !readOnly && employee !== null;
+			const worker = await resolveWorkPeriodWorker(db, targetUserId, {
+				includeInactive: true,
+			});
+			const currentProjectIds = await listCurrentProjectIds(
+				db,
+				readOnly ? targetUserId : user.id,
+				readOnly ? null : user.email
+			);
+			const noTeam = currentProjectIds.size === 0;
+			const canLog = !readOnly && workerCanLog(worker) && !noTeam;
 			const history = await readDashboardHistory(ddb, {
 				userId: targetUserId,
-				employeeId: employee?.employeeId ?? null,
+				employeeId: worker?.kind === 'employee' ? worker.employeeId : null,
+				externalUserId:
+					worker?.kind === 'external' ? worker.externalUserId : null,
+				memberKind: worker?.kind,
+				vendorName: worker?.kind === 'external' ? worker.vendorName : null,
 				offset: historyQuery.offset,
 				limit: historyQuery.limit,
 				sort,
@@ -258,6 +314,8 @@ export async function GET(request: Request): Promise<Response> {
 				data: {
 					canLog,
 					readOnly,
+					noTeam,
+					...workerIdentity(worker),
 					today,
 					...history,
 				},
@@ -306,12 +364,14 @@ export async function GET(request: Request): Promise<Response> {
 				weekStart: window.weekStartMs,
 				weekEnd: window.weekEndMs,
 			});
-			const { assignments, correctionEmployeeIds } =
+			const { assignments, correctionEmployeeIds, correctionExternalUserIds } =
 				await listManagerAssignments(
 					db,
 					projectId,
 					access.project.project_team
 				);
+			const externalCorrections =
+				correctionExternalUserIds ?? new Map<string, number>();
 			return Response.json({
 				success: true,
 				data: {
@@ -322,8 +382,11 @@ export async function GET(request: Request): Promise<Response> {
 						periodRow(
 							record,
 							{ start: window.weekStart, end: window.weekEnd },
-							correctionEmployeeIds.get(record.assignmentId) ===
-								record.employeeId
+							record.memberKind === 'external'
+								? externalCorrections.get(record.assignmentId) ===
+										record.externalUserId
+								: correctionEmployeeIds.get(record.assignmentId) ===
+										record.employeeId
 						)
 					),
 					assignments,
@@ -335,8 +398,10 @@ export async function GET(request: Request): Promise<Response> {
 			range === null ? { start: window.weekStart, end: window.weekEnd } : null;
 		const weekStartField =
 			range === null ? { weekStart: window.weekStart } : {};
-		const employee = await getLinkedEmployee(db, targetUserId);
-		if (!employee) {
+		const worker = await resolveWorkPeriodWorker(db, targetUserId, {
+			includeInactive: true,
+		});
+		if (!worker) {
 			return Response.json({
 				success: true,
 				data: {
@@ -348,24 +413,25 @@ export async function GET(request: Request): Promise<Response> {
 				},
 			});
 		}
+		const canLog = !readOnly && workerCanLog(worker);
 		const records = await readWorkPeriods(ddb, {
-			employeeId: employee.employeeId,
+			...workerScope(worker),
 			...bounds,
 		});
 		const currentProjects =
-			!readOnly && records.length > 0
+			canLog && records.length > 0
 				? await listCurrentProjectIds(db, user.id, user.email)
 				: new Set<number>();
 		return Response.json({
 			success: true,
 			data: {
-				canLog: !readOnly,
+				canLog,
 				readOnly,
 				today: window.today,
 				...weekStartField,
 				periods: records.map((record) => {
 					const ownCurrentProject =
-						!readOnly &&
+						canLog &&
 						record.userId === user.id &&
 						record.projectId !== null &&
 						currentProjects.has(record.projectId);
@@ -402,6 +468,7 @@ export async function POST(request: Request): Promise<Response> {
 		const access = await requireProjectAccess(request, requestedProjectId, {
 			db,
 			getLeadPolicy: loadLeadPolicy,
+			...(manager ? {} : { allowExternalParticipation: true }),
 		});
 		if ('response' in access) return access.response;
 		if (manager) {
@@ -430,14 +497,11 @@ export async function POST(request: Request): Promise<Response> {
 			return mutationSuccess(saved.id);
 		}
 
-		const employee = await getLinkedEmployee(db, user.id);
-		if (!employee) {
-			return jsonError(
-				403,
-				'EMPLOYEE_LINK_REQUIRED',
-				'Your User Account is not linked to an active Employee. Contact an administrator.'
-			);
-		}
+		const worker = await resolveWorkPeriodWorker(db, user.id, {
+			includeInactive: true,
+		});
+		const deniedWorker = requireSelfWorker(worker);
+		if (deniedWorker) return deniedWorker;
 		const data = parseWorkPeriodSchema(createSelfWorkPeriodSchema, body);
 		const input = parseWorkPeriodInput(data, nowMs);
 		const saved = await createWorkPeriod({
@@ -447,7 +511,7 @@ export async function POST(request: Request): Promise<Response> {
 			projectId,
 			input,
 			manager: false,
-			employeeId: employee.employeeId,
+			...workerScope(worker!),
 			disciplineId: data.disciplineId,
 			activityId: data.activityId,
 			subActivityId: data.subActivityId,
@@ -477,6 +541,7 @@ export async function PUT(request: Request): Promise<Response> {
 			const access = await requireProjectAccess(request, legacy.projectId, {
 				db,
 				getLeadPolicy: loadLeadPolicy,
+				allowExternalParticipation: true,
 			});
 			if ('response' in access) return access.response;
 			const denied = requireCurrentTeam(access.project, user);
@@ -505,6 +570,7 @@ export async function PUT(request: Request): Promise<Response> {
 		const access = await requireProjectAccess(request, requestedProjectId, {
 			db,
 			getLeadPolicy: loadLeadPolicy,
+			...(manager ? {} : { allowExternalParticipation: true }),
 		});
 		if ('response' in access) return access.response;
 		if (manager) {
@@ -520,17 +586,14 @@ export async function PUT(request: Request): Promise<Response> {
 		const input = parseWorkPeriodInput(data, nowMs);
 		const project = access.project;
 		const projectId = resolvedProjectId(project);
-		let employeeId: number | undefined;
+		let selfScope: { employeeId?: number; externalUserId?: number } = {};
 		if (!manager) {
-			const employee = await getLinkedEmployee(db, user.id);
-			if (!employee) {
-				return jsonError(
-					403,
-					'EMPLOYEE_LINK_REQUIRED',
-					'Your User Account is not linked to an active Employee. Contact an administrator.'
-				);
-			}
-			employeeId = employee.employeeId;
+			const worker = await resolveWorkPeriodWorker(db, user.id, {
+				includeInactive: true,
+			});
+			const deniedWorker = requireSelfWorker(worker);
+			if (deniedWorker) return deniedWorker;
+			selfScope = workerScope(worker!);
 		}
 		const saved = await updateWorkPeriodCommand({
 			db,
@@ -540,7 +603,7 @@ export async function PUT(request: Request): Promise<Response> {
 			id,
 			input,
 			manager,
-			employeeId,
+			...selfScope,
 			activityStatus: manager ? undefined : data.status,
 		});
 		return mutationSuccess(saved.id);
@@ -568,6 +631,7 @@ export async function DELETE(request: Request): Promise<Response> {
 		const access = await requireProjectAccess(request, requestedProjectId, {
 			db,
 			getLeadPolicy: loadLeadPolicy,
+			...(manager ? {} : { allowExternalParticipation: true }),
 		});
 		if ('response' in access) return access.response;
 		if (manager) {
@@ -593,17 +657,14 @@ export async function DELETE(request: Request): Promise<Response> {
 		const project = access.project;
 		const projectId = resolvedProjectId(project);
 		const id = data.id;
-		let employeeId: number | undefined;
+		let selfScope: { employeeId?: number; externalUserId?: number } = {};
 		if (!manager) {
-			const employee = await getLinkedEmployee(db, user.id);
-			if (!employee) {
-				return jsonError(
-					403,
-					'EMPLOYEE_LINK_REQUIRED',
-					'Your User Account is not linked to an active Employee. Contact an administrator.'
-				);
-			}
-			employeeId = employee.employeeId;
+			const worker = await resolveWorkPeriodWorker(db, user.id, {
+				includeInactive: true,
+			});
+			const deniedWorker = requireSelfWorker(worker);
+			if (deniedWorker) return deniedWorker;
+			selfScope = workerScope(worker!);
 		}
 		const deleted = await deleteWorkPeriodCommand({
 			db,
@@ -612,7 +673,7 @@ export async function DELETE(request: Request): Promise<Response> {
 			projectId,
 			id,
 			manager,
-			employeeId,
+			...selfScope,
 		});
 		return mutationSuccess(deleted.id);
 	} catch (error) {

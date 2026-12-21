@@ -1,6 +1,7 @@
 'use client';
 
 import Image from 'next/image';
+import { Fragment } from 'react';
 import { capProjectDays, timesheetHourRows } from '@/lib/timesheet-cap';
 import {
 	hasApplicationLeave,
@@ -50,6 +51,16 @@ export interface TsEmployee {
 	designation: string | null;
 }
 
+/** A vendor-linked User Account included in a Project Team. */
+export interface TsExternal {
+	user_id: number;
+	name: string;
+	vendor_id: number;
+	vendor_name: string;
+}
+
+export type TimesheetSubjectKind = 'employee' | 'external';
+
 export interface TsProject {
 	project_id: number | null;
 	project_code: string;
@@ -86,9 +97,15 @@ export interface TsSummary {
 	standard_hours: number;
 	overtime_hours: number;
 	total_hours: number;
+	/** External Timesheet only: days with Logged Hours. */
+	worked_days?: number;
 }
 
 export interface TimesheetGridData {
+	/** Identifies whether the payload belongs to an Employee or an External Team Member. */
+	subject_kind?: TimesheetSubjectKind;
+	/** Present when `subject_kind` is `external`; null for an Employee. */
+	external?: TsExternal | null;
 	employee: TsEmployee | null;
 	month: string;
 	year: number;
@@ -171,6 +188,21 @@ function isBlueDay(day: TsDay): boolean {
 	return day.day_type !== 'working';
 }
 
+/** Days with Logged Hours, from the payload summary or the daily split. */
+function workedDaysFor(data: TimesheetGridData): number {
+	if (typeof data.summary.worked_days === 'number') {
+		return data.summary.worked_days;
+	}
+	const dates = new Set<string>();
+	for (const [date, hours] of Object.entries(data.hours.daily)) {
+		if (hours > 0) dates.add(date);
+	}
+	for (const [date, hours] of Object.entries(data.hours.overtime_daily)) {
+		if (hours > 0) dates.add(date);
+	}
+	return dates.size;
+}
+
 /**
  * The reference template spells non-working day labels down blue columns.
  * Keep the full weekday/holiday wording instead of a short status code.
@@ -208,6 +240,37 @@ function projectRowsForMonth(
 export default function TimesheetGrid({ data, employee }: TimesheetGridProps) {
 	const days = data.days;
 	const selectedEmployee = employee ?? data.employee;
+	const external = data.external ?? null;
+	const isExternal = data.subject_kind === 'external' || external !== null;
+	const subjectName = isExternal
+		? (external?.name ?? data.employee?.name ?? '')
+		: (selectedEmployee?.name ?? data.employee?.name ?? '');
+	const employeeCode = isExternal
+		? 'External'
+		: (selectedEmployee?.employee_id ?? data.employee?.employee_id ?? '');
+	const designation = isExternal
+		? 'External Team Member'
+		: selectedEmployee?.position ||
+			selectedEmployee?.designation ||
+			data.employee?.position ||
+			data.employee?.designation ||
+			'';
+	const department = isExternal
+		? (external?.vendor_name ?? '')
+		: (selectedEmployee?.department ?? data.employee?.department ?? '');
+	const identityRows: [string, string][] = isExternal
+		? [
+				['Member Type', employeeCode],
+				['Member Name', subjectName],
+				['Vendor', department],
+				['Team Role', designation],
+			]
+		: [
+				['Employee Code', employeeCode],
+				['Employee Name', subjectName],
+				['Designation', designation],
+				['Department', department],
+			];
 
 	const projectRows = projectRowsForMonth(data.projects, data.month);
 	// The grid credits at most the standard working day per day in the top
@@ -237,22 +300,20 @@ export default function TimesheetGrid({ data, employee }: TimesheetGridProps) {
 					Monthly Time Sheet
 				</div>
 				<div className="grid grid-cols-[140px_minmax(0,1fr)] grid-rows-4 border-r border-black">
-					<div className="border-b border-black px-1 py-1">Employee Code</div>
-					<div className="border-b border-black px-1 py-1 font-semibold">
-						{selectedEmployee?.employee_id ?? data.employee?.employee_id ?? ''}
-					</div>
-					<div className="border-b border-black px-1 py-1">Employee Name</div>
-					<div className="border-b border-black px-1 py-1 font-semibold">
-						{selectedEmployee?.name ?? data.employee?.name ?? ''}
-					</div>
-					<div className="border-b border-black px-1 py-1">Designation</div>
-					<div className="border-b border-black px-1 py-1 font-semibold">
-						{selectedEmployee?.position || selectedEmployee?.designation || ''}
-					</div>
-					<div className="px-1 py-1">Department</div>
-					<div className="px-1 py-1 font-semibold">
-						{selectedEmployee?.department ?? ''}
-					</div>
+					{identityRows.map(([label, value], index) => (
+						<Fragment key={label}>
+							<div
+								className={`${index < 3 ? 'border-b' : ''} border-black px-1 py-1`}
+							>
+								{label}
+							</div>
+							<div
+								className={`${index < 3 ? 'border-b' : ''} border-black px-1 py-1 font-semibold`}
+							>
+								{value}
+							</div>
+						</Fragment>
+					))}
 				</div>
 				<div className="grid grid-rows-2">
 					<div className="grid grid-cols-[1fr_1fr] border-b border-black">
@@ -276,9 +337,11 @@ export default function TimesheetGrid({ data, employee }: TimesheetGridProps) {
 
 			<table className="w-full table-fixed border-collapse border border-black">
 				<caption className="sr-only">
-					Monthly time sheet for{' '}
-					{selectedEmployee?.name ?? data.employee?.name ?? 'employee'} in{' '}
-					{data.month_label}
+					Monthly time sheet for {subjectName || 'employee'}
+					{isExternal && external
+						? ` (External Team Member, ${external.vendor_name})`
+						: ''}{' '}
+					in {data.month_label}
 				</caption>
 				<colgroup>
 					{Array.from({ length: 4 }, (_, index) => (
@@ -317,7 +380,7 @@ export default function TimesheetGrid({ data, employee }: TimesheetGridProps) {
 						{days.map((day) => (
 							<th
 								key={day.date}
-								title={leaveDayTooltip(day)}
+								title={isExternal ? undefined : leaveDayTooltip(day)}
 								className={`border border-black px-0 py-1 text-center font-normal ${isBlueDay(day) ? 'bg-[#0070C0] text-white' : 'bg-white'}`}
 							>
 								{day.weekday}
@@ -342,7 +405,7 @@ export default function TimesheetGrid({ data, employee }: TimesheetGridProps) {
 						{days.map((day) => (
 							<th
 								key={day.date}
-								title={leaveDayTooltip(day)}
+								title={isExternal ? undefined : leaveDayTooltip(day)}
 								className={`border border-black px-0 py-1 text-center font-normal tabular-nums ${isBlueDay(day) ? 'bg-[#0070C0] text-white' : 'bg-white'}`}
 							>
 								{String(day.day).padStart(2, '0')}
@@ -382,7 +445,7 @@ export default function TimesheetGrid({ data, employee }: TimesheetGridProps) {
 								</td>
 								{days.map((day) => {
 									const hours = project?.days[day.date] ?? 0;
-									const isLeave = isLeaveDay(day);
+									const isLeave = !isExternal && isLeaveDay(day);
 									const showLabel = isBlueDay(day) || isLeave;
 									const label = showLabel ? fullDayLabel(day) : '';
 									const letter = label[rowIndex] ?? '';
@@ -392,7 +455,9 @@ export default function TimesheetGrid({ data, employee }: TimesheetGridProps) {
 											title={
 												hours > 0
 													? `${project?.activity_name || ''} — ${formatClock(hours)}`
-													: leaveDayTooltip(day)
+													: isExternal
+														? undefined
+														: leaveDayTooltip(day)
 											}
 											className={`border border-black px-0 py-0 text-center align-middle tabular-nums whitespace-nowrap overflow-hidden text-ellipsis ${isBlueDay(day) ? 'bg-[#0070C0] text-white' : isLeave ? 'bg-white text-red-600' : 'bg-white text-black'}`}
 										>
@@ -425,7 +490,9 @@ export default function TimesheetGrid({ data, employee }: TimesheetGridProps) {
 								return (
 									<td
 										key={day.date}
-										title={text || leaveDayTooltip(day)}
+										title={
+											text || (isExternal ? undefined : leaveDayTooltip(day))
+										}
 										className={`border border-black px-0 py-0 text-center tabular-nums ${isBlueDay(day) ? 'bg-[#0070C0] text-white' : 'bg-white'}`}
 									>
 										{text}
@@ -457,7 +524,7 @@ export default function TimesheetGrid({ data, employee }: TimesheetGridProps) {
 							className="border border-black px-2 py-1 text-center align-bottom"
 						>
 							<span className="block border-b border-black pb-1">
-								{selectedEmployee?.name ?? data.employee?.name ?? ''}
+								{subjectName}
 							</span>
 							Prepared By
 						</td>
@@ -478,6 +545,12 @@ export default function TimesheetGrid({ data, employee }: TimesheetGridProps) {
 					</tr>
 				</tfoot>
 			</table>
+			{isExternal ? (
+				<div className="flex flex-wrap items-center gap-x-6 border-x border-b border-black px-2 py-1 text-[11px] font-semibold">
+					<span>Worked Days: {workedDaysFor(data)}</span>
+					<span>{`Project Hours: ${Math.round(data.hours.total * 100) / 100}`}</span>
+				</div>
+			) : null}
 		</section>
 	);
 }

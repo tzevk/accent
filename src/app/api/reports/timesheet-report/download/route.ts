@@ -11,7 +11,11 @@ import { getCurrentUser } from '@/utils/api-permissions';
 import { hasPermission } from '@/utils/rbac';
 import { RESOURCES, PERMISSIONS } from '@/utils/permissions';
 import { hasProjectActivitiesFieldPermission } from '@/utils/report-permissions';
-import { fetchTimesheetData } from '@/app/reports/timesheet-report/data-source';
+import {
+	fetchTimesheetData,
+	fetchExternalTimesheetData,
+	type TimesheetData,
+} from '@/app/reports/timesheet-report/data-source';
 import {
 	buildWorkbookBuffer,
 	fileBaseForExcel,
@@ -50,12 +54,27 @@ export async function GET(request: Request) {
 		}
 
 		const url = new URL(request.url);
-		const employeeId = Number(url.searchParams.get('employee_id'));
+		const employeeIdParam = url.searchParams.get('employee_id');
+		const externalUserIdParam = url.searchParams.get('externalUserId');
 		const month = url.searchParams.get('month');
+		const hasEmployee = Boolean(employeeIdParam);
+		const hasExternal = Boolean(externalUserIdParam);
 
-		if (!Number.isInteger(employeeId) || employeeId <= 0 || !month) {
+		if (hasEmployee && hasExternal) {
 			return NextResponse.json(
-				{ success: false, error: 'employee_id and month are required' },
+				{
+					success: false,
+					error: 'Provide either employee_id or externalUserId, not both',
+				},
+				{ status: 400 }
+			);
+		}
+		if ((!hasEmployee && !hasExternal) || !month) {
+			return NextResponse.json(
+				{
+					success: false,
+					error: 'employee_id or externalUserId, and month are required',
+				},
 				{ status: 400 }
 			);
 		}
@@ -66,7 +85,36 @@ export async function GET(request: Request) {
 			);
 		}
 
-		const data = await fetchTimesheetData(employeeId, month);
+		let data: TimesheetData;
+		if (hasExternal) {
+			const externalUserId = Number(externalUserIdParam);
+			if (!Number.isInteger(externalUserId) || externalUserId <= 0) {
+				return NextResponse.json(
+					{ success: false, error: 'Invalid externalUserId' },
+					{ status: 400 }
+				);
+			}
+			const externalData = await fetchExternalTimesheetData(
+				externalUserId,
+				month
+			);
+			if (!externalData) {
+				return NextResponse.json(
+					{ success: false, error: 'External Team Member not found' },
+					{ status: 404 }
+				);
+			}
+			data = externalData;
+		} else {
+			const employeeId = Number(employeeIdParam);
+			if (!Number.isInteger(employeeId) || employeeId <= 0) {
+				return NextResponse.json(
+					{ success: false, error: 'Invalid employee_id' },
+					{ status: 400 }
+				);
+			}
+			data = await fetchTimesheetData(employeeId, month);
+		}
 		const buffer = await buildWorkbookBuffer(data);
 
 		return new Response(new Uint8Array(buffer), {

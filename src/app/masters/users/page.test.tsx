@@ -87,6 +87,40 @@ beforeEach(() => {
 });
 
 describe('user account management', () => {
+	it('opens and saves the linked vendor name instead of the shared contact name', async () => {
+		const vendor = { id: 8, vendor_name: 'Sam Rao', contact_person: 'Lee Roy' };
+		apiGet.mockImplementation(async (url: string) => {
+			if (url === '/api/vendors') return { data: [vendor] };
+			if (url === '/api/users/list')
+				return {
+					data: [
+						{
+							id: 41,
+							username: 'sam',
+							account_type: 'vendor',
+							vendor_id: vendor.id,
+							full_name: vendor.contact_person,
+							status: 'active',
+						},
+					],
+				};
+			return { data: [] };
+		});
+		await renderUserMasterPage();
+		fireEvent.click(await screen.findByRole('button', { name: 'Edit User' }));
+		expect(screen.getByPlaceholderText('Enter full name')).toHaveValue(
+			'Sam Rao'
+		);
+		fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+		expect(
+			await screen.findByText('User updated successfully')
+		).toBeInTheDocument();
+		expect(apiPut).toHaveBeenCalledWith(
+			'/api/users',
+			expect.objectContaining({ id: 41, full_name: 'Sam Rao' })
+		);
+	});
+
 	it('shows canonical linked Employee name/code when Employee list has no row and offers restore', async () => {
 		await renderUserMasterPage();
 		expect(

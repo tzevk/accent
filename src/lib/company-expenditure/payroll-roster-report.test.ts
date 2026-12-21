@@ -343,6 +343,32 @@ describe('finalized payroll roster in the reported month', () => {
 		expect(row.employment_issue).toBeNull();
 	});
 
+	it('excludes External Team Member assignments from employee hours and cost', async () => {
+		const externalAssignment = {
+			employee_id: null,
+			user_id: 901,
+			user_employee_id: null,
+			user_vendor_id: 9,
+			project_id: null,
+			daily_entries: JSON.stringify([{ date: `${MONTH}-05`, hours: 8 }]),
+			project_code: null,
+			project_name: null,
+			client_name: null,
+		};
+		const tables: Tables = {
+			employees: [employee(1)],
+			legacy: [],
+			canonical: [canonical(1)],
+			runs: [{ id: 90, status: 'draft', month: 10, year: 2026 }],
+			assignments: [hours(1), externalAssignment],
+		};
+
+		const interpretation = await loadPayrollMonth(fixtureDb(tables), MONTH);
+
+		expect(interpretation.employees.map((row) => row.employee_id)).toEqual([1]);
+		expect(interpretation.employees[0].logged_hours).toBe(8);
+	});
+
 	it('keeps recorded cost when today’s live salary is ambiguous', async () => {
 		const tables: Tables = {
 			employees: [employee(1)],

@@ -2,8 +2,10 @@ import { describe, expect, it, vi } from 'vitest';
 import {
 	getProjectTeamMembership,
 	hasUserProjectAssignment,
+	isExternalTeamMemberRecord,
 	isProjectLeadRole,
 	isUserInProjectTeam,
+	normalizeProjectTeamMemberKind,
 } from '@/utils/project-access';
 
 describe('project access helpers', () => {
@@ -55,6 +57,9 @@ describe('project access helpers', () => {
 		expect(getProjectTeamMembership(team, 42)).toEqual({
 			isMember: true,
 			isLead: false,
+			isExternal: false,
+			isInternal: true,
+			memberKind: 'employee',
 			member: { user_id: 42, role: 'Team Member' },
 		});
 		expect(
@@ -62,12 +67,106 @@ describe('project access helpers', () => {
 		).toMatchObject({
 			isMember: true,
 			isLead: true,
+			isExternal: false,
+			isInternal: true,
+			memberKind: 'employee',
 		});
 		expect(getProjectTeamMembership(team, 7, 'other@example.com')).toEqual({
 			isMember: false,
 			isLead: false,
+			isExternal: false,
+			isInternal: false,
+			memberKind: null,
 			member: null,
 		});
+	});
+
+	it('reads explicit external members as participants, never as leads', () => {
+		const team = [
+			{
+				member_kind: 'external',
+				user_id: 77,
+				employee_id: null,
+				vendor_id: 9,
+				vendor_name: 'Acme Staffing',
+				email: 'external@example.com',
+				role: 'Project Lead',
+			},
+		];
+
+		expect(getProjectTeamMembership(team, 77)).toMatchObject({
+			isMember: true,
+			isLead: false,
+			isExternal: true,
+			isInternal: false,
+			memberKind: 'external',
+		});
+		expect(isUserInProjectTeam(team, 77)).toBe(true);
+		expect(isUserInProjectTeam(team, 999, 'EXTERNAL@example.com')).toBe(true);
+	});
+
+	it('does not match an internal Employee primary key against a User Account id', () => {
+		const team = [
+			{
+				member_kind: 'employee',
+				user_id: 99,
+				employee_id: 44,
+				email: 'internal@example.com',
+				role: 'Team Member',
+			},
+		];
+
+		expect(isUserInProjectTeam(team, 44)).toBe(false);
+		expect(isUserInProjectTeam(team, 99)).toBe(true);
+		expect(isUserInProjectTeam(team, 44, 'internal@example.com')).toBe(true);
+	});
+
+	it('normalizes legacy vendor-linked records to external', () => {
+		const legacy = {
+			id: 88,
+			employee_id: 88,
+			vendor_id: 'V-12',
+			vendor_name: 'Legacy Vendor',
+			role: 'Project Lead',
+		};
+
+		expect(normalizeProjectTeamMemberKind(legacy)).toBe('external');
+		expect(isExternalTeamMemberRecord(legacy)).toBe(true);
+		expect(getProjectTeamMembership([legacy], 88)).toMatchObject({
+			isMember: true,
+			isLead: false,
+			isExternal: true,
+			isInternal: false,
+			memberKind: 'external',
+		});
+	});
+
+	it('keeps explicit employee records internal even with extra fields', () => {
+		expect(
+			normalizeProjectTeamMemberKind({
+				member_kind: 'employee',
+				vendor_id: null,
+			})
+		).toBe('employee');
+		expect(
+			normalizeProjectTeamMemberKind({
+				member_kind: 'external',
+				vendor_id: null,
+			})
+		).toBe('external');
+		expect(isExternalTeamMemberRecord({ vendor_id: null })).toBe(false);
+		expect(isExternalTeamMemberRecord(null)).toBe(false);
+		expect(isExternalTeamMemberRecord({ account_type: 'vendor' })).toBe(true);
+		expect(isExternalTeamMemberRecord({ vendor_name: 'Acme' })).toBe(true);
+		expect(isExternalTeamMemberRecord({ is_external_team_member: true })).toBe(
+			true
+		);
+		expect(
+			isExternalTeamMemberRecord({
+				member_kind: 'employee',
+				account_type: 'vendor',
+			})
+		).toBe(false);
 	});
 
 	it('treats only the exact Project Lead role as lead identity', () => {

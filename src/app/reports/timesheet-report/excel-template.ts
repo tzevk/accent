@@ -138,6 +138,11 @@ export function fileBaseForExcel(data: TimesheetData): string {
 		y && m
 			? monthLabel(data.month).toUpperCase().replace(/ /g, '_')
 			: data.month;
+	const isExternal = data.subject_kind === 'external' || data.external != null;
+	if (isExternal) {
+		const name = sanitizeName(data.external?.name ?? 'EXTERNAL');
+		return `Timesheet_External_${name}_${label}.xlsx`;
+	}
 	const name = sanitizeName(
 		data.employee?.name ?? `EMP_${data.employee?.employee_id ?? ''}`
 	);
@@ -161,6 +166,9 @@ export function buildWorkbook(data: TimesheetData): ExcelJS.Workbook {
 	];
 
 	const emp = data.employee;
+	const external = data.external ?? null;
+	const isExternal = data.subject_kind === 'external' || external !== null;
+	const subjectName = isExternal ? (external?.name ?? '') : (emp?.name ?? '');
 
 	// ── Row 1: title ──────────────────────────────────────────────────
 	ws.mergeCells(`A1:${lastLetter}1`);
@@ -171,22 +179,43 @@ export function buildWorkbook(data: TimesheetData): ExcelJS.Workbook {
 	title.alignment = { horizontal: 'center', vertical: 'middle' };
 	ws.getRow(1).height = 26;
 
-	// ── Rows 2–4: employee info block ─────────────────────────────────
-	const infoRows: [string, string, string, string][] = [
-		['Employee Code', emp?.employee_id ?? '—', 'Month', monthLabel(data.month)],
-		[
-			'Employee Name',
-			emp?.name ?? '—',
-			'Year',
-			data.month.split('-')[0] ?? '—',
-		],
-		[
-			'Designation',
-			emp?.position || emp?.designation || '—',
-			'Department',
-			emp?.department || '—',
-		],
-	];
+	// ── Rows 2–4: employee or external identity block ─────────────────
+	const infoRows: [string, string, string, string][] = isExternal
+		? [
+				['Member Type', 'External', 'Month', monthLabel(data.month)],
+				[
+					'Member Name',
+					external?.name ?? '—',
+					'Year',
+					data.month.split('-')[0] ?? '—',
+				],
+				[
+					'Vendor',
+					external?.vendor_name ?? '—',
+					'Team Role',
+					'External Team Member',
+				],
+			]
+		: [
+				[
+					'Employee Code',
+					emp?.employee_id ?? '—',
+					'Month',
+					monthLabel(data.month),
+				],
+				[
+					'Employee Name',
+					emp?.name ?? '—',
+					'Year',
+					data.month.split('-')[0] ?? '—',
+				],
+				[
+					'Designation',
+					emp?.position || emp?.designation || '—',
+					'Department',
+					emp?.department || '—',
+				],
+			];
 	infoRows.forEach(([labelA, valueA, labelB, valueB], idx) => {
 		const r = idx + 2;
 		ws.getCell(`A${r}`).value = labelA;
@@ -260,61 +289,65 @@ export function buildWorkbook(data: TimesheetData): ExcelJS.Workbook {
 		thinBorder(cell, { left: true, right: true, top: true, bottom: true });
 	});
 
-	// ── Row 7: attendance statuses (vertical day labels on blue columns) ─
-	ws.getCell(`A7`).value = 'Attendance';
-	setFont(ws.getCell('A7'), { bold: true, size: 10 });
-	ws.getCell(`A7`).alignment = { vertical: 'middle' };
-	let maxLabelLen = 0;
-	data.days.forEach((day: TsDay, i: number) => {
-		const col = i + 2;
-		const cell = ws.getCell(7, col);
-		const label = dayLabel(day);
-		if (label) {
-			// Stack the label letter-per-line — the reference spells the day
-			// name vertically down the blue column. (This exceljs build drops
-			// alignment.textRotation, so newlines + wrapText carry the look.)
-			cell.value = label.split('').join('\n');
-			setFill(cell, BLUE);
-			setFont(cell, { bold: true, size: 8, color: 'FFFFFFFF' });
-			cell.alignment = {
-				horizontal: 'center',
-				vertical: 'middle',
-				wrapText: true,
-			};
-			maxLabelLen = Math.max(maxLabelLen, label.length);
-		} else {
-			cell.value = day.status ?? '';
-			if (day.status) {
-				const fill = STATUS_FILL[day.status.toUpperCase()] ?? 'FFF9FAFB';
-				setFill(cell, fill);
-				setFont(cell, {
-					bold: true,
-					size: 9,
-					color: STATUS_TEXT[day.status.toUpperCase()] ?? 'FF374151',
-				});
+	// ── Row 7: attendance statuses (Employee only) ────────────────────
+	// An External Team Member's sheet reads project Logged Hours only, so it
+	// has no Attendance row and no status fallback.
+	if (!isExternal) {
+		ws.getCell(`A7`).value = 'Attendance';
+		setFont(ws.getCell('A7'), { bold: true, size: 10 });
+		ws.getCell(`A7`).alignment = { vertical: 'middle' };
+		let maxLabelLen = 0;
+		data.days.forEach((day: TsDay, i: number) => {
+			const col = i + 2;
+			const cell = ws.getCell(7, col);
+			const label = dayLabel(day);
+			if (label) {
+				// Stack the label letter-per-line — the reference spells the day
+				// name vertically down the blue column. (This exceljs build drops
+				// alignment.textRotation, so newlines + wrapText carry the look.)
+				cell.value = label.split('').join('\n');
+				setFill(cell, BLUE);
+				setFont(cell, { bold: true, size: 8, color: 'FFFFFFFF' });
+				cell.alignment = {
+					horizontal: 'center',
+					vertical: 'middle',
+					wrapText: true,
+				};
+				maxLabelLen = Math.max(maxLabelLen, label.length);
 			} else {
-				setFont(cell, { size: 9, color: 'FFD1D5DB' });
+				cell.value = day.status ?? '';
+				if (day.status) {
+					const fill = STATUS_FILL[day.status.toUpperCase()] ?? 'FFF9FAFB';
+					setFill(cell, fill);
+					setFont(cell, {
+						bold: true,
+						size: 9,
+						color: STATUS_TEXT[day.status.toUpperCase()] ?? 'FF374151',
+					});
+				} else {
+					setFont(cell, { size: 9, color: 'FFD1D5DB' });
+				}
+				cell.alignment = { horizontal: 'center', vertical: 'middle' };
 			}
-			cell.alignment = { horizontal: 'center', vertical: 'middle' };
-		}
-		thinBorder(cell, { left: true, right: true, top: true, bottom: true });
-	});
-	ws.getCell(7, totalCol).value =
-		`${data.summary.present_days}P · ${data.summary.weekly_offs}WO · ${data.summary.holidays}H`;
-	setFont(ws.getCell(7, totalCol), { bold: true, size: 9 });
-	thinBorder(ws.getCell(7, totalCol), {
-		left: true,
-		right: true,
-		top: true,
-		bottom: true,
-	});
-	if (maxLabelLen > 3)
-		ws.getRow(7).height = Math.min(maxLabelLen * 8 + 12, 260);
+			thinBorder(cell, { left: true, right: true, top: true, bottom: true });
+		});
+		ws.getCell(7, totalCol).value =
+			`${data.summary.present_days}P · ${data.summary.weekly_offs}WO · ${data.summary.holidays}H`;
+		setFont(ws.getCell(7, totalCol), { bold: true, size: 9 });
+		thinBorder(ws.getCell(7, totalCol), {
+			left: true,
+			right: true,
+			top: true,
+			bottom: true,
+		});
+		if (maxLabelLen > 3)
+			ws.getRow(7).height = Math.min(maxLabelLen * 8 + 12, 260);
+	}
 
 	// ── Project/activity rows (per-day hours from daily_entries) ──────
 	// Cap the rows at the standard working day per day (the daily excess
 	// is the overtime row), matching the on-screen grid.
-	let cursor = 8;
+	let cursor = isExternal ? 7 : 8;
 	const projectRows = capProjectDays(
 		data.projects,
 		data.settings.standard_working_hours
@@ -396,9 +429,22 @@ export function buildWorkbook(data: TimesheetData): ExcelJS.Workbook {
 	ws.mergeCells(`A${summaryRow}:${lastLetter}${summaryRow}`);
 	const summaryCell = ws.getCell(summaryRow, 1);
 	const s = data.summary;
-	summaryCell.value =
-		`Present Days: ${s.present_days}   |   Half Days: ${s.half_days}   |   Weekly Offs: ${s.weekly_offs}   |   ` +
-		`Holidays: ${s.holidays}   |   Absent Days: ${s.absent_days}   |   Leave Days: ${s.leave_days}`;
+	if (isExternal) {
+		const dates = new Set<string>();
+		for (const source of [data.hours.daily, data.hours.overtime_daily]) {
+			for (const [date, hours] of Object.entries(source)) {
+				if (hours > 0) dates.add(date);
+			}
+		}
+		const workedDays =
+			typeof s.worked_days === 'number' ? s.worked_days : dates.size;
+		const projectHours = Math.round(data.hours.total * 100) / 100;
+		summaryCell.value = `Worked Days: ${workedDays}   |   Project Hours: ${projectHours}`;
+	} else {
+		summaryCell.value =
+			`Present Days: ${s.present_days}   |   Half Days: ${s.half_days}   |   Weekly Offs: ${s.weekly_offs}   |   ` +
+			`Holidays: ${s.holidays}   |   Absent Days: ${s.absent_days}   |   Leave Days: ${s.leave_days}`;
+	}
 	setFont(summaryCell, { size: 10, color: 'FF4B5563' });
 	summaryCell.alignment = { horizontal: 'left', vertical: 'middle' };
 	setFill(summaryCell, 'FFF9FAFB');
@@ -424,7 +470,7 @@ export function buildWorkbook(data: TimesheetData): ExcelJS.Workbook {
 			top: { style: 'thin', color: { argb: GRAY_BORDER } },
 		};
 	};
-	sigBlock(1, 6, 'Prepared By', emp?.name ?? '');
+	sigBlock(1, 6, 'Prepared By', subjectName);
 	sigBlock(8, 12, 'Checked By', '');
 	sigBlock(14, 18, 'Approved By', '');
 	ws.getRow(sigRow).height = 40;
@@ -435,7 +481,7 @@ export function buildWorkbook(data: TimesheetData): ExcelJS.Workbook {
 	const noteCell = ws.getCell(noteRow, 1);
 	noteCell.value =
 		`Standard day: ${data.settings.standard_working_hours} hours (excluding lunch). ` +
-		(data.hours.source === 'project'
+		(isExternal || data.hours.source === 'project'
 			? `Project time above the daily standard is overtime for ${monthLabel(data.month)}.`
 			: `Hours and overtime are from attendance records for ${monthLabel(data.month)}.`);
 	setFont(noteCell, { size: 9, italic: true, color: 'FF6B7280' });

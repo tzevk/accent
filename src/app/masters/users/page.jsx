@@ -832,6 +832,9 @@ function UsersTabContent() {
 			{showEditModal && selectedUserForEdit && (
 				<EditUserModal
 					user={selectedUserForEdit}
+					vendorName={
+						getVendorForUser(selectedUserForEdit.vendor_id)?.vendor_name
+					}
 					onClose={() => {
 						setShowEditModal(false);
 						setSelectedUserForEdit(null);
@@ -1693,11 +1696,11 @@ function ResetPasswordModal({ user, onClose, onSuccess }) {
 }
 
 // Edit User Modal
-function EditUserModal({ user, onClose, onSuccess }) {
+function EditUserModal({ user, vendorName, onClose, onSuccess }) {
 	const [formData, setFormData] = useState({
 		username: user.username || '',
 		email: user.email || '',
-		full_name: user.full_name || '',
+		full_name: vendorName || user.full_name || '',
 		status: user.status || 'active',
 		department: user.department || '',
 		role_id: user.role_id || '',

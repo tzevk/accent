@@ -3,6 +3,7 @@ import {
 	ChatBubbleLeftRightIcon,
 	TrashIcon,
 } from '@heroicons/react/24/outline';
+import { isExternalTeamMemberRecord } from '@/utils/project-access';
 
 export default function DiscussionTab({
 	id: projectId,
@@ -215,11 +216,20 @@ export default function DiscussionTab({
 										className="w-full px-2 py-1 border border-gray-300 rounded text-sm focus:ring-purple-500 focus:border-purple-500"
 									>
 										<option value="">Select...</option>
-										{projectTeamMembers.map((member) => (
-											<option key={member.id} value={member.name}>
-												{member.name}
-											</option>
-										))}
+										{projectTeamMembers.map((member) => {
+											const external = isExternalTeamMemberRecord(member);
+											const label = external
+												? `External — ${member.name} (${member.vendor_name || 'Vendor'})`
+												: member.name;
+											return (
+												<option
+													key={member.id ?? member.user_id}
+													value={member.name}
+												>
+													{label}
+												</option>
+											);
+										})}
 									</select>
 								</td>
 								<td className="px-3 py-2">

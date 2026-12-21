@@ -57,6 +57,7 @@ describe('addProjectTeamMember', () => {
 		expect(result.team[2]).toMatchObject({
 			id: 44,
 			email: 'newcomer@example.com',
+			member_kind: 'employee',
 			role: 'Engineer',
 		});
 	});
@@ -71,6 +72,7 @@ describe('addProjectTeamMember', () => {
 		expect(result.ok).toBe(true);
 		if (!result.ok) return;
 		expect(result.team[0].role).toBe('Team Member');
+		expect(result.team[0].member_kind).toBe('employee');
 	});
 
 	it('refuses a member already in the team, matching email case-insensitively', () => {
@@ -146,11 +148,7 @@ describe('addProjectTeamMember', () => {
 
 describe('removeProjectTeamMember', () => {
 	it('removes only the requested ordinary member', () => {
-		const result = removeProjectTeamMember(
-			TEAM,
-			42,
-			NO_LEAD_AUTHORITY
-		);
+		const result = removeProjectTeamMember(TEAM, 42, NO_LEAD_AUTHORITY);
 
 		expect(result.ok).toBe(true);
 		if (!result.ok) return;
@@ -175,31 +173,19 @@ describe('removeProjectTeamMember', () => {
 	});
 
 	it('refuses a member who is not in the team', () => {
-		const result = removeProjectTeamMember(
-			TEAM,
-			99,
-			LEAD_AUTHORITY
-		);
+		const result = removeProjectTeamMember(TEAM, 99, LEAD_AUTHORITY);
 
 		expect(result).toMatchObject({ ok: false, code: 'MEMBER_NOT_IN_TEAM' });
 	});
 
 	it('refuses a missing member id', () => {
-		const result = removeProjectTeamMember(
-			TEAM,
-			'  ',
-			LEAD_AUTHORITY
-		);
+		const result = removeProjectTeamMember(TEAM, '  ', LEAD_AUTHORITY);
 
 		expect(result).toMatchObject({ ok: false, code: 'INVALID_MEMBER' });
 	});
 
 	it('refuses removing a lead without lead authority', () => {
-		const result = removeProjectTeamMember(
-			TEAM,
-			43,
-			NO_LEAD_AUTHORITY
-		);
+		const result = removeProjectTeamMember(TEAM, 43, NO_LEAD_AUTHORITY);
 
 		expect(result).toMatchObject({
 			ok: false,
@@ -418,12 +404,12 @@ describe('last-lead rule', () => {
 		expect(removed.ok).toBe(true);
 		expect(demoted.ok).toBe(true);
 		if (!removed.ok || !demoted.ok) return;
-		expect(
-			removed.team.some((member) => member.role === 'Project Lead')
-		).toBe(false);
-		expect(
-			demoted.team.some((member) => member.role === 'Project Lead')
-		).toBe(false);
+		expect(removed.team.some((member) => member.role === 'Project Lead')).toBe(
+			false
+		);
+		expect(demoted.team.some((member) => member.role === 'Project Lead')).toBe(
+			false
+		);
 	});
 
 	it('refuses a replacement who is not another current member', () => {
@@ -476,3 +462,238 @@ describe('last-lead rule', () => {
 	});
 });
 
+const EXTERNAL_MEMBER = {
+	member_kind: 'external',
+	user_id: 46,
+	id: 46,
+	name: 'External Person',
+	email: 'external@example.com',
+	vendor_id: 7,
+	vendor_name: 'Acme Staffing',
+	employee_id: 46,
+	role: 'Team Member',
+};
+
+describe('external team members', () => {
+	it('stores an explicit external snapshot with the employee reference empty', () => {
+		const result = addProjectTeamMember(
+			TEAM,
+			EXTERNAL_MEMBER,
+			NO_LEAD_AUTHORITY
+		);
+
+		expect(result.ok).toBe(true);
+		if (!result.ok) return;
+		expect(result.team[0]).toEqual(TEAM[0]);
+		expect(result.team[1]).toEqual(TEAM[1]);
+		expect(result.team[2]).toEqual({
+			member_kind: 'external',
+			user_id: 46,
+			id: 46,
+			name: 'External Person',
+			email: 'external@example.com',
+			vendor_id: 7,
+			vendor_name: 'Acme Staffing',
+			employee_id: null,
+			role: 'Team Member',
+		});
+	});
+
+	it('defaults an external member without a role to Team Member', () => {
+		const result = addProjectTeamMember(
+			[],
+			{ ...EXTERNAL_MEMBER, role: undefined },
+			NO_LEAD_AUTHORITY
+		);
+
+		expect(result.ok).toBe(true);
+		if (!result.ok) return;
+		expect(result.team[0].role).toBe('Team Member');
+	});
+
+	it('refuses adding an external member as Project Lead even with lead authority', () => {
+		const result = addProjectTeamMember(
+			TEAM,
+			{ ...EXTERNAL_MEMBER, role: 'Project Lead' },
+			LEAD_AUTHORITY
+		);
+
+		expect(result).toMatchObject({
+			ok: false,
+			code: 'EXTERNAL_CANNOT_BE_LEAD',
+		});
+		if (result.ok) return;
+		expect(result.error).toContain('External Team Member');
+	});
+
+	it.each(['Designer', 'Engineer', 'Coordinator', 'QA/QC', 'Site Supervisor'])(
+		'refuses adding an external member as %s',
+		(role) => {
+			const result = addProjectTeamMember(
+				TEAM,
+				{ ...EXTERNAL_MEMBER, role },
+				LEAD_AUTHORITY
+			);
+
+			expect(result).toMatchObject({
+				ok: false,
+				code: 'INVALID_ROLE',
+			});
+			if (result.ok) return;
+			expect(result.error).toContain('Team Member');
+		}
+	);
+
+	it('refuses an external member without a vendor reference', () => {
+		const missingVendor = addProjectTeamMember(
+			TEAM,
+			{ ...EXTERNAL_MEMBER, vendor_id: null },
+			LEAD_AUTHORITY
+		);
+		const missingName = addProjectTeamMember(
+			TEAM,
+			{ ...EXTERNAL_MEMBER, vendor_name: '' },
+			LEAD_AUTHORITY
+		);
+
+		expect(missingVendor).toMatchObject({ ok: false, code: 'INVALID_MEMBER' });
+		expect(missingName).toMatchObject({ ok: false, code: 'INVALID_MEMBER' });
+	});
+
+	it.each(['Designer', 'Engineer', 'Coordinator', 'QA/QC', 'Site Supervisor'])(
+		'refuses changing an external member to %s',
+		(role) => {
+			const team = [
+				TEAM[1],
+				{ ...EXTERNAL_MEMBER, id: 46, user_id: 46, employee_id: null },
+			];
+			const result = updateProjectTeamMemberRole(
+				team,
+				46,
+				role,
+				NO_LEAD_AUTHORITY
+			);
+
+			expect(result).toMatchObject({
+				ok: false,
+				code: 'INVALID_ROLE',
+			});
+			if (result.ok) return;
+			expect(result.error).toContain('Team Member');
+		}
+	);
+
+	it('allows changing an external member to Team Member and keeps its reference', () => {
+		const team = [
+			TEAM[1],
+			{
+				...EXTERNAL_MEMBER,
+				id: 46,
+				user_id: 46,
+				employee_id: null,
+				role: 'Designer',
+			},
+		];
+		const result = updateProjectTeamMemberRole(
+			team,
+			46,
+			'Team Member',
+			NO_LEAD_AUTHORITY
+		);
+
+		expect(result.ok).toBe(true);
+		if (!result.ok) return;
+		expect(result.team[1]).toEqual({
+			...team[1],
+			role: 'Team Member',
+		});
+		expect(result.team[0]).toEqual(TEAM[1]);
+	});
+
+	it('refuses promoting an external member to Project Lead with lead authority', () => {
+		const team = [
+			TEAM[1],
+			{ ...EXTERNAL_MEMBER, id: 46, user_id: 46, employee_id: null },
+		];
+		const result = updateProjectTeamMemberRole(
+			team,
+			46,
+			'Project Lead',
+			LEAD_AUTHORITY
+		);
+
+		expect(result).toMatchObject({
+			ok: false,
+			code: 'EXTERNAL_CANNOT_BE_LEAD',
+		});
+	});
+
+	it('treats a legacy vendor-linked record as external and never as lead', () => {
+		const legacy = {
+			id: 46,
+			employee_id: 46,
+			vendor_id: 7,
+			account_type: 'vendor',
+			name: 'Legacy External',
+			role: 'Project Lead',
+		};
+		const promoted = updateProjectTeamMemberRole(
+			[TEAM[1], legacy],
+			46,
+			'Project Lead',
+			LEAD_AUTHORITY
+		);
+		const removed = removeProjectTeamMember(
+			[TEAM[1], legacy],
+			46,
+			NO_LEAD_AUTHORITY
+		);
+
+		expect(promoted).toMatchObject({
+			ok: false,
+			code: 'EXTERNAL_CANNOT_BE_LEAD',
+		});
+		expect(removed.ok).toBe(true);
+		if (!removed.ok) return;
+		expect(removed.team).toEqual([TEAM[1]]);
+	});
+
+	it('refuses an external member as the replacement Project Lead', () => {
+		const team = [
+			TEAM[1],
+			{ ...EXTERNAL_MEMBER, id: 46, user_id: 46, employee_id: null },
+		];
+		for (const authority of [LEAD_AUTHORITY, CLEAR_AUTHORITY]) {
+			const removed = removeProjectTeamMember(team, 43, {
+				...authority,
+				replacementLeadId: 46,
+			});
+			const demoted = updateProjectTeamMemberRole(team, 43, 'Team Member', {
+				...authority,
+				replacementLeadId: 46,
+			});
+
+			expect(removed).toMatchObject({
+				ok: false,
+				code: 'EXTERNAL_CANNOT_BE_LEAD',
+			});
+			expect(demoted).toMatchObject({
+				ok: false,
+				code: 'EXTERNAL_CANNOT_BE_LEAD',
+			});
+		}
+	});
+
+	it('removes an external member without lead authority', () => {
+		const team = [
+			TEAM[1],
+			{ ...EXTERNAL_MEMBER, id: 46, user_id: 46, employee_id: null },
+		];
+		const result = removeProjectTeamMember(team, 46, NO_LEAD_AUTHORITY);
+
+		expect(result.ok).toBe(true);
+		if (!result.ok) return;
+		expect(result.team).toEqual([TEAM[1]]);
+		expect(result.member.member_kind).toBe('external');
+	});
+});

@@ -35,6 +35,7 @@ import {
 	formatFyLabel,
 } from '@/app/reports/manhours-billing/data-source';
 import { parseDailyEntryRecords } from '@/lib/logged-hours';
+import { resolveLoggedHoursAttribution } from '@/lib/logged-hours-source';
 import {
 	loadPayrollMonth,
 	type CoverageNotice,
@@ -483,10 +484,21 @@ export async function fetchEmployeeCostMeta(): Promise<CostMeta> {
 	yearsSet.add(currentFy - 1);
 	try {
 		const [asgRows] = (await query(
-			`SELECT daily_entries FROM logged_activity_assignments
-			 WHERE daily_entries IS NOT NULL AND daily_entries NOT IN ('', '[]')`
+			`SELECT uaa.employee_id, uaa.daily_entries, uaa.user_id,
+			        u.employee_id AS user_employee_id,
+			        u.vendor_id AS user_vendor_id
+			 FROM logged_activity_assignments uaa
+			 LEFT JOIN users u ON u.id = uaa.user_id AND u.isDelete = 0
+			 WHERE uaa.daily_entries IS NOT NULL AND uaa.daily_entries NOT IN ('', '[]')`
 		)) as [DbRow[], unknown];
 		for (const row of asgRows) {
+			const attribution = resolveLoggedHoursAttribution({
+				employee_id: n(row, 'employee_id') || null,
+				user_employee_id: n(row, 'user_employee_id') || null,
+				user_id: n(row, 'user_id') || null,
+				user_vendor_id: n(row, 'user_vendor_id') || null,
+			});
+			if (attribution.kind !== 'employee') continue;
 			for (const { date } of parseDailyEntryRecords(row.daily_entries)) {
 				const y = Number(date.slice(0, 4));
 				const m = Number(date.slice(5, 7));
@@ -1097,10 +1109,21 @@ export async function fetchCompanyCostMeta(): Promise<CompanyCostMeta> {
 
 	try {
 		const [asgRows] = (await query(
-			`SELECT daily_entries FROM logged_activity_assignments
-			 WHERE daily_entries IS NOT NULL AND daily_entries NOT IN ('', '[]')`
+			`SELECT uaa.employee_id, uaa.daily_entries, uaa.user_id,
+			        u.employee_id AS user_employee_id,
+			        u.vendor_id AS user_vendor_id
+			 FROM logged_activity_assignments uaa
+			 LEFT JOIN users u ON u.id = uaa.user_id AND u.isDelete = 0
+			 WHERE uaa.daily_entries IS NOT NULL AND uaa.daily_entries NOT IN ('', '[]')`
 		)) as [DbRow[], unknown];
 		for (const row of asgRows) {
+			const attribution = resolveLoggedHoursAttribution({
+				employee_id: n(row, 'employee_id') || null,
+				user_employee_id: n(row, 'user_employee_id') || null,
+				user_id: n(row, 'user_id') || null,
+				user_vendor_id: n(row, 'user_vendor_id') || null,
+			});
+			if (attribution.kind !== 'employee') continue;
 			for (const { date } of parseDailyEntryRecords(row.daily_entries)) {
 				if (date.length < 7) continue;
 				const m = date.slice(0, 7);

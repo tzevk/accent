@@ -6,6 +6,7 @@ import {
 	TrashIcon,
 } from '@heroicons/react/24/outline';
 import SearchableSelect from '@/components/ui/searchable-select';
+import { isExternalTeamMemberRecord } from '@/utils/project-access';
 
 const TEAM_ROLES = [
 	'Team Member',
@@ -22,6 +23,22 @@ function memberName(member) {
 	return member?.name || member?.email || 'This team member';
 }
 
+function memberKey(member) {
+	return member?.id ?? member?.user_id ?? member?.email ?? '';
+}
+
+function vendorNameFor(record) {
+	return (
+		record?.vendor_name ||
+		record?.vendorName ||
+		(record?.vendor_id ? `Vendor ${record.vendor_id}` : 'Vendor')
+	);
+}
+
+function externalLabel(name, vendorName) {
+	return `External — ${name} (${vendorName})`;
+}
+
 function LeadReplacementPrompt({
 	leadReplacement,
 	projectTeamMembers,
@@ -31,10 +48,12 @@ function LeadReplacementPrompt({
 }) {
 	const [replacementId, setReplacementId] = useState('');
 	const target = projectTeamMembers.find(
-		(member) => String(member.id) === String(leadReplacement.memberId)
+		(member) => String(memberKey(member)) === String(leadReplacement.memberId)
 	);
 	const candidates = projectTeamMembers.filter(
-		(member) => String(member.id) !== String(leadReplacement.memberId)
+		(member) =>
+			String(memberKey(member)) !== String(leadReplacement.memberId) &&
+			!isExternalTeamMemberRecord(member)
 	);
 	const action =
 		leadReplacement.operation === 'remove_member' ? 'removing' : 'demoting';
@@ -49,8 +68,8 @@ function LeadReplacementPrompt({
 				A project must keep at least one Project Lead
 			</p>
 			<p className="mt-1 text-xs">
-				{memberName(target)} is the last Project Lead. Choose a replacement
-				lead from the current team before {action} them.
+				{memberName(target)} is the last Project Lead. Choose a replacement lead
+				from the current team before {action} them.
 			</p>
 			<label
 				htmlFor="replacement-lead"
@@ -67,7 +86,7 @@ function LeadReplacementPrompt({
 			>
 				<option value="">Select a team member</option>
 				{candidates.map((member) => (
-					<option key={member.id} value={String(member.id)}>
+					<option key={memberKey(member)} value={String(memberKey(member))}>
 						{memberName(member)}
 						{member.role ? ` — ${member.role}` : ''}
 					</option>
@@ -176,20 +195,29 @@ export default function ProjectTeamTab({
 						{openSections.teamMemberAdd && (
 							<div className="p-4 border-t border-purple-100">
 								<label className="mb-1 block text-xs font-semibold text-gray-700">
-									Search users by name, email, or department
+									Search team members by name, email, or department
 								</label>
 								<SearchableSelect
-									options={availableUsers.map((user) => ({
-										id: user.id,
-										value: String(user.id),
-										label: [
-											user.employee_name || user.full_name || user.username,
-											user.email,
-											user.employee_department || user.department,
-										]
-											.filter(Boolean)
-											.join(' — '),
-									}))}
+									options={availableUsers.map((user) => {
+										const name =
+											user.employee_name ||
+											user.full_name ||
+											user.username ||
+											user.email;
+										return {
+											id: user.id,
+											value: String(user.id),
+											label: isExternalTeamMemberRecord(user)
+												? externalLabel(name, vendorNameFor(user))
+												: [
+														name,
+														user.email,
+														user.employee_department || user.department,
+													]
+														.filter(Boolean)
+														.join(' — '),
+										};
+									})}
 									placeholder="Search users..."
 									onChange={(val) => {
 										const user = availableUsers.find(
@@ -266,71 +294,91 @@ export default function ProjectTeamTab({
 											</tr>
 										</thead>
 										<tbody className="divide-y divide-gray-100">
-											{projectTeamMembers.map((member, index) => (
-												<tr
-													key={member.id}
-													className="hover:bg-gray-50 transition-colors"
-												>
-													<td className="px-3 py-2 text-gray-600">
-														{index + 1}
-													</td>
-													<td className="px-3 py-2 text-gray-900 font-mono text-xs">
-														{member.employee_id}
-													</td>
-													<td className="px-3 py-2 text-gray-900 font-medium">
-														{member.name}
-													</td>
-													<td className="px-3 py-2 text-gray-600 text-xs">
-														{member.email}
-													</td>
-													<td className="px-3 py-2 text-gray-600">
-														{member.department || '-'}
-													</td>
-													<td className="px-3 py-2 text-gray-600">
-														{member.position || '-'}
-													</td>
-													<td className="px-3 py-2">
-														{canManageTeam ? (
-															<select
-																aria-label={`Project role for ${memberName(member)}`}
-																value={member.role}
-																disabled={teamSaving}
-																onChange={(e) =>
-																	updateTeamMemberRole(
-																		member.id,
-																		e.target.value
-																	)
-																}
-																className="w-full px-2 py-1 border border-gray-300 rounded text-xs bg-white hover:border-blue-400 focus:border-blue-500 focus:outline-none cursor-pointer"
-															>
-																{TEAM_ROLES.map((role) => (
-																	<option key={role} value={role}>
-																		{role}
-																	</option>
-																))}
-															</select>
-														) : (
-															<span className="text-gray-700">
-																{member.role}
-															</span>
-														)}
-													</td>
-													{canManageTeam ? (
-														<td className="px-3 py-2 text-center">
-															<button
-																type="button"
-																onClick={() => removeTeamMember(member.id)}
-																disabled={teamSaving}
-																className="text-red-500 hover:text-red-700 p-1"
-																title="Remove from team"
-																aria-label={`Remove ${memberName(member)} from team`}
-															>
-																<TrashIcon className="h-4 w-4" />
-															</button>
+											{projectTeamMembers.map((member, index) => {
+												const external = isExternalTeamMemberRecord(member);
+												return (
+													<tr
+														key={memberKey(member)}
+														className="hover:bg-gray-50 transition-colors"
+													>
+														<td className="px-3 py-2 text-gray-600">
+															{index + 1}
 														</td>
-													) : null}
-												</tr>
-											))}
+														<td className="px-3 py-2 text-gray-900 font-mono text-xs">
+															{external ? '-' : member.employee_id || '-'}
+														</td>
+														<td className="px-3 py-2 text-gray-900 font-medium">
+															<div className="flex flex-wrap items-center gap-1.5">
+																<span>{member.name}</span>
+																{external ? (
+																	<span className="inline-flex items-center rounded-full border border-purple-200 bg-purple-50 px-1.5 py-0.5 text-[10px] font-semibold text-purple-800">
+																		External
+																	</span>
+																) : null}
+															</div>
+															{external ? (
+																<p className="mt-0.5 text-xs font-normal text-gray-600">
+																	{vendorNameFor(member)}
+																</p>
+															) : null}
+														</td>
+														<td className="px-3 py-2 text-gray-600 text-xs">
+															{member.email}
+														</td>
+														<td className="px-3 py-2 text-gray-600">
+															{member.department || '-'}
+														</td>
+														<td className="px-3 py-2 text-gray-600">
+															{member.position || '-'}
+														</td>
+														<td className="px-3 py-2">
+															{canManageTeam ? (
+																<select
+																	aria-label={`Project role for ${memberName(member)}`}
+																	value={external ? 'Team Member' : member.role}
+																	disabled={teamSaving || external}
+																	onChange={(e) =>
+																		updateTeamMemberRole(
+																			memberKey(member),
+																			e.target.value
+																		)
+																	}
+																	className="w-full px-2 py-1 border border-gray-300 rounded text-xs bg-white hover:border-blue-400 focus:border-blue-500 focus:outline-none cursor-pointer disabled:cursor-not-allowed disabled:bg-gray-50"
+																>
+																	{(external
+																		? ['Team Member']
+																		: TEAM_ROLES
+																	).map((role) => (
+																		<option key={role} value={role}>
+																			{role}
+																		</option>
+																	))}
+																</select>
+															) : (
+																<span className="text-gray-700">
+																	{external ? 'Team Member' : member.role}
+																</span>
+															)}
+														</td>
+														{canManageTeam ? (
+															<td className="px-3 py-2 text-center">
+																<button
+																	type="button"
+																	onClick={() =>
+																		removeTeamMember(memberKey(member))
+																	}
+																	disabled={teamSaving}
+																	className="text-red-500 hover:text-red-700 p-1"
+																	title="Remove from team"
+																	aria-label={`Remove ${memberName(member)} from team`}
+																>
+																	<TrashIcon className="h-4 w-4" />
+																</button>
+															</td>
+														) : null}
+													</tr>
+												);
+											})}
 										</tbody>
 									</table>
 								</div>

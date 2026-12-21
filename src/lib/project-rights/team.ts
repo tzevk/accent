@@ -12,6 +12,7 @@
 
 import {
 	getProjectTeamMembership,
+	isExternalTeamMemberRecord,
 	parseProjectTeam,
 	type ProjectTeamMember,
 } from '@/utils/project-access';
@@ -29,7 +30,9 @@ export type TeamOperationErrorCode =
 	| 'INVALID_MEMBER'
 	| 'LEAD_CHANGE_NOT_ALLOWED'
 	| 'LAST_LEAD_REQUIRES_REPLACEMENT'
-	| 'REPLACEMENT_NOT_IN_TEAM';
+	| 'REPLACEMENT_NOT_IN_TEAM'
+	| 'EXTERNAL_CANNOT_BE_LEAD'
+	| 'EXTERNAL_MEMBER_NOT_ELIGIBLE';
 
 export type TeamOperationFailure = {
 	ok: false;
@@ -92,8 +95,7 @@ function resolveMemberIdentity(
 	}
 	const record = member as ProjectTeamMember;
 	const userId = usableIdentity(record.user_id ?? record.id);
-	const email =
-		typeof record.email === 'string' ? record.email.trim() : '';
+	const email = typeof record.email === 'string' ? record.email.trim() : '';
 	return userId || email ? { userId, email } : null;
 }
 
@@ -124,10 +126,47 @@ const LAST_LEAD_ERROR =
 const REPLACEMENT_ERROR =
 	'The replacement lead must be a different member of the current project team.';
 
+const EXTERNAL_LEAD_ERROR =
+	'External Team Members cannot be Project Lead. Choose an internal team member.';
+
+const EXTERNAL_ROLE_ERROR = 'External Team Members can only be Team Member.';
+
 function isLeadMember(member: ProjectTeamMember | undefined): boolean {
 	return Boolean(
-		member && resolveProjectTeamRole(member.role) === PROJECT_LEAD_ROLE
+		member &&
+		!isExternalTeamMemberRecord(member) &&
+		resolveProjectTeamRole(member.role) === PROJECT_LEAD_ROLE
 	);
+}
+
+/**
+ * Build the stored External Team Member snapshot. The User Account id is the
+ * worker identity; the Employee reference stays empty and the vendor
+ * reference is carried explicitly.
+ */
+function externalMemberRecord(
+	record: ProjectTeamMember,
+	identity: { userId: string; email: string }
+): ProjectTeamMember | null {
+	const vendorId = usableIdentity(record.vendor_id);
+	const vendorName =
+		typeof record.vendor_name === 'string' ? record.vendor_name.trim() : '';
+	const storedUserId = record.user_id ?? record.id;
+	const userId = usableIdentity(storedUserId) || identity.userId;
+	if (!userId || !vendorId || !vendorName) return null;
+
+	const { employee_id: _employeeId, ...rest } = record;
+	return {
+		...rest,
+		member_kind: 'external',
+		user_id:
+			storedUserId === null || storedUserId === undefined || storedUserId === ''
+				? identity.userId
+				: storedUserId,
+		employee_id: null,
+		vendor_id: record.vendor_id,
+		vendor_name: vendorName,
+	};
 }
 
 /** True when both identities resolve to the same stored member. */
@@ -162,16 +201,15 @@ function settleFinalLead(
 		return { ok: true, team: teamAfter };
 	}
 
-	if (options.canClearFinalLead) {
-		return { ok: true, team: teamAfter };
-	}
-
 	const replacementId = options.replacementLeadId;
-	if (
-		replacementId === undefined ||
-		replacementId === null ||
-		(typeof replacementId === 'string' && !replacementId.trim())
-	) {
+	const hasReplacement =
+		replacementId !== undefined &&
+		replacementId !== null &&
+		!(typeof replacementId === 'string' && !replacementId.trim());
+	if (!hasReplacement) {
+		if (options.canClearFinalLead) {
+			return { ok: true, team: teamAfter };
+		}
 		return failure('LAST_LEAD_REQUIRES_REPLACEMENT', LAST_LEAD_ERROR);
 	}
 
@@ -186,6 +224,9 @@ function settleFinalLead(
 	const replacementIndex = memberIndex(teamAfter, replacementIdentity);
 	if (replacementIndex < 0) {
 		return failure('REPLACEMENT_NOT_IN_TEAM', REPLACEMENT_ERROR);
+	}
+	if (isExternalTeamMemberRecord(teamAfter[replacementIndex])) {
+		return failure('EXTERNAL_CANNOT_BE_LEAD', EXTERNAL_LEAD_ERROR);
 	}
 
 	return {
@@ -213,7 +254,17 @@ export function addProjectTeamMember(
 		return failure('INVALID_MEMBER', 'A valid team member is required');
 	}
 
-	const record = { ...(member as ProjectTeamMember) };
+	const rawRecord = { ...(member as ProjectTeamMember) };
+	const external = isExternalTeamMemberRecord(rawRecord);
+	const record = external
+		? externalMemberRecord(rawRecord, identity)
+		: { ...rawRecord, member_kind: 'employee' };
+	if (!record) {
+		return failure(
+			'INVALID_MEMBER',
+			'An External Team Member requires a vendor reference'
+		);
+	}
 	const role = resolveRoleInput(record.role, { allowDefault: true });
 	if (!role) {
 		return failure('INVALID_ROLE', 'The selected project role is not valid');
@@ -227,6 +278,13 @@ export function addProjectTeamMember(
 			'MEMBER_ALREADY_IN_TEAM',
 			'This user is already in the project team'
 		);
+	}
+
+	if (external && role !== DEFAULT_PROJECT_TEAM_ROLE) {
+		if (role === PROJECT_LEAD_ROLE) {
+			return failure('EXTERNAL_CANNOT_BE_LEAD', EXTERNAL_LEAD_ERROR);
+		}
+		return failure('INVALID_ROLE', EXTERNAL_ROLE_ERROR);
 	}
 
 	if (role === PROJECT_LEAD_ROLE && !options.canChangeLeadDesignation) {
@@ -257,14 +315,14 @@ export function removeProjectTeamMember(
 	const team = parseProjectTeam(currentTeam);
 	const index = memberIndex(team, identity);
 	if (index < 0) {
-		return failure('MEMBER_NOT_IN_TEAM', 'This user is not in the project team');
+		return failure(
+			'MEMBER_NOT_IN_TEAM',
+			'This user is not in the project team'
+		);
 	}
 
 	const existing = team[index];
-	if (
-		resolveProjectTeamRole(existing.role) === PROJECT_LEAD_ROLE &&
-		!options.canChangeLeadDesignation
-	) {
+	if (isLeadMember(existing) && !options.canChangeLeadDesignation) {
 		return failure(
 			'LEAD_CHANGE_NOT_ALLOWED',
 			'You cannot change the project lead designation'
@@ -309,16 +367,23 @@ export function updateProjectTeamMemberRole(
 	const team = parseProjectTeam(currentTeam);
 	const index = memberIndex(team, identity);
 	if (index < 0) {
-		return failure('MEMBER_NOT_IN_TEAM', 'This user is not in the project team');
+		return failure(
+			'MEMBER_NOT_IN_TEAM',
+			'This user is not in the project team'
+		);
 	}
 
 	const existing = team[index];
-	const wasLead = resolveProjectTeamRole(existing.role) === PROJECT_LEAD_ROLE;
+	const external = isExternalTeamMemberRecord(existing);
+	if (external && role !== DEFAULT_PROJECT_TEAM_ROLE) {
+		if (role === PROJECT_LEAD_ROLE) {
+			return failure('EXTERNAL_CANNOT_BE_LEAD', EXTERNAL_LEAD_ERROR);
+		}
+		return failure('INVALID_ROLE', EXTERNAL_ROLE_ERROR);
+	}
+	const wasLead = isLeadMember(existing);
 	const becomesLead = role === PROJECT_LEAD_ROLE;
-	if (
-		(wasLead || becomesLead) &&
-		!options.canChangeLeadDesignation
-	) {
+	if ((wasLead || becomesLead) && !options.canChangeLeadDesignation) {
 		return failure(
 			'LEAD_CHANGE_NOT_ALLOWED',
 			'You cannot change the project lead designation'

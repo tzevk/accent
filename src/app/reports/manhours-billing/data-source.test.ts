@@ -439,6 +439,30 @@ describe('buildBillingRows', () => {
 		]);
 	});
 
+	it('excludes External Team Member logged hours from client manhours billing', () => {
+		const rows = buildBillingRows(
+			[
+				{
+					id: 'external',
+					user_id: 51,
+					user_employee_id: null,
+					user_vendor_id: 9,
+					employee_id: null,
+					daily_entries: JSON.stringify([
+						{ date: '2026-04-01', hours: 8 },
+						{ date: '2026-04-02', hours: 8 },
+					]),
+				},
+			],
+			employees,
+			profiles,
+			new Map(),
+			'2026-04'
+		);
+
+		expect(rows).toEqual([]);
+	});
+
 	it('drops employees with no hours in the month', () => {
 		const rows = buildBillingRows(
 			[

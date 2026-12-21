@@ -48,7 +48,7 @@ import { query } from '@/utils/database';
 import { REPORT_WORKPLACE } from './workplace';
 import { computeDayPunchSpans, type DayPunchSpan } from '@/lib/time-present';
 import { hoursByDateForMonth } from '@/lib/logged-hours';
-import { resolveLoggedHoursEmployeeId } from '@/lib/logged-hours-source';
+import { resolveLoggedHoursAttribution } from '@/lib/logged-hours-source';
 import { applyInferredDirections, type PunchDirection } from '@/lib/punch';
 import {
 	selectPayrollRoster,
@@ -552,9 +552,10 @@ async function fetchMonthHolidays(
  *
  * Effective `logged_activity_assignments` rows use the recorded assignment
  * Employee id first, then the linked account's canonical `employee_id`. Login
- * and display identifiers never establish ownership. The same rule is used by
- * the payroll calculator, so both readers consume payroll's own numerator
- * without attribution drift.
+ * and display identifiers never establish ownership. External Team Members
+ * have no Employee and are excluded from the Employee attendance roster. The
+ * same rule is used by the payroll calculator, so both readers consume
+ * payroll's own numerator without attribution drift.
  */
 async function fetchLoggedHoursByEmployee(
 	members: readonly RosterMember[],
@@ -567,7 +568,9 @@ async function fetchLoggedHoursByEmployee(
 
 	const [assignmentRows] = (await query(
 		`SELECT uaa.employee_id, uaa.daily_entries,
-		        u.employee_id AS user_employee_id
+		        uaa.user_id,
+		        u.employee_id AS user_employee_id,
+		        u.vendor_id AS user_vendor_id
 		 FROM logged_activity_assignments uaa
 		 LEFT JOIN users u ON u.id = uaa.user_id
 		 WHERE uaa.status <> 'Cancelled'
@@ -577,11 +580,15 @@ async function fetchLoggedHoursByEmployee(
 	const wanted = new Set(memberIds);
 	const payloads = new Map<number, unknown[]>();
 	for (const row of assignmentRows) {
-		const employeeId = resolveLoggedHoursEmployeeId({
+		const attribution = resolveLoggedHoursAttribution({
 			employee_id: n(row, 'employee_id') || null,
 			user_employee_id: n(row, 'user_employee_id') || null,
+			user_id: n(row, 'user_id') || null,
+			user_vendor_id: n(row, 'user_vendor_id') || null,
 		});
-		if (!employeeId || !wanted.has(employeeId)) continue;
+		if (attribution.kind !== 'employee' || !wanted.has(attribution.employeeId))
+			continue;
+		const employeeId = attribution.employeeId;
 		const bucket = payloads.get(employeeId);
 		if (bucket) bucket.push(row['daily_entries']);
 		else payloads.set(employeeId, [row['daily_entries']]);

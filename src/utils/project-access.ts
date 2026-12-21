@@ -4,17 +4,72 @@ function normalizeText(value: unknown): string {
 	return typeof value === 'string' ? value.trim().toLowerCase() : '';
 }
 
-/** One stored member in a project's JSON team list. */
-export type ProjectTeamMember = Record<string, unknown>;
+/** Explicit stored kind of one project team member. */
+export const PROJECT_TEAM_MEMBER_KINDS = ['employee', 'external'] as const;
+
+export type ProjectTeamMemberKind = (typeof PROJECT_TEAM_MEMBER_KINDS)[number];
+
+/**
+ * One stored member in a project's JSON team list.
+ *
+ * Internal employees keep the existing record shape and may omit
+ * `member_kind`. External Team Members store `member_kind: 'external'`, their
+ * User Account id in `user_id`, the vendor reference, and `employee_id: null`.
+ * Legacy vendor-linked records without `member_kind` are normalized by their
+ * non-empty `vendor_id`.
+ */
+export type ProjectTeamMember = {
+	member_kind?: ProjectTeamMemberKind | string | null;
+	user_id?: number | string | null;
+	id?: number | string | null;
+	employee_id?: number | string | null;
+	vendor_id?: number | string | null;
+	vendor_name?: string | null;
+	email?: string | null;
+	name?: string | null;
+	role?: string | null;
+	[key: string]: unknown;
+};
 type ProjectTeamRecord = ProjectTeamMember;
+
+function hasIdentifierValue(value: unknown): boolean {
+	if (value === null || value === undefined) return false;
+	const text = String(value).trim();
+	return text !== '' && text !== 'null' && text !== 'undefined';
+}
+
+/**
+ * Resolve the stored member kind. An explicit `member_kind` wins; a record
+ * without one is External when it carries a vendor reference (the legacy
+ * vendor-linked team shape), otherwise an internal Employee.
+ */
+export function normalizeProjectTeamMemberKind(
+	member: unknown
+): ProjectTeamMemberKind {
+	if (!member || typeof member !== 'object' || Array.isArray(member)) {
+		return 'employee';
+	}
+	const record = member as Record<string, unknown>;
+	const explicit = normalizeText(record.member_kind);
+	if (explicit === 'external') return 'external';
+	if (explicit === 'employee') return 'employee';
+	if (record.is_external_team_member === true) return 'external';
+	if (normalizeText(record.account_type) === 'vendor') return 'external';
+	if (hasIdentifierValue(record.vendor_id)) return 'external';
+	if (normalizeText(record.vendor_name) !== '') return 'external';
+	return 'employee';
+}
+
+/** True when the stored member is an External Team Member. */
+export function isExternalTeamMemberRecord(member: unknown): boolean {
+	return normalizeProjectTeamMemberKind(member) === 'external';
+}
 
 /**
  * Parse the stored JSON team list without trusting malformed data.
  * Exported so team mutations read the same records as membership checks.
  */
-export function parseProjectTeam(
-	projectTeam: unknown
-): ProjectTeamRecord[] {
+export function parseProjectTeam(projectTeam: unknown): ProjectTeamRecord[] {
 	if (projectTeam === null || projectTeam === undefined) return [];
 
 	let team: unknown = projectTeam;
@@ -45,7 +100,8 @@ export function isProjectLeadRole(role: unknown): boolean {
 /**
  * Resolve a user's relationship to one project from the stored team list.
  * Identity matching keeps the existing tolerance for user id, legacy id, and
- * email (case-insensitive).
+ * email (case-insensitive). External Team Members are still current team
+ * members for activity participation, but never read as Project Lead.
  */
 export function getProjectTeamMembership(
 	projectTeam: unknown,
@@ -54,6 +110,9 @@ export function getProjectTeamMembership(
 ): {
 	isMember: boolean;
 	isLead: boolean;
+	isExternal: boolean;
+	isInternal: boolean;
+	memberKind: ProjectTeamMemberKind | null;
 	member: ProjectTeamRecord | null;
 } {
 	const normalizedUserId = String(userId ?? '').trim();
@@ -61,8 +120,15 @@ export function getProjectTeamMembership(
 
 	const member =
 		parseProjectTeam(projectTeam).find((record) => {
-			const memberIds = [record.user_id, record.id]
-				.filter((value) => value !== null && value !== undefined)
+			const external = isExternalTeamMemberRecord(record);
+			// Legacy vendor-linked records may carry the overloaded User
+			// Account id in employee_id; explicit external records keep it null.
+			const memberIds = [
+				record.user_id,
+				record.id,
+				...(external ? [record.employee_id] : []),
+			]
+				.filter(hasIdentifierValue)
 				.map((value) => String(value).trim());
 			const memberEmail = normalizeText(record.email);
 
@@ -72,17 +138,31 @@ export function getProjectTeamMembership(
 			);
 		}) ?? null;
 
+	const isMember = member !== null;
+	const isExternal = isMember && isExternalTeamMemberRecord(member);
+	const memberKind: ProjectTeamMemberKind | null = isMember
+		? isExternal
+			? 'external'
+			: 'employee'
+		: null;
+
 	return {
-		isMember: member !== null,
-		isLead: member !== null && isProjectLeadRole(member.role),
+		isMember,
+		// Lead authority is internal-only; external membership never grants it.
+		isLead: isMember && !isExternal && isProjectLeadRole(member?.role),
+		isExternal,
+		isInternal: isMember && !isExternal,
+		memberKind,
 		member,
 	};
 }
 
 /**
  * Check whether a user is represented in a project's JSON team list.
- * The stored list has appeared with both user IDs and employee-like IDs,
- * so all supported identity fields are checked without trusting malformed data.
+ * Both internal and External Team Members match; assignment membership is
+ * activity participation, not workspace access. The stored list has appeared
+ * with both user IDs and employee-like IDs, so all supported identity fields
+ * are checked without trusting malformed data.
  */
 export function isUserInProjectTeam(
 	projectTeam: unknown,

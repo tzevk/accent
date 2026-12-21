@@ -22,6 +22,7 @@ import {
 	monthLabel,
 	trendMonths,
 	fetchUtilizationRangeData,
+	fetchUtilizationMeta,
 	type TeamRowInput,
 } from '@/app/reports/employee-utilization/data-source';
 import type { SalaryProfile } from '@/app/reports/manhours-billing/data-source';
@@ -121,6 +122,14 @@ const rangeAssignments = [
 		user_id: 12,
 		employee_id: 12,
 		daily_entries: entries({ '2026-04-29': 4, '2026-05-16': 20 }),
+	},
+	{
+		// Vendor-linked account with no Employee: excluded from Employee surfaces.
+		user_id: 901,
+		employee_id: null,
+		user_employee_id: null,
+		user_vendor_id: 55,
+		daily_entries: entries({ '2021-07-10': 8 }),
 	},
 ];
 
@@ -1579,6 +1588,17 @@ describe('project breakdown', () => {
 							project_code: 'P-14',
 							project_title: 'Unlinked record',
 						},
+						{
+							employee_id: null,
+							user_employee_id: null,
+							user_id: 901,
+							user_vendor_id: 55,
+							daily_entries: entries({ '2026-04-06': 7 }),
+							project_id: 15,
+							resolved_project_id: 15,
+							project_code: 'P-15',
+							project_title: 'External Team Member record',
+						},
 					],
 				]);
 			}
@@ -1920,6 +1940,19 @@ describe('resolveEmploymentWindow evidence extrema', () => {
 		});
 		expect(window.start).toBe('2026-09-01');
 		expect(window.start_source).toBe('attendance');
+	});
+});
+
+describe('fetchUtilizationMeta', () => {
+	beforeEach(() => {
+		mockRangeQuery.mockReset();
+		mockRangeDb();
+	});
+
+	it('excludes months that only have External Team Member logged hours', async () => {
+		const meta = await fetchUtilizationMeta();
+
+		expect(meta.months).not.toContain('2021-07');
 	});
 });
 

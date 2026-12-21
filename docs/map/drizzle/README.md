@@ -1,6 +1,6 @@
 # drizzle/
 
-**Scope:** the migration catalog: one historical callback ledger and eighteen forward SQL migrations.
+**Scope:** the migration catalog: one historical callback ledger and nineteen forward SQL migrations.
 
 `drizzle/` stores schema history, not a generated mirror of the database. Read it before changing a table, reviewing a migration, or explaining how an environment reached its current schema.
 
@@ -29,7 +29,7 @@ The config sets no migrations-table override, so Kit's default `__drizzle_migrat
 
 ## What the snapshots mean
 
-The eighteen snapshots contain an `id`, `prevIds`, `version: 6`, `dialect: "mysql"`, empty `ddl`, and empty `renames`. They record Kit's migration identity graph, not a schema diff and not the ledger's linear order. `20261126110147_work_periods` points at the zero UUID, and the chain runs through `20261204091945_proposal_quotation_history`. From there the identity graph forks: `20261215143541_frappe_payroll_inputs` points back to `20261204091945_proposal_quotation_history`, while the deputation/payroll branch continues through `20261214174422_deputation_receipts`. `20261217095914_salary_profile_hardening` merges both branches with those two snapshots in `prevIds`. The `__drizzle_migrations` ledger remains one linear history ordered by folder timestamp; `prevIds` never changes execution or adoption order. See [Native migrations](native.md#snapshot-lineage-and-ledger-order).
+The nineteen snapshots contain an `id`, `prevIds`, `version: 6`, `dialect: "mysql"`, empty `ddl`, and empty `renames`. They record Kit's migration identity graph, not a schema diff and not the ledger's linear order. `20261126110147_work_periods` points at the zero UUID, and the chain runs through `20261204091945_proposal_quotation_history`. From there the identity graph forks: `20261215143541_frappe_payroll_inputs` points back to `20261204091945_proposal_quotation_history`, while the deputation/payroll branch continues through `20261214174422_deputation_receipts`. `20261217095914_salary_profile_hardening` merges both branches with those two snapshots in `prevIds`, and `20261221061134_external_team_members` continues from it. The `__drizzle_migrations` ledger remains one linear history ordered by folder timestamp; `prevIds` never changes execution or adoption order. See [Native migrations](native.md#snapshot-lineage-and-ledger-order).
 
 This is expected because the SQL is authored by hand. Kit is not asked to compare `src/server/**/db-schema.ts` with the database.
 
@@ -59,6 +59,7 @@ Adoption records canonical Drizzle hashes without changing `knex_migrations`. Th
 - Each executed migration and its ledger row share one transaction. Adopted rows are ledger inserts only.
 - The ledger is verified row by row after apply: exact hash, exact `created_at`, no extra rows. A failed check fails the command.
 - Native SQL runs statement by statement from Kit's split. A failing statement aborts the transaction.
+- Native SQL must not join `users.id` through `CAST(id AS CHAR)` against `JSON_TABLE` text columns: the connection collation (`utf8mb4_unicode_ci`) and `JSON_TABLE` (`utf8mb4_general_ci`) differ. Guard text identities with a digits regex, cast to an integer, and compare numerically; normalize string columns from other charsets (such as `vendors.vendor_name` in `utf8mb3_general_ci`) to one explicit collation before `COALESCE` or comparison.
 - `apply --through <original-filename>` stops after a historical entry and skips every native migration. It accepts a manifest filename with its original `.js` or `.ts` suffix. A bare native folder name is not a valid limit.
 - A database with tables but neither ledger fails as untracked state. Populate `knex_migrations` or start from an empty database.
 - Historical callbacks import `executeMigrationSql` from [scripts/migration-sql.ts](../../../scripts/migration-sql.ts), which preserves quoted `?` characters and supports `??` identifiers.

@@ -60,11 +60,21 @@ export async function GET(request) {
                   e.employee_id as employee_code,
                   e.department as employee_department,
                   e.position as employee_position,
+                  v.vendor_name,
+                  CASE
+                    WHEN u.account_type = 'vendor'
+                      AND u.vendor_id IS NOT NULL
+                      AND v.id IS NOT NULL
+                      AND u.employee_id IS NULL
+                    THEN 'external'
+                    ELSE 'employee'
+                  END AS member_kind,
                   r.display_name as role_name,
                   r.role_key,
                   r.permissions as role_permissions
            FROM users u
            LEFT JOIN employees e ON u.employee_id = e.id
+           LEFT JOIN vendors v ON u.vendor_id = v.id AND v.isDelete = 0
            LEFT JOIN roles r ON u.role_id = r.id
            WHERE u.isDelete = 0
            ORDER BY u.created_at DESC

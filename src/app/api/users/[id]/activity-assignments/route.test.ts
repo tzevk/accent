@@ -18,7 +18,7 @@ vi.mock('@/utils/api-permissions', () => ({
 
 const activityAssignmentsRoute =
 	await import('@/app/api/users/[id]/activity-assignments/route');
-const { GET } = activityAssignmentsRoute;
+const { GET, POST } = activityAssignmentsRoute;
 
 const db = {
 	execute: mocks.mockExecute,
@@ -554,5 +554,127 @@ describe('activity assignment requires project team membership', () => {
 		expect(response.status).toBe(200);
 		expect(body.data.assignments).toHaveLength(1);
 		expect(body.data.assignments[0].activity_name).toBe('Legacy work');
+	});
+});
+
+describe('external team member activity assignments', () => {
+	const externalTeam = JSON.stringify([
+		{
+			member_kind: 'external',
+			user_id: 42,
+			employee_id: null,
+			vendor_id: 9,
+			vendor_name: 'Vendor Co',
+			role: 'Team Member',
+			email: 'external@example.com',
+		},
+	]);
+
+	beforeEach(() => {
+		vi.resetAllMocks();
+		mocks.mockDbConnect.mockResolvedValue(db);
+		mocks.mockGetCurrentUser.mockResolvedValue({
+			id: 42,
+			email: 'external@example.com',
+			is_super_admin: 0,
+		});
+	});
+
+	it('returns own assignments and legacy revision for an external current team member', async () => {
+		const entries = [
+			{ date: '2026-10-25', qty_done: 4, hours: 7, remarks: 'Historical' },
+		];
+		const expectedRevision = createHash('sha256')
+			.update(JSON.stringify(entries))
+			.digest('hex');
+		mocks.mockExecute
+			.mockResolvedValueOnce([
+				[
+					{
+						id: 'external-assignment',
+						project_id: 11,
+						project_name: 'External Project',
+						project_code: 'P-011',
+						project_status: 'Active',
+						project_start_date: '2026-08-02',
+						project_end_date: '2026-09-02',
+						project_team: externalTeam,
+						project_is_deleted: 0,
+						activity_id: 'activity-11',
+						activity_name: 'External activity',
+						status: 'In Progress',
+						estimated_hours: 4,
+						legacy_daily_entries: JSON.stringify(entries),
+					},
+				],
+			])
+			.mockResolvedValueOnce([[{ last_activity_logged_at: null }]])
+			.mockResolvedValueOnce([
+				[
+					{
+						project_id: 11,
+						project_name: 'External Project',
+						project_code: 'P-011',
+						project_status: 'Active',
+						start_date: '2026-08-02',
+						end_date: '2026-09-02',
+						project_team: externalTeam,
+					},
+				],
+			]);
+
+		const response = await GET(request(), params());
+		const body = await response.json();
+
+		expect(response.status).toBe(200);
+		expect(body.data.assignments).toHaveLength(1);
+		expect(body.data.assignments[0]).toMatchObject({
+			id: 'external-assignment',
+			activity_name: 'External activity',
+			legacy_delete_revision: expectedRevision,
+		});
+		expect(body.data.accessibleProjects).toEqual([
+			{
+				project_id: 11,
+				project_name: 'External Project',
+				project_code: 'P-011',
+				project_status: 'Active',
+				project_start_date: '2026-08-02',
+				project_end_date: '2026-09-02',
+			},
+		]);
+		expect(body.data.emptyProjects).toEqual([]);
+	});
+
+	it('refuses an OT request from an external user who is not on the project team', async () => {
+		mocks.mockExecute.mockResolvedValueOnce([
+			[
+				{
+					project_id: 11,
+					name: 'Not My Team',
+					project_code: 'P-011',
+					project_manager: 'Manager',
+					project_team: JSON.stringify([{ user_id: 7 }]),
+				},
+			],
+		]);
+
+		const response = await POST(
+			new Request('http://localhost/api/users/42/activity-assignments', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					project_id: 11,
+					activity_id: 'activity-11',
+					ot_hours: 2,
+				}),
+			}),
+			params()
+		);
+		const body = await response.json();
+
+		expect(response.status).toBe(409);
+		expect(body.code).toBe('ASSIGNEE_NOT_PROJECT_MEMBER');
+		expect(mocks.mockRelease).toHaveBeenCalled();
 	});
 });

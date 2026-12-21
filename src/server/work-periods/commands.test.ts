@@ -4,7 +4,9 @@ import {
 	createWorkPeriod,
 	deleteLegacyDailyEntry,
 	deleteWorkPeriodCommand,
+	listManagerAssignments,
 	parseWorkPeriodInput,
+	resolveWorkPeriodWorker,
 	updateLegacyDailyEntry,
 	updateWorkPeriodCommand,
 	WorkPeriodCommandError,
@@ -17,7 +19,7 @@ const mocks = vi.hoisted(() => ({
 	beginTransaction: vi.fn(),
 	commit: vi.fn(),
 	rollback: vi.fn(),
-	lockWorkPeriodEmployee: vi.fn(),
+	lockWorkPeriodOwner: vi.fn(),
 	assertNoWorkPeriodOverlap: vi.fn(),
 	insertWorkPeriod: vi.fn(),
 	updateWorkPeriod: vi.fn(),
@@ -26,7 +28,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@/server/work-periods/store', () => ({
-	lockWorkPeriodEmployee: mocks.lockWorkPeriodEmployee,
+	lockWorkPeriodOwner: mocks.lockWorkPeriodOwner,
 	assertNoWorkPeriodOverlap: mocks.assertNoWorkPeriodOverlap,
 	insertWorkPeriod: mocks.insertWorkPeriod,
 	updateWorkPeriod: mocks.updateWorkPeriod,
@@ -82,6 +84,7 @@ function period(): WorkPeriodRecord {
 		id: 'period-1',
 		assignmentId: 'assignment-1',
 		employeeId: 9,
+		externalUserId: null,
 		startMs: input.startMs,
 		endMs: input.endMs,
 		quantity: input.quantity,
@@ -233,7 +236,7 @@ beforeEach(() => {
 	mocks.beginTransaction.mockResolvedValue(undefined);
 	mocks.commit.mockResolvedValue(undefined);
 	mocks.rollback.mockResolvedValue(undefined);
-	mocks.lockWorkPeriodEmployee.mockResolvedValue(true);
+	mocks.lockWorkPeriodOwner.mockResolvedValue(true);
 	mocks.assertNoWorkPeriodOverlap.mockResolvedValue(true);
 	mocks.getWorkPeriod.mockResolvedValue(period());
 	mocks.insertWorkPeriod.mockImplementation(async (_db, data) => ({
@@ -794,10 +797,10 @@ describe('Work Period manager attribution', () => {
 			})
 		).resolves.toEqual({ id: expect.any(String) });
 
-		expect(mocks.lockWorkPeriodEmployee).toHaveBeenCalledWith(
-			expect.anything(),
-			9
-		);
+		expect(mocks.lockWorkPeriodOwner).toHaveBeenCalledWith(expect.anything(), {
+			kind: 'employee',
+			employeeId: 9,
+		});
 		expect(mocks.insertWorkPeriod).toHaveBeenCalledWith(
 			expect.anything(),
 			expect.objectContaining({
@@ -871,15 +874,15 @@ describe('Work Period manager attribution', () => {
 		await updateWorkPeriodCommand({ ...options, input });
 		await deleteWorkPeriodCommand(options);
 
-		expect(mocks.lockWorkPeriodEmployee).toHaveBeenNthCalledWith(
+		expect(mocks.lockWorkPeriodOwner).toHaveBeenNthCalledWith(
 			1,
 			expect.anything(),
-			9
+			{ kind: 'employee', employeeId: 9 }
 		);
-		expect(mocks.lockWorkPeriodEmployee).toHaveBeenNthCalledWith(
+		expect(mocks.lockWorkPeriodOwner).toHaveBeenNthCalledWith(
 			2,
 			expect.anything(),
-			9
+			{ kind: 'employee', employeeId: 9 }
 		);
 		expect(mocks.updateWorkPeriod).toHaveBeenCalledWith(
 			expect.anything(),
@@ -968,6 +971,75 @@ describe('Work Period self-service legacy assignment reuse', () => {
 		]);
 	});
 
+	it('reuses a pre-patch assignment whose activity_id is the Activity Master id', async () => {
+		const legacyId = 'legacy-master-assignment-1';
+		const legacy = {
+			...assignment(),
+			id: legacyId,
+			activity_id: 'activity-piping',
+			activity_name: 'Piping Isometric',
+			discipline_id: null,
+			discipline_name: 'PIPING ENGINEERING',
+			catalog_activity_id: null,
+			catalog_sub_activity_id: null,
+			sub_activity_name: 'Isometric Extractions',
+		};
+		const loaded = {
+			...legacy,
+			discipline_id: 'discipline-piping',
+			catalog_activity_id: 'activity-piping',
+			catalog_sub_activity_id: 'sub-isometric',
+		};
+		mocks.execute
+			.mockResolvedValueOnce([[{ id: 42 }]])
+			.mockResolvedValueOnce([[combinedLegacyProject]])
+			.mockResolvedValueOnce([
+				[
+					{
+						discipline_id: 'discipline-piping',
+						discipline_name: 'PIPING ENGINEERING',
+						activity_id: 'activity-piping',
+						activity_name: 'Piping Isometric',
+						default_manhours: '8',
+					},
+				],
+			])
+			.mockResolvedValueOnce([
+				[{ id: 'sub-isometric', name: 'Isometric Extractions' }],
+			])
+			.mockResolvedValueOnce([[legacy]])
+			.mockResolvedValueOnce([{ affectedRows: 1 }])
+			.mockResolvedValueOnce([[loaded]])
+			.mockResolvedValueOnce([[loaded]])
+			.mockResolvedValueOnce([{ affectedRows: 1 }])
+			.mockResolvedValueOnce([{ affectedRows: 1 }]);
+
+		await expect(createWorkPeriod(selfOptions)).resolves.toEqual({
+			id: expect.any(String),
+		});
+
+		expect(mocks.insertWorkPeriod).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({ assignmentId: legacyId, employeeId: 9 })
+		);
+		expect(
+			mocks.execute.mock.calls.some(([query]) =>
+				query.sql.includes('INSERT INTO user_activity_assignments')
+			)
+		).toBe(false);
+		const backfill = mocks.execute.mock.calls.find(([query]) =>
+			query.sql.includes('UPDATE user_activity_assignments')
+		);
+		expect(backfill?.[1]).toEqual(
+			expect.arrayContaining([
+				'discipline-piping',
+				'activity-piping',
+				'sub-isometric',
+				legacyId,
+			])
+		);
+	});
+
 	it('does not bind a combined legacy assignment with a different project activity id', async () => {
 		queueCombinedLegacySelfCreateReads('other-project-activity-uuid');
 
@@ -987,6 +1059,724 @@ describe('Work Period self-service legacy assignment reuse', () => {
 		expect(
 			mocks.execute.mock.calls.some(([query]) =>
 				query.sql.includes('UPDATE user_activity_assignments')
+			)
+		).toBe(false);
+	});
+});
+
+describe('External Team Member Work Period commands', () => {
+	const externalActor = { id: 42, email: 'vendor@example.com' };
+	const externalProject = {
+		project_team: JSON.stringify([
+			{
+				user_id: 42,
+				member_kind: 'external',
+				vendor_id: 5,
+				vendor_name: 'Acme External',
+				role: 'Team Member',
+			},
+		]),
+		project_activities_list: '[]',
+	};
+	const externalSelfOptions = {
+		db,
+		actor: externalActor,
+		project,
+		projectId: 7,
+		manager: false,
+		externalUserId: 42,
+	};
+
+	function externalAssignment(overrides: Record<string, unknown> = {}) {
+		return {
+			...assignment(),
+			employee_id: null,
+			linked_employee_id: null,
+			linked_user_employee_id: null,
+			linked_user_vendor_id: 5,
+			linked_vendor_id: 5,
+			linked_vendor_name: 'Acme External',
+			linked_user_active: 1,
+			linked_user_status: 'active',
+			...overrides,
+		};
+	}
+
+	function externalPeriod(overrides: Record<string, unknown> = {}) {
+		return {
+			...period(),
+			employeeId: null,
+			externalUserId: 42,
+			...overrides,
+		};
+	}
+
+	it('resolves an active vendor-linked User Account as the worker identity', async () => {
+		mocks.execute.mockResolvedValueOnce([
+			[
+				{
+					id: 42,
+					full_name: 'External Person',
+					username: 'external',
+					email: 'vendor@example.com',
+					employee_id: null,
+					vendor_id: 5,
+					linked_employee_id: null,
+					linked_vendor_id: 5,
+					vendor_name: 'Acme External',
+					is_active: 1,
+					status: 'active',
+				},
+			],
+		]);
+
+		await expect(resolveWorkPeriodWorker(db, 42)).resolves.toEqual({
+			kind: 'external',
+			externalUserId: 42,
+			vendorId: 5,
+			vendorName: 'Acme External',
+			name: 'External Person',
+			active: true,
+		});
+	});
+
+	it('resolves an inactive vendor-linked account only when history asks for it', async () => {
+		const row = {
+			id: 42,
+			full_name: 'External Person',
+			username: 'external',
+			email: 'vendor@example.com',
+			employee_id: null,
+			vendor_id: 5,
+			linked_employee_id: null,
+			linked_vendor_id: 5,
+			vendor_name: 'Acme External',
+			is_active: 0,
+			status: 'active',
+			isDelete: 0,
+		};
+		mocks.execute.mockResolvedValueOnce([[row]]).mockResolvedValueOnce([[row]]);
+
+		await expect(resolveWorkPeriodWorker(db, 42)).resolves.toBeNull();
+		await expect(
+			resolveWorkPeriodWorker(db, 42, { includeInactive: true })
+		).resolves.toMatchObject({
+			kind: 'external',
+			externalUserId: 42,
+			active: false,
+		});
+	});
+
+	it('labels external manager assignments with their vendor and no Employee id', async () => {
+		mocks.execute.mockResolvedValueOnce([
+			[
+				{
+					id: 'assignment-internal',
+					activity_name: 'Design',
+					sub_activity_name: null,
+					user_id: 1,
+					linked_user_email: 'internal@example.com',
+					first_name: 'Internal',
+					last_name: 'Person',
+					full_name: 'Internal Person',
+					username: 'internal',
+					employee_id: 9,
+					linked_user_employee_id: 9,
+					linked_user_vendor_id: null,
+					linked_user_active: 1,
+					linked_user_status: 'active',
+					linked_employee_id: 9,
+					linked_vendor_id: null,
+					linked_vendor_name: null,
+					can_create: 1,
+				},
+				{
+					id: 'assignment-external',
+					activity_name: 'Design',
+					sub_activity_name: null,
+					user_id: 42,
+					linked_user_email: 'vendor@example.com',
+					first_name: null,
+					last_name: null,
+					full_name: 'External Person',
+					username: 'external',
+					employee_id: null,
+					linked_user_employee_id: null,
+					linked_user_vendor_id: 5,
+					linked_user_active: 1,
+					linked_user_status: 'active',
+					linked_employee_id: null,
+					linked_vendor_id: 5,
+					linked_vendor_name: 'Acme External',
+					can_create: 1,
+				},
+				{
+					id: 'assignment-disabled',
+					activity_name: 'Review',
+					sub_activity_name: null,
+					user_id: 43,
+					linked_user_email: 'disabled@example.com',
+					first_name: null,
+					last_name: null,
+					full_name: 'Disabled External',
+					username: 'disabled',
+					employee_id: null,
+					linked_user_employee_id: null,
+					linked_user_vendor_id: 6,
+					linked_user_active: 0,
+					linked_user_status: 'active',
+					linked_employee_id: null,
+					linked_vendor_id: 6,
+					linked_vendor_name: 'Other Vendor',
+					can_create: 0,
+				},
+			],
+		]);
+
+		const result = await listManagerAssignments(
+			db,
+			7,
+			JSON.stringify([{ user_id: 1 }, { user_id: 42 }, { user_id: 43 }])
+		);
+
+		expect(result.assignments).toEqual([
+			expect.objectContaining({
+				id: 'assignment-internal',
+				memberKind: 'employee',
+				employeeId: 9,
+				externalUserId: null,
+				vendorId: null,
+				vendorName: null,
+			}),
+			expect.objectContaining({
+				id: 'assignment-external',
+				memberKind: 'external',
+				employeeId: null,
+				externalUserId: 42,
+				vendorId: 5,
+				vendorName: 'Acme External',
+				employeeName: 'External Person',
+			}),
+		]);
+		expect(result.correctionEmployeeIds.get('assignment-internal')).toBe(9);
+		expect(result.correctionExternalUserIds.get('assignment-external')).toBe(
+			42
+		);
+		expect(result.correctionExternalUserIds.has('assignment-disabled')).toBe(
+			false
+		);
+	});
+
+	it('reuses an existing vendor-linked assignment with no Employee link on self create', async () => {
+		const existing = externalAssignment();
+		mocks.execute
+			.mockResolvedValueOnce([[{ id: 42 }]])
+			.mockResolvedValueOnce([[externalProject]])
+			.mockResolvedValueOnce([
+				[
+					{
+						discipline_id: 'discipline-1',
+						discipline_name: 'Structures',
+						activity_id: 'activity-1',
+						activity_name: 'Structural design',
+						default_manhours: '8',
+					},
+				],
+			])
+			.mockResolvedValueOnce([[]])
+			.mockResolvedValueOnce([[existing]])
+			.mockResolvedValueOnce([[existing]])
+			.mockResolvedValueOnce([{ affectedRows: 1 }])
+			.mockResolvedValueOnce([{ affectedRows: 1 }]);
+
+		await expect(
+			createWorkPeriod({
+				...externalSelfOptions,
+				input,
+				disciplineId: 'discipline-1',
+				activityId: 'activity-1',
+				subActivityId: null,
+			})
+		).resolves.toEqual({ id: expect.any(String) });
+
+		expect(mocks.lockWorkPeriodOwner).toHaveBeenCalledWith(expect.anything(), {
+			kind: 'external',
+			externalUserId: 42,
+		});
+		expect(mocks.insertWorkPeriod).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({
+				assignmentId: 'assignment-1',
+				employeeId: null,
+				externalUserId: 42,
+			})
+		);
+		expect(mocks.assertNoWorkPeriodOverlap).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({
+				externalUserId: 42,
+				startMs: input.startMs,
+				endMs: input.endMs,
+			})
+		);
+		expect(
+			mocks.execute.mock.calls.some(([query]) =>
+				/UPDATE\s+user_activity_assignments\s+SET\s+employee_id/i.test(
+					String(query.sql)
+				)
+			)
+		).toBe(false);
+	});
+
+	it('creates a new external assignment with no Employee link when none exists', async () => {
+		const inserted = externalAssignment({ id: 'new-external-assignment' });
+		mocks.execute
+			.mockResolvedValueOnce([[{ id: 42 }]])
+			.mockResolvedValueOnce([[externalProject]])
+			.mockResolvedValueOnce([
+				[
+					{
+						discipline_id: 'discipline-1',
+						discipline_name: 'Structures',
+						activity_id: 'activity-1',
+						activity_name: 'Structural design',
+						default_manhours: '8',
+					},
+				],
+			])
+			.mockResolvedValueOnce([[]])
+			.mockResolvedValueOnce([[]])
+			.mockResolvedValueOnce([{ affectedRows: 1 }])
+			.mockResolvedValueOnce([[inserted]])
+			.mockResolvedValueOnce([[inserted]])
+			.mockResolvedValueOnce([{ affectedRows: 1 }])
+			.mockResolvedValueOnce([{ affectedRows: 1 }]);
+
+		await expect(
+			createWorkPeriod({
+				...externalSelfOptions,
+				input,
+				disciplineId: 'discipline-1',
+				activityId: 'activity-1',
+				subActivityId: null,
+			})
+		).resolves.toEqual({ id: expect.any(String) });
+
+		const insert = mocks.execute.mock.calls.find(([query]) =>
+			String(query.sql).includes('INSERT INTO user_activity_assignments')
+		);
+		expect(insert).toBeDefined();
+		expect(insert?.[1]).toContain(null);
+		expect(mocks.insertWorkPeriod).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({
+				employeeId: null,
+				externalUserId: 42,
+			})
+		);
+	});
+
+	it('refuses a disabled or non-vendor external self create', async () => {
+		mocks.execute.mockResolvedValueOnce([[]]);
+
+		await expect(
+			createWorkPeriod({
+				...externalSelfOptions,
+				input,
+				disciplineId: 'discipline-1',
+				activityId: 'activity-1',
+				subActivityId: null,
+			})
+		).rejects.toMatchObject({
+			status: 403,
+			code: 'EXTERNAL_ACCOUNT_REQUIRED',
+		});
+
+		expect(mocks.insertWorkPeriod).not.toHaveBeenCalled();
+		expect(mocks.rollback).toHaveBeenCalledOnce();
+	});
+
+	it('rejects a caller-supplied external identity that is not the session actor', async () => {
+		await expect(
+			createWorkPeriod({
+				...externalSelfOptions,
+				externalUserId: 99,
+				input,
+				disciplineId: 'discipline-1',
+				activityId: 'activity-1',
+				subActivityId: null,
+			})
+		).rejects.toMatchObject({
+			status: 403,
+			code: 'EXTERNAL_ACCOUNT_REQUIRED',
+		});
+
+		expect(mocks.insertWorkPeriod).not.toHaveBeenCalled();
+		expect(mocks.beginTransaction).not.toHaveBeenCalled();
+	});
+
+	it('corrects an external period while keeping the recorded External Team Member', async () => {
+		mocks.getWorkPeriod.mockResolvedValue(externalPeriod());
+		mocks.execute
+			.mockResolvedValueOnce([[externalAssignment()]])
+			.mockResolvedValueOnce([[{ id: 42 }]])
+			.mockResolvedValueOnce([[externalProject]])
+			.mockResolvedValueOnce([[externalAssignment()]])
+			.mockResolvedValueOnce([[externalAssignment()]])
+			.mockResolvedValueOnce([{ affectedRows: 1 }])
+			.mockResolvedValueOnce([{ affectedRows: 1 }]);
+
+		await expect(
+			updateWorkPeriodCommand({
+				...externalSelfOptions,
+				id: 'period-1',
+				input,
+			})
+		).resolves.toEqual({ id: 'period-1' });
+
+		expect(mocks.lockWorkPeriodOwner).toHaveBeenCalledWith(expect.anything(), {
+			kind: 'external',
+			externalUserId: 42,
+		});
+		expect(mocks.updateWorkPeriod).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({
+				id: 'period-1',
+				assignmentId: 'assignment-1',
+				employeeId: null,
+				externalUserId: 42,
+			})
+		);
+	});
+
+	it('does not let an external member change another worker’s period', async () => {
+		mocks.getWorkPeriod.mockResolvedValue(
+			externalPeriod({ externalUserId: 99 })
+		);
+		mocks.execute.mockResolvedValueOnce([
+			[externalAssignment({ user_id: 99 })],
+		]);
+
+		await expect(
+			updateWorkPeriodCommand({
+				...externalSelfOptions,
+				id: 'period-1',
+				input,
+			})
+		).rejects.toMatchObject({ code: 'WORK_PERIOD_NOT_FOUND' });
+
+		expect(mocks.beginTransaction).not.toHaveBeenCalled();
+		expect(mocks.updateWorkPeriod).not.toHaveBeenCalled();
+	});
+
+	it('deletes an external period and archives it with no Employee link', async () => {
+		mocks.getWorkPeriod.mockResolvedValue(externalPeriod());
+		mocks.execute
+			.mockResolvedValueOnce([[externalAssignment()]])
+			.mockResolvedValueOnce([[{ id: 42 }]])
+			.mockResolvedValueOnce([[externalProject]])
+			.mockResolvedValueOnce([[externalAssignment()]])
+			.mockResolvedValueOnce([{ affectedRows: 1 }])
+			.mockResolvedValueOnce([[externalAssignment()]])
+			.mockResolvedValueOnce([{ affectedRows: 1 }]);
+
+		await expect(
+			deleteWorkPeriodCommand({ ...externalSelfOptions, id: 'period-1' })
+		).resolves.toEqual({ id: 'period-1' });
+
+		const archive = mocks.execute.mock.calls.find(([query]) =>
+			String(query.sql).includes('INSERT INTO deleted_project_activity_entries')
+		);
+		expect(archive?.[1]?.[5]).toBeNull();
+		expect(mocks.deleteWorkPeriod).toHaveBeenCalledWith(
+			expect.anything(),
+			'period-1'
+		);
+	});
+
+	function managerExternalAssignment(overrides: Record<string, unknown> = {}) {
+		return {
+			id: 'assignment-1',
+			user_id: 42,
+			employee_id: null,
+			linked_user_email: 'vendor@example.com',
+			linked_user_name: 'External Person',
+			linked_user_employee_id: null,
+			linked_user_vendor_id: 5,
+			linked_user_active: 1,
+			linked_user_status: 'active',
+			linked_employee_id: null,
+			linked_employee_status: null,
+			linked_vendor_id: 5,
+			linked_vendor_name: 'Acme External',
+			first_name: null,
+			last_name: null,
+			...overrides,
+		};
+	}
+
+	it('records manager work for an active External Team Member assignment', async () => {
+		const row = managerExternalAssignment();
+		mocks.execute
+			.mockResolvedValueOnce([[row]])
+			.mockResolvedValueOnce([[externalProject]])
+			.mockResolvedValueOnce([[row]])
+			.mockResolvedValueOnce([[externalAssignment()]])
+			.mockResolvedValueOnce([{ affectedRows: 1 }]);
+
+		await expect(
+			createWorkPeriod({
+				db,
+				actor,
+				project,
+				projectId: 7,
+				input,
+				manager: true,
+				assignmentId: 'assignment-1',
+			})
+		).resolves.toEqual({ id: expect.any(String) });
+
+		expect(mocks.lockWorkPeriodOwner).toHaveBeenCalledWith(expect.anything(), {
+			kind: 'external',
+			externalUserId: 42,
+		});
+		expect(mocks.insertWorkPeriod).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({
+				assignmentId: 'assignment-1',
+				employeeId: null,
+				externalUserId: 42,
+			})
+		);
+		expect(
+			mocks.execute.mock.calls.some(([query]) =>
+				/UPDATE\s+user_activity_assignments\s+SET\s+employee_id/i.test(
+					String(query.sql)
+				)
+			)
+		).toBe(false);
+	});
+
+	it('refuses manager creation when the external account is inactive or not vendor-linked', async () => {
+		mocks.execute.mockResolvedValueOnce([[]]);
+
+		await expect(
+			createWorkPeriod({
+				db,
+				actor,
+				project,
+				projectId: 7,
+				input,
+				manager: true,
+				assignmentId: 'assignment-1',
+			})
+		).rejects.toMatchObject({
+			status: 404,
+			code: 'ASSIGNMENT_NOT_AVAILABLE',
+		});
+
+		expect(mocks.beginTransaction).not.toHaveBeenCalled();
+		expect(mocks.insertWorkPeriod).not.toHaveBeenCalled();
+	});
+
+	it('refuses a stale manager create when the assignment worker changed', async () => {
+		const before = managerExternalAssignment({ user_id: 42 });
+		const after = managerExternalAssignment({
+			id: 'assignment-1',
+			user_id: 43,
+			linked_user_email: 'other@example.com',
+		});
+		const team = {
+			project_team: JSON.stringify([{ user_id: 42 }, { user_id: 43 }]),
+			project_activities_list: '[]',
+		};
+		mocks.execute
+			.mockResolvedValueOnce([[before]])
+			.mockResolvedValueOnce([[team]])
+			.mockResolvedValueOnce([[after]]);
+
+		await expect(
+			createWorkPeriod({
+				db,
+				actor,
+				project,
+				projectId: 7,
+				input,
+				manager: true,
+				assignmentId: 'assignment-1',
+			})
+		).rejects.toMatchObject({
+			status: 409,
+			code: 'WORK_PERIOD_WRITE_FAILED',
+		});
+
+		expect(mocks.insertWorkPeriod).not.toHaveBeenCalled();
+		expect(mocks.rollback).toHaveBeenCalledOnce();
+	});
+
+	it('keeps manager corrections and deletions on the recorded External Team Member', async () => {
+		mocks.getWorkPeriod.mockResolvedValue(externalPeriod());
+		mocks.execute
+			.mockResolvedValueOnce([[externalAssignment()]])
+			.mockResolvedValueOnce([[externalProject]])
+			.mockResolvedValueOnce([[externalAssignment()]])
+			.mockResolvedValueOnce([[externalAssignment()]])
+			.mockResolvedValueOnce([[externalAssignment()]])
+			.mockResolvedValueOnce([{ affectedRows: 1 }])
+			.mockResolvedValueOnce([[externalAssignment()]])
+			.mockResolvedValueOnce([[externalProject]])
+			.mockResolvedValueOnce([[externalAssignment()]])
+			.mockResolvedValueOnce([[externalAssignment()]])
+			.mockResolvedValueOnce([{ affectedRows: 1 }])
+			.mockResolvedValueOnce([[externalAssignment()]])
+			.mockResolvedValueOnce([{ affectedRows: 1 }]);
+
+		const options = {
+			db,
+			actor,
+			project,
+			projectId: 7,
+			id: 'period-1',
+			manager: true,
+		};
+		await updateWorkPeriodCommand({ ...options, input });
+		await deleteWorkPeriodCommand(options);
+
+		expect(mocks.updateWorkPeriod).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({
+				employeeId: null,
+				externalUserId: 42,
+				assignmentId: 'assignment-1',
+			})
+		);
+		expect(mocks.lockWorkPeriodOwner).toHaveBeenNthCalledWith(
+			1,
+			expect.anything(),
+			{ kind: 'external', externalUserId: 42 }
+		);
+		expect(mocks.lockWorkPeriodOwner).toHaveBeenNthCalledWith(
+			2,
+			expect.anything(),
+			{ kind: 'external', externalUserId: 42 }
+		);
+	});
+
+	it('does not move a recorded external period to another assignment worker', async () => {
+		mocks.getWorkPeriod.mockResolvedValue(externalPeriod());
+		mocks.execute.mockResolvedValueOnce([
+			[externalAssignment({ user_id: 43 })],
+		]);
+
+		await expect(
+			updateWorkPeriodCommand({
+				db,
+				actor,
+				project,
+				projectId: 7,
+				id: 'period-1',
+				manager: true,
+				input,
+			})
+		).rejects.toMatchObject({ code: 'WORK_PERIOD_NOT_FOUND' });
+
+		expect(mocks.beginTransaction).not.toHaveBeenCalled();
+		expect(mocks.updateWorkPeriod).not.toHaveBeenCalled();
+	});
+
+	it('edits and deletes an active External Team Member legacy entry without an Employee link', async () => {
+		const entries = [{ date: '2026-09-26', hours: 2, qty_done: 0 }];
+		const activeRow = {
+			activity_name: 'Design',
+			sub_activity_name: null,
+			employee_id: null,
+			linked_user_employee_id: null,
+			linked_user_vendor_id: 5,
+			linked_user_active: 1,
+			linked_user_status: 'active',
+			linked_vendor_id: 5,
+			daily_entries: JSON.stringify(entries),
+		};
+
+		mocks.execute
+			.mockResolvedValueOnce([[externalProject]])
+			.mockResolvedValueOnce([[activeRow]])
+			.mockResolvedValueOnce([{ affectedRows: 1 }])
+			.mockResolvedValueOnce([[externalAssignment()]])
+			.mockResolvedValueOnce([{ affectedRows: 1 }])
+			.mockResolvedValueOnce([{ affectedRows: 1 }]);
+		await expect(
+			updateLegacyDailyEntry({
+				db,
+				actor: externalActor,
+				project,
+				assignmentId: 'assignment-1',
+				entryIndex: 0,
+				revision: legacyEntriesRevision(entries),
+				date: '2026-09-27',
+				hours: 3,
+				qtyDone: 1,
+			})
+		).resolves.toEqual({ id: 'assignment-1' });
+
+		mocks.execute
+			.mockResolvedValueOnce([[externalProject]])
+			.mockResolvedValueOnce([[activeRow]])
+			.mockResolvedValueOnce([{ affectedRows: 1 }])
+			.mockResolvedValueOnce([{ affectedRows: 1 }])
+			.mockResolvedValueOnce([[externalAssignment()]])
+			.mockResolvedValueOnce([{ affectedRows: 1 }]);
+		await expect(
+			deleteLegacyDailyEntry({
+				db,
+				actor: externalActor,
+				project,
+				assignmentId: 'assignment-1',
+				entryIndex: 0,
+				revision: legacyEntriesRevision(entries),
+			})
+		).resolves.toEqual({ id: expect.any(String) });
+
+		const archive = mocks.execute.mock.calls.find(([query]) =>
+			query.sql.includes('INSERT INTO deleted_project_activity_entries')
+		);
+		expect(archive?.[1]?.[5]).toBeNull();
+	});
+
+	it('refuses legacy entry writes for a disabled external account', async () => {
+		const entries = [{ date: '2026-09-26', hours: 2, qty_done: 0 }];
+		mocks.execute
+			.mockResolvedValueOnce([[externalProject]])
+			.mockResolvedValueOnce([
+				[
+					{
+						employee_id: null,
+						linked_user_vendor_id: 5,
+						linked_vendor_id: null,
+						linked_user_active: 0,
+						linked_user_status: 'active',
+						daily_entries: JSON.stringify(entries),
+					},
+				],
+			]);
+
+		await expect(
+			updateLegacyDailyEntry({
+				db,
+				actor: externalActor,
+				project,
+				assignmentId: 'assignment-1',
+				entryIndex: 0,
+				revision: legacyEntriesRevision(entries),
+				date: '2026-09-26',
+				hours: 3,
+				qtyDone: 0,
+			})
+		).rejects.toMatchObject({ code: 'EXTERNAL_ACCOUNT_REQUIRED' });
+
+		expect(
+			mocks.execute.mock.calls.some(([query]) =>
+				String(query.sql).includes('UPDATE user_activity_assignments')
 			)
 		).toBe(false);
 	});

@@ -749,6 +749,27 @@ describe('work and slip evidence', () => {
 		expect(member.employee_id).toBe(7);
 	});
 
+	it('excludes External Team Member assignments from Employee payroll evidence', () => {
+		const roster = build({
+			employees: [employee({ joining_date: '2026-10-20' })],
+			canonical_profiles: [profile()],
+			assignments: [
+				assignment({
+					employee_id: null,
+					user_employee_id: null,
+					user_id: 901,
+					user_vendor_id: 9,
+					daily_entries: JSON.stringify([{ date: '2026-10-03', hours: 8 }]),
+				}),
+			],
+		});
+
+		expect(roster.excluded).toEqual([]);
+		const member = onlyMember(roster);
+		expect(member.employee_id).toBe(1);
+		expect(member.issue).toBeNull();
+	});
+
 	it('names work before the employment start instead of dropping it', () => {
 		const member = onlyMember(
 			build({

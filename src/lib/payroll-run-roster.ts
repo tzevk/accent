@@ -51,7 +51,7 @@ import {
 	hoursByDateForMonth,
 	sumLoggedHoursForMonth,
 } from '@/lib/logged-hours';
-import { resolveLoggedHoursEmployeeId } from '@/lib/logged-hours-source';
+import { resolveLoggedHoursAttribution } from '@/lib/logged-hours-source';
 import { resolveSalaryCtc, type SalaryCtcSource } from '@/lib/salary-ctc';
 import {
 	payTermsIssueOfProfile,
@@ -286,6 +286,9 @@ export interface PayrollRunProfileRow {
 export interface PayrollRunAssignmentRow {
 	employee_id?: number | string | null;
 	user_employee_id?: number | string | null;
+	user_id?: number | string | null;
+	/** Linked account's vendor id (`users.vendor_id`). */
+	user_vendor_id?: number | string | null;
 	/** Effective legacy + Work Period daily attribution from the read view. */
 	daily_entries?: unknown;
 }
@@ -731,8 +734,9 @@ function collectMonthEvidence(
 ): Map<number, MonthEvidence> {
 	const byEmployee = new Map<number, MonthEvidence>();
 	for (const row of assignments) {
-		const employeeId = resolveLoggedHoursEmployeeId(row);
-		if (!employeeId) continue;
+		const attribution = resolveLoggedHoursAttribution(row);
+		if (attribution.kind !== 'employee') continue;
+		const employeeId = attribution.employeeId;
 		const hours = sumLoggedHoursForMonth([row.daily_entries], monthKey);
 		if (!(hours > 0)) continue;
 		const current = byEmployee.get(employeeId) ?? {
@@ -1379,8 +1383,9 @@ export async function loadPayrollRunRoster(
 			[normalized, ...slipScope.params]
 		),
 		db.execute(
-			`SELECT uaa.employee_id, uaa.daily_entries,
-              u.employee_id AS user_employee_id
+			`SELECT uaa.employee_id, uaa.daily_entries, uaa.user_id,
+              u.employee_id AS user_employee_id,
+              u.vendor_id AS user_vendor_id
          FROM logged_activity_assignments uaa
          LEFT JOIN users u ON u.id = uaa.user_id AND u.isDelete = 0
         WHERE uaa.status <> 'Cancelled'

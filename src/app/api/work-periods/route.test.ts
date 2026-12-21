@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
 	updateWorkPeriod: vi.fn(),
 	deleteWorkPeriod: vi.fn(),
 	getLinkedEmployee: vi.fn(),
+	resolveWorkPeriodWorker: vi.fn(),
 	listCurrentProjectIds: vi.fn(),
 	listManagerAssignments: vi.fn(),
 	createWorkPeriod: vi.fn(),
@@ -50,6 +51,7 @@ vi.mock('@/server/work-periods/commands', async (importOriginal) => {
 	return {
 		...actual,
 		getLinkedEmployee: mocks.getLinkedEmployee,
+		resolveWorkPeriodWorker: mocks.resolveWorkPeriodWorker,
 		listCurrentProjectIds: mocks.listCurrentProjectIds,
 		listManagerAssignments: mocks.listManagerAssignments,
 		createWorkPeriod: mocks.createWorkPeriod,
@@ -95,6 +97,9 @@ function period(overrides: Record<string, unknown> = {}) {
 		id: 'period-1',
 		assignmentId: 'assignment-1',
 		employeeId: 9,
+		externalUserId: null,
+		memberKind: 'employee',
+		vendorName: null,
 		startMs: Date.parse('2026-11-26T10:00:00+05:30'),
 		endMs: Date.parse('2026-11-26T11:30:00+05:30'),
 		quantity: '2',
@@ -126,6 +131,17 @@ beforeEach(() => {
 	mocks.getLinkedEmployee.mockResolvedValue({
 		employeeId: 9,
 		employeeName: 'Employee Forty Two',
+	});
+	mocks.resolveWorkPeriodWorker.mockImplementation(async (db, userId) => {
+		const employee = await mocks.getLinkedEmployee(db, userId);
+		return employee
+			? {
+					kind: 'employee',
+					employeeId: employee.employeeId,
+					name: employee.employeeName,
+					active: true,
+				}
+			: null;
 	});
 	mocks.listCurrentProjectIds.mockResolvedValue(new Set([7]));
 	mocks.listManagerAssignments.mockResolvedValue({
@@ -1293,6 +1309,52 @@ describe('work periods route mutations', () => {
 		expect(mocks.createWorkPeriod).not.toHaveBeenCalled();
 	});
 
+	it.each(['POST', 'PUT', 'DELETE'] as const)(
+		'refuses an inactive internal Employee on self %s',
+		async (method) => {
+			mocks.resolveWorkPeriodWorker.mockResolvedValue({
+				kind: 'employee',
+				employeeId: 9,
+				name: 'Employee Forty Two',
+				active: false,
+			});
+			const body =
+				method === 'POST'
+					? {
+							projectId: 7,
+							disciplineId: 'discipline-1',
+							activityId: 'activity-1',
+							subActivityId: null,
+							start: '2026-11-26T10:00',
+							end: '2026-11-26T11:00',
+							remarks: 'Reviewed the drawing.',
+						}
+					: method === 'PUT'
+						? {
+								id: 'period-1',
+								projectId: 7,
+								start: '2026-11-26T10:00',
+								end: '2026-11-26T11:00',
+								remarks: 'Reviewed the drawing.',
+							}
+						: { id: 'period-1', projectId: 7 };
+			const response = await (
+				method === 'POST' ? POST : method === 'PUT' ? PUT : DELETE
+			)(request(method, body));
+
+			expect(response.status).toBe(403);
+			expect(await response.json()).toMatchObject({
+				success: false,
+				code: 'EMPLOYEE_LINK_REQUIRED',
+				error:
+					'Your User Account is not linked to an active Employee. Contact an administrator.',
+			});
+			expect(mocks.createWorkPeriod).not.toHaveBeenCalled();
+			expect(mocks.updateWorkPeriodCommand).not.toHaveBeenCalled();
+			expect(mocks.deleteWorkPeriodCommand).not.toHaveBeenCalled();
+		}
+	);
+
 	it('requires the direct Employee link for self mutations', async () => {
 		mocks.getLinkedEmployee.mockResolvedValue(null);
 
@@ -1994,5 +2056,582 @@ describe('work periods route mutations', () => {
 		const body = await response.json();
 		expect(body.error).toBe('Failed to delete Work Period');
 		expect(body.details).toBeUndefined();
+	});
+});
+
+describe('work periods route External Team Member self reads', () => {
+	const externalActor = { id: 55, email: 'external@example.com' };
+	const externalWorker = {
+		kind: 'external' as const,
+		externalUserId: 55,
+		vendorId: 3,
+		vendorName: 'Acme Staffing',
+		name: 'External Worker',
+		active: true,
+	};
+
+	function useExternal(overrides: Record<string, unknown> = {}) {
+		mocks.getCurrentUser.mockResolvedValue(externalActor);
+		mocks.resolveWorkPeriodWorker.mockResolvedValue({
+			...externalWorker,
+			...overrides,
+		});
+	}
+
+	it('reads the signed-in External Team Member week by external user id', async () => {
+		useExternal();
+		mocks.readWorkPeriods.mockResolvedValue([
+			period({
+				employeeId: null,
+				externalUserId: 55,
+				memberKind: 'external',
+				vendorName: 'Acme Staffing',
+				userId: 55,
+				employeeName: 'External Worker',
+			}),
+		]);
+
+		const response = await GET(request('GET'));
+
+		expect(response.status).toBe(200);
+		const scope = mocks.readWorkPeriods.mock.calls[0][1];
+		expect(scope).toMatchObject({ externalUserId: 55 });
+		expect(scope).not.toHaveProperty('employeeId');
+		expect(await response.json()).toMatchObject({
+			data: {
+				canLog: true,
+				readOnly: false,
+				periods: [
+					{
+						id: 'period-1',
+						employeeId: null,
+						externalUserId: 55,
+						memberKind: 'external',
+						vendorName: 'Acme Staffing',
+						editable: true,
+						deletable: true,
+					},
+				],
+			},
+		});
+	});
+
+	it('keeps an inactive vendor-linked account read-only', async () => {
+		useExternal({ active: false });
+		mocks.readWorkPeriods.mockResolvedValue([
+			period({
+				employeeId: null,
+				externalUserId: 55,
+				memberKind: 'external',
+				vendorName: 'Acme Staffing',
+				userId: 55,
+			}),
+		]);
+
+		const response = await GET(request('GET'));
+
+		expect(response.status).toBe(200);
+		expect(mocks.readWorkPeriods).toHaveBeenCalledWith(expect.anything(), {
+			externalUserId: 55,
+			weekStart: Date.parse('2026-11-23T00:00:00+05:30'),
+			weekEnd: Date.parse('2026-11-30T00:00:00+05:30'),
+		});
+		expect(await response.json()).toMatchObject({
+			data: {
+				canLog: false,
+				periods: [{ editable: false, deletable: false }],
+			},
+		});
+	});
+
+	it('returns the External identity and readings for own history', async () => {
+		useExternal();
+		mocks.readDashboardHistory.mockResolvedValue({
+			rows: [],
+			totalCount: 4,
+			totalManhours: 6,
+			totalQuantity: 1,
+			statusOptions: ['Completed'],
+			nextOffset: null,
+		});
+
+		const response = await GET(
+			request('GET', undefined, 'http://localhost/api/work-periods?history=1')
+		);
+
+		expect(response.status).toBe(200);
+		expect(mocks.readDashboardHistory.mock.calls[0][1]).toMatchObject({
+			userId: 55,
+			employeeId: null,
+			externalUserId: 55,
+			memberKind: 'external',
+			vendorName: 'Acme Staffing',
+			canLog: true,
+			revisionActor: externalActor,
+		});
+		expect(await response.json()).toMatchObject({
+			data: {
+				canLog: true,
+				readOnly: false,
+				noTeam: false,
+				workerKind: 'external',
+				workerName: 'External Worker',
+				vendorName: 'Acme Staffing',
+				totalCount: 4,
+			},
+		});
+	});
+
+	it('reports noTeam when the signed-in account is on no current Project Team', async () => {
+		useExternal();
+		mocks.listCurrentProjectIds.mockResolvedValue(new Set<number>());
+		mocks.readDashboardHistory.mockResolvedValue({
+			rows: [],
+			totalCount: 0,
+			totalManhours: 0,
+			totalQuantity: 0,
+			statusOptions: [],
+			nextOffset: null,
+		});
+
+		const response = await GET(
+			request('GET', undefined, 'http://localhost/api/work-periods?history=1')
+		);
+
+		expect(response.status).toBe(200);
+		expect(await response.json()).toMatchObject({
+			data: { canLog: false, noTeam: true, workerKind: 'external' },
+		});
+	});
+
+	it('keeps an inactive internal Employee’s history readable but not loggable', async () => {
+		mocks.resolveWorkPeriodWorker.mockResolvedValue({
+			kind: 'employee',
+			employeeId: 9,
+			name: 'Employee Forty Two',
+			active: false,
+		});
+		mocks.readDashboardHistory.mockResolvedValue({
+			rows: [],
+			totalCount: 1,
+			totalManhours: 1,
+			totalQuantity: 0,
+			statusOptions: [],
+			nextOffset: null,
+		});
+
+		const response = await GET(
+			request('GET', undefined, 'http://localhost/api/work-periods?history=1')
+		);
+
+		expect(response.status).toBe(200);
+		expect(mocks.readDashboardHistory.mock.calls[0][1]).toMatchObject({
+			userId: 42,
+			employeeId: 9,
+			canLog: false,
+		});
+		expect(await response.json()).toMatchObject({
+			data: {
+				canLog: false,
+				readOnly: false,
+				workerKind: 'employee',
+				totalCount: 1,
+			},
+		});
+	});
+
+	it('keeps an inactive account’s recorded history readable but not loggable', async () => {
+		useExternal({ active: false });
+		mocks.readDashboardHistory.mockResolvedValue({
+			rows: [],
+			totalCount: 1,
+			totalManhours: 1,
+			totalQuantity: 0,
+			statusOptions: [],
+			nextOffset: null,
+		});
+
+		const response = await GET(
+			request('GET', undefined, 'http://localhost/api/work-periods?history=1')
+		);
+
+		expect(response.status).toBe(200);
+		expect(mocks.readDashboardHistory.mock.calls[0][1]).toMatchObject({
+			userId: 55,
+			employeeId: null,
+			externalUserId: 55,
+			canLog: false,
+		});
+		expect(await response.json()).toMatchObject({
+			data: {
+				canLog: false,
+				readOnly: false,
+				workerKind: 'external',
+				totalCount: 1,
+			},
+		});
+	});
+
+	it('serves an admin the selected External Team Member history read-only', async () => {
+		mocks.getCurrentUser.mockResolvedValue({
+			...actor,
+			role: { code: 'admin' },
+		});
+		mocks.resolveWorkPeriodWorker.mockResolvedValue({
+			...externalWorker,
+			externalUserId: 99,
+			name: 'Selected External',
+		});
+		mocks.readDashboardHistory.mockResolvedValue({
+			rows: [],
+			totalCount: 1,
+			totalManhours: 1,
+			totalQuantity: 0,
+			statusOptions: [],
+			nextOffset: null,
+		});
+
+		const response = await GET(
+			request(
+				'GET',
+				undefined,
+				'http://localhost/api/work-periods?history=1&userId=99'
+			)
+		);
+
+		expect(response.status).toBe(200);
+		expect(mocks.readDashboardHistory.mock.calls[0][1]).toMatchObject({
+			userId: 99,
+			employeeId: null,
+			externalUserId: 99,
+			memberKind: 'external',
+			vendorName: 'Acme Staffing',
+			canLog: false,
+			revisionActor: null,
+		});
+		expect(await response.json()).toMatchObject({
+			data: {
+				canLog: false,
+				readOnly: true,
+				workerKind: 'external',
+				workerName: 'Selected External',
+				vendorName: 'Acme Staffing',
+			},
+		});
+	});
+
+	it('reports a missing worker identity as noTeam when no team exists', async () => {
+		mocks.getCurrentUser.mockResolvedValue({
+			id: 61,
+			email: 'unlinked@example.com',
+		});
+		mocks.getLinkedEmployee.mockResolvedValue(null);
+		mocks.resolveWorkPeriodWorker.mockResolvedValue(null);
+		mocks.listCurrentProjectIds.mockResolvedValue(new Set<number>());
+		mocks.readDashboardHistory.mockResolvedValue({
+			rows: [],
+			totalCount: 0,
+			totalManhours: 0,
+			totalQuantity: 0,
+			statusOptions: [],
+			nextOffset: null,
+		});
+
+		const response = await GET(
+			request('GET', undefined, 'http://localhost/api/work-periods?history=1')
+		);
+
+		expect(response.status).toBe(200);
+		expect(mocks.readDashboardHistory.mock.calls[0][1]).toMatchObject({
+			userId: 61,
+			employeeId: null,
+			externalUserId: null,
+			canLog: false,
+		});
+		expect(await response.json()).toMatchObject({
+			data: {
+				canLog: false,
+				noTeam: true,
+				workerKind: null,
+				workerName: null,
+				vendorName: null,
+			},
+		});
+	});
+});
+
+describe('work periods route External Team Member self writes', () => {
+	const externalActor = { id: 55, email: 'external@example.com' };
+	const externalWorker = {
+		kind: 'external' as const,
+		externalUserId: 55,
+		vendorId: 3,
+		vendorName: 'Acme Staffing',
+		name: 'External Worker',
+		active: true,
+	};
+
+	beforeEach(() => {
+		mocks.getCurrentUser.mockResolvedValue(externalActor);
+		mocks.resolveWorkPeriodWorker.mockResolvedValue(externalWorker);
+		mocks.requireProjectAccess.mockResolvedValue({
+			...access(),
+			user: externalActor,
+			project: {
+				...project,
+				project_team: JSON.stringify([{ user_id: 55 }]),
+			},
+		});
+	});
+
+	it('creates a self Work Period for the active External Team Member identity', async () => {
+		const response = await POST(
+			request('POST', {
+				projectId: 7,
+				disciplineId: 'discipline-1',
+				activityId: 'activity-1',
+				subActivityId: null,
+				start: '2026-11-26T10:00',
+				end: '2026-11-26T11:00',
+				remarks: 'Reviewed the drawing.',
+			})
+		);
+
+		expect(response.status).toBe(200);
+		expect(mocks.requireProjectAccess).toHaveBeenCalledWith(
+			expect.anything(),
+			7,
+			expect.objectContaining({ allowExternalParticipation: true })
+		);
+		const options = mocks.createWorkPeriod.mock.calls[0][0];
+		expect(options).toMatchObject({
+			manager: false,
+			externalUserId: 55,
+			actor: externalActor,
+		});
+		expect(options).not.toHaveProperty('employeeId');
+		expect(mocks.resolveWorkPeriodWorker).toHaveBeenCalledWith(db, 55, {
+			includeInactive: true,
+		});
+	});
+
+	it.each(['POST', 'PUT'] as const)(
+		'refuses a disabled vendor-linked account on self %s',
+		async (method) => {
+			mocks.resolveWorkPeriodWorker.mockResolvedValue({
+				...externalWorker,
+				active: false,
+			});
+
+			const response = await (method === 'POST' ? POST : PUT)(
+				request(method, {
+					id: 'period-1',
+					projectId: 7,
+					disciplineId: 'discipline-1',
+					activityId: 'activity-1',
+					subActivityId: null,
+					start: '2026-11-20T10:00',
+					end: '2026-11-20T11:00',
+					remarks: 'Reviewed the drawing.',
+				})
+			);
+
+			expect(response.status).toBe(403);
+			expect(await response.json()).toMatchObject({
+				success: false,
+				code: 'EXTERNAL_ACCOUNT_REQUIRED',
+				error:
+					'Your User Account must be an active vendor-linked account. Contact an administrator.',
+			});
+			expect(mocks.createWorkPeriod).not.toHaveBeenCalled();
+			expect(mocks.updateWorkPeriodCommand).not.toHaveBeenCalled();
+		}
+	);
+
+	it('updates and deletes by the External Team Member identity', async () => {
+		const updated = await PUT(
+			request('PUT', {
+				id: 'period-1',
+				projectId: 7,
+				start: '2026-11-26T10:00',
+				end: '2026-11-26T11:00',
+				remarks: 'Finished the drawing.',
+			})
+		);
+		const deleted = await DELETE(
+			request('DELETE', { id: 'period-1', projectId: 7 })
+		);
+
+		expect(updated.status).toBe(200);
+		expect(deleted.status).toBe(200);
+		const updateOptions = mocks.updateWorkPeriodCommand.mock.calls[0][0];
+		expect(updateOptions).toMatchObject({
+			manager: false,
+			externalUserId: 55,
+		});
+		expect(updateOptions).not.toHaveProperty('employeeId');
+		const deleteOptions = mocks.deleteWorkPeriodCommand.mock.calls[0][0];
+		expect(deleteOptions).toMatchObject({
+			manager: false,
+			externalUserId: 55,
+		});
+		expect(deleteOptions).not.toHaveProperty('employeeId');
+	});
+
+	it('refuses a disabled vendor-linked account on self delete', async () => {
+		mocks.resolveWorkPeriodWorker.mockResolvedValue({
+			...externalWorker,
+			active: false,
+		});
+
+		const response = await DELETE(
+			request('DELETE', { id: 'period-1', projectId: 7 })
+		);
+
+		expect(response.status).toBe(403);
+		expect(await response.json()).toMatchObject({
+			code: 'EXTERNAL_ACCOUNT_REQUIRED',
+		});
+		expect(mocks.deleteWorkPeriodCommand).not.toHaveBeenCalled();
+	});
+
+	it.each(['PUT', 'DELETE'] as const)(
+		'allows External Team Member legacy %s on activity participation',
+		async (method) => {
+			const response = await (method === 'PUT' ? PUT : DELETE)(
+				request(method, {
+					kind: 'legacy',
+					projectId: 7,
+					assignmentId: 'assignment-1',
+					entryIndex: 0,
+					revision: 'b'.repeat(64),
+					...(method === 'PUT'
+						? { date: '2026-11-20', hours: 2, qty_done: 0 }
+						: {}),
+				})
+			);
+
+			expect(response.status).toBe(200);
+			expect(mocks.requireProjectAccess).toHaveBeenCalledWith(
+				expect.anything(),
+				7,
+				expect.objectContaining({ allowExternalParticipation: true })
+			);
+			expect(mocks.resolveWorkPeriodWorker).not.toHaveBeenCalled();
+			const command =
+				method === 'PUT'
+					? mocks.updateLegacyDailyEntry
+					: mocks.deleteLegacyDailyEntry;
+			expect(command).toHaveBeenCalledTimes(1);
+		}
+	);
+});
+
+describe('work periods route manager External Team Member scope', () => {
+	const externalPeriod = period({
+		id: 'external-period',
+		assignmentId: 'assignment-ext',
+		employeeId: null,
+		externalUserId: 55,
+		memberKind: 'external',
+		vendorName: 'Acme Staffing',
+		userId: 55,
+		employeeName: 'External Worker',
+	});
+
+	it('exposes External assignments and correction ownership in the manager week', async () => {
+		mocks.requireProjectAccess.mockResolvedValue(access(true));
+		mocks.listManagerAssignments.mockResolvedValue({
+			assignments: [
+				{
+					id: 'assignment-ext',
+					employeeName: 'External Worker',
+					memberKind: 'external',
+					employeeId: null,
+					externalUserId: 55,
+					vendorId: 3,
+					vendorName: 'Acme Staffing',
+					activityName: 'Design',
+					subActivityName: null,
+				},
+			],
+			correctionEmployeeIds: new Map(),
+			correctionExternalUserIds: new Map([['assignment-ext', 55]]),
+		});
+		mocks.readWorkPeriods.mockResolvedValue([
+			externalPeriod,
+			period({
+				id: 'mismatched-external',
+				assignmentId: 'assignment-ext',
+				employeeId: null,
+				externalUserId: 56,
+				memberKind: 'external',
+				vendorName: 'Acme Staffing',
+				userId: 56,
+			}),
+		]);
+
+		const response = await GET(
+			request(
+				'GET',
+				undefined,
+				'http://localhost/api/work-periods?projectId=7&week=2026-11-23'
+			)
+		);
+
+		expect(response.status).toBe(200);
+		expect(await response.json()).toMatchObject({
+			data: {
+				assignments: [
+					{
+						id: 'assignment-ext',
+						employeeName: 'External Worker',
+						memberKind: 'external',
+						vendorName: 'Acme Staffing',
+					},
+				],
+				periods: [
+					{
+						id: 'external-period',
+						employeeId: null,
+						externalUserId: 55,
+						memberKind: 'external',
+						vendorName: 'Acme Staffing',
+						editable: true,
+					},
+					{ id: 'mismatched-external', editable: false },
+				],
+			},
+		});
+		expect(mocks.requireProjectAccess.mock.calls[0][2]).not.toHaveProperty(
+			'allowExternalParticipation'
+		);
+	});
+
+	it('records a manager Work Period by assignment without a worker override', async () => {
+		mocks.requireProjectAccess.mockResolvedValue(access(true));
+
+		const response = await POST(
+			request('POST', {
+				manager: true,
+				projectId: 7,
+				assignmentId: 'assignment-ext',
+				start: '2026-11-20T10:00',
+				end: '2026-11-20T11:00',
+			})
+		);
+
+		expect(response.status).toBe(200);
+		expect(mocks.resolveWorkPeriodWorker).not.toHaveBeenCalled();
+		expect(mocks.requireProjectAccess.mock.calls[0][2]).not.toHaveProperty(
+			'allowExternalParticipation'
+		);
+		const options = mocks.createWorkPeriod.mock.calls[0][0];
+		expect(options).toMatchObject({
+			manager: true,
+			assignmentId: 'assignment-ext',
+		});
+		expect(options).not.toHaveProperty('employeeId');
+		expect(options).not.toHaveProperty('externalUserId');
 	});
 });

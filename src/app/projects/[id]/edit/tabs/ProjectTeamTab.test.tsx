@@ -162,4 +162,147 @@ describe('ProjectTeamTab', () => {
 			'Name a replacement lead'
 		);
 	});
+
+	it('shows External Team Members with their vendor name and without lead authority', () => {
+		render(
+			<ProjectTeamTab
+				{...baseProps({
+					projectTeamMembers: [
+						...TEAM,
+						{
+							id: 45,
+							member_kind: 'external',
+							user_id: 45,
+							employee_id: null,
+							vendor_id: 8,
+							vendor_name: 'Sam External',
+							name: 'Sam Worker',
+							email: 'sam@vendor.test',
+							department: 'Site',
+							position: 'QA',
+							role: 'Team Member',
+						},
+					],
+				})}
+			/>
+		);
+
+		const row = screen
+			.getByRole('button', { name: /Remove Sam Worker from team/i })
+			.closest('tr');
+		expect(within(row).getByText('External')).toBeInTheDocument();
+		expect(within(row).getByText('Sam External')).toBeInTheDocument();
+		expect(within(row).getByText('Sam Worker')).toBeInTheDocument();
+		expect(row).toHaveTextContent('-');
+
+		const role = screen.getByLabelText('Project role for Sam Worker');
+		expect(role).toHaveValue('Team Member');
+		expect(
+			within(role).queryByRole('option', { name: 'Project Lead' })
+		).not.toBeInTheDocument();
+		expect(
+			within(role).queryByRole('option', { name: 'Designer' })
+		).not.toBeInTheDocument();
+		expect(within(role).getAllByRole('option')).toHaveLength(1);
+	});
+
+	it('labels active vendor-linked candidates as External with the vendor name', async () => {
+		const user = userEvent.setup();
+		const addTeamMember = vi.fn();
+		render(
+			<ProjectTeamTab
+				{...baseProps({
+					addTeamMember,
+					availableUsers: [
+						{
+							id: 46,
+							account_type: 'vendor',
+							vendor_id: 9,
+							vendor_name: 'Nova Services',
+							full_name: 'Nova Person',
+							email: 'nova@vendor.test',
+						},
+					],
+				})}
+			/>
+		);
+
+		await user.click(screen.getByRole('button', { name: /Search users/i }));
+		const option = screen.getByRole('button', {
+			name: 'External — Nova Person (Nova Services)',
+		});
+		await user.click(option);
+
+		expect(addTeamMember).toHaveBeenCalledWith(
+			expect.objectContaining({
+				id: 46,
+				account_type: 'vendor',
+				vendor_id: 9,
+				vendor_name: 'Nova Services',
+			})
+		);
+	});
+
+	it('does not offer an External Team Member as a replacement lead', () => {
+		render(
+			<ProjectTeamTab
+				{...baseProps({
+					projectTeamMembers: [
+						...TEAM,
+						{
+							id: 47,
+							member_kind: 'external',
+							user_id: 47,
+							employee_id: null,
+							vendor_id: 8,
+							vendor_name: 'Sam External',
+							name: 'Sam Worker',
+							role: 'Team Member',
+						},
+					],
+					leadReplacement: {
+						operation: 'remove_member',
+						memberId: 43,
+						role: null,
+						error: '',
+					},
+				})}
+			/>
+		);
+
+		const options = within(screen.getByLabelText(/Replacement lead/i))
+			.getAllByRole('option')
+			.map((option) => option.textContent);
+		expect(options.some((text) => text?.includes('Member Person'))).toBe(true);
+		expect(options.some((text) => text?.includes('Sam Worker'))).toBe(false);
+	});
+
+	it('removes an External Team Member by account identity', async () => {
+		const user = userEvent.setup();
+		const removeTeamMember = vi.fn();
+		render(
+			<ProjectTeamTab
+				{...baseProps({
+					removeTeamMember,
+					projectTeamMembers: [
+						{
+							id: 48,
+							member_kind: 'external',
+							user_id: 48,
+							employee_id: null,
+							vendor_id: 8,
+							vendor_name: 'Sam External',
+							name: 'Sam Worker',
+							role: 'Team Member',
+						},
+					],
+				})}
+			/>
+		);
+
+		await user.click(
+			screen.getByRole('button', { name: /Remove Sam Worker from team/i })
+		);
+		expect(removeTeamMember).toHaveBeenCalledWith(48);
+	});
 });

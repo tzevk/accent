@@ -59,6 +59,18 @@ function denyAccess() {
 	});
 }
 
+function externalRights() {
+	return {
+		canOpen: false,
+		isMember: false,
+		isExternalTeamMember: true,
+		canParticipate: true,
+		isLead: false,
+		canAssignActivity: false,
+		sections: { project_activity: { read: false, edit: false } },
+	};
+}
+
 function params() {
 	return { params: Promise.resolve({ id: 'PRJ-10' }) };
 }
@@ -113,6 +125,18 @@ describe('GET /api/projects/[id]/activities', () => {
 
 	it('returns the access denial for a scope that does not cover the project', async () => {
 		denyAccess();
+
+		const response = await GET(
+			new Request('http://localhost/api/projects/10/activities'),
+			params()
+		);
+
+		expect(response.status).toBe(403);
+		expect(mockExecute).not.toHaveBeenCalled();
+	});
+
+	it('denies an External Team Member activity reads', async () => {
+		grantAccess(externalRights());
 
 		const response = await GET(
 			new Request('http://localhost/api/projects/10/activities'),
@@ -207,5 +231,34 @@ describe('project activity writes require project_activity edit', () => {
 		const response = await POST(postRequest(), params());
 
 		expect(response.status).toBe(403);
+	});
+
+	it('denies an External Team Member activity writes', async () => {
+		grantAccess(externalRights());
+
+		const post = await POST(postRequest(), params());
+		const put = await PUT(
+			new Request('http://localhost/api/projects/10/activities', {
+				method: 'PUT',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ activity_record_id: 'a1' }),
+			}),
+			params()
+		);
+		const removed = await DELETE(
+			new Request(
+				'http://localhost/api/projects/10/activities?activity_record_id=a1'
+			),
+			params()
+		);
+
+		expect(post.status).toBe(403);
+		expect(put.status).toBe(403);
+		expect(removed.status).toBe(403);
+		expect(
+			mockExecute.mock.calls.some(([sql]) =>
+				/^(INSERT|UPDATE|DELETE)\b/.test(String(sql).trim())
+			)
+		).toBe(false);
 	});
 });

@@ -10,8 +10,19 @@ import {
 	ClockIcon,
 } from '@heroicons/react/24/outline';
 import { fetchJSON, parseJSONSafe } from '@/utils/http';
+import { isExternalTeamMemberRecord } from '@/utils/project-access';
 
 const ASSIGNEE_NOT_PROJECT_MEMBER = 'ASSIGNEE_NOT_PROJECT_MEMBER';
+
+function userName(user) {
+	return (
+		user?.full_name ||
+		user?.employee_name ||
+		user?.username ||
+		user?.email ||
+		'this person'
+	);
+}
 
 export default function ActivityAssignmentModal({
 	isOpen,
@@ -103,19 +114,51 @@ export default function ActivityAssignmentModal({
 		}
 	};
 
+	const vendorNameFor = (user) =>
+		user?.vendor_name ||
+		(user?.vendor_id ? `Vendor ${user.vendor_id}` : 'Vendor');
+
+	const userOptionLabel = (user) =>
+		isExternalTeamMemberRecord(user)
+			? `External — ${userName(user)} (${vendorNameFor(user)})`
+			: userName(user);
+
 	const addAssigneeToTeam = async (user) => {
+		const external = isExternalTeamMemberRecord(user);
+		const member = external
+			? {
+					member_kind: 'external',
+					user_id: user.id,
+					id: user.id,
+					vendor_id: user.vendor_id ?? null,
+					vendor_name: vendorNameFor(user),
+					name: userName(user),
+					email: user.email || '',
+					department: user.department || user.employee_department || '',
+					position:
+						user.position || user.employee_position || user.role_name || '',
+					account_type: 'vendor',
+					employee_id: null,
+					role: 'Team Member',
+				}
+			: {
+					member_kind: 'employee',
+					user_id: user.id,
+					id: user.id,
+					employee_id: user.employee_id ?? null,
+					employee_pk: user.employee_id ?? null,
+					employee_code: user.employee_code ?? null,
+					account_type: user.account_type || 'employee',
+					name: userName(user),
+					email: user.email || '',
+					role: 'Team Member',
+				};
 		const res = await fetch(`/api/projects/${projectId}/team`, {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify({
 				operation: 'add_member',
-				member: {
-					user_id: user.id,
-					id: user.id,
-					name: user.full_name || user.username || '',
-					email: user.email || '',
-					role: 'Team Member',
-				},
+				member,
 			}),
 		});
 		const result = await parseJSONSafe(res);
@@ -153,13 +196,18 @@ export default function ActivityAssignmentModal({
 				const user = users.find(
 					(candidate) => String(candidate.id) === String(assignment.user_id)
 				);
-				const name = user?.full_name || user?.username || 'this person';
+				const name = user ? userName(user) : 'this person';
+				const external = isExternalTeamMemberRecord(user);
 				const shouldAdd = window.confirm(
-					`${result.error}\n\nAdd ${name} to the Project Team now and retry this assignment?`
+					external
+						? `Add ${name} as an External Team Member and retry this assignment?`
+						: `${result.error}\n\nAdd ${name} to the Project Team now and retry this assignment?`
 				);
 				if (!shouldAdd) {
 					alert(
-						`No assignment was created. Add ${name} to the Project Team first, then assign the activity again.`
+						external
+							? `No assignment was created. Add ${name} as an External Team Member first, then assign the activity again.`
+							: `No assignment was created. Add ${name} to the Project Team first, then assign the activity again.`
 					);
 					return;
 				}
@@ -224,8 +272,8 @@ export default function ActivityAssignmentModal({
 	};
 
 	const getUserName = (userId) => {
-		const user = users.find((u) => u.id === userId);
-		return user ? user.full_name || user.username : 'Unknown';
+		const user = users.find((u) => String(u.id) === String(userId));
+		return user ? userOptionLabel(user) : 'Unknown';
 	};
 
 	const getPriorityBadge = (priority) => {
@@ -295,10 +343,14 @@ export default function ActivityAssignmentModal({
 											</h3>
 											<div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
 												<div>
-													<label className="block text-xs font-medium text-gray-700 mb-1">
+													<label
+														htmlFor="activity-assignment-team-member"
+														className="block text-xs font-medium text-gray-700 mb-1"
+													>
 														Team Member *
 													</label>
 													<select
+														id="activity-assignment-team-member"
 														value={newAssignment.user_id}
 														onChange={(e) =>
 															setNewAssignment({
@@ -311,17 +363,21 @@ export default function ActivityAssignmentModal({
 														<option value="">Select team member</option>
 														{users.map((user) => (
 															<option key={user.id} value={user.id}>
-																{user.full_name || user.username}
+																{userOptionLabel(user)}
 															</option>
 														))}
 													</select>
 												</div>
 
 												<div>
-													<label className="block text-xs font-medium text-gray-700 mb-1">
+													<label
+														htmlFor="activity-assignment-discipline"
+														className="block text-xs font-medium text-gray-700 mb-1"
+													>
 														Discipline *
 													</label>
 													<select
+														id="activity-assignment-discipline"
 														value={selectedDisciplineId}
 														onChange={(e) => {
 															setSelectedDisciplineId(e.target.value);
@@ -346,10 +402,14 @@ export default function ActivityAssignmentModal({
 												</div>
 
 												<div>
-													<label className="block text-xs font-medium text-gray-700 mb-1">
+													<label
+														htmlFor="activity-assignment-activity"
+														className="block text-xs font-medium text-gray-700 mb-1"
+													>
 														Activity *
 													</label>
 													<select
+														id="activity-assignment-activity"
 														value={newAssignment.activity_id}
 														onChange={(e) => {
 															const selected = availableActivities.find(
@@ -490,7 +550,7 @@ export default function ActivityAssignmentModal({
 															<div className="bg-purple-50 px-4 py-2 border-b border-purple-100">
 																<h4 className="text-sm font-semibold text-[#7F2487] flex items-center gap-2">
 																	<UserIcon className="h-4 w-4" />
-																	{getUserName(parseInt(userId))}
+																	{getUserName(userId)}
 																	<span className="text-xs font-normal text-gray-600">
 																		({userAssignments.length}{' '}
 																		{userAssignments.length === 1

@@ -133,7 +133,7 @@ export const FULL_SUITE_GROUPS: readonly E2EGroupDefinition[] = [
 		specs: [
 			{
 				file: 'e2e/specs/work-period-contention.spec.ts',
-				plannedLogins: 3,
+				plannedLogins: 4,
 			},
 		],
 	},
@@ -283,8 +283,16 @@ export const FULL_SUITE_GROUPS: readonly E2EGroupDefinition[] = [
 			},
 		],
 	},
+	// The External Team Member journey owns its Vendor, vendor-linked account,
+	// Project, internal Employee and reporting user. Its three real browser
+	// sign-ins stay within the four-login per-group budget.
+	{
+		name: 'external-team-members',
+		specs: [
+			{ file: 'e2e/specs/external-team-members.spec.ts', plannedLogins: 3 },
+		],
+	},
 ];
-
 /** Playwright's default spec/test file suffixes, limited to the specs tree. */
 const SPEC_FILE_PATTERN = /\.(?:spec|test)\.[cm]?[jt]sx?$/;
 const GROUP_NAME_PATTERN = /^[a-z0-9][a-z0-9-]*$/;

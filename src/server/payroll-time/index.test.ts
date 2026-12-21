@@ -4,7 +4,7 @@ import type {
 	TsDay,
 	TsProject,
 } from '@/app/reports/timesheet-report/data-source';
-import { buildPayrollTimeReview } from './index';
+import { buildPayrollTimeReview, PayrollTimeError } from './index';
 
 function day(overrides: Partial<TsDay> & { date: string }): TsDay {
 	return {
@@ -92,6 +92,31 @@ const employed = {
 };
 
 describe('buildPayrollTimeReview', () => {
+	it('refuses an External Team Member timesheet from Employee payroll time', () => {
+		const externalTimesheet: TimesheetData = {
+			...timesheet({
+				days: [day({ date: '2026-03-02', hours: 8 })],
+				projects: [project('P-1', { '2026-03-02': 8 })],
+			}),
+			subject_kind: 'external',
+			external: {
+				user_id: 51,
+				name: 'Vendor Worker',
+				vendor_id: 9,
+				vendor_name: 'Vendor Co',
+			},
+			employee: null,
+		};
+
+		expect(() =>
+			buildPayrollTimeReview({
+				timesheet: externalTimesheet,
+				employment: employed,
+				confirmationsByDate: {},
+			})
+		).toThrow(PayrollTimeError);
+	});
+
 	it('sums project minutes across projects and keeps per-project evidence', () => {
 		const review = buildPayrollTimeReview({
 			timesheet: timesheet({

@@ -258,7 +258,7 @@ Net available working hours for an Employee in a period — 8h per working day (
 _Avoid_: Expected hours, Standard hours (ambiguous), Bandwidth
 
 **Work Period**:
-One continuous interval an Employee works against a Project Activity assignment, stored as one canonical `work_periods` row with authoritative IST Start and End instants. Duration is derived, not entered. A Work Period can cross midnight or a week boundary, stays one editable record, and contributes only each date's or week's elapsed share to Logged Hours. It is not an estimate, an Attendance Record, a Work Session, or approval of Payable Hours (ADR-0038).
+One continuous interval an Employee or External Team Member works against a Project Activity assignment, stored as one canonical `work_periods` row with authoritative IST Start and End instants. Duration is derived, not entered. A Work Period can cross midnight or a week boundary, stays one editable record, and contributes only each date's or week's elapsed share to Logged Hours. It is not an estimate, an Attendance Record, a Work Session, or approval of Payable Hours (ADR-0038).
 _Avoid_: Work Session, Shift, Daily Activity Entry, Attendance Record
 
 **Daily Activity Entry** (historical):
@@ -270,7 +270,7 @@ The shared read-only daily attribution used by Logged Hours consumers: historica
 _Avoid_: Canonical Work Period, Raw legacy history (when entries are merged)
 
 **Logged Hours**:
-The uncapped sum of hours in Effective Daily Entries for an Employee and period, including overtime. It is actual Project effort used by Timesheet, utilization, billing and Project-cost readers, and, on historical ADR-0010 slips, the payroll numerator (Gross = Hourly Rate × Logged Hours). New hourly slips price reviewed Payable Hours, not raw Logged Hours.
+The uncapped sum of hours in Effective Daily Entries for an Employee or External Team Member and period, including overtime. It is actual Project effort used by Timesheet and Project-effort readers; for Employees it also feeds utilization, billing and Project-cost readers, and, on historical ADR-0010 slips, the payroll numerator (Gross = Hourly Rate × Logged Hours). External Team Member Logged Hours never count toward utilization, billing, Project cost, attendance, or payroll. New hourly slips price reviewed Payable Hours, not raw Logged Hours.
 It is never planned or estimated effort, Attendance Record hours, or Payable Hours approval; correcting a Work Period does not reprice a recorded Payroll Slip.
 _Avoid_: Manhours (ambiguous), Planned hours, Assigned hours, Payable Hours
 
@@ -499,18 +499,25 @@ Time Present (the device-measured span), and a User can hold more than one on a 
 _Avoid_: Session (the login, not the span), Punch (a device event), Shift
 
 **Timesheet**:
-An Employee's month view of worked hours. It uses Project Logged Hours from
-Effective Daily Entries — historical Daily Activity Entries plus Work Period
-slices — and falls back to Attendance Record status hours (`P` = 8h, `HD` = 4h)
-when no Project hours are logged. Worked-hours overtime counts every minute past
+An Employee's or External Team Member's month view of worked hours. It uses
+Project Logged Hours from Effective Daily Entries — historical Daily Activity
+Entries plus Work Period slices — and falls back to Attendance Record status
+hours (`P` = 8h, `HD` = 4h) when no Project hours are logged. An External Team
+Member's Timesheet has no Attendance Record fallback, is pulled from the admin
+Timesheet Report only, and derives its worked days from days with Logged Hours,
+with no absent or leave counts. Worked-hours overtime counts every minute past
 8 (ADR-0006), independently of Payable OT. A Timesheet carries no Punch times;
 Punches feed Time Present and the Attendance Record's times instead.
 _Avoid_: Attendance Record (the daily cell), Logged Hours (the Project effort it
 includes), Payable OT (the paid variant)
 
 **Project Team Member**:
-A person explicitly included in a Project's team. Assignment to a Project Activity alone does not establish team membership.
+A person explicitly included in a Project's team: an Employee or an External Team Member. Internal team membership grants project workspace access; an External Team Member's membership grants activity participation only. Assignment to a Project Activity alone does not establish team membership.
 _Avoid_: Activity assignee, Project Lead (when meaning every team member)
+
+**External Team Member**:
+A person represented by a vendor-linked User Account who is explicitly included in a Project's team and is not an Employee. An External Team Member can be assigned Project Activities and record Work Periods on Projects where they are on the current team, and can be Team Member but never Project Lead. Team membership gives activity participation only, not project workspace access. Their Logged Hours count as Project effort for project views and Timesheet, but never toward utilization, billing, Project cost, attendance, or payroll. They never appear in the Employee Master.
+_Avoid_: Deputation employee, Vendor Employee, Contract employee (when meaning an External Team Member)
 
 **Project Lead**:
 A Project Team Member designated to lead a particular Project. This responsibility belongs to that Project and does not grant authority over other Projects.

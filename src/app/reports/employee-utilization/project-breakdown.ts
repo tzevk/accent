@@ -29,7 +29,7 @@
 
 import { R, add, toNumber } from '@/lib/money';
 import { sumLoggedHoursForMonth } from '@/lib/logged-hours';
-import { resolveLoggedHoursEmployeeId } from '@/lib/logged-hours-source';
+import { resolveLoggedHoursAttribution } from '@/lib/logged-hours-source';
 import { isValidUtilizationMonth } from '@/app/reports/employee-utilization/data-source';
 import { query } from '@/utils/database';
 import { dbNum, dbStr, type DbRow } from './db-values';
@@ -283,9 +283,10 @@ export async function fetchProjectBreakdown(
 	};
 
 	const [assignmentRows] = (await query(
-		`SELECT uaa.employee_id, uaa.daily_entries,
+		`SELECT uaa.employee_id, uaa.daily_entries, uaa.user_id,
 		        uaa.project_id, uaa.activity_name, uaa.discipline_name,
 		        u.employee_id AS user_employee_id,
+		        u.vendor_id AS user_vendor_id,
 		        p.project_id AS resolved_project_id, p.project_code,
 		        p.project_title, p.name AS project_name, p.client_name
 		 FROM logged_activity_assignments uaa
@@ -297,11 +298,17 @@ export async function fetchProjectBreakdown(
 
 	const assignments: BreakdownAssignment[] = [];
 	for (const row of assignmentRows) {
-		const resolvedEmployeeId = resolveLoggedHoursEmployeeId({
+		const attribution = resolveLoggedHoursAttribution({
 			employee_id: dbNum(row, 'employee_id', 0) || null,
 			user_employee_id: dbNum(row, 'user_employee_id', 0) || null,
+			user_id: dbNum(row, 'user_id', 0) || null,
+			user_vendor_id: dbNum(row, 'user_vendor_id', 0) || null,
 		});
-		if (resolvedEmployeeId !== employeeId) continue;
+		if (
+			attribution.kind !== 'employee' ||
+			attribution.employeeId !== employeeId
+		)
+			continue;
 
 		const hours = sumLoggedHoursForMonth([dbStr(row, 'daily_entries')], month);
 		if (hours <= 0) continue;

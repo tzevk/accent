@@ -5,6 +5,7 @@ import {
 	requireProjectAccess,
 } from '@/lib/project-rights';
 import { istDate, shiftIstDate } from '@/lib/work-periods';
+import { resolveLoggedHoursAttribution } from '@/lib/logged-hours-source';
 
 /**
  * GET /api/projects/[id]/work-logs
@@ -45,6 +46,12 @@ export async function GET(request, { params }) {
       SELECT
         uaa.id,
         uaa.user_id,
+        uaa.employee_id,
+        u.full_name,
+        u.email,
+        u.employee_id AS user_employee_id,
+        u.vendor_id AS user_vendor_id,
+        v.vendor_name,
         uaa.activity_name,
         uaa.discipline_name,
         uaa.daily_entries,
@@ -54,11 +61,10 @@ export async function GET(request, { params }) {
         uaa.estimated_hours,
         uaa.actual_hours,
         uaa.qty_assigned,
-        uaa.qty_completed,
-        u.full_name,
-        u.email
+        uaa.qty_completed
       FROM logged_activity_assignments uaa
       LEFT JOIN users u ON uaa.user_id = u.id
+      LEFT JOIN vendors v ON v.id = u.vendor_id AND v.isDelete = 0
       WHERE uaa.project_id = ?
     `;
 		const queryParams = [projectId];
@@ -78,12 +84,25 @@ export async function GET(request, { params }) {
 
 		for (const row of rows) {
 			const uid = row.user_id;
+			const attribution = resolveLoggedHoursAttribution({
+				employee_id: row.employee_id,
+				user_employee_id: row.user_employee_id,
+				user_id: row.user_id,
+				user_vendor_id: row.user_vendor_id,
+			});
+			const isExternal = attribution.kind === 'external';
+			const vendorName = isExternal
+				? row.vendor_name ||
+					(row.user_vendor_id ? `Vendor ${row.user_vendor_id}` : '')
+				: null;
 			if (!userMap[uid]) {
 				userMap[uid] = {
 					user_id: uid,
 					full_name: row.full_name || row.username || `User #${uid}`,
 					username: row.username,
 					email: row.email,
+					member_kind: isExternal ? 'external' : 'employee',
+					vendor_name: vendorName,
 					dates: {},
 					total_logs: 0,
 					total_time_minutes: 0,

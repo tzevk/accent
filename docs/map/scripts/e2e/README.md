@@ -51,9 +51,9 @@ Cleanup calls fixture `cleanup` when exported, stops the server tree, removes th
 
 ## Login budget
 
-`src/proxy.ts` allows ten real login requests per fixed auth window. The harness spends one on the startup probe and CI retries a failed test once. Therefore a group may plan at most four first-attempt browser logins.
+`src/proxy.ts` allows ten real login requests per fixed auth window. The harness spends one on the startup probe and CI retries a failed test once. Therefore a group may plan at most four first-attempt browser logins. The #528 `external-team-members` journey has its own group with three planned logins; `work-period-contention` was raised to four for its External Team Member cases.
 
-The group list is explicit and ordered. Every discovered spec must appear exactly once; a new spec, a stale entry, a duplicate, or an over-budget group fails before startup. Groups are not split across shards. Shard selection alternates direction to spread early and late groups.
+The group list is explicit and ordered. Every discovered spec must appear exactly once; a new spec, a stale entry, a duplicate, or an over-budget group fails before startup. Groups are not split across shards. Shard selection alternates direction to spread early and late groups. The `external-team-members` group owns only `external-team-members.spec.ts` and its fixture seeds; the existing `work-period-contention` group owns the browser-free External Team Member lock checks.
 
 ## Reporting
 

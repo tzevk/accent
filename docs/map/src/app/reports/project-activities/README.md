@@ -4,7 +4,7 @@
 
 ## Purpose
 
-Show one client-facing work-log tree: Project → Discipline → Task → Member. A member carries quantity target, quantity done, planned and actual hours, status, remarks, and dated daily entries. A date range filters member daily entries before rollups; a search and discipline tabs narrow the visible tree. The same tree feeds the PDF and Excel exports.
+Show one client-facing work-log tree: Project → Discipline → Task → Member. A member carries quantity target, quantity done, planned and actual hours, status, remarks, and dated daily entries. Members include External Team Member work from `logged_activity_assignments` keyed by `user_id` even when `employee_id` is null, so project effort is complete. A date range filters member daily entries before rollups; a search and discipline tabs narrow the visible tree. The same tree feeds the PDF and Excel exports.
 
 ## Entry points
 
@@ -20,6 +20,7 @@ Show one client-facing work-log tree: Project → Discipline → Task → Member
 | Area                | Contract                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Server/client split | The page calls `/api/reports/project-activities`; the JSON route, the PDF route, and the Excel route import the server data source and `report-utils`. Templates are server-only.                                                                                                                                                                                                                                                                |
+| Worker boundary     | The server query reads every `logged_activity_assignments` row for the project and maps by `user_id`; there is no Employee-link requirement or attribution filter, so External Team Member rows (including Work Period projections) are included in the tree, rollups, and exports (ADR-0042).                                                                                                                                                   |
 | Date window         | The data source ignores its `FetchOptions` (`void options`). The consumers pass a range to `buildTree`, which filters each member's `daily_entries` through `applyDateRange`.                                                                                                                                                                                                                                                                    |
 | Work Period rule    | A row with `work_period_entries != null` derives quantity from its daily entries and logs hours through `effectiveLoggedHours`. A legacy row keeps stored `qty_completed` unless that is falsy, and uses stored `actual_hours` when present, otherwise the daily-entry hours; see [ADR-0038](../../../../../../docs/adr/0038-timesheets-use-recorded-work-periods.md) and [ADR-0010](../../../../../../docs/adr/0010-hours-logged-pay-basis.md). |
 | Activity merge      | Assignment rows create tasks keyed by `activity_id`. `project_activities` rows add memberless tasks when neither the id nor the task-name/discipline pair already exists.                                                                                                                                                                                                                                                                        |
@@ -44,15 +45,15 @@ Show one client-facing work-log tree: Project → Discipline → Task → Member
 
 ## Files
 
-| File                                                                                            | Role                                                                  |
-| ----------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| [page.tsx](../../../../../../src/app/reports/project-activities/page.tsx)                       | Client tree, filters, KPI cards, expansion controls, export actions   |
-| [report-utils.ts](../../../../../../src/app/reports/project-activities/report-utils.ts)         | API-to-tree transformation, date filtering, rollups, KPIs, formatting |
-| [data-source.ts](../../../../../../src/app/reports/project-activities/data-source.ts)           | Server SQL reads and Work Period/legacy total selection               |
-| [data-source.test.ts](../../../../../../src/app/reports/project-activities/data-source.test.ts) | Pins legacy totals, Work Period overrides, and invalid-entry handling |
-| [client-export.ts](../../../../../../src/app/reports/project-activities/client-export.ts)       | Blob download and filename recovery for both formats                  |
-| [pdf-template.ts](../../../../../../src/app/reports/project-activities/pdf-template.ts)         | Inline-style HTML for the Puppeteer PDF route                         |
-| [excel-template.ts](../../../../../../src/app/reports/project-activities/excel-template.ts)     | Summary, Activities, and Project Rollup workbook sheets               |
+| File                                                                                            | Role                                                                                                  |
+| ----------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| [page.tsx](../../../../../../src/app/reports/project-activities/page.tsx)                       | Client tree, filters, KPI cards, expansion controls, export actions                                   |
+| [report-utils.ts](../../../../../../src/app/reports/project-activities/report-utils.ts)         | API-to-tree transformation, date filtering, rollups, KPIs, formatting                                 |
+| [data-source.ts](../../../../../../src/app/reports/project-activities/data-source.ts)           | Server SQL reads and Work Period/legacy total selection                                               |
+| [data-source.test.ts](../../../../../../src/app/reports/project-activities/data-source.test.ts) | Pins legacy totals, Work Period overrides, invalid-entry handling, and External Team Member inclusion |
+| [client-export.ts](../../../../../../src/app/reports/project-activities/client-export.ts)       | Blob download and filename recovery for both formats                                                  |
+| [pdf-template.ts](../../../../../../src/app/reports/project-activities/pdf-template.ts)         | Inline-style HTML for the Puppeteer PDF route                                                         |
+| [excel-template.ts](../../../../../../src/app/reports/project-activities/excel-template.ts)     | Summary, Activities, and Project Rollup workbook sheets                                               |
 
 ## Related context
 

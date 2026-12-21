@@ -3296,6 +3296,119 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		).toBeVisible();
 		expect(markerLabels()).toEqual([]);
 	});
+
+	it('shows External Team Member identity with the vendor name and logs without an Employee link', async () => {
+		const externalPeriod = {
+			...EDITABLE_PERIOD,
+			id: 'wp-external',
+			employeeId: null,
+			memberKind: 'external',
+			vendorName: 'Acme Staffing',
+			employeeName: 'Neha Singh',
+			remarks: 'External work',
+		};
+		mockHistory(() =>
+			historyPayload(
+				[
+					periodHistoryRow(externalPeriod, {
+						memberKind: 'external',
+						vendorName: 'Acme Staffing',
+					}),
+				],
+				{
+					workerKind: 'external',
+					workerName: 'Neha Singh',
+					vendorName: 'Acme Staffing',
+				}
+			)
+		);
+		renderAssignments();
+
+		expect(await screen.findByText(/External · Acme Staffing/)).toBeVisible();
+		expect(screen.getByText(/Neha Singh/)).toBeVisible();
+		expect(
+			screen.queryByText(/link your User Account to an Employee/)
+		).not.toBeInTheDocument();
+		const row = await rowContaining('External work');
+		expect(
+			within(row).getByRole('button', {
+				name: 'Edit Work Period for Foundation Work',
+			})
+		).toBeEnabled();
+
+		const user = await openAddForm();
+		await chooseAssembly(user);
+		await setEndpoint(user, 'Start Period', '09', '00', 'AM');
+		await setEndpoint(user, 'End Period', '10', '00', 'AM');
+		fireEvent.change(screen.getByLabelText('Activity Description'), {
+			target: { value: 'External assembly' },
+		});
+		await user.click(screen.getByRole('button', { name: 'Save Work Period' }));
+
+		await waitFor(() => {
+			expect(apiPost).toHaveBeenCalledWith(
+				'/api/work-periods',
+				expect.objectContaining({
+					projectId: '1',
+					remarks: 'External assembly',
+				})
+			);
+		});
+		const body = apiPost.mock.calls.at(-1)?.[1];
+		expect(body).not.toHaveProperty('employeeId');
+		expect(body).not.toHaveProperty('userId');
+	});
+
+	it('explains that logging is unavailable when the user is not on any current Project Team', async () => {
+		mockHistory(() =>
+			historyPayload([], {
+				canLog: true,
+				noTeam: true,
+				workerKind: 'external',
+				workerName: 'External Worker',
+				vendorName: 'Acme Staffing',
+			})
+		);
+		renderAssignments();
+
+		expect(
+			await screen.findByText(/not on any current Project Team/i)
+		).toBeVisible();
+		expect(
+			screen.queryByText(/link your User Account to an Employee/)
+		).not.toBeInTheDocument();
+		expect(
+			screen.queryByRole('button', { name: 'Add' })
+		).not.toBeInTheDocument();
+	});
+
+	it('keeps a vendor-linked legacy assignment loggable when the server authorizes external work', async () => {
+		mockHistory(() =>
+			historyPayload(
+				[
+					legacyHistoryRow({
+						entry: {
+							date: YESTERDAY,
+							hours: 2,
+							qty_done: 1,
+							remarks: 'Vendor legacy',
+						},
+						entryIndex: 0,
+					}),
+				],
+				{ canLog: true, workerKind: 'external', vendorName: 'Acme Staffing' }
+			)
+		);
+		renderAssignments();
+
+		const row = await rowContaining('Vendor legacy');
+		expect(screen.getByRole('button', { name: 'Add' })).toBeEnabled();
+		expect(
+			within(row).getByRole('button', {
+				name: 'Edit Daily Activity Entry for Foundation Work',
+			})
+		).toBeEnabled();
+	});
 });
 
 describe('WorkPeriodFields', () => {

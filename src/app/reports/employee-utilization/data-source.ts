@@ -106,7 +106,7 @@ import {
 	sumLoggedHoursForMonth,
 	type LoggedEntry,
 } from '@/lib/logged-hours';
-import { resolveLoggedHoursEmployeeId } from '@/lib/logged-hours-source';
+import { resolveLoggedHoursAttribution } from '@/lib/logged-hours-source';
 import { resolveSalaryCtc } from '@/lib/salary-ctc';
 import { R, add, sub, mul, div, toNumber } from '@/lib/money';
 import {
@@ -1034,10 +1034,21 @@ async function collectUtilizationMonths(): Promise<string[]> {
 	}
 	try {
 		const [asgRows] = (await query(
-			`SELECT daily_entries FROM logged_activity_assignments
-			 WHERE daily_entries IS NOT NULL AND daily_entries NOT IN ('', '[]')`
+			`SELECT uaa.employee_id, uaa.daily_entries, uaa.user_id,
+			        u.employee_id AS user_employee_id,
+			        u.vendor_id AS user_vendor_id
+			 FROM logged_activity_assignments uaa
+			 LEFT JOIN users u ON u.id = uaa.user_id AND u.isDelete = 0
+			 WHERE uaa.daily_entries IS NOT NULL AND uaa.daily_entries NOT IN ('', '[]')`
 		)) as [DbRow[], unknown];
 		for (const row of asgRows) {
+			const attribution = resolveLoggedHoursAttribution({
+				employee_id: dbNum(row, 'employee_id', 0) || null,
+				user_employee_id: dbNum(row, 'user_employee_id', 0) || null,
+				user_id: dbNum(row, 'user_id', 0) || null,
+				user_vendor_id: dbNum(row, 'user_vendor_id', 0) || null,
+			});
+			if (attribution.kind !== 'employee') continue;
 			for (const { date } of parseDailyEntryRecords(row.daily_entries)) {
 				if (date.length >= 7) monthSet.add(date.slice(0, 7));
 			}
@@ -1562,19 +1573,23 @@ async function loadUtilizationSpan(
 	const entriesByEmployee = new Map<number, unknown[]>();
 	try {
 		const [assignmentRows] = (await query(
-			`SELECT uaa.employee_id, uaa.daily_entries,
-			        u.employee_id AS user_employee_id
+			`SELECT uaa.employee_id, uaa.daily_entries, uaa.user_id,
+			        u.employee_id AS user_employee_id,
+			        u.vendor_id AS user_vendor_id
 			 FROM logged_activity_assignments uaa
-			 LEFT JOIN users u ON u.id = uaa.user_id
+			 LEFT JOIN users u ON u.id = uaa.user_id AND u.isDelete = 0
 			 WHERE uaa.status <> 'Cancelled'
 			   AND uaa.daily_entries IS NOT NULL AND uaa.daily_entries NOT IN ('', '[]')`
 		)) as [DbRow[], unknown];
 		for (const row of assignmentRows) {
-			const empId = resolveLoggedHoursEmployeeId({
+			const attribution = resolveLoggedHoursAttribution({
 				employee_id: dbNum(row, 'employee_id', 0) || null,
 				user_employee_id: dbNum(row, 'user_employee_id', 0) || null,
+				user_id: dbNum(row, 'user_id', 0) || null,
+				user_vendor_id: dbNum(row, 'user_vendor_id', 0) || null,
 			});
-			if (!empId) continue;
+			if (attribution.kind !== 'employee') continue;
+			const empId = attribution.employeeId;
 			const arr = entriesByEmployee.get(empId) || [];
 			arr.push(row.daily_entries);
 			entriesByEmployee.set(empId, arr);
