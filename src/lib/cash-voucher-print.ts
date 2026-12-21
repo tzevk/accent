@@ -27,6 +27,7 @@ export interface CashVoucherPrintLineItem {
 }
 
 export interface CashVoucherPrintVoucher {
+	id?: unknown;
 	voucher_number?: unknown;
 	voucher_date?: unknown;
 	paid_to?: unknown;
@@ -40,9 +41,19 @@ export interface CashVoucherPrintVoucher {
 	receiver_signature?: unknown;
 }
 
+export interface CashVoucherPrintOption {
+	id?: unknown;
+	voucher_number?: unknown;
+	voucher_date?: unknown;
+	paid_to?: unknown;
+}
+
 export interface CashVoucherPrintInput {
 	voucher: CashVoucherPrintVoucher;
 	lineItems: CashVoucherPrintLineItem[];
+	secondVoucher?: CashVoucherPrintVoucher | null;
+	secondLineItems?: CashVoucherPrintLineItem[];
+	voucherOptions?: CashVoucherPrintOption[];
 	/** Retained for route compatibility; the paper form has no logo image. */
 	logoSrc?: string | null;
 }
@@ -97,7 +108,7 @@ function splitAmount(total: number): { rs: string; ps: string } {
  *   diameter 6±0.5mm) still leave 3.75mm of clearance.
  * - Top, right and bottom page margins stay 4mm, leaving 186mm x 289mm.
  * - The A4 midpoint is 148.5mm. Reserving 4mm clear on each side of that
- *   cut line leaves a 140.5mm voucher height; two copies plus the 8mm gap
+ *   cut line leaves a 140.5mm voucher height; two vouchers plus the 8mm gap
  *   fill the 289mm printable height exactly for two-on-one-page printing.
  * - The frame border and padding leave 179mm x 134.5mm of content.
  * - Header, footer and gaps are fixed; the table's seven 10.5mm body rows,
@@ -252,16 +263,25 @@ body {
   cursor: pointer;
 }
 .toolbar button:hover { background: #52105a; }
-.per-page-choice {
+.add-voucher {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   font-size: 13px;
   font-weight: 600;
   color: #222222;
+}
+.add-voucher select {
+  max-width: min(60vw, 360px);
+  padding: 8px 10px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #111111;
+  font-size: 13px;
+  font-weight: 500;
   cursor: pointer;
 }
-.per-page-choice input { width: 16px; height: 16px; accent-color: #64126d; cursor: pointer; }
 .print-hint { margin: 10px 0 0; max-width: 80ch; font-size: 13px; color: #444444; }
 .sheets { padding-bottom: 24px; }
 .sheet {
@@ -529,33 +549,16 @@ const PRINT_SCRIPT = `
       return null;
     }
   }
-  var selector = document.getElementById('two-per-page');
-  var sheet = document.querySelector('.sheet');
-  function setTwoUp(enabled) {
-    var existing = document.querySelector('.sheet-copy');
-    if (enabled && !existing && sheet) {
-      var copy = sheet.cloneNode(true);
-      copy.classList.add('sheet-copy');
-      copy.setAttribute('aria-hidden', 'true');
-      sheet.parentNode.appendChild(copy);
-    } else if (!enabled && existing) {
-      existing.remove();
-    }
-    document.body.classList.toggle('two-up', !!enabled);
-  }
-  if (selector) {
-    var twoUpParam = getParam('twoUp');
-    selector.checked = twoUpParam === '1' || twoUpParam === 'true';
-    selector.addEventListener('change', function () {
-      setTwoUp(selector.checked);
+  var addVoucher = document.getElementById('add-voucher');
+  if (addVoucher) {
+    addVoucher.addEventListener('change', function () {
       try {
         var url = new URL(window.location.href);
-        if (selector.checked) url.searchParams.set('twoUp', '1');
-        else url.searchParams.delete('twoUp');
-        window.history.replaceState(null, '', url);
+        if (addVoucher.value) url.searchParams.set('secondId', addVoucher.value);
+        else url.searchParams.delete('secondId');
+        window.location.assign(url.toString());
       } catch (e) {}
     });
-    setTwoUp(selector.checked);
   }
   if (getParam('print') !== 'true') return;
   var done = false;
@@ -585,17 +588,24 @@ const PRINT_SCRIPT = `
 })();
 `.trim();
 
-/**
- * Render the full standalone print document for one cash voucher.
- * Stored total is authoritative and drives both the numeric total and the
- * `Rs <words> Only` amount in words; line amounts combine rupees and paise.
- * Returns a complete HTML page string with a two-on-one-page print option.
- */
-export function renderCashVoucherPrintDocument(
-	input: CashVoucherPrintInput
-): string {
-	const { voucher, lineItems } = input;
+function renderOptionLabel(option: CashVoucherPrintOption): string {
+	const id =
+		option.id === null || option.id === undefined
+			? ''
+			: String(option.id).trim();
+	const number = String(option.voucher_number ?? '').trim() || `#${id}`;
+	const parts = [number];
+	const paidTo = String(option.paid_to ?? '').trim();
+	if (paidTo) parts.push(paidTo);
+	const date = formatDate(option.voucher_date);
+	if (date !== '—') parts.push(date);
+	return escapeHtml(parts.join(' — '));
+}
 
+function renderVoucherSheet(
+	voucher: CashVoucherPrintVoucher,
+	lineItems: CashVoucherPrintLineItem[]
+): string {
 	const minRows = CASH_VOUCHER_PRINT_LAYOUT.minBodyRows;
 	const totalDisplay = formatCurrency(voucher.total_amount);
 	const totalAmount = toMoneyNumber(voucher.total_amount);
@@ -668,29 +678,12 @@ export function renderCashVoucherPrintDocument(
 		lineItems.length === 0
 			? 'Cash voucher line items. No line items on this voucher.'
 			: 'Cash voucher line items';
+	const number = String(voucher.voucher_number ?? '').trim();
+	const sheetLabel = number
+		? `Cash voucher ${escapeHtml(number)}`
+		: 'Cash voucher';
 
-	return `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Cash Voucher - ${text(voucher.voucher_number)}</title>
-  <style>${STYLES}</style>
-</head>
-<body>
-  <div class="toolbar no-print" role="toolbar" aria-label="Print actions">
-    <div class="toolbar-row">
-      <button type="button" aria-describedby="print-guidance" onclick="window.print()">Print / Save as PDF</button>
-      <label class="per-page-choice">
-        <input type="checkbox" id="two-per-page">
-        <span>Two on one page</span>
-      </label>
-    </div>
-    <p id="print-guidance" class="print-hint"><strong>Printing tip:</strong> In Chrome or Edge, open <strong>More settings</strong> in the print dialog and turn off <strong>Headers and footers</strong>. The voucher prints on the top half of an A4 sheet, with 4mm clear above and below the centre cut and 20mm clear on the left for binder holes.</p>
-  </div>
-
-  <main class="sheets">
-    <section class="sheet" aria-label="Cash voucher">
+	return `<section class="sheet" aria-label="${sheetLabel}">
     <header class="voucher-head">
       <div class="company">
         <p class="company-name">Accent Techno Solutions Pvt. Ltd.</p>
@@ -760,7 +753,77 @@ export function renderCashVoucherPrintDocument(
     <footer class="voucher-foot" aria-label="Signatures">
       ${signatureHtml}
     </footer>
-    </section>
+  </section>`;
+}
+
+/**
+ * Render the full standalone print document for one or two cash vouchers.
+ * Stored total is authoritative and drives both the numeric total and the
+ * `Rs <words> Only` amount in words; line amounts combine rupees and paise.
+ * A second voucher is stacked in the bottom half of the same A4 sheet.
+ */
+export function renderCashVoucherPrintDocument(
+	input: CashVoucherPrintInput
+): string {
+	const {
+		voucher,
+		lineItems,
+		secondVoucher,
+		secondLineItems,
+		voucherOptions = [],
+	} = input;
+
+	const sheets = [renderVoucherSheet(voucher, lineItems)];
+	if (secondVoucher) {
+		sheets.push(renderVoucherSheet(secondVoucher, secondLineItems ?? []));
+	}
+
+	const secondId = secondVoucher?.id;
+	const optionHtml = voucherOptions
+		.map((option) => {
+			const value =
+				option.id === null || option.id === undefined
+					? ''
+					: String(option.id).trim();
+			if (!value) return '';
+			const selected =
+				secondId !== null &&
+				secondId !== undefined &&
+				String(secondId) === value
+					? ' selected'
+					: '';
+			return `<option value="${escapeHtml(value)}"${selected}>${renderOptionLabel(option)}</option>`;
+		})
+		.filter(Boolean)
+		.join('');
+	const showVoucherPicker = optionHtml !== '' || Boolean(secondVoucher);
+	const voucherPicker = showVoucherPicker
+		? `\n      <label class="add-voucher">
+        <span>Add another voucher</span>
+        <select id="add-voucher">
+          <option value="">${secondVoucher ? 'Remove second voucher' : 'Select voucher…'}</option>${optionHtml}
+        </select>
+      </label>`
+		: '';
+
+	return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cash Voucher - ${text(voucher.voucher_number)}</title>
+  <style>${STYLES}</style>
+</head>
+<body>
+  <div class="toolbar no-print" role="toolbar" aria-label="Print actions">
+    <div class="toolbar-row">
+      <button type="button" aria-describedby="print-guidance" onclick="window.print()">Print / Save as PDF</button>${voucherPicker}
+    </div>
+    <p id="print-guidance" class="print-hint"><strong>Printing tip:</strong> In Chrome or Edge, open <strong>More settings</strong> in the print dialog and turn off <strong>Headers and footers</strong>. The voucher prints on the top half of an A4 sheet, with 4mm clear above and below the centre cut and 20mm clear on the left for binder holes. Use Add another voucher to print a second voucher below it on the same sheet.</p>
+  </div>
+
+  <main class="sheets">
+    ${sheets.join('\n    ')}
   </main>
 
   <script>${PRINT_SCRIPT}</script>

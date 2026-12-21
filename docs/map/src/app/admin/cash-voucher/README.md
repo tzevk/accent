@@ -24,7 +24,7 @@ No UI path in this folder creates a receipt voucher.
 - `GET /api/admin/cash-vouchers/next-number` supplies the draft number.
 - Lookup reads: `/api/employee-master/list` (paid to), `/api/projects/list` (optional project), `/api/masters/descriptions` and `/api/masters/account-heads` (active rows only). Stored values stay visible even when their master row is inactive or absent.
 - `POST /api/admin/cash-vouchers` creates; `PUT /api/admin/cash-vouchers/{id}` updates; `DELETE /api/admin/cash-vouchers?id={id}` deletes from the list.
-- Printing is a same-origin link to `/api/admin/cash-vouchers/download?id={id}&print=true`. Browser navigation sends the session cookie and keeps normal link behavior. The print document is a half-A4 paper voucher placed on the top half of an A4 portrait page with a 20mm left binding margin; the print toolbar can also duplicate it into the bottom half (`?twoUp=1`).
+- Printing is a same-origin link to `/api/admin/cash-vouchers/download?id={id}&print=true`. Browser navigation sends the session cookie and keeps normal link behavior. The print document is a half-A4 paper voucher placed on the top half of an A4 portrait page with a 20mm left binding margin; the print toolbar can add another voucher below it (`?secondId={otherId}`).
 
 ## Money and text
 

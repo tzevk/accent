@@ -246,7 +246,7 @@ describe('renderCashVoucherPrintDocument', () => {
 			'@page { size: A4 portrait; margin: 4mm 4mm 4mm 20mm; }'
 		);
 		expect(html).toContain(
-			'The voucher prints on the top half of an A4 sheet, with 4mm clear above and below the centre cut and 20mm clear on the left for binder holes.'
+			'The voucher prints on the top half of an A4 sheet, with 4mm clear above and below the centre cut and 20mm clear on the left for binder holes. Use Add another voucher to print a second voucher below it on the same sheet.'
 		);
 
 		const layout = CASH_VOUCHER_PRINT_LAYOUT;
@@ -315,14 +315,110 @@ describe('renderCashVoucherPrintDocument', () => {
 		);
 	});
 
-	it('offers a two-on-one-page print choice without duplicating by default', () => {
-		const html = renderCashVoucherPrintDocument(makeInput());
+	it('offers to add another voucher when others exist', () => {
+		const single = new DOMParser().parseFromString(
+			renderCashVoucherPrintDocument(makeInput()),
+			'text/html'
+		);
+		expect(single.getElementById('add-voucher')).toBeNull();
+		expect(single.querySelectorAll('.sheet')).toHaveLength(1);
+
+		const html = renderCashVoucherPrintDocument(
+			makeInput({
+				voucherOptions: [
+					{
+						id: 43,
+						voucher_number: 'CV-0043',
+						voucher_date: '2026-10-16',
+						paid_to: 'Asha Rao',
+					},
+					{
+						id: 44,
+						voucher_number: 'CV-0044',
+						voucher_date: '2026-10-17',
+						paid_to: 'Bala',
+					},
+				],
+			})
+		);
 		const document = new DOMParser().parseFromString(html, 'text/html');
-		const toggle = document.getElementById('two-per-page');
-		expect(toggle).not.toBeNull();
-		expect(toggle?.getAttribute('type')).toBe('checkbox');
-		expect(toggle?.closest('label')?.textContent).toContain('Two on one page');
-		expect(document.querySelectorAll('.sheet')).toHaveLength(1);
-		expect(html).toContain("getParam('twoUp')");
+		const select = document.getElementById('add-voucher');
+		expect(select?.tagName).toBe('SELECT');
+		expect(select?.closest('label')?.textContent).toContain(
+			'Add another voucher'
+		);
+		expect(select?.querySelector('option')?.textContent).toBe(
+			'Select voucher…'
+		);
+		const options = Array.from(select?.querySelectorAll('option') ?? []).slice(
+			1
+		);
+		expect(options.map((option) => option.getAttribute('value'))).toEqual([
+			'43',
+			'44',
+		]);
+		expect(options[0].textContent).toContain('CV-0043');
+		expect(options[0].textContent).toContain('Asha Rao');
+		expect(select?.querySelector('option[selected]')).toBeNull();
+	});
+
+	it('prints a second voucher below the first and marks it selected', () => {
+		const html = renderCashVoucherPrintDocument(
+			makeInput({
+				secondVoucher: {
+					id: 43,
+					voucher_number: 'CV-0043',
+					voucher_date: '2026-10-16',
+					paid_to: 'Asha Rao',
+					payment_mode: 'cheque',
+					total_amount: '600',
+					amount_in_words: 'Stale stored words',
+					prepared_by: 'Meera',
+				},
+				secondLineItems: [
+					{
+						sr_no: 1,
+						bill_date: '2026-10-16',
+						bill_no: 'B-2',
+						account_head: 'Travel',
+						amount_rs: '600',
+						amount_ps: '00',
+						description: 'Cab',
+					},
+				],
+				voucherOptions: [
+					{
+						id: 43,
+						voucher_number: 'CV-0043',
+						voucher_date: '2026-10-16',
+						paid_to: 'Asha Rao',
+					},
+					{
+						id: 44,
+						voucher_number: 'CV-0044',
+						voucher_date: '2026-10-17',
+						paid_to: 'Bala',
+					},
+				],
+			})
+		);
+		const document = new DOMParser().parseFromString(html, 'text/html');
+		const sheets = document.querySelectorAll('.sheet');
+		expect(sheets).toHaveLength(2);
+		expect(sheets[0].textContent).toContain('CV-0042');
+		expect(sheets[0].textContent).toContain(
+			'Rs One Thousand Five Hundred and Fifty Paise Only'
+		);
+		expect(sheets[1].textContent).toContain('CV-0043');
+		expect(sheets[1].textContent).toContain('Asha Rao');
+		expect(sheets[1].textContent).toContain('B-2');
+		expect(sheets[1].textContent).toContain('Rs Six Hundred Only');
+		const select = document.getElementById('add-voucher');
+		expect(select?.querySelector('option')?.textContent).toBe(
+			'Remove second voucher'
+		);
+		const selected = select?.querySelector('option[selected]');
+		expect(selected?.getAttribute('value')).toBe('43');
+		expect(html).toContain("searchParams.set('secondId'");
 	});
 });
