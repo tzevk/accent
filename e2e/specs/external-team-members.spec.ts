@@ -702,11 +702,17 @@ test('a Project Lead adds an External Team Member, they log work, and the admin 
 			remarks: correctedRemarks,
 		});
 
-		// Project effort view includes the External Team Member's hours.
-		await page.goto(`/projects/${fixture.project.id}?tab=project_activity`);
+		// Project effort view includes the External Team Member's hours. Open the
+		// real Project Activity tab from the Project sections navigation: the
+		// view page ignores a ?tab=project_activity deep link while rights load.
+		await page.goto(`/projects/${fixture.project.id}`);
 		await expect(
 			page.getByRole('heading', { name: 'Project Overview', exact: true })
 		).toBeVisible();
+		await page
+			.getByRole('navigation', { name: 'Project sections' })
+			.getByRole('tab', { name: 'Project Activity', exact: true })
+			.click();
 		await expect(
 			page.getByRole('heading', {
 				name: 'Day-wise User Activity',
@@ -726,10 +732,27 @@ test('a Project Lead adds an External Team Member, they log work, and the admin 
 		await expect(externalAccordion).toContainText('2 logs');
 		await expect(externalAccordion).toContainText('3h 30m total');
 		await expect(externalAccordion).toContainText('2 days');
+
+		// Both logged days are present: the newest opens by default, and the
+		// older day expands to reveal its corrected log entry.
+		const externalCard = externalAccordion.locator('xpath=..');
 		await expect(
-			page.getByText('1h 30m', { exact: true }).first()
+			externalCard.getByText(selfRemarks, { exact: true })
 		).toBeVisible();
-		await expect(page.getByText('2h', { exact: true }).first()).toBeVisible();
+		const olderDayToggle = externalCard
+			.getByRole('button')
+			.filter({ hasText: /\b2h\b/ });
+		await expect(olderDayToggle).toHaveCount(1);
+		await olderDayToggle.click();
+		await expect(
+			externalCard.getByText(correctedRemarks, { exact: true })
+		).toBeVisible();
+		await expect(
+			externalCard.getByText('1h 30m', { exact: true }).first()
+		).toBeVisible();
+		await expect(
+			externalCard.getByText('2h', { exact: true }).first()
+		).toBeVisible();
 
 		// ── Reporting user: admin Timesheet Report for the External member ──
 		reporterContext = await browser.newContext();
