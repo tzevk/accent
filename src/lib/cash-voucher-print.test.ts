@@ -269,6 +269,9 @@ describe('renderCashVoucherPrintDocument', () => {
 		expect(layout.sheetHeightMm + layout.cutClearanceMm * 2).toBe(
 			layout.pageHeightMm / 2
 		);
+		expect(
+			layout.pageMarginMm + layout.sheetHeightMm + layout.cutClearanceMm
+		).toBe(layout.pageHeightMm / 2);
 		expect(layout.sheetHeightMm * 2 + layout.cutClearanceMm * 2).toBe(
 			layout.printableHeightMm
 		);
@@ -302,6 +305,8 @@ describe('renderCashVoucherPrintDocument', () => {
 		expect(printRules).toContain('border: 0.5mm solid #171717;');
 		expect(printRules).not.toContain('border: 0;');
 		expect(printRules).toContain('.sheet + .sheet { margin-top: 8mm; }');
+		expect(printRules).toContain('.cut-line { top: 144.5mm; }');
+		expect(styles).toContain('border-top: 0.35mm dotted #666666;');
 		expect(styles).toContain(
 			'.total-row .words-cell {\n  padding: 0.9mm 1.6mm;'
 		);
@@ -313,6 +318,9 @@ describe('renderCashVoucherPrintDocument', () => {
 		expect(wordsCell?.textContent).toContain(
 			'Rs One Thousand Five Hundred and Fifty Paise Only'
 		);
+		const cutLine = document.querySelector('.cut-line');
+		expect(cutLine?.getAttribute('aria-hidden')).toBe('true');
+		expect(cutLine?.textContent?.trim()).toBe('Cut here');
 	});
 
 	it('offers to add another voucher when others exist', () => {

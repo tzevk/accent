@@ -49,6 +49,7 @@ Follow [map maintenance](../CODING_STANDARDS.md#architecture-map) when that cont
 - The preview shows this printing tip. The tip does not appear on the printed voucher.
 - The sheet is A4 portrait with 4mm top, right, and bottom margins and a 20mm left binding margin for ISO 838 binder holes.
 - The framed voucher occupies the top half at 186mm wide by 140.5mm tall, leaving 4mm clear before the centre cut.
+- A dotted **Cut here** guideline marks the centre of the sheet, 4mm from the voucher edge and centred in the 8mm gap when two vouchers print.
 - In the print preview, use **Add another voucher** to place a second voucher in the bottom half. The two vouchers are 8mm apart, centred on the half-page cut.
 - Long vouchers run across pages. Table headers repeat.
 - Each printed line shows rupees and paise in separate columns.

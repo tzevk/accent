@@ -283,10 +283,16 @@ body {
   cursor: pointer;
 }
 .print-hint { margin: 10px 0 0; max-width: 80ch; font-size: 13px; color: #444444; }
-.sheets { padding-bottom: 24px; }
-.sheet {
+.sheets {
+  position: relative;
   width: ${mm(L.sheetWidthMm)};
   max-width: calc(100vw - 24px);
+  margin: 0 auto;
+  padding-bottom: 24px;
+}
+.sheet {
+  width: 100%;
+  max-width: none;
   min-height: ${mm(L.sheetHeightMm)};
   margin: 12px auto 0;
   padding: ${mm(L.sheetPaddingYMm)} ${mm(L.sheetPaddingXMm)};
@@ -297,6 +303,29 @@ body {
   display: flex;
   flex-direction: column;
   gap: ${mm(L.sectionGapMm)};
+}
+.cut-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(12px + ${mm(L.sheetHeightMm + L.cutClearanceMm)});
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  gap: 2mm;
+  color: #555555;
+  font-size: 6.5pt;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  pointer-events: none;
+  z-index: 1;
+}
+.cut-line::before,
+.cut-line::after {
+  content: "";
+  flex: 1 1 0;
+  border-top: 0.35mm dotted #666666;
 }
 .sheet + .sheet { margin-top: ${mm(L.cutClearanceMm * 2)}; }
 .voucher-head {
@@ -519,7 +548,13 @@ body {
   html, body { background: #ffffff; }
   body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   .no-print { display: none !important; }
-  .sheets { padding-bottom: 0; }
+  .sheets {
+    width: ${mm(L.sheetWidthMm)};
+    max-width: none;
+    margin: 0;
+    padding-bottom: 0;
+  }
+  .cut-line { top: ${mm(L.sheetHeightMm + L.cutClearanceMm)}; }
   .sheet {
     width: ${mm(L.sheetWidthMm)};
     max-width: none;
@@ -823,6 +858,7 @@ export function renderCashVoucherPrintDocument(
   </div>
 
   <main class="sheets">
+    <div class="cut-line" aria-hidden="true"><span>Cut here</span></div>
     ${sheets.join('\n    ')}
   </main>
 
