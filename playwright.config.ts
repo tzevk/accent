@@ -42,9 +42,11 @@ export default defineConfig({
 	reporter: reporters,
 	use: {
 		baseURL,
-		trace: 'retain-on-failure',
+		// CI retries failures, so record heavy artifacts only on the retry.
+		// Locally retries are zero: retain-on-failure keeps the failure trace.
+		trace: process.env.CI ? 'on-first-retry' : 'retain-on-failure',
 		screenshot: 'only-on-failure',
-		video: 'retain-on-failure',
+		video: process.env.CI ? 'on-first-retry' : 'retain-on-failure',
 	},
 	projects: [
 		{
