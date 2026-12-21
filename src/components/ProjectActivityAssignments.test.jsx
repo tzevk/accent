@@ -143,6 +143,10 @@ const EDITABLE_PERIOD = {
 	deletable: true,
 };
 
+function setupUser() {
+	return userEvent.setup({ delay: null });
+}
+
 function numberValue(value) {
 	const number = Number(value);
 	return Number.isFinite(number) ? number : 0;
@@ -364,7 +368,7 @@ function renderAssignments({ preloadedData = PRELOADED_DATA, ...props } = {}) {
 }
 
 async function openAddForm() {
-	const user = userEvent.setup();
+	const user = setupUser();
 	await user.click(await screen.findByRole('button', { name: 'Add' }));
 	const editor = await screen.findByRole('form', {
 		name: 'Work Period editor',
@@ -607,7 +611,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 	);
 
 	it('shows all recorded history with server totals, options, and legacy rows after All time', async () => {
-		const user = userEvent.setup();
+		const user = setupUser();
 		renderAssignments();
 
 		expect(await screen.findByText('Overnight work')).toBeVisible();
@@ -756,7 +760,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 	});
 
 	it('explains sortable and plain columns without changing how sorting works', async () => {
-		const user = userEvent.setup();
+		const user = setupUser();
 		renderAssignments();
 		const table = await screen.findByRole('table', {
 			name: 'Project activity table',
@@ -824,7 +828,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 			}
 			return DEFAULT_HISTORY;
 		});
-		const user = userEvent.setup();
+		const user = setupUser();
 		renderAssignments();
 		await rowContaining('Overnight work');
 		await clickAllTime(user);
@@ -875,7 +879,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 			}
 			return DEFAULT_HISTORY;
 		});
-		const user = userEvent.setup();
+		const user = setupUser();
 		renderAssignments();
 		await rowContaining('Overnight work');
 		expect(screen.getByLabelText('Month')).toHaveValue(CURRENT_MONTH);
@@ -978,7 +982,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 			if (params.offset === 50) return page([secondRow], null);
 			throw new Error(`Unexpected history offset: ${JSON.stringify(params)}`);
 		});
-		const user = userEvent.setup();
+		const user = setupUser();
 		renderAssignments();
 		const firstPageRequest = await clickAllTime(user);
 
@@ -1054,7 +1058,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 			disconnect() {}
 		}
 		vi.stubGlobal('IntersectionObserver', MockIntersectionObserver);
-		const user = userEvent.setup();
+		const user = setupUser();
 		renderAssignments();
 		const firstPageRequest = await clickAllTime(user);
 
@@ -1121,7 +1125,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 			}
 			throw new Error(`Unexpected history offset: ${JSON.stringify(params)}`);
 		});
-		const user = userEvent.setup();
+		const user = setupUser();
 		renderAssignments();
 		const firstPageRequest = await clickAllTime(user);
 
@@ -1454,7 +1458,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 			}
 			return DEFAULT_HISTORY;
 		});
-		const user = userEvent.setup();
+		const user = setupUser();
 		renderAssignments();
 		await screen.findByText('Overnight work');
 		expect(screen.getByLabelText('Month')).toHaveValue(CURRENT_MONTH);
@@ -1602,7 +1606,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 			}
 			return DEFAULT_HISTORY;
 		});
-		const user = userEvent.setup();
+		const user = setupUser();
 		renderAssignments();
 		await rowContaining('Overnight work');
 		await clickAllTime(user);
@@ -1720,7 +1724,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 					})
 				: DEFAULT_HISTORY
 		);
-		const user = userEvent.setup();
+		const user = setupUser();
 		renderAssignments();
 
 		const alphaLinks = await screen.findAllByRole('link', {
@@ -1927,7 +1931,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 			screen.queryByRole('table', { name: 'Historical duration-only logs' })
 		).not.toBeInTheDocument();
 
-		const user = userEvent.setup();
+		const user = setupUser();
 		await user.selectOptions(
 			screen.getByLabelText('Filter by status'),
 			'In Progress'
@@ -1977,7 +1981,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 			throw new Error(`Unexpected request: ${url}`);
 		});
 		apiPut.mockResolvedValue({ success: true, data: { id: 'assignment-1' } });
-		const user = userEvent.setup();
+		const user = setupUser();
 		renderAssignments({ preloadedData: null });
 
 		const row = await rowContaining('Recorded duration');
@@ -2066,7 +2070,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 				}),
 			])
 		);
-		const user = userEvent.setup();
+		const user = setupUser();
 		renderAssignments();
 
 		const row = await rowContaining('Recorded duration');
@@ -2172,7 +2176,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
 		const onSaved = vi.fn();
 		window.addEventListener('activity-log-saved', onSaved);
-		const user = userEvent.setup();
+		const user = setupUser();
 		renderAssignments();
 
 		const row = await rowContaining('Deletable duration');
@@ -2269,7 +2273,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 			]);
 		});
 		vi.spyOn(window, 'confirm').mockReturnValue(true);
-		const user = userEvent.setup();
+		const user = setupUser();
 		renderAssignments();
 
 		const firstDelete = await rowContaining('Deletable duration');
@@ -2382,7 +2386,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 			})
 		);
 		vi.spyOn(window, 'confirm').mockReturnValue(true);
-		const user = userEvent.setup();
+		const user = setupUser();
 		renderAssignments();
 
 		const row = await rowContaining('Recorded duration');
@@ -2478,7 +2482,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 			.mockReturnValueOnce(true);
 		const onSaved = vi.fn();
 		window.addEventListener('activity-log-saved', onSaved);
-		const user = userEvent.setup();
+		const user = setupUser();
 		renderAssignments();
 
 		const row = await rowContaining('Older deletable work');
@@ -2518,7 +2522,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 	it('deletes only the selected Work Period after confirmation', async () => {
 		mockHistory(() => historyPayload([periodHistoryRow(EDITABLE_PERIOD)]));
 		vi.spyOn(window, 'confirm').mockReturnValue(true);
-		const user = userEvent.setup();
+		const user = setupUser();
 		renderAssignments();
 
 		await user.click(
@@ -2539,7 +2543,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		mockHistory(() => historyPayload([periodHistoryRow(EDITABLE_PERIOD)]));
 		const onSaved = vi.fn();
 		window.addEventListener('activity-log-saved', onSaved);
-		const user = userEvent.setup();
+		const user = setupUser();
 		renderAssignments();
 
 		await user.click(
@@ -2606,7 +2610,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 			deletable: true,
 		};
 		mockHistory(() => historyPayload([periodHistoryRow(olderPeriod)]));
-		const user = userEvent.setup();
+		const user = setupUser();
 		renderAssignments();
 		await clickAllTime(user);
 
@@ -2660,7 +2664,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 			deletable: true,
 		};
 		mockHistory(() => historyPayload([periodHistoryRow(overnightEditable)]));
-		const user = userEvent.setup();
+		const user = setupUser();
 		renderAssignments();
 
 		await user.click(
@@ -2711,7 +2715,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 			deletable: true,
 		};
 		mockHistory(() => historyPayload([periodHistoryRow(creditedPeriod)]));
-		const user = userEvent.setup();
+		const user = setupUser();
 		renderAssignments();
 		await clickAllTime(user);
 
@@ -2929,7 +2933,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		renderAssignments();
 		await screen.findByText('Overnight work');
 		vi.setSystemTime(new Date('2026-12-02T18:30:00Z'));
-		const user = userEvent.setup();
+		const user = setupUser();
 
 		await user.click(screen.getByRole('button', { name: 'Add' }));
 
@@ -3192,7 +3196,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 	it('hides markers while searching, filtering by status, or sorting another column', async () => {
 		vi.setSystemTime(new Date('2026-12-31T12:00:00Z'));
 		mockHistory(() => historyPayload([], { statusOptions: ['Completed'] }));
-		const user = userEvent.setup();
+		const user = setupUser();
 		renderAssignments();
 
 		await waitFor(() => expect(markerLabels()).toHaveLength(6));
@@ -3252,7 +3256,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 				? historyPayload([firstPageRow], { nextOffset: 1, totalCount: 2 })
 				: historyPayload([secondPageRow], { nextOffset: null, totalCount: 2 })
 		);
-		const user = userEvent.setup();
+		const user = setupUser();
 		renderAssignments();
 
 		await screen.findByText('Marker first page');
@@ -3273,7 +3277,7 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		).toBeVisible();
 		expect(markerLabels()).toEqual([]);
 
-		const user = userEvent.setup();
+		const user = setupUser();
 		await clickAllTime(user);
 		expect(await screen.findByText('No work recorded.')).toBeVisible();
 		expect(markerLabels()).toEqual([]);
