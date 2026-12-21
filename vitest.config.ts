@@ -10,6 +10,8 @@ export default defineConfig({
 	plugins: [react()],
 	test: {
 		environment: 'node',
+		// Worker threads avoid per-file process spawn and IPC overhead.
+		pool: 'threads',
 		// Bound parallel DOM contention; retain the run-mode budget on small hosts.
 		maxWorkers: Math.min(4, Math.max(1, availableParallelism() - 1)),
 		// Vitest 5 clears mocks by default; keep the previous behavior.
