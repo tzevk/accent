@@ -64,7 +64,7 @@ export async function GET(request, { params }) {
         uaa.qty_completed
       FROM logged_activity_assignments uaa
       LEFT JOIN users u ON uaa.user_id = u.id
-      LEFT JOIN vendors v ON v.id = u.vendor_id
+      LEFT JOIN vendors v ON v.id = u.vendor_id AND v.isDelete = 0
       WHERE uaa.project_id = ?
     `;
 		const queryParams = [projectId];

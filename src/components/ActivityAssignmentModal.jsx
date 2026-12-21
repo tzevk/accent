@@ -10,14 +10,9 @@ import {
 	ClockIcon,
 } from '@heroicons/react/24/outline';
 import { fetchJSON, parseJSONSafe } from '@/utils/http';
+import { isExternalTeamMemberRecord } from '@/utils/project-access';
 
 const ASSIGNEE_NOT_PROJECT_MEMBER = 'ASSIGNEE_NOT_PROJECT_MEMBER';
-
-function isExternalUser(user) {
-	if (!user) return false;
-	if (user.member_kind) return user.member_kind === 'external';
-	return user.account_type === 'vendor' || Boolean(user.vendor_id);
-}
 
 function userName(user) {
 	return (
@@ -124,12 +119,12 @@ export default function ActivityAssignmentModal({
 		(user?.vendor_id ? `Vendor ${user.vendor_id}` : 'Vendor');
 
 	const userOptionLabel = (user) =>
-		isExternalUser(user)
+		isExternalTeamMemberRecord(user)
 			? `External — ${userName(user)} (${vendorNameFor(user)})`
 			: userName(user);
 
 	const addAssigneeToTeam = async (user) => {
-		const external = isExternalUser(user);
+		const external = isExternalTeamMemberRecord(user);
 		const member = external
 			? {
 					member_kind: 'external',
@@ -202,7 +197,7 @@ export default function ActivityAssignmentModal({
 					(candidate) => String(candidate.id) === String(assignment.user_id)
 				);
 				const name = user ? userName(user) : 'this person';
-				const external = isExternalUser(user);
+				const external = isExternalTeamMemberRecord(user);
 				const shouldAdd = window.confirm(
 					external
 						? `Add ${name} as an External Team Member and retry this assignment?`

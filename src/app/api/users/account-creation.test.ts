@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const {
 	mockExecute,
+	mockQuery,
 	mockBeginTransaction,
 	mockCommit,
 	mockRollback,
@@ -10,6 +11,7 @@ const {
 	mockHashPassword,
 } = vi.hoisted(() => ({
 	mockExecute: vi.fn(),
+	mockQuery: vi.fn(),
 	mockBeginTransaction: vi.fn(),
 	mockCommit: vi.fn(),
 	mockRollback: vi.fn(),
@@ -21,6 +23,7 @@ const {
 vi.mock('@/utils/database', () => ({
 	dbConnect: vi.fn().mockResolvedValue({
 		execute: mockExecute,
+		query: mockQuery,
 		beginTransaction: mockBeginTransaction,
 		commit: mockCommit,
 		rollback: mockRollback,
@@ -72,6 +75,7 @@ function insertedRecord() {
 describe('POST /api/users account ownership', () => {
 	beforeEach(() => {
 		mockExecute.mockReset();
+		mockQuery.mockReset();
 		mockBeginTransaction.mockReset();
 		mockCommit.mockReset();
 		mockRollback.mockReset();
@@ -250,6 +254,10 @@ describe('POST /api/users account ownership', () => {
 			])
 			.mockResolvedValueOnce([{ insertId: 22 }])
 			.mockResolvedValueOnce([[{ id: 22, username: 'vendor.user' }]]);
+		// Drizzle selects use mysql2 rowsAsArray: rows are selected value arrays.
+		mockQuery
+			.mockResolvedValueOnce([[[7]], []])
+			.mockResolvedValueOnce([[], []]);
 
 		const response = await post({
 			username: 'vendor.user',
@@ -260,8 +268,58 @@ describe('POST /api/users account ownership', () => {
 		});
 
 		expect(response.status).toBe(201);
-		expect(mockBeginTransaction).not.toHaveBeenCalled();
+		expect(mockBeginTransaction).toHaveBeenCalledOnce();
+		expect(mockCommit).toHaveBeenCalledOnce();
 		expect(insertedRecord().permissions).toEqual([]);
+		expect(mockQuery).toHaveBeenCalledTimes(2);
+	});
+
+	it('locks the Vendor row and refuses a second account with 409', async () => {
+		mockExecute
+			.mockResolvedValueOnce([[]])
+			.mockResolvedValueOnce([
+				[{ id: 7, vendor_name: 'Acme', contact_person: 'Vera' }],
+			]);
+		mockQuery
+			.mockResolvedValueOnce([[[7]], []])
+			.mockResolvedValueOnce([[[22]], []]);
+
+		const response = await post({
+			username: 'vendor.second',
+			password: 'password',
+			account_type: 'vendor',
+			vendor_id: 7,
+			permissions: [],
+		});
+
+		expect(response.status).toBe(409);
+		expect(await response.json()).toMatchObject({
+			success: false,
+			error:
+				'An account already owns this Vendor. Restore or manage the existing account.',
+		});
+		expect(mockBeginTransaction).toHaveBeenCalledOnce();
+		expect(mockRollback).toHaveBeenCalledOnce();
+		expect(mockCommit).not.toHaveBeenCalled();
+		expect(
+			mockExecute.mock.calls.some(([sql]) =>
+				String(sql).includes('INSERT INTO users')
+			)
+		).toBe(false);
+		expect(mockQuery).toHaveBeenCalledTimes(2);
+		const [lockCall, ownerCall] = mockQuery.mock.calls;
+		const lockSql = String(
+			(lockCall[0] as { sql?: unknown } | undefined)?.sql ?? ''
+		);
+		expect(lockSql).toContain('from `vendors`');
+		expect(lockSql).toContain('for update');
+		expect(lockCall[1]).toEqual([7, 0]);
+		const ownerSql = String(
+			(ownerCall[0] as { sql?: unknown } | undefined)?.sql ?? ''
+		);
+		expect(ownerSql).toContain('from `users`');
+		expect(ownerSql).toContain('`users`.`vendor_id` = ?');
+		expect(ownerCall[1]).toEqual([7, 0, 1]);
 	});
 
 	it('does not add leaves defaults when an explicit role is assigned', async () => {

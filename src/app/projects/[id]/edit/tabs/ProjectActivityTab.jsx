@@ -1,5 +1,6 @@
 import { Fragment, useState, useEffect } from 'react';
 import { fetchJSON } from '@/utils/http';
+import { isExternalTeamMemberRecord } from '@/utils/project-access';
 import {
 	ClipboardDocumentListIcon,
 	ClockIcon,
@@ -13,12 +14,6 @@ import {
 	TrashIcon,
 } from '@heroicons/react/24/outline';
 
-function isExternalMemberRecord(member) {
-	if (!member) return false;
-	if (member.member_kind) return member.member_kind === 'external';
-	return member.account_type === 'vendor' || Boolean(member.vendor_id);
-}
-
 function memberDisplayName(record) {
 	const name =
 		record?.full_name ||
@@ -27,7 +22,7 @@ function memberDisplayName(record) {
 		record?.username ||
 		record?.email ||
 		'?';
-	if (!isExternalMemberRecord(record)) return name;
+	if (!isExternalTeamMemberRecord(record)) return name;
 	const vendorName =
 		record?.vendor_name ||
 		record?.vendorName ||

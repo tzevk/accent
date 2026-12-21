@@ -7,6 +7,7 @@ import Image from 'next/image';
 import { useParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fetchJSON } from '@/utils/http';
+import { isExternalTeamMemberRecord } from '@/utils/project-access';
 import ProjectMemberDetails from '@/components/projects/ProjectMemberDetails';
 import ProjectOrdersPanel from '@/components/ProjectOrdersPanel';
 import useSWR from 'swr';
@@ -249,12 +250,6 @@ function EmployeeListPanel({
 			)}
 		</EmployeePanel>
 	);
-}
-
-function isExternalTeamMemberRecord(member) {
-	if (!member) return false;
-	if (member.member_kind) return member.member_kind === 'external';
-	return member.account_type === 'vendor' || Boolean(member.vendor_id);
 }
 
 function employeeItemLabel(item, fallback) {

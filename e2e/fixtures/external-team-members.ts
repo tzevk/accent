@@ -137,6 +137,8 @@ export interface PersistedExternalAssignment {
 	projectId: number;
 	activityId: string | null;
 	activityName: string;
+	catalogActivityId: string | null;
+	catalogSubActivityId: string | null;
 	disciplineName: string | null;
 	subActivityName: string | null;
 	dailyEntries: { date: string; hours: number }[];
@@ -146,6 +148,7 @@ export interface PersistedExternalAssignment {
 export interface PersistedExternalTeamMemberState {
 	account: PersistedExternalTeamMemberAccount | null;
 	projectTeam: Record<string, unknown>[];
+	assignmentCount: number;
 	assignment: PersistedExternalAssignment | null;
 	workPeriods: PersistedExternalWorkPeriod[];
 }
@@ -458,13 +461,14 @@ async function insertExternalAssignment(
 		disciplineName: string;
 		activityId: string;
 		activityName: string;
-		subActivityId: string | null;
 		subActivityName: string | null;
 		description: string;
 	}
 ): Promise<string> {
 	const assignmentId = randomUUID();
-	const projectActivityId = randomUUID();
+	// Pre-patch assignment shape (#528): the Activity Master id sits in
+	// activity_id and the catalog columns are NULL. Self-service logging must
+	// reuse this row and backfill its catalog identity without a data rewrite.
 	await db.execute(
 		`INSERT INTO user_activity_assignments (
         id, user_id, employee_id, project_id, activity_id, activity_name,
@@ -472,17 +476,15 @@ async function insertExternalAssignment(
         sub_activity_name, discipline_name, assigned_by, status,
         estimated_hours, actual_hours, qty_assigned, qty_completed,
         default_manhours, daily_entries, description
-      ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'In Progress',
+      ) VALUES (?, ?, NULL, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, 'In Progress',
                 10, 0, 1, 0, 0, NULL, ?)`,
 		[
 			assignmentId,
 			input.externalUserId,
 			input.projectId,
-			projectActivityId,
+			input.activityId,
 			input.activityName,
 			input.disciplineId,
-			input.activityId,
-			input.subActivityId,
 			input.subActivityName,
 			input.disciplineName,
 			input.assignedBy,
@@ -617,7 +619,6 @@ export async function seedExternalTeamMembersFixture(
 			disciplineName: catalog.discipline.name,
 			activityId: catalog.activity.id,
 			activityName: catalog.activity.name,
-			subActivityId: catalog.subActivity.id,
 			subActivityName: catalog.subActivity.name,
 			description: `Seeded external assignment for ${project.code}`,
 		});
@@ -705,7 +706,6 @@ export async function seedExternalWorkPeriodContentionFixture(
 			disciplineName: catalog.discipline.name,
 			activityId: catalog.activity.id,
 			activityName: catalog.activity.name,
-			subActivityId: null,
 			subActivityName: null,
 			description: `Seeded external assignment for ${primaryProject.code}`,
 		});
@@ -717,7 +717,6 @@ export async function seedExternalWorkPeriodContentionFixture(
 			disciplineName: catalog.discipline.name,
 			activityId: catalog.activity.id,
 			activityName: catalog.activity.name,
-			subActivityId: null,
 			subActivityName: null,
 			description: `Seeded external assignment for ${secondaryProject.code}`,
 		});
@@ -875,9 +874,15 @@ interface AssignmentRow extends RowDataPacket {
 	project_id: number | string;
 	activity_id: string | null;
 	activity_name: string;
+	catalog_activity_id: string | null;
+	catalog_sub_activity_id: string | null;
 	discipline_name: string | null;
 	sub_activity_name: string | null;
 	daily_entries: unknown;
+}
+
+interface AssignmentCountRow extends RowDataPacket {
+	total: number | string;
 }
 
 /**
@@ -901,14 +906,24 @@ export async function readExternalTeamMemberState(
 	);
 	const accountRow = accountRows[0];
 	const [assignmentRows] = await db.execute<AssignmentRow[]>(
-		`SELECT id, user_id, employee_id, project_id, activity_id,
-		        activity_name, discipline_name, sub_activity_name, daily_entries
-		   FROM logged_activity_assignments
-		  WHERE id = ? AND user_id = ? AND project_id = ?
+		`SELECT v.id, v.user_id, v.employee_id, v.project_id, v.activity_id,
+		        v.activity_name, uaa.catalog_activity_id,
+		        uaa.catalog_sub_activity_id, v.discipline_name,
+		        v.sub_activity_name, v.daily_entries
+		   FROM logged_activity_assignments v
+		   JOIN user_activity_assignments uaa ON uaa.id = v.id
+		  WHERE v.id = ? AND v.user_id = ? AND v.project_id = ?
 		  LIMIT 1`,
 		[input.assignmentId, input.userId, input.projectId]
 	);
 	const assignmentRow = assignmentRows[0];
+	const [assignmentCountRows] = await db.execute<AssignmentCountRow[]>(
+		`SELECT COUNT(*) AS total
+		   FROM user_activity_assignments
+		  WHERE user_id = ? AND project_id = ?`,
+		[input.userId, input.projectId]
+	);
+	const assignmentCount = Number(assignmentCountRows[0]?.total ?? 0);
 	const projectTeam = await readExternalTeamMembership(db, input.projectId);
 	const workPeriods = await readExternalWorkPeriods(db, {
 		externalUserId: input.userId,
@@ -933,6 +948,7 @@ export async function readExternalTeamMemberState(
 				}
 			: null,
 		projectTeam,
+		assignmentCount,
 		assignment: assignmentRow
 			? {
 					id: String(assignmentRow.id),
@@ -941,6 +957,8 @@ export async function readExternalTeamMemberState(
 					projectId: Number(assignmentRow.project_id),
 					activityId: assignmentRow.activity_id ?? null,
 					activityName: String(assignmentRow.activity_name ?? ''),
+					catalogActivityId: assignmentRow.catalog_activity_id ?? null,
+					catalogSubActivityId: assignmentRow.catalog_sub_activity_id ?? null,
 					disciplineName: assignmentRow.discipline_name ?? null,
 					subActivityName: assignmentRow.sub_activity_name ?? null,
 					dailyEntries,

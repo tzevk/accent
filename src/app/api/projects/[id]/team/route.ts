@@ -7,7 +7,7 @@
  */
 
 import type { PoolConnection } from 'mysql2/promise';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/mysql2';
 import {
 	int,
@@ -102,6 +102,7 @@ const employees = mysqlTable('employees', {
 	lastName: varchar('last_name', { length: 50 }),
 	department: varchar('department', { length: 50 }),
 	position: varchar('position', { length: 100 }),
+	isDelete: tinyint('isDelete'),
 });
 
 function hasValue(value: unknown): boolean {
@@ -193,7 +194,10 @@ async function loadTargetMemberRow(
 		})
 		.from(users)
 		.leftJoin(vendors, eq(vendors.id, users.vendorId))
-		.leftJoin(employees, eq(employees.id, users.employeeId))
+		.leftJoin(
+			employees,
+			and(eq(employees.id, users.employeeId), eq(employees.isDelete, 0))
+		)
 		.where(
 			identity.id !== null
 				? eq(users.id, identity.id)
@@ -263,18 +267,20 @@ function buildEmployeeMember(
 	rawMember: unknown
 ): Record<string, unknown> {
 	const userId = positiveId(row.user_id);
-	const employeeId = positiveId(row.employee_id);
+	const employeeId = positiveId(row.employee_row_id);
 	const role = (rawMember as Record<string, unknown>).role ?? 'Team Member';
-	const employeeName = [textValue(row.first_name), textValue(row.last_name)]
-		.filter(Boolean)
-		.join(' ');
+	const employeeName = employeeId
+		? [textValue(row.first_name), textValue(row.last_name)]
+				.filter(Boolean)
+				.join(' ')
+		: '';
 	return {
 		member_kind: 'employee',
 		user_id: userId,
 		id: userId,
 		employee_id: employeeId,
 		employee_pk: employeeId,
-		employee_code: textValue(row.employee_code) || null,
+		employee_code: employeeId ? textValue(row.employee_code) || null : null,
 		account_type: 'employee',
 		vendor_id: null,
 		name:

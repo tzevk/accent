@@ -59,8 +59,7 @@ const EXTERNAL_ACCOUNT_MESSAGE =
 	'Your User Account must be an active vendor-linked account. Contact an administrator.';
 
 function workerCanLog(worker: ResolvedWorker | null): boolean {
-	if (!worker) return false;
-	return worker.kind === 'external' ? worker.active : true;
+	return Boolean(worker?.active);
 }
 
 function workerScope(worker: ResolvedWorker): {
@@ -84,12 +83,10 @@ function requireSelfWorker(worker: ResolvedWorker | null): Response | null {
 	if (!worker) {
 		return jsonError(403, 'EMPLOYEE_LINK_REQUIRED', EMPLOYEE_LINK_MESSAGE);
 	}
-	if (worker.kind === 'external' && !worker.active) {
-		return jsonError(
-			403,
-			'EXTERNAL_ACCOUNT_REQUIRED',
-			EXTERNAL_ACCOUNT_MESSAGE
-		);
+	if (!worker.active) {
+		return worker.kind === 'external'
+			? jsonError(403, 'EXTERNAL_ACCOUNT_REQUIRED', EXTERNAL_ACCOUNT_MESSAGE)
+			: jsonError(403, 'EMPLOYEE_LINK_REQUIRED', EMPLOYEE_LINK_MESSAGE);
 	}
 	return null;
 }
@@ -281,12 +278,13 @@ export async function GET(request: Request): Promise<Response> {
 			const worker = await resolveWorkPeriodWorker(db, targetUserId, {
 				includeInactive: true,
 			});
-			const canLog = !readOnly && workerCanLog(worker);
 			const currentProjectIds = await listCurrentProjectIds(
 				db,
-				user.id,
-				user.email
+				readOnly ? targetUserId : user.id,
+				readOnly ? null : user.email
 			);
+			const noTeam = currentProjectIds.size === 0;
+			const canLog = !readOnly && workerCanLog(worker) && !noTeam;
 			const history = await readDashboardHistory(ddb, {
 				userId: targetUserId,
 				employeeId: worker?.kind === 'employee' ? worker.employeeId : null,
@@ -316,7 +314,7 @@ export async function GET(request: Request): Promise<Response> {
 				data: {
 					canLog,
 					readOnly,
-					noTeam: currentProjectIds.size === 0,
+					noTeam,
 					...workerIdentity(worker),
 					today,
 					...history,

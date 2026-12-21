@@ -1,5 +1,8 @@
 import { dbConnect } from '@/utils/database';
 import { NextResponse } from 'next/server';
+import { and, eq } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/mysql2';
+import { int, mysqlTable, tinyint } from 'drizzle-orm/mysql-core';
 import {
 	ensurePermission,
 	RESOURCES as API_RESOURCES,
@@ -28,6 +31,18 @@ const ROLELESS_EMPLOYEE_SELF_SERVICE_PERMISSIONS = [
 	'leaves:read',
 	'leaves:create',
 ];
+
+// Partial Drizzle mappings for the account-ownership lock and owner check.
+const accountVendors = mysqlTable('vendors', {
+	id: int('id').primaryKey(),
+	isDelete: tinyint('isDelete'),
+});
+
+const accountUsers = mysqlTable('users', {
+	id: int('id').primaryKey(),
+	vendorId: int('vendor_id'),
+	isDelete: tinyint('isDelete'),
+});
 
 function normalizePermissionKeys(permissions) {
 	if (Array.isArray(permissions)) return permissions;
@@ -252,7 +267,7 @@ export async function POST(request) {
 		} else if (userAccountType === 'vendor') {
 			// Ensure vendor exists and get vendor details
 			const [vnd] = await db.execute(
-				'SELECT id, vendor_name, contact_person, email as vendor_email FROM vendors WHERE id = ? LIMIT 1',
+				'SELECT id, vendor_name, contact_person, email as vendor_email FROM vendors WHERE id = ? AND isDelete = 0 LIMIT 1',
 				[vendor_id]
 			);
 			if (!vnd || vnd.length === 0) {
@@ -286,9 +301,10 @@ export async function POST(request) {
 		// Hash before locking the Employee row to minimize lock duration.
 		const hashedPassword = await hashPassword(password);
 
+		await db.beginTransaction();
+		transactionStarted = true;
+		const ddb = drizzle({ client: db });
 		if (userAccountType === 'employee') {
-			await db.beginTransaction();
-			transactionStarted = true;
 			const [lockedEmployees] = await db.execute(
 				'SELECT id FROM employees WHERE id = ? AND isDelete = 0 FOR UPDATE',
 				[employee_id]
@@ -309,6 +325,40 @@ export async function POST(request) {
 						success: false,
 						error:
 							'An account already owns this Employee. Restore or manage the existing account.',
+					},
+					{ status: 409 }
+				);
+			}
+		} else if (userAccountType === 'vendor') {
+			const lockedVendors = await ddb
+				.select({ id: accountVendors.id })
+				.from(accountVendors)
+				.where(
+					and(eq(accountVendors.id, vendor_id), eq(accountVendors.isDelete, 0))
+				)
+				.for('update');
+			if (!lockedVendors || lockedVendors.length === 0) {
+				return NextResponse.json(
+					{ success: false, error: 'Vendor not found' },
+					{ status: 400 }
+				);
+			}
+			const owners = await ddb
+				.select({ id: accountUsers.id })
+				.from(accountUsers)
+				.where(
+					and(
+						eq(accountUsers.vendorId, vendor_id),
+						eq(accountUsers.isDelete, 0)
+					)
+				)
+				.limit(1);
+			if (owners && owners.length > 0) {
+				return NextResponse.json(
+					{
+						success: false,
+						error:
+							'An account already owns this Vendor. Restore or manage the existing account.',
 					},
 					{ status: 409 }
 				);
@@ -358,11 +408,9 @@ export async function POST(request) {
        WHERE u.id = ?`,
 			[result.insertId]
 		);
-		if (userAccountType === 'employee') {
-			await db.commit();
-			transactionStarted = false;
-			transactionCommitted = true;
-		}
+		await db.commit();
+		transactionStarted = false;
+		transactionCommitted = true;
 
 		return NextResponse.json(
 			{
@@ -390,7 +438,7 @@ export async function POST(request) {
 					success: false,
 					error: isForeignKeyConflict
 						? 'Employee or vendor not found'
-						: 'An account already owns this Employee. Restore or manage the existing account.',
+						: 'An account already owns this Employee or Vendor. Restore or manage the existing account.',
 				},
 				{ status: isForeignKeyConflict ? 400 : 409 }
 			);

@@ -488,7 +488,7 @@ export async function fetchEmployeeCostMeta(): Promise<CostMeta> {
 			        u.employee_id AS user_employee_id,
 			        u.vendor_id AS user_vendor_id
 			 FROM logged_activity_assignments uaa
-			 LEFT JOIN users u ON u.id = uaa.user_id
+			 LEFT JOIN users u ON u.id = uaa.user_id AND u.isDelete = 0
 			 WHERE uaa.daily_entries IS NOT NULL AND uaa.daily_entries NOT IN ('', '[]')`
 		)) as [DbRow[], unknown];
 		for (const row of asgRows) {
@@ -1113,7 +1113,7 @@ export async function fetchCompanyCostMeta(): Promise<CompanyCostMeta> {
 			        u.employee_id AS user_employee_id,
 			        u.vendor_id AS user_vendor_id
 			 FROM logged_activity_assignments uaa
-			 LEFT JOIN users u ON u.id = uaa.user_id
+			 LEFT JOIN users u ON u.id = uaa.user_id AND u.isDelete = 0
 			 WHERE uaa.daily_entries IS NOT NULL AND uaa.daily_entries NOT IN ('', '[]')`
 		)) as [DbRow[], unknown];
 		for (const row of asgRows) {

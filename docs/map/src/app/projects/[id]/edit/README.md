@@ -28,7 +28,7 @@ Per-section editability is checked with `canEditSection(sectionId)`. The whole t
 
 `refreshSession()` runs on mount so later permission changes are reflected in tab visibility. The page also displays `Edit Project`, the project name, code, client, and status from the loaded row.
 
-Project Team candidates come from the active users payload plus the live vendor list. The form carries `member_kind` and `vendor_name` onto vendor-linked accounts, excludes users already on the team by `id`, `user_id`, `employee_id`, or email, and offers an external candidate only when it has a vendor reference and vendor name. Adding an external candidate builds `{ member_kind: 'external', user_id, vendor_id, vendor_name, employee_id: null, role: 'Team Member' }`; adding an internal user keeps the employee shape. The team endpoint replaces the client vendor snapshot with the live account/vendor values.
+Project Team candidates come from the active users payload plus the live vendor list. The form carries `member_kind` and `vendor_name` onto vendor-linked accounts, excludes users already on the team through the shared `isUserInProjectTeam` account-identity/email matcher (never a member's internal Employee primary key), and offers an external candidate only when it has a vendor reference, vendor name, and no Employee link. Adding an external candidate builds `{ member_kind: 'external', user_id, vendor_id, vendor_name, employee_id: null, role: 'Team Member' }`; adding an internal user keeps the employee shape. The team endpoint replaces the client vendor snapshot with the live account/vendor values.
 
 ## Tab composition
 

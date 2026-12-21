@@ -200,6 +200,28 @@ test('a Project Lead adds an External Team Member, they log work, and the admin 
 		]);
 		const targetTotalClock = elapsedForHours(3.5);
 
+		// The seeded assignment uses the pre-patch shape (#528): the Activity
+		// Master id in activity_id and no catalog identity. No data rewrite
+		// exists; the self-service save below must reuse this exact row.
+		const seeded = await readExternalTeamMemberState(db, {
+			userId: fixture.external.userId,
+			projectId: fixture.project.id,
+			assignmentId: fixture.assignmentId,
+		});
+		expect(seeded.assignmentCount).toBe(1);
+		expect(seeded.assignment).toMatchObject({
+			id: fixture.assignmentId,
+			userId: fixture.external.userId,
+			employeeId: null,
+			projectId: fixture.project.id,
+			activityId: fixture.catalog.activity.id,
+			activityName: fixture.catalog.activity.name,
+			catalogActivityId: null,
+			catalogSubActivityId: null,
+			subActivityName: fixture.catalog.subActivity.name,
+		});
+		expect(seeded.workPeriods).toEqual([]);
+
 		// ── Project Lead: add the vendor account as an External member ──
 		page.setDefaultNavigationTimeout(60_000);
 		await signInThroughUi(page, {
@@ -396,8 +418,13 @@ test('a Project Lead adds an External Team Member, they log work, and the admin 
 		const workDate = editor.getByLabel('Work Date (IST)', { exact: true });
 		await workDate.fill(selfDate);
 		await expect(workDate).toHaveValue(selfDate);
-		await pickPeriodTime(externalPage, editor, 'Start Period', '09:00');
-		await pickPeriodTime(externalPage, editor, 'End Period', '10:30');
+		await pickPeriodTime(
+			externalPage,
+			editor,
+			'Start Period',
+			selfStart.slice(11)
+		);
+		await pickPeriodTime(externalPage, editor, 'End Period', selfEnd.slice(11));
 		await editor.getByLabel('Quantity', { exact: true }).fill('1');
 		await editor
 			.getByLabel('Status', { exact: true })
@@ -436,19 +463,68 @@ test('a Project Lead adds an External Team Member, they log work, and the admin 
 			assignmentId: fixture.assignmentId,
 			employeeId: null,
 			externalUserId: fixture.external.userId,
-			startMs: istMs(selfDate, '09:00'),
-			endMs: istMs(selfDate, '10:30'),
+			startMs: istMs(selfDate, selfStart.slice(11)),
+			endMs: istMs(selfDate, selfEnd.slice(11)),
 			quantity: 1,
 			dateCompleted: selfDate,
 			remarks: selfRemarks,
 		});
+		// SQL shows the self-service save reused the pre-patch assignment row
+		// (no duplicate) and backfilled its catalog identity.
+		const afterSelf = await readExternalTeamMemberState(db, {
+			userId: fixture.external.userId,
+			projectId: fixture.project.id,
+			assignmentId: fixture.assignmentId,
+		});
+		expect(afterSelf.assignmentCount).toBe(1);
+		expect(afterSelf.assignment).toMatchObject({
+			id: fixture.assignmentId,
+			activityId: fixture.catalog.activity.id,
+			catalogActivityId: fixture.catalog.activity.id,
+			catalogSubActivityId: fixture.catalog.subActivity.id,
+			employeeId: null,
+			dailyEntries: [{ date: selfDate, hours: 1.5 }],
+		});
+		expect(afterSelf.workPeriods.map((period) => period.id)).toEqual([
+			selfPeriodId,
+		]);
 
 		// Team membership grants activity participation, not workspace access.
+		// The API refuses the workspace reads explicitly, and the real pages
+		// render the denial paragraph (never just the Next dev overlay).
+		const workspaceDenials = await externalPage.evaluate(
+			async (projectId: number) => {
+				const paths = [
+					`/api/projects/${projectId}`,
+					`/api/projects/${projectId}/detail`,
+					`/api/projects/${projectId}/work-logs`,
+				];
+				return Promise.all(
+					paths.map(async (path) => {
+						const response = await fetch(path, { credentials: 'include' });
+						return {
+							path,
+							status: response.status,
+							body: await response.json(),
+						};
+					})
+				);
+			},
+			fixture.project.id
+		);
+		for (const denial of workspaceDenials) {
+			expect(denial.status, denial.path).toBe(403);
+			expect(denial.body, denial.path).toEqual({
+				success: false,
+				error: 'You do not have permission to access this project',
+			});
+		}
+
 		await externalPage.goto(`/projects/${fixture.project.id}`);
 		await expect(
-			externalPage.getByText(
-				/You do not have permission to access this project/
-			)
+			externalPage.getByRole('paragraph').filter({
+				hasText: /You do not have permission to access this project/,
+			})
 		).toBeVisible();
 		await expect(
 			externalPage.getByRole('heading', {
@@ -464,9 +540,9 @@ test('a Project Lead adds an External Team Member, they log work, and the admin 
 			})
 		).toBeVisible();
 		await expect(
-			externalPage.getByText(
-				/You do not have permission to access this project/
-			)
+			externalPage.getByRole('paragraph').filter({
+				hasText: /You do not have permission to access this project/,
+			})
 		).toBeVisible();
 
 		// ── Project Lead: backfill and correct a manager Work Period ──
@@ -828,6 +904,14 @@ test('a Project Lead adds an External Team Member, they log work, and the admin 
 		expect(stored.assignment?.employeeId).toBeNull();
 		expect(stored.assignment?.projectId).toBe(fixture.project.id);
 		expect(stored.assignment?.totalHours).toBe(3.5);
+		expect(stored.assignmentCount).toBe(1);
+		expect(stored.assignment?.activityId).toBe(fixture.catalog.activity.id);
+		expect(stored.assignment?.catalogActivityId).toBe(
+			fixture.catalog.activity.id
+		);
+		expect(stored.assignment?.catalogSubActivityId).toBe(
+			fixture.catalog.subActivity.id
+		);
 		expect(stored.assignment?.dailyEntries).toEqual(
 			expect.arrayContaining([
 				{ date: selfDate, hours: 1.5 },

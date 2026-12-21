@@ -971,6 +971,75 @@ describe('Work Period self-service legacy assignment reuse', () => {
 		]);
 	});
 
+	it('reuses a pre-patch assignment whose activity_id is the Activity Master id', async () => {
+		const legacyId = 'legacy-master-assignment-1';
+		const legacy = {
+			...assignment(),
+			id: legacyId,
+			activity_id: 'activity-piping',
+			activity_name: 'Piping Isometric',
+			discipline_id: null,
+			discipline_name: 'PIPING ENGINEERING',
+			catalog_activity_id: null,
+			catalog_sub_activity_id: null,
+			sub_activity_name: 'Isometric Extractions',
+		};
+		const loaded = {
+			...legacy,
+			discipline_id: 'discipline-piping',
+			catalog_activity_id: 'activity-piping',
+			catalog_sub_activity_id: 'sub-isometric',
+		};
+		mocks.execute
+			.mockResolvedValueOnce([[{ id: 42 }]])
+			.mockResolvedValueOnce([[combinedLegacyProject]])
+			.mockResolvedValueOnce([
+				[
+					{
+						discipline_id: 'discipline-piping',
+						discipline_name: 'PIPING ENGINEERING',
+						activity_id: 'activity-piping',
+						activity_name: 'Piping Isometric',
+						default_manhours: '8',
+					},
+				],
+			])
+			.mockResolvedValueOnce([
+				[{ id: 'sub-isometric', name: 'Isometric Extractions' }],
+			])
+			.mockResolvedValueOnce([[legacy]])
+			.mockResolvedValueOnce([{ affectedRows: 1 }])
+			.mockResolvedValueOnce([[loaded]])
+			.mockResolvedValueOnce([[loaded]])
+			.mockResolvedValueOnce([{ affectedRows: 1 }])
+			.mockResolvedValueOnce([{ affectedRows: 1 }]);
+
+		await expect(createWorkPeriod(selfOptions)).resolves.toEqual({
+			id: expect.any(String),
+		});
+
+		expect(mocks.insertWorkPeriod).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({ assignmentId: legacyId, employeeId: 9 })
+		);
+		expect(
+			mocks.execute.mock.calls.some(([query]) =>
+				query.sql.includes('INSERT INTO user_activity_assignments')
+			)
+		).toBe(false);
+		const backfill = mocks.execute.mock.calls.find(([query]) =>
+			query.sql.includes('UPDATE user_activity_assignments')
+		);
+		expect(backfill?.[1]).toEqual(
+			expect.arrayContaining([
+				'discipline-piping',
+				'activity-piping',
+				'sub-isometric',
+				legacyId,
+			])
+		);
+	});
+
 	it('does not bind a combined legacy assignment with a different project activity id', async () => {
 		queueCombinedLegacySelfCreateReads('other-project-activity-uuid');
 
@@ -1613,6 +1682,65 @@ describe('External Team Member Work Period commands', () => {
 
 		expect(mocks.beginTransaction).not.toHaveBeenCalled();
 		expect(mocks.updateWorkPeriod).not.toHaveBeenCalled();
+	});
+
+	it('edits and deletes an active External Team Member legacy entry without an Employee link', async () => {
+		const entries = [{ date: '2026-09-26', hours: 2, qty_done: 0 }];
+		const activeRow = {
+			activity_name: 'Design',
+			sub_activity_name: null,
+			employee_id: null,
+			linked_user_employee_id: null,
+			linked_user_vendor_id: 5,
+			linked_user_active: 1,
+			linked_user_status: 'active',
+			linked_vendor_id: 5,
+			daily_entries: JSON.stringify(entries),
+		};
+
+		mocks.execute
+			.mockResolvedValueOnce([[externalProject]])
+			.mockResolvedValueOnce([[activeRow]])
+			.mockResolvedValueOnce([{ affectedRows: 1 }])
+			.mockResolvedValueOnce([[externalAssignment()]])
+			.mockResolvedValueOnce([{ affectedRows: 1 }])
+			.mockResolvedValueOnce([{ affectedRows: 1 }]);
+		await expect(
+			updateLegacyDailyEntry({
+				db,
+				actor: externalActor,
+				project,
+				assignmentId: 'assignment-1',
+				entryIndex: 0,
+				revision: legacyEntriesRevision(entries),
+				date: '2026-09-27',
+				hours: 3,
+				qtyDone: 1,
+			})
+		).resolves.toEqual({ id: 'assignment-1' });
+
+		mocks.execute
+			.mockResolvedValueOnce([[externalProject]])
+			.mockResolvedValueOnce([[activeRow]])
+			.mockResolvedValueOnce([{ affectedRows: 1 }])
+			.mockResolvedValueOnce([{ affectedRows: 1 }])
+			.mockResolvedValueOnce([[externalAssignment()]])
+			.mockResolvedValueOnce([{ affectedRows: 1 }]);
+		await expect(
+			deleteLegacyDailyEntry({
+				db,
+				actor: externalActor,
+				project,
+				assignmentId: 'assignment-1',
+				entryIndex: 0,
+				revision: legacyEntriesRevision(entries),
+			})
+		).resolves.toEqual({ id: expect.any(String) });
+
+		const archive = mocks.execute.mock.calls.find(([query]) =>
+			query.sql.includes('INSERT INTO deleted_project_activity_entries')
+		);
+		expect(archive?.[1]?.[5]).toBeNull();
 	});
 
 	it('refuses legacy entry writes for a disabled external account', async () => {

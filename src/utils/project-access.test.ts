@@ -105,6 +105,22 @@ describe('project access helpers', () => {
 		expect(isUserInProjectTeam(team, 999, 'EXTERNAL@example.com')).toBe(true);
 	});
 
+	it('does not match an internal Employee primary key against a User Account id', () => {
+		const team = [
+			{
+				member_kind: 'employee',
+				user_id: 99,
+				employee_id: 44,
+				email: 'internal@example.com',
+				role: 'Team Member',
+			},
+		];
+
+		expect(isUserInProjectTeam(team, 44)).toBe(false);
+		expect(isUserInProjectTeam(team, 99)).toBe(true);
+		expect(isUserInProjectTeam(team, 44, 'internal@example.com')).toBe(true);
+	});
+
 	it('normalizes legacy vendor-linked records to external', () => {
 		const legacy = {
 			id: 88,
@@ -140,6 +156,17 @@ describe('project access helpers', () => {
 		).toBe('external');
 		expect(isExternalTeamMemberRecord({ vendor_id: null })).toBe(false);
 		expect(isExternalTeamMemberRecord(null)).toBe(false);
+		expect(isExternalTeamMemberRecord({ account_type: 'vendor' })).toBe(true);
+		expect(isExternalTeamMemberRecord({ vendor_name: 'Acme' })).toBe(true);
+		expect(isExternalTeamMemberRecord({ is_external_team_member: true })).toBe(
+			true
+		);
+		expect(
+			isExternalTeamMemberRecord({
+				member_kind: 'employee',
+				account_type: 'vendor',
+			})
+		).toBe(false);
 	});
 
 	it('treats only the exact Project Lead role as lead identity', () => {

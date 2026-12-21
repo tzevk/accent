@@ -18,28 +18,10 @@ import {
 	findNonMemberTargets,
 	requireProjectAccess,
 } from '@/lib/project-rights';
-
-function isVendorLinkedUser(user) {
-	const vendorId = user?.vendor_id;
-	return (
-		vendorId !== null &&
-		vendorId !== undefined &&
-		String(vendorId).trim() !== ''
-	);
-}
-
-/**
- * The canonical Employee link for an assignment target. Vendor-linked
- * External Team Members keep the Employee reference empty; a client-supplied
- * employee_id is never trusted.
- */
-function canonicalEmployeeId(user) {
-	if (!user || isVendorLinkedUser(user)) return null;
-	const value = user.employee_id;
-	if (value === null || value === undefined || value === '') return null;
-	const id = Number(value);
-	return Number.isFinite(id) ? id : null;
-}
+import {
+	canonicalCatalogActivityId,
+	canonicalEmployeeId,
+} from '@/lib/assignment-target';
 
 function projectKey(project) {
 	return project?.project_id ?? project?.id ?? null;
@@ -315,6 +297,7 @@ export async function POST(request, { params }) {
 		const {
 			project_id,
 			activity_id,
+			catalog_activity_id,
 			activity_name,
 			discipline_id,
 			discipline_name,
@@ -399,10 +382,11 @@ export async function POST(request, { params }) {
 		await db.execute(
 			`
       INSERT INTO user_activity_assignments (
-        id, user_id, employee_id, project_id, activity_id, activity_name,
+        id, user_id, employee_id, project_id, activity_id,
+        catalog_activity_id, activity_name,
         discipline_id, discipline_name, assigned_by, due_date, priority,
         estimated_hours, notes
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `,
 			[
 				assignmentId,
@@ -410,6 +394,7 @@ export async function POST(request, { params }) {
 				employeeId,
 				resolvedProjectId,
 				activity_id || null,
+				canonicalCatalogActivityId({ activity_id, catalog_activity_id }),
 				activity_name,
 				discipline_id || null,
 				discipline_name || null,

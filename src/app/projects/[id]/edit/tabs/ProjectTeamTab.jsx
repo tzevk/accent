@@ -6,6 +6,7 @@ import {
 	TrashIcon,
 } from '@heroicons/react/24/outline';
 import SearchableSelect from '@/components/ui/searchable-select';
+import { isExternalTeamMemberRecord } from '@/utils/project-access';
 
 const TEAM_ROLES = [
 	'Team Member',
@@ -20,18 +21,6 @@ const TEAM_ROLES = [
 
 function memberName(member) {
 	return member?.name || member?.email || 'This team member';
-}
-
-function isExternalMember(member) {
-	if (!member) return false;
-	if (member.member_kind) return member.member_kind === 'external';
-	return member.account_type === 'vendor' || Boolean(member.vendor_id);
-}
-
-function isExternalUser(user) {
-	if (!user) return false;
-	if (user.member_kind) return user.member_kind === 'external';
-	return user.account_type === 'vendor' || Boolean(user.vendor_id);
 }
 
 function memberKey(member) {
@@ -64,7 +53,7 @@ function LeadReplacementPrompt({
 	const candidates = projectTeamMembers.filter(
 		(member) =>
 			String(memberKey(member)) !== String(leadReplacement.memberId) &&
-			!isExternalMember(member)
+			!isExternalTeamMemberRecord(member)
 	);
 	const action =
 		leadReplacement.operation === 'remove_member' ? 'removing' : 'demoting';
@@ -218,7 +207,7 @@ export default function ProjectTeamTab({
 										return {
 											id: user.id,
 											value: String(user.id),
-											label: isExternalUser(user)
+											label: isExternalTeamMemberRecord(user)
 												? externalLabel(name, vendorNameFor(user))
 												: [
 														name,
@@ -306,7 +295,7 @@ export default function ProjectTeamTab({
 										</thead>
 										<tbody className="divide-y divide-gray-100">
 											{projectTeamMembers.map((member, index) => {
-												const external = isExternalMember(member);
+												const external = isExternalTeamMemberRecord(member);
 												return (
 													<tr
 														key={memberKey(member)}

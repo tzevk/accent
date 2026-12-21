@@ -27,7 +27,8 @@ import {
  * `project_activities` report field permission (view/edit) — the same gate
  * used by the other report routes.
  *
- * Uses pool.execute (via query()) — no long-held connection.
+ * Uses the shared data-source readers (raw pool queries for Employee paths and
+ * short Drizzle connections for External Team Member paths).
  */
 
 export const runtime = 'nodejs';

@@ -6,6 +6,7 @@ import {
 	CheckIcon,
 } from '@heroicons/react/24/outline';
 import { add, sub, mul, toNumber } from '@/lib/money';
+import { isExternalTeamMemberRecord } from '@/utils/project-access';
 
 /**
  * A stored employee rate is known when it is present, including an explicit
@@ -17,12 +18,6 @@ function hasKnownEmployeeRate(value) {
 		value !== undefined &&
 		!(typeof value === 'string' && value.trim() === '')
 	);
-}
-
-function isExternalTeamMember(member) {
-	if (!member) return false;
-	if (member.member_kind) return member.member_kind === 'external';
-	return member.account_type === 'vendor' || Boolean(member.vendor_id);
 }
 
 export default function ProjectManhoursTab({
@@ -51,7 +46,7 @@ export default function ProjectManhoursTab({
 		const employeeName = normalizeKey(emp.name);
 
 		return (projectTeamMembers || []).some((member) => {
-			if (isExternalTeamMember(member)) return false;
+			if (isExternalTeamMemberRecord(member)) return false;
 			const memberEmployeeIds = [
 				member.employee_id,
 				member.employeeId,
@@ -93,7 +88,7 @@ export default function ProjectManhoursTab({
 
 	const externalTeamMembers = (projectTeamMembers || [])
 		.filter((member) => {
-			if (isExternalTeamMember(member)) return true;
+			if (isExternalTeamMemberRecord(member)) return true;
 
 			const memberEmail = normalizeKey(member.email);
 			const memberName = normalizeKey(member.name);

@@ -53,7 +53,11 @@ export function normalizeProjectTeamMemberKind(
 	const explicit = normalizeText(record.member_kind);
 	if (explicit === 'external') return 'external';
 	if (explicit === 'employee') return 'employee';
-	return hasIdentifierValue(record.vendor_id) ? 'external' : 'employee';
+	if (record.is_external_team_member === true) return 'external';
+	if (normalizeText(record.account_type) === 'vendor') return 'external';
+	if (hasIdentifierValue(record.vendor_id)) return 'external';
+	if (normalizeText(record.vendor_name) !== '') return 'external';
+	return 'employee';
 }
 
 /** True when the stored member is an External Team Member. */

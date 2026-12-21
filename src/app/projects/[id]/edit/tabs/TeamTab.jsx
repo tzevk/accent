@@ -1,4 +1,5 @@
 import { DocumentIcon, PlusIcon, TrashIcon } from '@heroicons/react/24/outline';
+import { isExternalTeamMemberRecord } from '@/utils/project-access';
 
 export default function TeamTab({
 	addActivityTeamMember,
@@ -136,9 +137,7 @@ export default function TeamTab({
 											>
 												<option value="">Select Team Member</option>
 												{getProjectTeamForDropdown().map((emp) => {
-													const external =
-														emp.member_kind === 'external' ||
-														Boolean(emp.vendor_id);
+													const external = isExternalTeamMemberRecord(emp);
 													return (
 														<option key={emp.id} value={emp.id}>
 															{external

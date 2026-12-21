@@ -20,8 +20,20 @@ import {
 	fetchExternalTimesheetData,
 } from '@/app/reports/timesheet-report/data-source';
 
-const mocks = vi.hoisted(() => ({ query: vi.fn() }));
-vi.mock('@/utils/database', () => ({ query: mocks.query }));
+const mocks = vi.hoisted(() => ({ query: vi.fn(), withDb: vi.fn() }));
+vi.mock('@/utils/database', () => ({
+	query: mocks.query,
+	withDb: mocks.withDb,
+}));
+
+mocks.withDb.mockImplementation(async (work: (db: unknown) => unknown) =>
+	work({
+		query: async (query: string | { sql?: string }, params: unknown[] = []) => {
+			const text = typeof query === 'string' ? query : String(query?.sql ?? '');
+			return mocks.query(text, params);
+		},
+	})
+);
 
 afterEach(() => {
 	vi.useRealTimers();

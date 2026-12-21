@@ -67,7 +67,7 @@ In the employee workspace, `ProjectMemberDetails` also owns Assumption, Discussi
 
 - The employee workspace's read-only panels contain no inputs or selects; [page.test.tsx](../../../../../../src/app/projects/%5Bid%5D/page.test.tsx) asserts this for Scope, Schedule, Project Team, Input Document, and Deliverables.
 - The employee tab test expects exactly ten tabs, including Upload Documents. Older project documents that list nine are stale.
-- Team display detects External from explicit `member_kind: 'external'`, a vendor account type, or a `vendor_id`; internal members keep their existing employee-code display.
+- Team display detects External through the shared `isExternalTeamMemberRecord` predicate; internal members keep their existing employee-code display.
 - The read-only manhours panel multiplies missing employee rates as zero. The edit tab deliberately discloses a missing rate as unavailable instead. Do not treat the view's Employee Cost as proof of a complete cost when rows have no rate.
 - Legacy rate inversion is normalized on read: `rate_company`/`rate_accent` become `rate_employee`/`rate_client`.
 - The page still renders hidden sections for `commercial`, `activities`, `procurement`, `construction`, `risk`, and `closeout`. Those ids are absent from the canonical registry and employee subset, so the panels are unreachable. They are retained for symmetry with the older edit page.

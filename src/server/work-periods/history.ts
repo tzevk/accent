@@ -408,9 +408,9 @@ function baseHistorySql(
 		INNER JOIN projects AS p
 			ON p.project_id = uaa.project_id
 			AND (p.isDelete = 0 OR p.isDelete IS NULL)
-		LEFT JOIN employees AS e ON e.id = wp.employee_id
-		LEFT JOIN users AS eu ON eu.id = wp.external_user_id
-		LEFT JOIN vendors AS v ON v.id = eu.vendor_id
+		LEFT JOIN employees AS e ON e.id = wp.employee_id AND e.isDelete = 0
+		LEFT JOIN users AS eu ON eu.id = wp.external_user_id AND eu.isDelete = 0
+		LEFT JOIN vendors AS v ON v.id = eu.vendor_id AND v.isDelete = 0
 		WHERE ${canonicalOwnerFilter}${canonicalRangeFilter}
 		UNION ALL
 		SELECT

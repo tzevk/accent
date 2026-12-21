@@ -246,6 +246,12 @@ describe('user activity assignment writes', () => {
 		expect(insert[1][2]).toBeNull();
 		expect(insert[1][3]).toBe(10);
 		expect(insert[1]).not.toContain(999);
+		const match = String(insert[0]).match(
+			/INSERT INTO user_activity_assignments \(([\s\S]*?)\) VALUES/
+		);
+		const columns = match[1].split(',').map((column) => column.trim());
+		expect(columns).toContain('catalog_activity_id');
+		expect(insert[1][columns.indexOf('catalog_activity_id')]).toBe('a1');
 	});
 
 	it('refuses a vendor-linked target who is not on the project team', async () => {

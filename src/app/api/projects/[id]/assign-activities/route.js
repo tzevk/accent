@@ -10,6 +10,10 @@ import {
 	findNonMemberTargets,
 	requireProjectAccess,
 } from '@/lib/project-rights';
+import {
+	canonicalCatalogActivityId,
+	canonicalEmployeeId,
+} from '@/lib/assignment-target';
 
 /** The one 409 body for a target who is not on the project team. */
 function assigneeConflict(name) {
@@ -64,49 +68,6 @@ function recordedWorkConflict(message) {
 		{ status: 409 }
 	);
 }
-function isVendorLinkedUser(user) {
-	const vendorId = user?.vendor_id;
-	return (
-		vendorId !== null &&
-		vendorId !== undefined &&
-		String(vendorId).trim() !== ''
-	);
-}
-
-/**
- * The canonical Employee link for an assignment target. A vendor-linked
- * External Team Member carries the User Account identity and keeps the
- * Employee reference empty, even if a legacy row carries a stale link.
- */
-function canonicalEmployeeId(user) {
-	if (!user || isVendorLinkedUser(user)) return null;
-	const value = user.employee_id;
-	if (value === null || value === undefined || value === '') return null;
-	const id = Number(value);
-	return Number.isFinite(id) ? id : null;
-}
-
-/**
- * The modal sends the Activity Master id as activity_id. Persist it as the
- * stable catalog identity too so self-service Work Period matching reuses the
- * assignment instead of creating a duplicate.
- */
-function canonicalCatalogActivityId(assignment) {
-	const explicit = assignment?.catalog_activity_id;
-	if (
-		explicit !== null &&
-		explicit !== undefined &&
-		String(explicit).trim() !== ''
-	) {
-		return explicit;
-	}
-	const value = assignment?.activity_id;
-	if (value === null || value === undefined || String(value).trim() === '') {
-		return null;
-	}
-	return value;
-}
-
 function isRecordedWorkDeleteError(error) {
 	if (!error || typeof error !== 'object') return false;
 	const foreignKeyFailure =

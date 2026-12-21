@@ -345,9 +345,9 @@ export async function readWorkPeriods(
 		 INNER JOIN user_activity_assignments AS uaa ON uaa.id = wp.assignment_id
 		 INNER JOIN projects AS p
 		   ON p.project_id = uaa.project_id AND (p.isDelete = 0 OR p.isDelete IS NULL)
-		 LEFT JOIN users AS u ON u.id = uaa.user_id
-		 LEFT JOIN vendors AS v ON v.id = u.vendor_id
-		 LEFT JOIN employees AS e ON e.id = wp.employee_id${whereSql}
+		 LEFT JOIN users AS u ON u.id = uaa.user_id AND u.isDelete = 0
+		 LEFT JOIN vendors AS v ON v.id = u.vendor_id AND v.isDelete = 0
+		 LEFT JOIN employees AS e ON e.id = wp.employee_id AND e.isDelete = 0${whereSql}
 		 ORDER BY wp.start_ms ASC, wp.id ASC`
 	);
 	return rowsOf(result).map(listingRecord);

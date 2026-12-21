@@ -30,7 +30,7 @@ These endpoints decide who can sign in and what an authenticated account may do.
 
 `canModifyTargetUser` separately blocks modification or deletion of super admins and of equal-or-higher hierarchy users. [SEC-04 tests](../../../../../src/app/api/users/sec04-privilege-escalation.test.ts) cover these cases, including reset-password.
 
-Creation validates `account_type`. Employee accounts require a numeric `employee_id` and forbid `vendor_id`. Vendor accounts require `vendor_id` and forbid `employee_id`. An Employee can own only one live account; the check runs under `FOR UPDATE`.
+Creation validates `account_type`. Employee accounts require a numeric `employee_id` and forbid `vendor_id`. Vendor accounts require `vendor_id` and forbid `employee_id`. An Employee or Vendor row can own only one live account; the ownership check runs in the creation transaction after locking that owner row with `FOR UPDATE`, and a second account returns 409.
 
 Both user projections (`GET /api/users` and `GET /api/users/list`) left-join `vendors` on the account's `vendor_id` with `isDelete = 0` and emit the live `vendor_name` plus a computed `member_kind`: `'external'` only when `account_type = 'vendor'`, `vendor_id` is set, a live Vendor row exists, and `employee_id` is null; otherwise `'employee'`. These fields feed Project Team and assignment candidate pickers; do not substitute client-supplied vendor names or drop the live-vendor join. [Vendor-candidate tests](../../../../../src/app/api/users/vendor-candidate-fields.test.ts) prove both projections emit the fields. The collection GET returns only active/status-active accounts; `users/list` keeps inactive rows for its stats, so the two candidate sources differ.
 
@@ -66,13 +66,13 @@ An unexpected failure returns 409 with "no changes were committed". [repair test
 
 Deactivation through either users route sets `is_active = 0` and `status = 'inactive'`, then calls `revokeAllUserSessions`. Deletion sets `isDelete = 1`, revokes every session, and invalidates the cache. [SEC-05 tests](../../../../../src/app/api/users/sec05-deactivation.test.ts) prove the revocation calls.
 
-Account creation rejects legacy `username`/`user_id` ownership fields on Employee writes. [account-creation tests](../../../../../src/app/api/users/account-creation.test.ts) also prove role-less Employee accounts receive only `leaves:read` and `leaves:create`, never `leaves:approve`.
+Account creation rejects legacy `username`/`user_id` ownership fields on Employee writes. [account-creation tests](../../../../../src/app/api/users/account-creation.test.ts) also prove role-less Employee accounts receive only `leaves:read` and `leaves:create`, never `leaves:approve`, and that Vendor creation locks the Vendor row and refuses a second owner with 409.
 
 User projections never select `password_hash`. [SEC-07 tests](../../../../../src/app/api/users/sec07-pii-leakage.test.ts) assert that for the collection, item, create, update, and list handlers.
 
 ## Workarounds and traps
 
-`users` creation runs an Employee transaction but a Vendor insert outside one. The `finally` block rolls back any open transaction and releases the connection; preserve that ordering when editing.
+`users` creation runs both Employee and Vendor account creation in a transaction. The `finally` block rolls back any open transaction and releases the connection; preserve that ordering when editing.
 
 The generic PUT allowlist excludes `password_hash`. Do not add it: password changes belong to [settings/password](identity.md) and reset-password.
 

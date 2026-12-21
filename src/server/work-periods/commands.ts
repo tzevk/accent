@@ -844,11 +844,24 @@ function matchesLegacyCatalog(
 	assignment: AssignmentRow,
 	catalog: CatalogSelection
 ): boolean {
+	if (
+		text(assignment.activity_id) === '' ||
+		text(assignment.catalog_activity_id) ||
+		!compatibleDisciplineId(assignment.discipline_id, catalog)
+	) {
+		return false;
+	}
+	// Pre-patch assignments stored the Activity Master id in activity_id and
+	// left catalog_activity_id empty. Match them by that stable id without
+	// requiring the legacy labels, while still checking the sub-activity.
+	if (text(assignment.activity_id) === catalog.catalogActivityId) {
+		return compatibleSubActivity(
+			assignment.catalog_sub_activity_id,
+			assignment.sub_activity_name,
+			catalog
+		);
+	}
 	return (
-		text(assignment.activity_id) !== '' &&
-		text(assignment.activity_id) !== catalog.catalogActivityId &&
-		!text(assignment.catalog_activity_id) &&
-		compatibleDisciplineId(assignment.discipline_id, catalog) &&
 		sameLabel(assignment.discipline_name, catalog.disciplineName) &&
 		sameLabel(assignment.activity_name, catalog.activityName) &&
 		sameLabel(assignment.sub_activity_name, catalog.subActivityName)
@@ -1556,6 +1569,8 @@ async function assertSelfEmployeeLink(
 		  AND u.employee_id = ${employeeId}
 		  AND u.isDelete = 0
 		  AND e.isDelete = 0
+		  AND (u.is_active = 1 OR u.is_active IS NULL)
+		  AND (u.status = 'active' OR u.status IS NULL)
 		LIMIT 1
 	`);
 	if (rowsOf(result).length === 0) throw employeeLinkRequired();
@@ -1582,41 +1597,8 @@ async function assertSelfExternalLink(
 	if (rowsOf(result).length === 0) throw externalAccountRequired();
 }
 
-function assignmentOwner(row: Row): WorkPeriodOwner | null {
-	const assignmentEmployeeId = optionalNumber(row.employee_id);
-	const linkedEmployeeId = optionalNumber(row.linked_employee_id);
-	const hasUserEmployeeField = 'linked_user_employee_id' in row;
-	const userEmployeeId = hasUserEmployeeField
-		? optionalNumber(row.linked_user_employee_id)
-		: assignmentEmployeeId;
-
-	if (assignmentEmployeeId !== null) {
-		if (userEmployeeId !== null && userEmployeeId !== assignmentEmployeeId) {
-			return null;
-		}
-		if (hasUserEmployeeField && userEmployeeId === null) return null;
-		if (
-			linkedEmployeeId !== null &&
-			linkedEmployeeId !== assignmentEmployeeId
-		) {
-			return null;
-		}
-		if ('linked_employee_id' in row && linkedEmployeeId === null) return null;
-		return { kind: 'employee', employeeId: assignmentEmployeeId };
-	}
-
-	const hasUserVendorField = 'linked_user_vendor_id' in row;
-	const vendorId = hasUserVendorField
-		? optionalNumber(row.linked_user_vendor_id)
-		: optionalNumber(row.vendor_id);
-	if (hasUserEmployeeField && userEmployeeId !== null) return null;
-	if (hasUserVendorField && vendorId === null) return null;
-	if (vendorId === null) return null;
-	return { kind: 'external', externalUserId: Number(row.user_id) };
-}
-
 function assignmentMatchesPeriod(row: Row, period: WorkPeriodRecord): boolean {
-	const owner = assignmentOwner(row);
+	const owner = assignmentWorkerFromRow(row);
 	if (!owner) return false;
 	const periodOwner = ownerOfPeriod(period);
 	if (!sameOwner(owner, periodOwner)) return false;

@@ -1309,6 +1309,52 @@ describe('work periods route mutations', () => {
 		expect(mocks.createWorkPeriod).not.toHaveBeenCalled();
 	});
 
+	it.each(['POST', 'PUT', 'DELETE'] as const)(
+		'refuses an inactive internal Employee on self %s',
+		async (method) => {
+			mocks.resolveWorkPeriodWorker.mockResolvedValue({
+				kind: 'employee',
+				employeeId: 9,
+				name: 'Employee Forty Two',
+				active: false,
+			});
+			const body =
+				method === 'POST'
+					? {
+							projectId: 7,
+							disciplineId: 'discipline-1',
+							activityId: 'activity-1',
+							subActivityId: null,
+							start: '2026-11-26T10:00',
+							end: '2026-11-26T11:00',
+							remarks: 'Reviewed the drawing.',
+						}
+					: method === 'PUT'
+						? {
+								id: 'period-1',
+								projectId: 7,
+								start: '2026-11-26T10:00',
+								end: '2026-11-26T11:00',
+								remarks: 'Reviewed the drawing.',
+							}
+						: { id: 'period-1', projectId: 7 };
+			const response = await (
+				method === 'POST' ? POST : method === 'PUT' ? PUT : DELETE
+			)(request(method, body));
+
+			expect(response.status).toBe(403);
+			expect(await response.json()).toMatchObject({
+				success: false,
+				code: 'EMPLOYEE_LINK_REQUIRED',
+				error:
+					'Your User Account is not linked to an active Employee. Contact an administrator.',
+			});
+			expect(mocks.createWorkPeriod).not.toHaveBeenCalled();
+			expect(mocks.updateWorkPeriodCommand).not.toHaveBeenCalled();
+			expect(mocks.deleteWorkPeriodCommand).not.toHaveBeenCalled();
+		}
+	);
+
 	it('requires the direct Employee link for self mutations', async () => {
 		mocks.getLinkedEmployee.mockResolvedValue(null);
 
@@ -2154,7 +2200,43 @@ describe('work periods route External Team Member self reads', () => {
 
 		expect(response.status).toBe(200);
 		expect(await response.json()).toMatchObject({
-			data: { noTeam: true, workerKind: 'external' },
+			data: { canLog: false, noTeam: true, workerKind: 'external' },
+		});
+	});
+
+	it('keeps an inactive internal Employee’s history readable but not loggable', async () => {
+		mocks.resolveWorkPeriodWorker.mockResolvedValue({
+			kind: 'employee',
+			employeeId: 9,
+			name: 'Employee Forty Two',
+			active: false,
+		});
+		mocks.readDashboardHistory.mockResolvedValue({
+			rows: [],
+			totalCount: 1,
+			totalManhours: 1,
+			totalQuantity: 0,
+			statusOptions: [],
+			nextOffset: null,
+		});
+
+		const response = await GET(
+			request('GET', undefined, 'http://localhost/api/work-periods?history=1')
+		);
+
+		expect(response.status).toBe(200);
+		expect(mocks.readDashboardHistory.mock.calls[0][1]).toMatchObject({
+			userId: 42,
+			employeeId: 9,
+			canLog: false,
+		});
+		expect(await response.json()).toMatchObject({
+			data: {
+				canLog: false,
+				readOnly: false,
+				workerKind: 'employee',
+				totalCount: 1,
+			},
 		});
 	});
 

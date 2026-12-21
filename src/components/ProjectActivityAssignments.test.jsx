@@ -3362,10 +3362,11 @@ describe('ProjectActivityAssignments Work Periods', () => {
 	it('explains that logging is unavailable when the user is not on any current Project Team', async () => {
 		mockHistory(() =>
 			historyPayload([], {
-				canLog: false,
+				canLog: true,
 				noTeam: true,
-				workerKind: null,
-				vendorName: null,
+				workerKind: 'external',
+				workerName: 'External Worker',
+				vendorName: 'Acme Staffing',
 			})
 		);
 		renderAssignments();

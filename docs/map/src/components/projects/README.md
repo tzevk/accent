@@ -24,7 +24,7 @@
 - `fieldRefs` is a single map keyed by field name. Because only one section renders at a time, field names from different sections can coexist without collision.
 - The panel has `role="tabpanel"` and expects the parent to own matching `id`/`aria-labelledby` tab controls (`panel-<section>` and `tab-<section>`).
 - The route may return `queryLog`, while the UI label is "Query Log". Preserve the response key names when changing the API contract.
-- External detection accepts explicit `member_kind: 'external'`, vendor `account_type`, or a `vendor_id`; this labels the responsible-person picker only and does not grant project access. See ADR-0042.
+- External detection uses the shared client-safe `isExternalTeamMemberRecord` from `src/utils/project-access.ts` (explicit `member_kind`, vendor `account_type`, `vendor_id`, vendor name snapshot, or `is_external_team_member`); this labels the responsible-person picker only and does not grant project access. See ADR-0042.
 
 ## Related context
 

@@ -1189,7 +1189,8 @@ function ProjectActivityAssignmentsForUser({
 	};
 
 	const openAddRow = () => {
-		if (!canLog || projects.length === 0 || mutation.isPending) return;
+		if (!canLog || noTeam || projects.length === 0 || mutation.isPending)
+			return;
 		setEditing(null);
 		setLegacyEditing(null);
 		setIsAdding(true);
@@ -1957,7 +1958,7 @@ function ProjectActivityAssignmentsForUser({
 						</span>
 					)}
 				</div>
-				{hasAnyData && canLog && (
+				{hasAnyData && canLog && !noTeam && (
 					<button
 						type="button"
 						onClick={openAddRow}
@@ -1971,7 +1972,7 @@ function ProjectActivityAssignmentsForUser({
 				)}
 			</div>
 
-			{historyData && !canLog && !readOnly && (
+			{historyData && (!canLog || noTeam) && !readOnly && (
 				<div className="mx-3 mt-2 flex items-start gap-1.5 rounded border border-amber-200 bg-amber-50 px-2 py-1 text-xs leading-snug text-amber-900">
 					<LockClosedIcon
 						className="mt-0.5 h-3.5 w-3.5 shrink-0"

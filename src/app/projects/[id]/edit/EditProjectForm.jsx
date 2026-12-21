@@ -12,6 +12,10 @@ import {
 	useCallback,
 } from 'react';
 import { useRouter, useParams } from 'next/navigation';
+import {
+	isExternalTeamMemberRecord,
+	isUserInProjectTeam,
+} from '@/utils/project-access';
 import Navbar from '@/components/Navbar';
 import {
 	ArrowLeftIcon,
@@ -104,20 +108,12 @@ import DocumentsReceivedTab from './tabs/DocumentsReceivedTab';
 import DocumentUpload from '@/components/DocumentUpload';
 import ProjectWorkPeriods from '@/components/ProjectWorkPeriods';
 
-function isExternalAccount(record) {
-	return (
-		record?.member_kind === 'external' ||
-		record?.account_type === 'vendor' ||
-		Boolean(record?.vendor_id)
-	);
-}
-
 function withVendorNames(users, vendors) {
 	const vendorNames = new Map(
 		(vendors || []).map((vendor) => [String(vendor.id), vendor.vendor_name])
 	);
 	return (users || []).map((user) => {
-		if (!isExternalAccount(user)) return user;
+		if (!isExternalTeamMemberRecord(user)) return user;
 		const vendorName =
 			user.vendor_name || vendorNames.get(String(user.vendor_id)) || '';
 		return vendorName ? { ...user, vendor_name: vendorName } : user;
@@ -2675,16 +2671,7 @@ export default function EditProjectForm() {
 	};
 
 	const addTeamMember = async (user) => {
-		const exists = projectTeamMembers.some(
-			(member) =>
-				[member?.id, member?.user_id, member?.employee_id]
-					.filter((value) => value !== null && value !== undefined)
-					.some((value) => String(value) === String(user.id)) ||
-				(member?.email &&
-					user.email &&
-					String(member.email).toLowerCase() ===
-						String(user.email).toLowerCase())
-		);
+		const exists = isUserInProjectTeam(projectTeamMembers, user.id, user.email);
 		if (exists) {
 			setTeamError('This user is already in the team');
 			return;
@@ -2699,7 +2686,7 @@ export default function EditProjectForm() {
 		const department = user.employee_department || user.department || '';
 		const position =
 			user.employee_position || user.position || user.role_name || '';
-		const teamMember = isExternalAccount(user)
+		const teamMember = isExternalTeamMemberRecord(user)
 			? {
 					id: user.id,
 					user_id: user.id,
@@ -2816,19 +2803,11 @@ export default function EditProjectForm() {
 
 	// Get filtered users for team selection (only show those not already in team)
 	const availableUsers = allUsers.filter((user) => {
-		const alreadyOnTeam = projectTeamMembers.some(
-			(member) =>
-				[member?.id, member?.user_id, member?.employee_id]
-					.filter((value) => value !== null && value !== undefined)
-					.some((value) => String(value) === String(user.id)) ||
-				(member?.email &&
-					user.email &&
-					String(member.email).toLowerCase() ===
-						String(user.email).toLowerCase())
-		);
-		if (alreadyOnTeam) return false;
-		if (isExternalAccount(user)) {
-			return Boolean(user.vendor_id && user.vendor_name);
+		if (isUserInProjectTeam(projectTeamMembers, user.id, user.email)) {
+			return false;
+		}
+		if (isExternalTeamMemberRecord(user)) {
+			return Boolean(user.vendor_id && user.vendor_name && !user.employee_id);
 		}
 		return true;
 	});
@@ -2842,7 +2821,7 @@ export default function EditProjectForm() {
 				member.full_name ||
 				member.email ||
 				`Team member ${member.id ?? ''}`.trim();
-			const external = isExternalAccount(member);
+			const external = isExternalTeamMemberRecord(member);
 			return {
 				id: member.id ?? member.user_id,
 				user_id: member.user_id ?? member.id,

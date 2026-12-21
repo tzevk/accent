@@ -822,7 +822,8 @@ describe('POST /api/projects/[id]/team — external team members', () => {
 				.includes('left join `vendors`')
 		);
 		expect(lookup).toBeDefined();
-		expect(lookup?.[1]?.[0]).toBe(46);
+		expect(lookup?.[1]).toContain(46);
+		expect(lookup?.[1]).toContain(0);
 		const updateCall = mockExecute.mock.calls[2];
 		expect(updateCall[0]).toBe(
 			'UPDATE projects SET project_team = ? WHERE id = ? AND isDelete = 0'
@@ -1050,7 +1051,7 @@ describe('POST /api/projects/[id]/team — external team members', () => {
 			employee_id: null,
 		});
 		const lookup = mockQuery.mock.calls[0];
-		expect(lookup?.[1]?.[0]).toBe('external@example.com');
+		expect(lookup?.[1]).toContain('external@example.com');
 	});
 
 	it.each([
@@ -1147,6 +1148,55 @@ describe('POST /api/projects/[id]/team — external team members', () => {
 				String(sql).startsWith('UPDATE projects')
 			)
 		).toBe(false);
+	});
+
+	it('stores a null Employee link when the linked Employee row is soft-deleted', async () => {
+		mockStoredTeam();
+		mockTargetLookup({
+			...INTERNAL_ROW,
+			employee_id: 44,
+			employee_row_id: null,
+			employee_code: null,
+			first_name: null,
+			last_name: null,
+			full_name: 'Unlinked Person',
+		});
+
+		const response = await POST(
+			request({
+				operation: 'add_member',
+				member: { id: 44, role: 'Team Member' },
+			}),
+			params()
+		);
+		const body = await response.json();
+
+		expect(response.status).toBe(200);
+		expect(body.data.project_team[2]).toMatchObject({
+			member_kind: 'employee',
+			user_id: 44,
+			id: 44,
+			employee_id: null,
+			employee_pk: null,
+			employee_code: null,
+			name: 'Unlinked Person',
+		});
+		const lookup = mockQuery.mock.calls.find(([payload]) => {
+			const sqlText = String(
+				payload && typeof payload === 'object' && 'sql' in payload
+					? payload.sql
+					: payload
+			).toLowerCase();
+			return sqlText.includes('left join `employees`');
+		});
+		expect(lookup).toBeDefined();
+		const lookupSql = String(
+			lookup?.[0] && typeof lookup[0] === 'object' && 'sql' in lookup[0]
+				? lookup[0].sql
+				: lookup?.[0]
+		).toLowerCase();
+		expect(lookupSql).toContain('isdelete');
+		expect(lookup?.[1]).toContain(0);
 	});
 
 	it('stores canonical internal employee metadata and ignores forged fields', async () => {
