@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+	externalTeamMemberLabel,
 	getProjectTeamMembership,
 	hasUserProjectAssignment,
 	isExternalTeamMemberRecord,
@@ -119,6 +120,14 @@ describe('project access helpers', () => {
 		expect(isUserInProjectTeam(team, 44)).toBe(false);
 		expect(isUserInProjectTeam(team, 99)).toBe(true);
 		expect(isUserInProjectTeam(team, 44, 'internal@example.com')).toBe(true);
+	});
+
+	it('labels External Team Members by vendor name only', () => {
+		expect(externalTeamMemberLabel(' Akshat Jambhulkar ')).toBe(
+			'External - Akshat Jambhulkar'
+		);
+		expect(externalTeamMemberLabel('')).toBe('External');
+		expect(externalTeamMemberLabel(null)).toBe('External');
 	});
 
 	it('normalizes legacy vendor-linked records to external', () => {

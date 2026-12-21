@@ -3324,8 +3324,8 @@ describe('ProjectActivityAssignments Work Periods', () => {
 		);
 		renderAssignments();
 
-		expect(await screen.findByText(/External · Acme Staffing/)).toBeVisible();
-		expect(screen.getByText(/Neha Singh/)).toBeVisible();
+		expect(await screen.findByText('External - Acme Staffing')).toBeVisible();
+		expect(screen.queryByText(/Neha Singh/)).not.toBeInTheDocument();
 		expect(
 			screen.queryByText(/link your User Account to an Employee/)
 		).not.toBeInTheDocument();

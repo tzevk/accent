@@ -6,7 +6,10 @@ import {
 	CheckIcon,
 } from '@heroicons/react/24/outline';
 import { add, sub, mul, toNumber } from '@/lib/money';
-import { isExternalTeamMemberRecord } from '@/utils/project-access';
+import {
+	externalTeamMemberLabel,
+	isExternalTeamMemberRecord,
+} from '@/utils/project-access';
 
 /**
  * A stored employee rate is known when it is present, including an explicit
@@ -136,13 +139,13 @@ export default function ProjectManhoursTab({
 				member.member_kind === 'external' ||
 				member.account_type === 'vendor' ||
 				Boolean(member.vendor_id);
-			const vendorName = member.vendor_name || 'Vendor';
+			const vendorName = member.vendor_name || '';
 			return {
 				id: `team:${memberId}`,
 				option_id: `team:${memberId}`,
 				employee_id: member.employee_id || '',
 				name,
-				display_name: external ? `External — ${name} (${vendorName})` : name,
+				display_name: external ? externalTeamMemberLabel(vendorName) : name,
 				email: member.email || '',
 				department: member.department || '',
 				workplace: external ? 'Vendor' : 'Project Team',

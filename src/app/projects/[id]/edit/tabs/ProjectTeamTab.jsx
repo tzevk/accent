@@ -6,7 +6,10 @@ import {
 	TrashIcon,
 } from '@heroicons/react/24/outline';
 import SearchableSelect from '@/components/ui/searchable-select';
-import { isExternalTeamMemberRecord } from '@/utils/project-access';
+import {
+	externalTeamMemberLabel,
+	isExternalTeamMemberRecord,
+} from '@/utils/project-access';
 
 const TEAM_ROLES = [
 	'Team Member',
@@ -31,12 +34,15 @@ function vendorNameFor(record) {
 	return (
 		record?.vendor_name ||
 		record?.vendorName ||
-		(record?.vendor_id ? `Vendor ${record.vendor_id}` : 'Vendor')
+		(record?.vendor_id ? `Vendor ${record.vendor_id}` : '')
 	);
 }
 
-function externalLabel(name, vendorName) {
-	return `External — ${name} (${vendorName})`;
+function memberDisplayName(member) {
+	if (isExternalTeamMemberRecord(member)) {
+		return externalTeamMemberLabel(vendorNameFor(member));
+	}
+	return memberName(member);
 }
 
 function LeadReplacementPrompt({
@@ -208,7 +214,7 @@ export default function ProjectTeamTab({
 											id: user.id,
 											value: String(user.id),
 											label: isExternalTeamMemberRecord(user)
-												? externalLabel(name, vendorNameFor(user))
+												? externalTeamMemberLabel(vendorNameFor(user))
 												: [
 														name,
 														user.email,
@@ -308,19 +314,7 @@ export default function ProjectTeamTab({
 															{external ? '-' : member.employee_id || '-'}
 														</td>
 														<td className="px-3 py-2 text-gray-900 font-medium">
-															<div className="flex flex-wrap items-center gap-1.5">
-																<span>{member.name}</span>
-																{external ? (
-																	<span className="inline-flex items-center rounded-full border border-purple-200 bg-purple-50 px-1.5 py-0.5 text-[10px] font-semibold text-purple-800">
-																		External
-																	</span>
-																) : null}
-															</div>
-															{external ? (
-																<p className="mt-0.5 text-xs font-normal text-gray-600">
-																	{vendorNameFor(member)}
-																</p>
-															) : null}
+															<span>{memberDisplayName(member)}</span>
 														</td>
 														<td className="px-3 py-2 text-gray-600 text-xs">
 															{member.email}
@@ -334,7 +328,7 @@ export default function ProjectTeamTab({
 														<td className="px-3 py-2">
 															{canManageTeam ? (
 																<select
-																	aria-label={`Project role for ${memberName(member)}`}
+																	aria-label={`Project role for ${memberDisplayName(member)}`}
 																	value={external ? 'Team Member' : member.role}
 																	disabled={teamSaving || external}
 																	onChange={(e) =>
@@ -370,7 +364,7 @@ export default function ProjectTeamTab({
 																	disabled={teamSaving}
 																	className="text-red-500 hover:text-red-700 p-1"
 																	title="Remove from team"
-																	aria-label={`Remove ${memberName(member)} from team`}
+																	aria-label={`Remove ${memberDisplayName(member)} from team`}
 																>
 																	<TrashIcon className="h-4 w-4" />
 																</button>

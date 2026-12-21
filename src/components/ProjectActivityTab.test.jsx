@@ -123,8 +123,7 @@ describe('ProjectActivityTab assignment entry', () => {
 
 		render(<ProjectActivityTab projectId={10} canAssignActivity={false} />);
 
-		expect(await screen.findByText('External')).toBeVisible();
-		expect(screen.getByText('Sam External')).toBeVisible();
-		expect(screen.getByText('Sam Worker')).toBeVisible();
+		expect(await screen.findByText('External - Sam External')).toBeVisible();
+		expect(screen.queryByText('Sam Worker')).not.toBeInTheDocument();
 	});
 });

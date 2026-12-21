@@ -392,7 +392,7 @@ describe('ProjectWorkPeriods', () => {
 		const select = screen.getByLabelText(/employee and activity/i);
 		expect(
 			within(select).getByRole('option', {
-				name: /Neha Singh.*External.*Acme Staffing.*Site survey/,
+				name: /External - Acme Staffing — Site survey/,
 			})
 		).toBeInTheDocument();
 		expect(
@@ -485,16 +485,18 @@ describe('ProjectWorkPeriods', () => {
 		const table = await screen.findByRole('table', {
 			name: /recorded work periods/i,
 		});
-		expect(within(table).getByText('Neha Singh')).toBeInTheDocument();
+		expect(within(table).queryByText('Neha Singh')).not.toBeInTheDocument();
 		expect(
-			within(table).getByText('External · Acme Staffing')
+			within(table).getByText('External - Acme Staffing')
 		).toBeInTheDocument();
 
 		fireEvent.click(
-			screen.getByRole('button', { name: /^edit work period for Neha Singh/i })
+			screen.getByRole('button', {
+				name: /^edit work period for External - Acme Staffing/i,
+			})
 		);
 		expect(
-			screen.getAllByText('External · Acme Staffing').length
+			screen.getAllByText('External - Acme Staffing').length
 		).toBeGreaterThan(0);
 		fireEvent.change(screen.getByLabelText(/^end/i), {
 			target: { value: '2026-10-20T12:00' },

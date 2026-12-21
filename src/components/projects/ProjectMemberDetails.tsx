@@ -3,7 +3,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent, FormEvent } from 'react';
 import { fetchJSON } from '@/utils/http';
-import { isExternalTeamMemberRecord } from '@/utils/project-access';
+import {
+	externalTeamMemberLabel,
+	isExternalTeamMemberRecord,
+} from '@/utils/project-access';
 
 export type MemberWritableSection =
 	| 'assumption'
@@ -101,8 +104,7 @@ function memberLabel(member: Record<string, unknown>): string {
 			member.id
 	);
 	if (!isExternalTeamMemberRecord(member)) return name;
-	const vendorName = text(member.vendor_name) || 'Vendor';
-	return `External — ${name} (${vendorName})`;
+	return externalTeamMemberLabel(text(member.vendor_name));
 }
 
 function FieldError({ id, message }: { id: string; message?: string }) {

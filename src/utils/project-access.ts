@@ -66,6 +66,16 @@ export function isExternalTeamMemberRecord(member: unknown): boolean {
 }
 
 /**
+ * The single display label for an External Team Member. The vendor name
+ * identifies the worker in project UI; the linked User Account's personal
+ * name stays out of visible labels.
+ */
+export function externalTeamMemberLabel(vendorName: unknown): string {
+	const vendor = typeof vendorName === 'string' ? vendorName.trim() : '';
+	return vendor ? `External - ${vendor}` : 'External';
+}
+
+/**
  * Parse the stored JSON team list without trusting malformed data.
  * Exported so team mutations read the same records as membership checks.
  */

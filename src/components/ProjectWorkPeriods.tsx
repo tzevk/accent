@@ -6,6 +6,7 @@ import { apiDelete, apiGet, apiPost, apiPut } from '@/lib/api-client';
 import { WorkPeriodFields } from '@/components/WorkPeriodFields';
 import type { WorkPeriodFieldsValue } from '@/components/WorkPeriodFields';
 import { shiftIstDate, weekStartFor } from '@/lib/work-periods';
+import { externalTeamMemberLabel } from '@/utils/project-access';
 
 type Id = string | number;
 
@@ -100,11 +101,6 @@ function formatDuration(seconds: number) {
 	return minutes === 0 ? `${hours}h` : `${hours}h ${minutes}m`;
 }
 
-function externalBadgeLabel(vendorName?: string | null) {
-	const vendor = vendorName?.trim();
-	return vendor ? `External · ${vendor}` : 'External';
-}
-
 function isExternalMember(
 	member:
 		| {
@@ -116,14 +112,27 @@ function isExternalMember(
 	return member?.memberKind === 'external';
 }
 
+function workerDisplayName(
+	member:
+		| {
+				employeeName?: string | null;
+				vendorName?: string | null;
+				memberKind?: string | null;
+		  }
+		| null
+		| undefined
+) {
+	if (!member) return '';
+	return isExternalMember(member)
+		? externalTeamMemberLabel(member.vendorName)
+		: member.employeeName || '';
+}
+
 function assignmentLabel(assignment: ManagerAssignment) {
 	const activity = assignment.subActivityName
 		? `${assignment.activityName} / ${assignment.subActivityName}`
 		: assignment.activityName;
-	const name = isExternalMember(assignment)
-		? `${assignment.employeeName} (${externalBadgeLabel(assignment.vendorName)})`
-		: assignment.employeeName;
-	return `${name} — ${activity}`;
+	return `${workerDisplayName(assignment)} — ${activity}`;
 }
 
 function fieldsFromPeriod(period: WorkPeriodRow): WorkPeriodFieldsValue {
@@ -366,13 +375,7 @@ export default function ProjectWorkPeriods({ projectId }: { projectId: Id }) {
 				</h3>
 				{editing ? (
 					<p className="mt-1 text-sm text-gray-700">
-						{editing.employeeName}
-						{isExternalMember(editing) && (
-							<span className="ml-2 inline-block rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-900">
-								{externalBadgeLabel(editing.vendorName)}
-							</span>
-						)}{' '}
-						— {editing.activityName}
+						{workerDisplayName(editing)} — {editing.activityName}
 						{editing.subActivityName ? ` / ${editing.subActivityName}` : ''}
 					</p>
 				) : (
@@ -561,12 +564,7 @@ export default function ProjectWorkPeriods({ projectId }: { projectId: Id }) {
 										className="px-3 py-3 font-medium text-gray-900"
 									>
 										<span className="flex flex-wrap items-center gap-1.5">
-											<span>{period.employeeName}</span>
-											{isExternalMember(period) && (
-												<span className="inline-block rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[0.6875rem] font-semibold leading-tight text-amber-900">
-													{externalBadgeLabel(period.vendorName)}
-												</span>
-											)}
+											<span>{workerDisplayName(period)}</span>
 										</span>
 										<span className="block text-xs font-normal text-gray-600">
 											{period.activityName}
@@ -598,7 +596,7 @@ export default function ProjectWorkPeriods({ projectId }: { projectId: Id }) {
 													type="button"
 													onClick={() => beginEdit(period)}
 													disabled={busy}
-													aria-label={`Edit work period for ${period.employeeName} starting ${period.start}`}
+													aria-label={`Edit work period for ${workerDisplayName(period)} starting ${period.start}`}
 													className="min-h-11 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed"
 												>
 													Edit
@@ -612,7 +610,7 @@ export default function ProjectWorkPeriods({ projectId }: { projectId: Id }) {
 														setDeleteTarget(period);
 													}}
 													disabled={busy}
-													aria-label={`Delete work period for ${period.employeeName} starting ${period.start}`}
+													aria-label={`Delete work period for ${workerDisplayName(period)} starting ${period.start}`}
 													className="min-h-11 rounded-lg border border-red-300 bg-white px-3 py-2 text-sm font-semibold text-red-700 hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed"
 												>
 													Delete
@@ -624,7 +622,7 @@ export default function ProjectWorkPeriods({ projectId }: { projectId: Id }) {
 										{deleteTarget?.id === period.id && (
 											<div
 												role="group"
-												aria-label={`Delete work period for ${period.employeeName} starting ${period.start}`}
+												aria-label={`Delete work period for ${workerDisplayName(period)} starting ${period.start}`}
 												className="mt-3 rounded-lg border border-red-200 bg-red-50 p-3"
 											>
 												<p className="text-sm text-red-900">

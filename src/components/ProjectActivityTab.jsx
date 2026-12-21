@@ -2,7 +2,10 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import { fetchJSON } from '@/utils/http';
-import { isExternalTeamMemberRecord } from '@/utils/project-access';
+import {
+	externalTeamMemberLabel,
+	isExternalTeamMemberRecord,
+} from '@/utils/project-access';
 import ActivityAssignmentModal from '@/components/ActivityAssignmentModal';
 import {
 	ClipboardDocumentListIcon,
@@ -19,7 +22,7 @@ import {
 function logUserName(user) {
 	if (!user) return 'Unknown';
 	return isExternalTeamMemberRecord(user)
-		? `External — ${user.full_name || user.name || user.email || 'Team member'} (${user.vendor_name || 'Vendor'})`
+		? externalTeamMemberLabel(user.vendor_name)
 		: user.full_name || user.name || user.username || user.email || 'Unknown';
 }
 
@@ -299,20 +302,9 @@ export default function ProjectActivityTab({
 											<div>
 												<div className="flex flex-wrap items-center gap-1.5">
 													<p className="font-semibold text-gray-800 text-sm">
-														{user.full_name}
+														{logUserName(user)}
 													</p>
-													{isExternalTeamMemberRecord(user) ? (
-														<span className="inline-flex items-center rounded-full border border-purple-200 bg-purple-50 px-1.5 py-0.5 text-[10px] font-semibold text-purple-800">
-															External
-														</span>
-													) : null}
 												</div>
-												{isExternalTeamMemberRecord(user) &&
-												user.vendor_name ? (
-													<p className="text-xs text-gray-600">
-														{user.vendor_name}
-													</p>
-												) : null}
 												<p className="text-xs text-gray-500">
 													{user.total_logs} log
 													{user.total_logs !== 1 ? 's' : ''} ·{' '}

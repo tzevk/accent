@@ -18,6 +18,7 @@ import {
 } from '@/lib/work-periods';
 import { isWeeklyOff } from '@/utils/weekly-off';
 import { formatDate, formatNumber } from '@/lib/format';
+import { externalTeamMemberLabel } from '@/utils/project-access';
 import {
 	formatWorkPeriodClock,
 	WorkPeriodTimePicker,
@@ -746,11 +747,6 @@ function errorMessage(error, fallback) {
 	return error?.message || fallback;
 }
 
-function externalBadgeLabel(vendorName) {
-	const vendor = typeof vendorName === 'string' ? vendorName.trim() : '';
-	return vendor ? `External · ${vendor}` : 'External';
-}
-
 // The dashboard's own failed legacy fetch stays silent; its error line owns
 // the message (#340).
 export default function ProjectActivityAssignments({ userId, ...props }) {
@@ -1105,8 +1101,6 @@ function ProjectActivityAssignmentsForUser({
 	const noTeam = historyData?.noTeam === true;
 	const workerKind = historyData?.workerKind ?? null;
 	const workerExternal = workerKind === 'external';
-	const workerName =
-		typeof historyData?.workerName === 'string' ? historyData.workerName : '';
 	const workerVendorName =
 		typeof historyData?.vendorName === 'string' ? historyData.vendorName : '';
 	const totalCount = numberValue(historyData?.totalCount);
@@ -1953,8 +1947,7 @@ function ProjectActivityAssignmentsForUser({
 					</h3>
 					{workerExternal && (
 						<span className="inline-flex flex-wrap items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[0.6875rem] font-semibold leading-tight text-amber-900">
-							{workerName && <span>{workerName}</span>}
-							<span>{externalBadgeLabel(workerVendorName)}</span>
+							<span>{externalTeamMemberLabel(workerVendorName)}</span>
 						</span>
 					)}
 				</div>
@@ -2342,7 +2335,7 @@ function ProjectActivityAssignmentsForUser({
 													/>
 													{showRowExternal && (
 														<span className="mt-0.5 inline-block rounded-full border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[0.625rem] font-semibold leading-tight text-amber-900">
-															{externalBadgeLabel(rowVendorName)}
+															{externalTeamMemberLabel(rowVendorName)}
 														</span>
 													)}
 												</td>

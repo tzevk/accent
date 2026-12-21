@@ -102,7 +102,7 @@ describe('ActivityAssignmentModal External Team Members', () => {
 			name: 'Team Member *',
 		});
 		const externalOptions = within(picker).getAllByRole('option', {
-			name: 'External — Sam Worker (Sam External)',
+			name: 'External - Sam External',
 		});
 		expect(externalOptions).toHaveLength(1);
 		expect(externalOptions[0]).toHaveValue('41');
@@ -110,13 +110,13 @@ describe('ActivityAssignmentModal External Team Members', () => {
 		expect(
 			within(dialog).getByRole('heading', {
 				level: 4,
-				name: /External — Sam Worker \(Sam External\)/,
+				name: /External - Sam External/,
 			})
 		).toBeInTheDocument();
 
 		await user.selectOptions(picker, '41');
 		expect(picker).toHaveValue('41');
-		expect(picker).toHaveDisplayValue('External — Sam Worker (Sam External)');
+		expect(picker).toHaveDisplayValue('External - Sam External');
 	});
 
 	it('offers adding a non-member vendor account as an External Team Member and retries', async () => {
@@ -154,7 +154,7 @@ describe('ActivityAssignmentModal External Team Members', () => {
 			name: 'Team Member *',
 		});
 		await user.selectOptions(picker, '41');
-		expect(picker).toHaveDisplayValue('External — Sam Worker (Sam External)');
+		expect(picker).toHaveDisplayValue('External - Sam External');
 		await user.selectOptions(
 			within(dialog).getByRole('combobox', { name: 'Discipline *' }),
 			'd1'
@@ -169,7 +169,7 @@ describe('ActivityAssignmentModal External Team Members', () => {
 
 		await waitFor(() => expect(global.fetch).toHaveBeenCalledTimes(3));
 		expect(confirmSpy).toHaveBeenCalledWith(
-			'Add Sam Worker as an External Team Member and retry this assignment?'
+			'Add External - Sam External to the Project Team and retry this assignment?'
 		);
 		expect(alertSpy).not.toHaveBeenCalled();
 

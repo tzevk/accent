@@ -290,7 +290,7 @@ describe('TimesheetReportPage', () => {
 		});
 
 		const externalOption = await screen.findByRole('option', {
-			name: 'External — Neha Vendor (Acme Staffing)',
+			name: 'External - Acme Staffing',
 		});
 		const employeeSelect = screen.getByLabelText('Employee');
 		expect(externalOption).toBeInTheDocument();

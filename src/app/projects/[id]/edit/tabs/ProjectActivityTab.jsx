@@ -1,6 +1,9 @@
 import { Fragment, useState, useEffect } from 'react';
 import { fetchJSON } from '@/utils/http';
-import { isExternalTeamMemberRecord } from '@/utils/project-access';
+import {
+	externalTeamMemberLabel,
+	isExternalTeamMemberRecord,
+} from '@/utils/project-access';
 import {
 	ClipboardDocumentListIcon,
 	ClockIcon,
@@ -26,8 +29,8 @@ function memberDisplayName(record) {
 	const vendorName =
 		record?.vendor_name ||
 		record?.vendorName ||
-		(record?.vendor_id ? `Vendor ${record.vendor_id}` : 'Vendor');
-	return `External — ${name} (${vendorName})`;
+		(record?.vendor_id ? `Vendor ${record.vendor_id}` : '');
+	return externalTeamMemberLabel(vendorName);
 }
 
 export default function ProjectActivityTab({

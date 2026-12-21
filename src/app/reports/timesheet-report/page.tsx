@@ -13,6 +13,7 @@ import SearchableSelect from '@/components/ui/searchable-select';
 import { useSessionRBAC } from '@/utils/client-rbac';
 import { apiGet } from '@/lib/api-client';
 import { hasProjectActivitiesFieldPermission } from '@/utils/report-permissions';
+import { externalTeamMemberLabel } from '@/utils/project-access';
 import TimesheetGrid, {
 	monthLabel,
 	type TimesheetGridData,
@@ -102,7 +103,7 @@ function TimesheetReportPageInner() {
 			})),
 			...externals.map((external) => ({
 				value: `external:${external.user_id}`,
-				label: `External — ${external.name} (${external.vendor_name})`,
+				label: externalTeamMemberLabel(external.vendor_name),
 			})),
 		],
 		[employees, externals]

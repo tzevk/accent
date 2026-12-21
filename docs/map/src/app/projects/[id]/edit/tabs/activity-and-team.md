@@ -10,12 +10,12 @@
 - The Add Activities selector reads the parent's `functions` tree. Selection keys combine function and activity ids. Already-added activities are disabled, a discipline header can select all filtered children, and Add appends only the checked activity rows.
 - Rows are grouped by `discipline` or `function_name`; activities without one are grouped as `Manual / Other`. Each assignment is a separate table row, and the activity/sub-activity cells span those rows.
 - Team Members come only from `projectTeamMembers`, internal and External. The member picker excludes existing assignees; it does not offer the global user list. This matches the membership boundary: activity assignment must not silently add a team member.
-- External members display as `External — name (vendor)`. The picker matches account identity by `id` or `user_id`, never only by the legacy `employee_id`.
+- External members display as `External - vendor`. The picker matches account identity by `id` or `user_id`, never only by the legacy `employee_id`.
 - Per-assignment fields are `qty_assigned`, `start_date`, `due_date`, `status`, and `remarks`. Status values are `Not Started`, `In Progress`, `Completed`, and `On Hold`; an overdue, non-completed due date gets a red style.
 - Ending edit calls `handleDoneEditing`. If the typed sub-activity is missing from the activity master, the tab posts it to `/api/activity-master/subactivities` and refreshes the master. This is a master-data write from the tab, not a project save.
 - The tab shows a planned/actual hour summary from the parent callbacks and links each assignee to `/users/<id>/activity`.
 
-When the section is editable, [EditProjectForm.jsx](../../../../../../../../src/app/projects/%5Bid%5D/edit/EditProjectForm.jsx) also renders `ProjectWorkPeriods` below this tab. That component is the work-period log with its own API and assignment modal; it lists internal and External Team Member assignments, labels external ones `External · vendor`, and omits `employeeId` on external manager writes while keeping the recorded worker on correction. It is not the same thing as the activity rows in this tab.
+When the section is editable, [EditProjectForm.jsx](../../../../../../../../src/app/projects/%5Bid%5D/edit/EditProjectForm.jsx) also renders `ProjectWorkPeriods` below this tab. That component is the work-period log with its own API and assignment modal; it lists internal and External Team Member assignments, labels external ones `External - vendor`, and omits `employeeId` on external manager writes while keeping the recorded worker on correction. It is not the same thing as the activity rows in this tab.
 
 ## Schedule
 
@@ -34,13 +34,13 @@ The parent auto-fills schedule rows once when the schedule is empty and project 
 [ProjectTeamTab.jsx](../../../../../../../../src/app/projects/%5Bid%5D/edit/tabs/ProjectTeamTab.jsx) manages membership for internal Employees and External Team Members.
 
 - Readers see the team and stored roles but no add, role-select, or remove controls. Managers get the Add Team Member search, a role select per member, and remove.
-- Adding uses the available active users not already on the team: internal Employee accounts and active vendor-linked User Accounts with a live vendor reference/name. External candidates are labelled `External — name (vendor)`; internal candidates keep the name/email/department label.
-- External members render with an `External` badge, vendor name, and `-` employee code. Their role select is fixed and disabled to `Team Member` (only that option, no `Project Lead` or other role); the server enforces the same rule.
+- Adding uses the available active users not already on the team: internal Employee accounts and active vendor-linked User Accounts with a live vendor reference/name. External candidates are labelled `External - vendor`; internal candidates keep the name/email/department label.
+- External members render as `External - vendor` with a `-` employee code. Their role select is fixed and disabled to `Team Member` (only that option, no `Project Lead` or other role); the server enforces the same rule.
 - Team mutations go to `/api/projects/[id]/team` through the parent, sending `member_kind` and the vendor reference for external members. They never enter the Update Project section save.
 - Removing or demoting the final Project Lead opens a replacement prompt unless `canClearFinalLead` permits clearing the lead. The prompt lists current internal team members except the target; External Team Members are excluded as replacements. The server validates the locked team; typed refusal errors appear in the prompt.
 - Removing an External Team Member uses their account identity (`id` or `user_id`) and requires no lead authority; legacy vendor-linked records are normalized to external by the server. Adding an external candidate requires an active, non-deleted vendor-linked User Account with no Employee link and a live, non-deleted Vendor.
 
-The test [ProjectTeamTab.test.tsx](../../../../../../../../src/app/projects/%5Bid%5D/edit/tabs/ProjectTeamTab.test.tsx) pins the reader/manager difference, external badge/vendor display, external candidate labels, no lead option/replacement for external, and removal by account identity.
+The test [ProjectTeamTab.test.tsx](../../../../../../../../src/app/projects/%5Bid%5D/edit/tabs/ProjectTeamTab.test.tsx) pins the reader/manager difference, vendor-only External display, external candidate labels, no lead option/replacement for external, and removal by account identity.
 
 ## Project Manhours
 
@@ -48,7 +48,7 @@ The test [ProjectTeamTab.test.tsx](../../../../../../../../src/app/projects/%5Bi
 
 - A row represents one team member or external team member. `employee_id` is the employee option id or `team:<member.id>` for someone without an employee profile.
 - Rows from internal employees come from `employeesWithRates`, matched to `projectTeamMembers` by employee id, employee code, email, or name. External Team Members are excluded from employee matching and, with unmatched team members and vendor accounts, appear as manual rows with `rate: 0`, `salary_type: 'custom'`, and `is_external_team_member: true`.
-- External rows resolve identity by `id`/`user_id` and display `External — name (vendor)`, with workplace `Vendor` and an explicit zero employee rate.
+- External rows resolve identity by `id`/`user_id` and display `External - vendor`, with workplace `Vendor` and an explicit zero employee rate.
 - Columns are Team Member, Salary Type, RT/HR (Employee), RT/HR (Company), April through March, Total Hrs, Employee Cost, Company Billing, P&L, and Actions.
 - Month display order is fiscal-year April to March. Storage keys remain `jan` through `dec`; always map by key, never by column position.
 - Total hours is the sum of the month values. Employee Cost is total hours times `rate_employee`; Company Billing is total hours times `rate_client`; P&L is billing minus employee cost. All arithmetic uses `@/lib/money`; display converts to a number only at the boundary.
@@ -65,7 +65,7 @@ The Project Manhours tab renders only `ProjectManhoursTab` inside the edit form.
 ## Unreachable legacy activity tabs
 
 - [ActivitiesTab.jsx](../../../../../../../../src/app/projects/%5Bid%5D/edit/tabs/ActivitiesTab.jsx) is a master checkbox grid with searchable sub-activities. It mutates the same `projectActivities` state as the canonical editor, but no registry id selects it.
-- [TeamTab.jsx](../../../../../../../../src/app/projects/%5Bid%5D/edit/tabs/TeamTab.jsx) is an older activity-team table with required/actual hours, dates, manhours, and cost. Its id aliases to `project_team`, so it is not rendered; the canonical project team is [ProjectTeamTab.jsx](../../../../../../../../src/app/projects/%5Bid%5D/edit/tabs/ProjectTeamTab.jsx). Its picker labels external members `External — name (vendor)` and is covered by [TeamTab.test.jsx](../../../../../../../../src/app/projects/%5Bid%5D/edit/tabs/TeamTab.test.jsx).
+- [TeamTab.jsx](../../../../../../../../src/app/projects/%5Bid%5D/edit/tabs/TeamTab.jsx) is an older activity-team table with required/actual hours, dates, manhours, and cost. Its id aliases to `project_team`, so it is not rendered; the canonical project team is [ProjectTeamTab.jsx](../../../../../../../../src/app/projects/%5Bid%5D/edit/tabs/ProjectTeamTab.jsx). Its picker labels external members `External - vendor` and is covered by [TeamTab.test.jsx](../../../../../../../../src/app/projects/%5Bid%5D/edit/tabs/TeamTab.test.jsx).
 - [PlanningTab.jsx](../../../../../../../../src/app/projects/%5Bid%5D/edit/tabs/PlanningTab.jsx) is an activity-planning table. It is not in the registry. Its `planningActivities` state is included in the project-activity section snapshot, but no visible tab changes it.
 
 ## Traps

@@ -10,7 +10,10 @@ import {
 	ClockIcon,
 } from '@heroicons/react/24/outline';
 import { fetchJSON, parseJSONSafe } from '@/utils/http';
-import { isExternalTeamMemberRecord } from '@/utils/project-access';
+import {
+	externalTeamMemberLabel,
+	isExternalTeamMemberRecord,
+} from '@/utils/project-access';
 
 const ASSIGNEE_NOT_PROJECT_MEMBER = 'ASSIGNEE_NOT_PROJECT_MEMBER';
 
@@ -120,7 +123,7 @@ export default function ActivityAssignmentModal({
 
 	const userOptionLabel = (user) =>
 		isExternalTeamMemberRecord(user)
-			? `External — ${userName(user)} (${vendorNameFor(user)})`
+			? externalTeamMemberLabel(vendorNameFor(user))
 			: userName(user);
 
 	const addAssigneeToTeam = async (user) => {
@@ -198,15 +201,16 @@ export default function ActivityAssignmentModal({
 				);
 				const name = user ? userName(user) : 'this person';
 				const external = isExternalTeamMemberRecord(user);
+				const label = user ? userOptionLabel(user) : name;
 				const shouldAdd = window.confirm(
 					external
-						? `Add ${name} as an External Team Member and retry this assignment?`
+						? `Add ${label} to the Project Team and retry this assignment?`
 						: `${result.error}\n\nAdd ${name} to the Project Team now and retry this assignment?`
 				);
 				if (!shouldAdd) {
 					alert(
 						external
-							? `No assignment was created. Add ${name} as an External Team Member first, then assign the activity again.`
+							? `No assignment was created. Add ${label} to the Project Team first, then assign the activity again.`
 							: `No assignment was created. Add ${name} to the Project Team first, then assign the activity again.`
 					);
 					return;

@@ -193,7 +193,7 @@ test('a Project Lead adds an External Team Member, they log work, and the admin 
 		const correctedEnd = `${managerDate}T11:00`;
 		const correctedRemarks = `${namespace} lead corrected Work Period`;
 		const targetMonthLabel = monthLabel(month);
-		const externalOptionLabel = `External — ${fixture.external.name} (${fixture.vendor.name})`;
+		const externalOptionLabel = `External - ${fixture.vendor.name}`;
 		const targetMonthDayClocks = new Map<number, string>([
 			[Number(selfDate.slice(8, 10)), clockForHours(1.5)],
 			[Number(managerDate.slice(8, 10)), clockForHours(2)],
@@ -247,7 +247,7 @@ test('a Project Lead adds an External Team Member, they log work, and the admin 
 			.click();
 		const userSearch = page.getByPlaceholder('Search...', { exact: true });
 		await expect(userSearch).toBeVisible();
-		await userSearch.fill(fixture.external.name);
+		await userSearch.fill(fixture.vendor.name);
 
 		const externalOption = page.getByRole('button', {
 			name: externalOptionLabel,
@@ -270,16 +270,14 @@ test('a Project Lead adds an External Team Member, they log work, and the admin 
 		).toBeVisible();
 		const externalRow = page
 			.getByRole('row')
-			.filter({ hasText: fixture.external.name });
+			.filter({ hasText: externalOptionLabel });
 		await expect(externalRow).toBeVisible();
 		await expect(
-			externalRow.getByText('External', { exact: true })
+			externalRow.getByText(externalOptionLabel, { exact: true })
 		).toBeVisible();
-		await expect(
-			externalRow.getByText(fixture.vendor.name, { exact: true })
-		).toBeVisible();
+		await expect(externalRow).not.toContainText(fixture.external.name);
 		const externalRoleSelect = page.getByLabel(
-			`Project role for ${fixture.external.name}`,
+			`Project role for ${externalOptionLabel}`,
 			{ exact: true }
 		);
 		await expect(externalRoleSelect).toHaveValue('Team Member');
@@ -370,7 +368,7 @@ test('a Project Lead adds an External Team Member, they log work, and the admin 
 		});
 		await expect(activityTable).toBeVisible();
 		await expect(
-			externalPage.getByText(`External · ${fixture.vendor.name}`, {
+			externalPage.getByText(`External - ${fixture.vendor.name}`, {
 				exact: true,
 			})
 		).toBeVisible();
@@ -573,7 +571,7 @@ test('a Project Lead adds an External Team Member, they log work, and the admin 
 			`option[value="${fixture.assignmentId}"]`
 		);
 		await expect(assignmentOption).toHaveText(
-			`${fixture.external.name} (External · ${fixture.vendor.name}) — ${fixture.catalog.activity.name} / ${fixture.catalog.subActivity.name}`
+			`${externalOptionLabel} — ${fixture.catalog.activity.name} / ${fixture.catalog.subActivity.name}`
 		);
 		await assignmentSelect.selectOption(fixture.assignmentId);
 
@@ -613,8 +611,8 @@ test('a Project Lead adds an External Team Member, they log work, and the admin 
 			.getByRole('row')
 			.filter({ hasText: managerRemarks });
 		await expect(managerRow).toBeVisible();
-		await expect(managerRow).toContainText(fixture.external.name);
-		await expect(managerRow).toContainText(`External · ${fixture.vendor.name}`);
+		await expect(managerRow).toContainText(externalOptionLabel);
+		await expect(managerRow).not.toContainText(fixture.external.name);
 
 		periods = await readExternalWorkPeriods(db, {
 			externalUserId: fixture.external.userId,
@@ -639,7 +637,7 @@ test('a Project Lead adds an External Team Member, they log work, and the admin 
 		// hours.
 		await workPeriods
 			.getByRole('button', {
-				name: `Edit work period for ${fixture.external.name} starting ${managerStart}`,
+				name: `Edit work period for ${externalOptionLabel} starting ${managerStart}`,
 				exact: true,
 			})
 			.click();
@@ -721,14 +719,12 @@ test('a Project Lead adds an External Team Member, they log work, and the admin 
 		).toBeVisible();
 		const externalAccordion = page
 			.getByRole('button')
-			.filter({ hasText: fixture.external.name });
+			.filter({ hasText: externalOptionLabel });
 		await expect(externalAccordion).toBeVisible();
 		await expect(
-			externalAccordion.getByText('External', { exact: true })
+			externalAccordion.getByText(externalOptionLabel, { exact: true })
 		).toBeVisible();
-		await expect(
-			externalAccordion.getByText(fixture.vendor.name, { exact: true })
-		).toBeVisible();
+		await expect(externalAccordion).not.toContainText(fixture.external.name);
 		await expect(externalAccordion).toContainText('2 logs');
 		await expect(externalAccordion).toContainText('3h 30m total');
 		await expect(externalAccordion).toContainText('2 days');
@@ -771,7 +767,7 @@ test('a Project Lead adds an External Team Member, they log work, and the admin 
 		await subjectSelect.click();
 		await reporterPage
 			.getByPlaceholder('Search...', { exact: true })
-			.fill(fixture.external.name);
+			.fill(fixture.vendor.name);
 		const reporterExternalOption = reporterPage.getByRole('button', {
 			name: externalOptionLabel,
 			exact: true,

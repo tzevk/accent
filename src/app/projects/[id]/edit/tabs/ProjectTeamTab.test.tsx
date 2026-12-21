@@ -188,14 +188,19 @@ describe('ProjectTeamTab', () => {
 		);
 
 		const row = screen
-			.getByRole('button', { name: /Remove Sam Worker from team/i })
+			.getByRole('button', {
+				name: /Remove External - Sam External from team/i,
+			})
 			.closest('tr');
-		expect(within(row).getByText('External')).toBeInTheDocument();
-		expect(within(row).getByText('Sam External')).toBeInTheDocument();
-		expect(within(row).getByText('Sam Worker')).toBeInTheDocument();
+		expect(
+			within(row).getByText('External - Sam External')
+		).toBeInTheDocument();
+		expect(within(row).queryByText('Sam Worker')).not.toBeInTheDocument();
 		expect(row).toHaveTextContent('-');
 
-		const role = screen.getByLabelText('Project role for Sam Worker');
+		const role = screen.getByLabelText(
+			'Project role for External - Sam External'
+		);
 		expect(role).toHaveValue('Team Member');
 		expect(
 			within(role).queryByRole('option', { name: 'Project Lead' })
@@ -229,7 +234,7 @@ describe('ProjectTeamTab', () => {
 
 		await user.click(screen.getByRole('button', { name: /Search users/i }));
 		const option = screen.getByRole('button', {
-			name: 'External — Nova Person (Nova Services)',
+			name: 'External - Nova Services',
 		});
 		await user.click(option);
 
@@ -301,7 +306,9 @@ describe('ProjectTeamTab', () => {
 		);
 
 		await user.click(
-			screen.getByRole('button', { name: /Remove Sam Worker from team/i })
+			screen.getByRole('button', {
+				name: /Remove External - Sam External from team/i,
+			})
 		);
 		expect(removeTeamMember).toHaveBeenCalledWith(48);
 	});

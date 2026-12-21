@@ -53,7 +53,7 @@ describe('TeamTab team picker', () => {
 		).toBeInTheDocument();
 		expect(
 			screen.getByRole('option', {
-				name: 'External — Sam Worker (Sam External) (Team Member)',
+				name: 'External - Sam External (Team Member)',
 			})
 		).toBeInTheDocument();
 	});

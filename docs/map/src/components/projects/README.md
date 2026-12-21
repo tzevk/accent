@@ -14,7 +14,7 @@
 - `activeSection` maps to four fixed sections. A null value renders nothing; the parent tab controls which section is visible.
 - The required field differs per section: `assumption_description`, `description`, `query_description`, or `what_was_new`. Validation focuses that control and announces the message through its field error.
 - The contributor label comes from `currentUser.full_name` or `username`; it is explanatory copy only. The POST body carries only the section and entry, so the server owns attribution.
-- Team-member options for the discussion's responsible person are deduplicated labels from `projectTeamMembers`. External Team Members are labelled `External — name (vendor)` (falling back to `Vendor` when the vendor name is absent); internal members keep their name. No member id is sent; the form submits the label.
+- Team-member options for the discussion's responsible person are deduplicated labels from `projectTeamMembers`. External Team Members are labelled `External - vendor` (falling back to `External` when the vendor name is absent); internal members keep their name. No member id is sent; the form submits the label.
 - Save success prepends the returned entry, resets only the active section's form, and leaves other section drafts intact.
 
 ## Workarounds and traps
