@@ -7,6 +7,7 @@
  */
 
 import { getWorkingDaysForMonth } from '@/utils/payroll-calculator';
+import { leaveYearOf } from '@/lib/leave-year';
 import { mul, toNumber } from '@/lib/money';
 import { resolveSalaryCtc, validateDailyHours } from '@/lib/salary-ctc';
 import { payTermsOf } from '@/lib/salary-pay-terms';
@@ -522,13 +523,13 @@ export async function readSalaryTimeline(
 		? toNumber(mul(workingDays, hoursValidation.hours).toDecimalPlaces(2))
 		: null;
 
-	const year = Number(asOf.slice(0, 4));
+	const leaveYear = leaveYearOf(asOf);
 	const [leaveRows] = await db.execute(
 		`SELECT month, total_privilege_leave
        FROM employee_attendance_summary
-      WHERE employee_id = ? AND month LIKE ?
+      WHERE employee_id = ? AND month BETWEEN ? AND ?
       ORDER BY month ASC`,
-		[id, `${year}-%`]
+		[id, `${leaveYear}-04`, `${leaveYear + 1}-03`]
 	);
 	const leave = asRows(leaveRows);
 	const used = leave.reduce(
@@ -590,7 +591,7 @@ export async function readSalaryTimeline(
 		},
 		leave_usage: {
 			as_of: serverDate,
-			year,
+			year: leaveYear,
 			month: monthStart,
 			pl_total: plTotal,
 			used,

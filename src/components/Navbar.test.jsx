@@ -272,6 +272,7 @@ describe('Navbar HR menu', () => {
 		expect(within(popup).getByText('Payroll', { exact: true })).toBeVisible();
 		expectSingleLink(popup, 'Employees', '/employees');
 		expectSingleLink(popup, 'Leave Requests', '/employees/leaves');
+		expectSingleLink(popup, 'Leave Allowances', '/employees/leaves/allowances');
 		expectSingleLink(popup, 'Employee Report', '/reports/employee-report');
 		expectSingleLink(popup, 'Timesheet Report', '/reports/timesheet-report');
 		expectSingleLink(popup, 'Employee Leave Report', '/reports/leave-overlaps');
@@ -382,6 +383,9 @@ describe('Navbar HR menu', () => {
 
 		expectSingleLink(popup, 'Employee Leave Report', '/reports/leave-overlaps');
 		expectSingleLink(popup, 'Leave Requests', '/employees/leaves');
+		expect(
+			within(popup).queryByRole('link', { name: 'Leave Allowances' })
+		).not.toBeInTheDocument();
 	});
 
 	it('hides HR entirely when no group grant survives', async () => {

@@ -26,6 +26,10 @@ Writes run under `READ COMMITTED` and the shared Employee mutex. The route locks
 - A derived Sandwich row keeps its conversion and debit when only times or remarks change. A status change reverses the exact stored debit first.
 - A normal unchanged row is skipped. Changed rows are upserted and the Sandwich reconciliation and attendance summaries are refreshed.
 
+Marking a day `PL` or `EL` also charges one day through the shared leave ledger, inside the same transaction and Employee locks. A status change on a row that already carries a manual leave debit first reverses that exact recorded debit for its Leave Year; the new leave is then charged, one allocation per Employee and leave type in date order. When the balance is used up the day is saved as `UL` or `LWP` and listed in `leaveOverBalance` as `{employee_id, attendance_date, requested, saved}`. Rows with `NULL` manual columns were never charged, so changing them back to Present refunds nothing.
+
+Casual Leave (`CL`) and Sick Leave (`SL`) are retired for new entries. POST returns 400 when a day newly becomes either; days already recorded keep their code and can still have times or remarks edited.
+
 The response distinguishes `ATTENDANCE_PROTECTED_ROWS` conflicts from other 409s.
 
 ## Read-time punch and leave evidence

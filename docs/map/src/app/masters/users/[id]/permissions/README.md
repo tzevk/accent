@@ -47,7 +47,7 @@ Other modules are page-local definitions grouped as Main Modules, Masters, Finan
 - Module actions come from `getModulePerms`.
   The default set is read, create, update, delete, export, and import, plus module specials.
   Leads add assign and convert; proposals add convert and approve; projects add assign, close, and reopen; activities add assign.
-  Leaves are overridden to read, create, delete, and approve only.
+  Leaves are overridden to read, create, update, delete, and approve only. Update manages leave allowances.
 - A module checkbox controls whether the module is enabled.
   Enabling a module grants read, enables all sections, and sets their fields to `view`.
   Disabling revokes every action, disables every section, and hides every field.

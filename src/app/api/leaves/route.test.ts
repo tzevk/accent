@@ -153,8 +153,8 @@ describe('GET /api/leaves', () => {
 					employee_id: 12,
 					applicant_name: 'Asha Rao',
 					leave_type_id: 2,
-					leave_type_name: 'Casual Leave',
-					leave_type_code: 'CL',
+					leave_type_name: 'Paid Leave',
+					leave_type_code: 'PL',
 					is_paid: 1,
 					start_date: '2026-10-09',
 					end_date: '2026-10-12',
@@ -295,7 +295,9 @@ function queueCreateSuccess() {
 				},
 			])
 		)
-		.mockResolvedValueOnce(resultRows([{ id: 2, name: 'Casual Leave' }]))
+		.mockResolvedValueOnce(
+			resultRows([{ id: 2, name: 'Paid Leave', code: 'PL' }])
+		)
 		.mockResolvedValueOnce(resultInsert(55));
 }
 
@@ -357,6 +359,35 @@ describe('POST /api/leaves', () => {
 		});
 	});
 
+	it('accepts Earned Leave but rejects any other leave type', async () => {
+		const account = resultRows([
+			{ id: 7, employee_id: 12, account_type: 'employee', is_active: 1 },
+		]);
+		mockDrizzleExecute
+			.mockResolvedValueOnce(account)
+			.mockResolvedValueOnce(
+				resultRows([{ id: 4, name: 'Earned Leave', code: 'EL' }])
+			)
+			.mockResolvedValueOnce(resultInsert(56));
+		const earned = await POST(
+			jsonRequest('http://localhost/api/leaves', validBody)
+		);
+		expect(earned.status).toBe(201);
+
+		mockDrizzleExecute.mockReset();
+		mockDrizzleExecute
+			.mockResolvedValueOnce(account)
+			.mockResolvedValueOnce(
+				resultRows([{ id: 3, name: 'Casual Leave', code: 'CL' }])
+			);
+		const casual = await POST(
+			jsonRequest('http://localhost/api/leaves', validBody)
+		);
+		expect(casual.status).toBe(400);
+		expect((await casual.json()).code).toBe('leave_type_not_available');
+		expect(mockDrizzleExecute).toHaveBeenCalledTimes(2);
+	});
+
 	it('rejects malformed JSON and a non-boolean half_day without DB work', async () => {
 		const malformed = await POST(
 			jsonRequest('http://localhost/api/leaves', '{')
@@ -413,7 +444,9 @@ describe('POST /api/leaves', () => {
 					},
 				])
 			)
-			.mockResolvedValueOnce(resultRows([{ id: 2, name: 'Casual Leave' }]));
+			.mockResolvedValueOnce(
+				resultRows([{ id: 2, name: 'Paid Leave', code: 'PL' }])
+			);
 
 		const response = await POST(
 			jsonRequest('http://localhost/api/leaves', {
@@ -443,7 +476,9 @@ describe('POST /api/leaves', () => {
 					},
 				])
 			)
-			.mockResolvedValueOnce(resultRows([{ id: 2, name: 'Casual Leave' }]));
+			.mockResolvedValueOnce(
+				resultRows([{ id: 2, name: 'Paid Leave', code: 'PL' }])
+			);
 
 		const response = await POST(
 			jsonRequest('http://localhost/api/leaves', {
@@ -472,7 +507,9 @@ describe('POST /api/leaves', () => {
 					},
 				])
 			)
-			.mockResolvedValueOnce(resultRows([{ id: 2, name: 'Casual Leave' }]));
+			.mockResolvedValueOnce(
+				resultRows([{ id: 2, name: 'Paid Leave', code: 'PL' }])
+			);
 
 		const withoutAck = { ...validBody, sandwich_acknowledged_dates: undefined };
 		const response = await POST(
@@ -505,7 +542,9 @@ describe('POST /api/leaves', () => {
 					},
 				])
 			)
-			.mockResolvedValueOnce(resultRows([{ id: 2, name: 'Casual Leave' }]));
+			.mockResolvedValueOnce(
+				resultRows([{ id: 2, name: 'Paid Leave', code: 'PL' }])
+			);
 
 		const response = await POST(
 			jsonRequest('http://localhost/api/leaves', validBody)

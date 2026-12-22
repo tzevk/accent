@@ -1,6 +1,7 @@
 'use client';
 
 import { useRef, useState } from 'react';
+import Link from 'next/link';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
 	CheckIcon,
@@ -57,6 +58,7 @@ interface AdminLeaveRow {
 interface LeavePreview {
 	duration_days: number;
 	sandwich_dates: string[];
+	unpaid_days?: number | null;
 }
 
 interface LeaveListResponse {
@@ -152,6 +154,8 @@ export default function EmployeeLeavesPage() {
 	};
 	const canApprove = can(RESOURCES.LEAVES, PERMISSIONS.APPROVE);
 	const canRead = can(RESOURCES.LEAVES, PERMISSIONS.READ);
+
+	const canManageAllowances = can(RESOURCES.LEAVES, PERMISSIONS.UPDATE);
 
 	const canReview = canApprove && canRead;
 	const [statusFilter, setStatusFilter] = useState('pending');
@@ -280,6 +284,7 @@ export default function EmployeeLeavesPage() {
 				start_date: row.start_date,
 				end_date: row.end_date,
 				half_day: Number(row.half_day) === 1 ? 1 : 0,
+				application_id: row.id,
 			});
 			if (requestId !== previewRequestRef.current) return;
 			const preview = res?.data;
@@ -363,6 +368,7 @@ export default function EmployeeLeavesPage() {
 	const approvalTotalDays =
 		Math.round((approvalDuration + approvalSandwichCount) * 10) / 10;
 	const approvalNeedsAcknowledgement = approvalSandwichCount > 0;
+	const approvalUnpaidDays = Number(approvalPreview?.unpaid_days ?? 0) || 0;
 
 	if (!loading && !canReview) {
 		return (
@@ -391,17 +397,27 @@ export default function EmployeeLeavesPage() {
 								Review and approve employee leave applications
 							</p>
 						</div>
-						<Button
-							variant="outline"
-							size="sm"
-							onClick={() => listQuery.refetch()}
-							disabled={loading || listQuery.isFetching}
-						>
-							<ArrowPathIcon
-								className={`h-4 w-4 ${listQuery.isFetching ? 'animate-spin' : ''}`}
-							/>
-							Refresh
-						</Button>
+						<div className="flex items-center gap-3">
+							{canManageAllowances && (
+								<Link
+									href="/employees/leaves/allowances"
+									className="text-sm font-semibold text-[#64126D] hover:underline"
+								>
+									Leave Allowances
+								</Link>
+							)}
+							<Button
+								variant="outline"
+								size="sm"
+								onClick={() => listQuery.refetch()}
+								disabled={loading || listQuery.isFetching}
+							>
+								<ArrowPathIcon
+									className={`h-4 w-4 ${listQuery.isFetching ? 'animate-spin' : ''}`}
+								/>
+								Refresh
+							</Button>
+						</div>
 					</header>
 
 					{/* Filters */}
@@ -716,6 +732,19 @@ export default function EmployeeLeavesPage() {
 									</span>
 								</div>
 							</div>
+
+							{approvalUnpaidDays > 0 && (
+								<div
+									role="alert"
+									className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800"
+								>
+									<p className="font-medium">
+										{approvalUnpaidDays}{' '}
+										{approvalUnpaidDays === 1 ? 'day is' : 'days are'} more than
+										this employee&apos;s balance and will be unpaid.
+									</p>
+								</div>
+							)}
 
 							{approvalNeedsAcknowledgement && (
 								<div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">

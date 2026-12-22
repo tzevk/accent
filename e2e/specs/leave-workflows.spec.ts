@@ -293,7 +293,7 @@ test.afterEach(async () => {
 });
 
 // Actor: applicant whose custom role grants exactly leaves:read and leaves:create.
-// Starting state: linked Employee with a 2031 Privilege Leave ledger row (10 total, 3 used) and no leave applications.
+// Starting state: linked Employee with a 2031 Paid Leave ledger row (10 total, 3 used) and no leave applications.
 // Action: sign in, open My Leaves, apply for two working days through the real server-preview form, then reload.
 // Proof: the authored dates/reason/type, 2 days and pending status survive reload; the database has exactly one pending row with the canonical employee id and a NULL no-extras acknowledgment. The same session then submits the same range twice concurrently and proves one persisted row, plus a holiday range whose server preview excludes the holiday.
 test('an applicant submits two working days and the pending request survives a reload', async ({
@@ -308,7 +308,7 @@ test('an applicant submits two working days and the pending request survives a r
 	const applicant = workflow.applicant;
 	expect(workflow.seededApplication).toBeNull();
 	expect(workflow.leaveType.code).toBe('PL');
-	expect(workflow.leaveType.name).toBe('Privilege Leave');
+	expect(workflow.leaveType.name).toBe('Paid Leave');
 	expect(await readLeaveApplicationsForUser(db, applicant.userId)).toEqual([]);
 	expect(
 		await readLeaveBalance(
@@ -335,7 +335,7 @@ test('an applicant submits two working days and the pending request survives a r
 	await expect(dialog).toBeVisible();
 
 	const leaveTypeOption = dialog.getByRole('option', {
-		name: /^Privilege Leave/,
+		name: /^Paid Leave/,
 		includeHidden: true,
 	});
 	await expect(leaveTypeOption).toBeAttached();
@@ -414,7 +414,7 @@ test('an applicant submits two working days and the pending request survives a r
 	const cells = row.getByRole('cell');
 	await expect(cells).toHaveCount(7);
 	await expect(cells.nth(0)).toHaveText('01 Dec 2031 – 02 Dec 2031');
-	await expect(cells.nth(1)).toContainText('Privilege Leave');
+	await expect(cells.nth(1)).toContainText('Paid Leave');
 	await expect(cells.nth(1)).toContainText('Paid');
 	await expect(cells.nth(2)).toHaveText('2');
 	await expect(cells.nth(3)).toHaveText(reason);
@@ -601,7 +601,7 @@ test('an applicant submits two working days and the pending request survives a r
 });
 
 // Actor: applicant whose custom role grants exactly leaves:read and leaves:create.
-// Starting state: one independently seeded pending Privilege Leave application for 10 Dec 2031 with a NULL no-extras acknowledgment.
+// Starting state: one independently seeded pending Paid Leave application for 10 Dec 2031 with a NULL no-extras acknowledgment.
 // Action: sign in, open My Leaves, press Withdraw, cancel the shared confirmation, then reopen it and confirm, then reload.
 // Proof: cancel leaves the row pending; confirm deletes it; the row disappears and the empty state appears after reload; the database row stays pending with isDelete=1.
 test('an applicant withdraws a seeded pending request and it stays withdrawn after reload', async ({
@@ -701,9 +701,9 @@ test('an applicant withdraws a seeded pending request and it stays withdrawn aft
 });
 
 // Actor: approver whose custom role grants exactly leaves:read and leaves:approve.
-// Starting state: one independently seeded pending Privilege Leave application for 08 Dec 2031, a NULL acknowledgment and a 2031 ledger of 10 total / 3 used.
+// Starting state: one independently seeded pending Paid Leave application for 08 Dec 2031, a NULL acknowledgment and a 2031 ledger of 10 total / 3 used.
 // Action: sign in, open Leave Requests, wait for the server preview, approve through its confirmation, then reopen the Approved tab and reload.
-// Proof: the approved row names the approver and survives reload; the database stores the reviewer, v3 audit paid/unpaid totals, one owned PL attendance row (leave_days=1), used=4 and the refreshed summary. The same session then proves expected-state contention, explicit Sandwich re-confirmation, paid half-day fractions, UL overflow and full transaction rollback.
+// Proof: the approved row names the approver and survives reload; the database stores the reviewer, v4 audit paid/unpaid totals, one owned PL attendance row (leave_days=1), used=4 and the refreshed summary. The same session then proves expected-state contention, explicit Sandwich re-confirmation, paid half-day fractions, UL overflow and full transaction rollback.
 test('an approver approves a seeded pending request and attendance plus balance are saved', async ({
 	page,
 	db,
@@ -771,7 +771,7 @@ test('an approver approves a seeded pending request and attendance plus balance 
 	const rowCells = row.getByRole('cell');
 	await expect(rowCells).toHaveCount(8);
 	await expect(rowCells.nth(0)).toHaveText(applicant.username);
-	await expect(rowCells.nth(1)).toContainText('Privilege Leave');
+	await expect(rowCells.nth(1)).toContainText('Paid Leave');
 	await expect(rowCells.nth(1)).toContainText('Paid');
 	await expect(rowCells.nth(2)).toHaveText('08 Dec 2031');
 	await expect(rowCells.nth(3)).toHaveText('1');
@@ -876,7 +876,7 @@ test('an approver approves a seeded pending request and attendance plus balance 
 	});
 	expect(stored?.reviewedAt).not.toBeNull();
 	const audit = stored?.writtenAttendance as LeaveAudit | null;
-	expect(audit?.version).toBe(3);
+	expect(audit?.version).toBe(4);
 	expect(audit?.attendance).toHaveLength(1);
 	expect(
 		(audit?.attendance as Array<Record<string, unknown>>)[0]
@@ -993,7 +993,7 @@ test('an approver approves a seeded pending request and attendance plus balance 
 		appliedUnpaidDays: 0,
 	});
 	const racingAudit = racingStored?.writtenAttendance as LeaveAudit | null;
-	expect(racingAudit?.version).toBe(3);
+	expect(racingAudit?.version).toBe(4);
 	expect(racingAudit?.applied_paid_days).toBe(1);
 	const racingAttendance = await readLeaveAttendanceForRange(
 		db,
@@ -1043,7 +1043,7 @@ test('an approver approves a seeded pending request and attendance plus balance 
 		appliedUnpaidDays: 0,
 	});
 	const halfDayAudit = halfDayStored?.writtenAttendance as LeaveAudit | null;
-	expect(halfDayAudit?.version).toBe(3);
+	expect(halfDayAudit?.version).toBe(4);
 	expect(halfDayAudit?.applied_paid_days).toBe(0.5);
 	expect(halfDayAudit?.applied_unpaid_days).toBe(0);
 	const halfDayAttendance = await readLeaveAttendanceForRange(
@@ -1156,7 +1156,7 @@ test('an approver approves a seeded pending request and attendance plus balance 
 		appliedUnpaidDays: 0,
 	});
 	const updatedAudit = updatedStored?.writtenAttendance as LeaveAudit | null;
-	expect(updatedAudit?.version).toBe(3);
+	expect(updatedAudit?.version).toBe(4);
 	expect(updatedAudit?.applied_paid_days).toBe(3);
 	expect(updatedAudit?.applied_unpaid_days).toBe(0);
 	expect(
@@ -1232,7 +1232,7 @@ test('an approver approves a seeded pending request and attendance plus balance 
 		appliedUnpaidDays: 1,
 	});
 	const unpaidAudit = unpaidStored?.writtenAttendance as LeaveAudit | null;
-	expect(unpaidAudit?.version).toBe(3);
+	expect(unpaidAudit?.version).toBe(4);
 	expect(unpaidAudit?.applied_paid_days).toBe(1);
 	expect(unpaidAudit?.applied_unpaid_days).toBe(1);
 	const unpaidAttendance = await readLeaveAttendanceForRange(
@@ -1342,7 +1342,7 @@ test('an approver approves a seeded pending request and attendance plus balance 
 });
 
 // Actor: approver whose custom role grants exactly leaves:read and leaves:approve.
-// Starting state: a separate independently seeded pending Privilege Leave application for 09 Dec 2031, a NULL acknowledgment and a 2031 ledger of 10 total / 3 used.
+// Starting state: a separate independently seeded pending Paid Leave application for 09 Dec 2031, a NULL acknowledgment and a 2031 ledger of 10 total / 3 used.
 // Action: sign in, open Leave Requests, reject that row with a required reason, then reopen the Rejected tab and reload.
 // Proof: the rejected row and reason survive reload; the database stores reviewer and notes, the exact expected_status transition, but no attendance row/audit and no balance deduction.
 test('an approver rejects a separate seeded pending request with a saved reason and no attendance', async ({

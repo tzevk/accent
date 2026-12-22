@@ -34,7 +34,6 @@ const PRESENT_DAY_COUNT = 3;
 const PAYABLE_OVERTIME_HOURS = 2.5;
 const LEAVE_TOTAL = 20;
 const LEAVE_USED = 6;
-const OTHER_DEFAULT_QUOTAS = 12 + 7 + 15; // CL, SL, EL
 
 const MONTH_NAMES = [
 	'January',
@@ -286,7 +285,14 @@ export async function createEmployeeDashboardFixture(
 			`INSERT INTO employee_leaves (
         employee_id, leave_type_id, year, total_leaves, used_leaves
       ) VALUES (?, ?, ?, ?, ?)`,
-			[linkId, Number(leaveTypeId), year, LEAVE_TOTAL, LEAVE_USED]
+			// The ledger year is the April the financial year starts in.
+			[
+				linkId,
+				Number(leaveTypeId),
+				month >= 4 ? year : year - 1,
+				LEAVE_TOTAL,
+				LEAVE_USED,
+			]
 		);
 
 		return {
@@ -301,8 +307,8 @@ export async function createEmployeeDashboardFixture(
 			appEntryDays: 1,
 			payableOvertimeHours: PAYABLE_OVERTIME_HOURS,
 			leaveUsed: LEAVE_USED.toFixed(1),
-			leaveTotal: (LEAVE_TOTAL + OTHER_DEFAULT_QUOTAS).toFixed(1),
-			leaveBalance: LEAVE_TOTAL + OTHER_DEFAULT_QUOTAS - LEAVE_USED,
+			leaveTotal: LEAVE_TOTAL.toFixed(1),
+			leaveBalance: LEAVE_TOTAL - LEAVE_USED,
 			dispose,
 		};
 	} catch (error) {

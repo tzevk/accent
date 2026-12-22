@@ -8,13 +8,19 @@ import {
 	PERMISSIONS,
 } from '@/utils/api-permissions';
 import { SANDWICH_LEAVE_CODES, isSandwichLeaveStatus } from '@/utils/sandwich';
-import { lockLeaveEmployee, reverseLeaveBalances } from '@/utils/leave-helpers';
+import {
+	allocateLeaveDates,
+	lockLeaveEmployee,
+	reverseLeaveBalances,
+} from '@/utils/leave-helpers';
+import { leaveYearOf } from '@/lib/leave-year';
 import {
 	buildAttendancePunchDays,
 	overlayAttendanceRecordPunch,
 } from '@/lib/attendance-record-punches';
 import {
 	approvedLegacyAttendanceDates,
+	loadLeaveTypes,
 	reconcileAttendanceSandwich,
 } from '@/server/leaves/manual-sandwich';
 import { refreshAttendanceSummaries } from '@/server/leaves/attendance-summary';
@@ -263,7 +269,8 @@ async function loadExistingAttendance(ddb, employeeIds, from, to) {
 		       is_weekly_off, is_holiday, remarks, in_time, out_time,
 		       idle_time, leave_days, leave_application_id,
 		       sandwich_original_status, sandwich_leave_type_id,
-		       sandwich_balance_days
+		       sandwich_balance_days, manual_leave_type_id,
+		       manual_balance_days
 		  FROM employee_attendance
 		 WHERE employee_id IN (${idList})
 		   AND attendance_date BETWEEN ${from} AND ${to}
@@ -285,6 +292,8 @@ async function upsertAttendance(ddb, record, preserveManualSandwich = false) {
 	// conversions skip this branch so their original flags stay intact.
 	const isWeeklyOff = record.status === 'WO' ? 1 : record.is_weekly_off;
 	const isHoliday = record.status === 'H' ? 1 : record.is_holiday;
+	const manualTypeId = record.manual_leave_type_id ?? null;
+	const manualBalanceDays = record.manual_balance_days ?? null;
 	// Editing times/remarks on a still-derived conversion keeps that
 	// conversion and its exact debit; only a status change replaces it.
 	// A row with a durable application id stays untouched even if a racing
@@ -306,6 +315,8 @@ async function upsertAttendance(ddb, record, preserveManualSandwich = false) {
 		  out_time = IF(leave_application_id IS NULL, VALUES(out_time), out_time),
 		  idle_time = IF(leave_application_id IS NULL, VALUES(idle_time), idle_time),
 		  leave_days = IF(leave_application_id IS NULL, VALUES(leave_days), leave_days),
+		  manual_leave_type_id = IF(leave_application_id IS NULL, VALUES(manual_leave_type_id), manual_leave_type_id),
+		  manual_balance_days = IF(leave_application_id IS NULL, VALUES(manual_balance_days), manual_balance_days),
 		  sandwich_original_status = IF(leave_application_id IS NULL, NULL, sandwich_original_status),
 		  sandwich_leave_type_id = IF(leave_application_id IS NULL, NULL, sandwich_leave_type_id),
 		  sandwich_balance_days = IF(leave_application_id IS NULL, NULL, sandwich_balance_days),
@@ -314,11 +325,12 @@ async function upsertAttendance(ddb, record, preserveManualSandwich = false) {
 		INSERT INTO employee_attendance
 		  (employee_id, attendance_date, status, overtime_hours,
 		   is_weekly_off, is_holiday, remarks, in_time, out_time, idle_time,
-		   leave_days)
+		   leave_days, manual_leave_type_id, manual_balance_days)
 		VALUES (${record.employee_id}, ${record.attendance_date}, ${record.status},
 		        ${record.overtime_hours}, ${isWeeklyOff}, ${isHoliday},
 		        ${record.remarks}, ${record.in_time}, ${record.out_time},
-		        ${record.idle_time}, ${leaveDays})
+		        ${record.idle_time}, ${leaveDays}, ${manualTypeId},
+		        ${manualBalanceDays})
 		ON DUPLICATE KEY UPDATE ${update}
 	`);
 }
@@ -528,6 +540,7 @@ export async function POST(request) {
 			errorCount: 0,
 			sandwichConverted: [],
 			sandwichReversed: [],
+			leaveOverBalance: [],
 		});
 	}
 
@@ -584,11 +597,19 @@ export async function POST(request) {
 				const conflicts = [];
 				const writes = [];
 				const routeReversals = [];
+				const manualReversals = [];
 				for (const posted of records) {
 					const key = `${posted.employee_id}|${posted.attendance_date}`;
 					const row = existing.get(key);
+					const existingStatus = String(row?.status ?? '')
+						.trim()
+						.toUpperCase();
 					if (!row) {
-						writes.push(posted);
+						writes.push({
+							...posted,
+							existingRow: null,
+							statusChanged: true,
+						});
 						continue;
 					}
 					const applicationOwned = row.leave_application_id != null;
@@ -637,24 +658,68 @@ export async function POST(request) {
 					}
 					if (row.sandwich_leave_type_id != null) {
 						if (sameAttendanceRow(row, posted)) continue;
-						if (
-							String(row.status ?? '')
-								.trim()
-								.toUpperCase() === posted.status
-						) {
-							writes.push({ ...posted, preserveManualSandwich: true });
+						if (existingStatus === posted.status) {
+							writes.push({
+								...posted,
+								preserveManualSandwich: true,
+								existingRow: row,
+								statusChanged: false,
+							});
 							continue;
 						}
 						routeReversals.push(row);
-						writes.push(posted);
+						writes.push({ ...posted, existingRow: row, statusChanged: true });
 						continue;
 					}
 					if (sameNormalAttendanceRow(row, posted)) continue;
-					writes.push(posted);
+					writes.push({
+						...posted,
+						existingRow: row,
+						statusChanged: existingStatus !== posted.status,
+					});
 				}
 
 				if (conflicts.length > 0) {
 					throw new ProtectedAttendanceError(conflicts);
+				}
+
+				for (const write of writes) {
+					if (write.preserveManualSandwich) continue;
+					const row = write.existingRow;
+					if (!write.statusChanged) {
+						// An unchanged status keeps the row exactly as stored,
+						// including any manual leave debit recorded earlier.
+						write.status = row.status;
+						write.manual_leave_type_id = row.manual_leave_type_id ?? null;
+						write.manual_balance_days = row.manual_balance_days ?? null;
+						continue;
+					}
+					const manualTypeId = Number(row?.manual_leave_type_id);
+					const manualDays = numberKey(row?.manual_balance_days);
+					if (
+						manualDays > 0 &&
+						Number.isSafeInteger(manualTypeId) &&
+						manualTypeId > 0
+					) {
+						manualReversals.push({
+							row,
+							leaveTypeId: manualTypeId,
+							days: manualDays,
+						});
+					}
+					// Casual and Sick Leave are retired. Recorded days stay
+					// readable and editable, but no day can newly become one.
+					if (write.status === 'CL' || write.status === 'SL') {
+						throw new AttendanceRequestError(
+							400,
+							`Casual and Sick Leave can no longer be marked (${write.attendance_date}). Use Paid Leave (PL) or Earned Leave (EL).`
+						);
+					}
+					write.manual_leave_type_id = null;
+					write.manual_balance_days = null;
+					if (write.status === 'PL' || write.status === 'EL') {
+						write.chargeCode = write.status;
+					}
 				}
 
 				const sandwichReversed = [];
@@ -667,7 +732,7 @@ export async function POST(request) {
 						await reverseLeaveBalances(db, Number(row.employee_id), [
 							{
 								leave_type_id: leaveTypeId,
-								year: Number(dbDate(row.attendance_date).slice(0, 4)),
+								year: leaveYearOf(dbDate(row.attendance_date)),
 								days: balanceDays,
 							},
 						]);
@@ -678,6 +743,105 @@ export async function POST(request) {
 						from: String(row.status ?? '').toUpperCase(),
 						to: String(row.sandwich_original_status ?? '').toUpperCase(),
 					});
+				}
+
+				for (const reversal of manualReversals) {
+					await reverseLeaveBalances(db, Number(reversal.row.employee_id), [
+						{
+							leave_type_id: reversal.leaveTypeId,
+							year: leaveYearOf(dbDate(reversal.row.attendance_date)),
+							days: reversal.days,
+						},
+					]);
+				}
+
+				const leaveOverBalance = [];
+				const chargeWrites = writes.filter((write) => write.chargeCode);
+				if (chargeWrites.length > 0) {
+					const leaveTypes = await loadLeaveTypes(db);
+					const chargesByEmployee = new Map();
+					for (const write of chargeWrites) {
+						if (!chargesByEmployee.has(write.employee_id)) {
+							chargesByEmployee.set(write.employee_id, new Map());
+						}
+						const byCode = chargesByEmployee.get(write.employee_id);
+						if (!byCode.has(write.chargeCode)) byCode.set(write.chargeCode, []);
+						byCode.get(write.chargeCode).push(write);
+					}
+					for (const employeeId of employeeIds) {
+						const byCode = chargesByEmployee.get(employeeId);
+						if (!byCode) continue;
+						for (const code of ['PL', 'EL']) {
+							const entries = byCode.get(code);
+							if (!entries || entries.length === 0) continue;
+							const type = leaveTypes.get(code);
+							if (!type) {
+								throw new AttendanceRequestError(
+									409,
+									`${code} leave type is not configured, so this leave cannot be saved.`
+								);
+							}
+							entries.sort((a, b) =>
+								a.attendance_date < b.attendance_date
+									? -1
+									: a.attendance_date > b.attendance_date
+										? 1
+										: 0
+							);
+							const allocation = await allocateLeaveDates(
+								db,
+								employeeId,
+								{
+									leave_type_id: type.id,
+									code: type.code,
+									is_paid: type.is_paid,
+									requires_balance: type.requires_balance,
+									default_annual_quota: type.default_annual_quota,
+								},
+								entries.map((write) => ({
+									date: write.attendance_date,
+									days: 1,
+								}))
+							);
+							const dayByDate = new Map(
+								allocation.days.map((day) => [dbDate(day.date), day])
+							);
+							for (const write of entries) {
+								const day = dayByDate.get(write.attendance_date);
+								if (!day) {
+									throw new Error(
+										`Leave allocation did not return ${write.attendance_date}`
+									);
+								}
+								const status = String(day.status ?? '')
+									.trim()
+									.toUpperCase();
+								if (!status) {
+									throw new Error(
+										`Leave allocation returned no status for ${write.attendance_date}`
+									);
+								}
+								const balanceDays =
+									Math.round(numberKey(day.balanceDays) * 2) / 2;
+								write.status = status;
+								if (balanceDays > 0) {
+									write.manual_leave_type_id = type.id;
+									write.manual_balance_days = balanceDays;
+								} else {
+									write.manual_leave_type_id = null;
+									write.manual_balance_days = null;
+								}
+								if (!day.paid) {
+									leaveOverBalance.push({
+										employee_id: write.employee_id,
+										attendance_date: write.attendance_date,
+										requested: code,
+										saved: status,
+									});
+								}
+							}
+						}
+					}
 				}
 
 				for (const posted of writes) {
@@ -721,6 +885,7 @@ export async function POST(request) {
 				return {
 					sandwichConverted,
 					sandwichReversed,
+					leaveOverBalance,
 				};
 			},
 			{ isolation: 'READ COMMITTED' }
@@ -733,6 +898,7 @@ export async function POST(request) {
 			errorCount: 0,
 			sandwichConverted: outcome.sandwichConverted,
 			sandwichReversed: outcome.sandwichReversed,
+			leaveOverBalance: outcome.leaveOverBalance,
 		});
 	} catch (error) {
 		if (error instanceof ProtectedAttendanceError) {
@@ -743,6 +909,12 @@ export async function POST(request) {
 					conflictCount: error.conflicts.length,
 					conflicts: error.conflicts,
 				},
+				{ status: error.status }
+			);
+		}
+		if (error instanceof AttendanceRequestError) {
+			return NextResponse.json(
+				{ error: error.message },
 				{ status: error.status }
 			);
 		}

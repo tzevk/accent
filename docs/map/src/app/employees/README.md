@@ -20,7 +20,7 @@ The employee area covers the directory, monthly attendance editing, leave approv
 
 - The layout adds no chrome and performs no redirect. The root layout supplies the shell; `proxy.ts` supplies the session gate.
 - The index is a thin composition: filtering, editing, and salary display live in `EmployeeHub`, not in the route file.
-- Attendance and leave review use different permission resources: `employees:read` for the grid and both `leaves:approve` and `leaves:read` for review.
+- Attendance and leave use different permission resources: `employees:read` for the grid, both `leaves:approve` and `leaves:read` for review, and `leaves:update` for `/employees/leaves/allowances`.
 - The sidebar links `/employees`, `/employees/attendance`, `/employees/leaves`, and `/employees/role-permissions` directly; see [Sidebar.jsx](../../../../../src/components/Sidebar.jsx).
 
 ## Related context

@@ -1,6 +1,6 @@
 # src/app/employees/leaves
 
-**Scope:** the HR-facing leave review page. The employee-facing leave surface is [src/app/user/leaves](../../user/README.md); the shared application component is `src/components/LeaveApplications.tsx`.
+**Scope:** the HR-facing leave review page and the admin leave allowances page. The employee-facing leave surface is [src/app/user/leaves](../../user/README.md); the shared application component is `src/components/LeaveApplications.tsx`.
 
 ## Purpose
 
@@ -14,6 +14,7 @@ Review team leave applications: approve, reject with a required reason, or revok
 
 ## Boundaries and decisions
 
+- [allowances/page.tsx](../../../../../../src/app/employees/leaves/allowances/page.tsx) requires `leaves:update`. It sets the yearly Paid Leave default and each Employee's Paid and Earned totals through `/api/leaves/allowances`.
 - `canReview` needs both `leaves:approve` and `leaves:read`. A user without both sees a plain denial message; the page does not use `AccessGuard`.
 - The list query uses `GET /api/leaves` with `scope: 'team'`, `limit: 50`, optional status/date range, and `order: 'reviewed'` for approved/rejected tabs. `has_more` drives Next.
 - Approval first calls `GET /api/leaves/preview` with the application dates and half-day flag. The preview supplies working days, Sandwich dates, and the total deduction.

@@ -249,6 +249,17 @@ _Avoid_: Rate (unqualified)
 An employee's request for time off with a start date, end date, type, reason, and status (`pending`, `approved`, or `rejected`). One employee can never hold two intersecting `pending`/`approved` applications — the server rejects that as its own overlap.
 _Avoid_: Leave (ambiguous), Overlapping leaves (when meaning one person's own collision)
 
+**Leave Year**:
+The financial year that leave belongs to, 1 April to 31 March, named by its first calendar year (2026 = April 2026 to March 2027). Stored in `employee_leaves.year`.
+_Avoid_: Calendar year (for leave balances)
+
+**Paid Leave**:
+The standard yearly leave allowance (code `PL`), 21 days by default. Someone who joins during the Leave Year gets a share for the months from joining to March, rounded to the nearest half day. An administrator can change the default or one Employee's total.
+_Avoid_: Privilege Leave
+
+**Earned Leave**:
+Extra paid days (code `EL`) that an administrator gives to one Employee for a Leave Year. There is no default.
+
 **Leave Overlap**:
 Two or more _different_ employees whose `pending` or `approved` applications intersect on at least one calendar date. `rejected` applications never count toward an overlap.
 _Avoid_: Concurrent Leave

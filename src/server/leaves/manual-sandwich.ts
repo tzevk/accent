@@ -19,6 +19,7 @@
 import { sql, type SQL } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/mysql2';
 import type { PoolConnection } from 'mysql2/promise';
+import { leaveYearOf } from '@/lib/leave-year';
 import {
 	getSandwichConversions,
 	isSandwichLeaveStatus,
@@ -293,7 +294,8 @@ export async function approvedLegacyAttendanceDates(
 	return protectedDates;
 }
 
-async function loadLeaveTypes(
+/** Active leave types by code. The attendance grid charges through these too. */
+export async function loadLeaveTypes(
 	db: PoolConnection
 ): Promise<Map<string, LeaveTypeRow>> {
 	const rows = await execute(
@@ -381,7 +383,7 @@ async function reverseConversion(
 		);
 	}
 	const leaveTypeId = Number(row.sandwich_leave_type_id);
-	const year = Number(row.attendance_date.slice(0, 4));
+	const year = leaveYearOf(row.attendance_date);
 	const balanceDays = numeric(row.sandwich_balance_days);
 	if (
 		balanceDays > 0 &&

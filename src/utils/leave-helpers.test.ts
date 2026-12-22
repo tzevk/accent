@@ -8,6 +8,7 @@ import {
 	computeDurationDays,
 	deriveSandwichDatesInRange,
 	ensureNoLeaveOverlap,
+	estimateUnpaidLeaveDays,
 	getActiveHolidaysInRange,
 	lockLeaveEmployee,
 	parseDateInput,
@@ -185,10 +186,13 @@ describe('pure working-date plan', () => {
 		expect(deriveSandwichDatesInRange('2026-05-08', '2026-05-10')).toEqual([]);
 	});
 
-	it('apportions billable days per year across a multi-year split', () => {
-		expect(splitDaysByYear('2026-12-30', '2027-01-04')).toEqual([
+	it('apportions billable days across the 31 March year end only', () => {
+		expect(splitDaysByYear('2027-03-30', '2027-04-02')).toEqual([
 			{ year: 2026, days: 2 },
-			{ year: 2027, days: 3 },
+			{ year: 2027, days: 2 },
+		]);
+		expect(splitDaysByYear('2026-12-30', '2027-01-04')).toEqual([
+			{ year: 2026, days: 5 },
 		]);
 	});
 
@@ -496,11 +500,107 @@ describe('allocateLeaveDates', () => {
 	});
 });
 
+describe('estimateUnpaidLeaveDays', () => {
+	it('counts Sandwich days against the balance and writes nothing', async () => {
+		const { db, calls } = makeDb((sql) => {
+			if (/FROM employee_leaves/.test(sql)) {
+				return { rows: [{ year: 2026, total_leaves: 2, used_leaves: 0 }] };
+			}
+			return { rows: [] };
+		});
+		const unpaid = await estimateUnpaidLeaveDays(
+			db,
+			3,
+			{
+				leave_type_id: 1,
+				code: 'CL',
+				is_paid: 1,
+				requires_balance: 1,
+				default_annual_quota: 12,
+			},
+			{
+				startDate: '2026-08-28',
+				endDate: '2026-08-31',
+				halfDay: false,
+			},
+			new Set()
+		);
+		expect(unpaid).toBe(2);
+		expect(callsMatching(calls, /^(INSERT|UPDATE|DELETE)/)).toHaveLength(0);
+		expect(callsMatching(calls, /FOR UPDATE/)).toHaveLength(0);
+	});
+
+	it('uses each Leave Year balance across 31 March', async () => {
+		const { db } = makeDb((sql) => {
+			if (/FROM employee_leaves/.test(sql)) {
+				return {
+					rows: [
+						{ year: 2025, total_leaves: 1, used_leaves: 0 },
+						{ year: 2026, total_leaves: 1, used_leaves: 0 },
+					],
+				};
+			}
+			return { rows: [] };
+		});
+		const unpaid = await estimateUnpaidLeaveDays(
+			db,
+			3,
+			{
+				leave_type_id: 1,
+				code: 'CL',
+				is_paid: 1,
+				requires_balance: 1,
+				default_annual_quota: 12,
+			},
+			{
+				startDate: '2026-03-30',
+				endDate: '2026-04-01',
+				halfDay: false,
+			},
+			new Set()
+		);
+		expect(unpaid).toBe(1);
+	});
+
+	it('records the joiner share as the Paid Leave ledger total', async () => {
+		const { db, calls } = makeDb((sql) => {
+			if (/FROM employee_leaves/.test(sql)) return { rows: [] };
+			if (/FROM employees/.test(sql)) {
+				return { rows: [{ joined_on: '2026-10-10' }] };
+			}
+			if (/^(INSERT|UPDATE)/.test(sql)) {
+				return { header: { affectedRows: 1, insertId: 1 } };
+			}
+			return { rows: [] };
+		});
+		const allocation = await allocateLeaveDates(
+			db,
+			3,
+			{
+				leave_type_id: 1,
+				code: 'PL',
+				is_paid: 1,
+				requires_balance: 1,
+				default_annual_quota: 21,
+			},
+			[{ date: '2026-10-12', days: 1 }]
+		);
+		expect(allocation.balances).toEqual([
+			{ leave_type_id: 1, year: 2026, days: 1 },
+		]);
+		const joining = callsMatching(calls, /FROM employees/)[0];
+		expect(joining.sql).toContain('joined_on');
+		expect(joining.sql).toContain('FROM employees');
+		const insert = callsMatching(calls, /^INSERT INTO employee_leaves/)[0];
+		expect(insert.params).toContain(10.5);
+	});
+});
+
 describe('applyApprovedLeave', () => {
-	it('writes working days with durable ownership and a version-3 audit', async () => {
+	it('writes working days with durable ownership and a version-4 audit', async () => {
 		const { db, calls } = applyDb({});
 		const audit = await applyApprovedLeave(db, application(), 1);
-		expect(audit.version).toBe(3);
+		expect(audit.version).toBe(4);
 		expect(audit.attendance.map((entry) => entry.date)).toEqual([
 			'2026-08-25',
 			'2026-08-26',
@@ -911,6 +1011,53 @@ describe('revertApprovedLeave', () => {
 		expect(balanceUpdates).toHaveLength(1);
 		expect(balanceUpdates[0].params[0]).toBe(1);
 	});
+
+	it.each([
+		// Calendar-year audits: March moved to the 2025 Leave Year.
+		[3, [{ leave_type_id: 1, year: 2026, days: 2 }], [2025, 2026]],
+		// Leave Year audits are already exact.
+		[
+			4,
+			[
+				{ leave_type_id: 1, year: 2025, days: 1 },
+				{ leave_type_id: 1, year: 2026, days: 1 },
+			],
+			[2025, 2026],
+		],
+	])(
+		'credits both Leave Years when reversing a version-%i audit across 31 March',
+		async (version, balances, expectedYears) => {
+			const dates = ['2026-03-31', '2026-04-01'];
+			const { db, calls } = revertDb({
+				attendance: dates.map((date, index) =>
+					attendanceRow({
+						id: 40 + index,
+						attendance_date: date,
+						status: 'PL',
+						leave_days: '1.0',
+						leave_application_id: 7,
+					})
+				),
+				balanceRows: [{ total_leaves: 21, used_leaves: 1 }],
+			});
+			await revertApprovedLeave(db, {
+				id: 7,
+				employee_id: 3,
+				written_attendance: JSON.stringify({
+					version,
+					attendance: dates.map((date) => ({
+						date,
+						prev_status: null,
+						previous: null,
+					})),
+					balances,
+				}),
+			});
+			const updates = callsMatching(calls, /^UPDATE employee_leaves/);
+			expect(updates.map((call) => call.params[3])).toEqual(expectedYears);
+			expect(updates.map((call) => call.params[0])).toEqual([1, 1]);
+		}
+	);
 
 	it('refuses an underfilled ledger instead of flooring', async () => {
 		const { db } = revertDb({

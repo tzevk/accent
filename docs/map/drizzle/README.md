@@ -1,6 +1,6 @@
 # drizzle/
 
-**Scope:** the migration catalog: one historical callback ledger and nineteen forward SQL migrations.
+**Scope:** the migration catalog: one historical callback ledger and twenty-one forward SQL migrations.
 
 `drizzle/` stores schema history, not a generated mirror of the database. Read it before changing a table, reviewing a migration, or explaining how an environment reached its current schema.
 
@@ -29,7 +29,7 @@ The config sets no migrations-table override, so Kit's default `__drizzle_migrat
 
 ## What the snapshots mean
 
-The nineteen snapshots contain an `id`, `prevIds`, `version: 6`, `dialect: "mysql"`, empty `ddl`, and empty `renames`. They record Kit's migration identity graph, not a schema diff and not the ledger's linear order. `20261126110147_work_periods` points at the zero UUID, and the chain runs through `20261204091945_proposal_quotation_history`. From there the identity graph forks: `20261215143541_frappe_payroll_inputs` points back to `20261204091945_proposal_quotation_history`, while the deputation/payroll branch continues through `20261214174422_deputation_receipts`. `20261217095914_salary_profile_hardening` merges both branches with those two snapshots in `prevIds`, and `20261221061134_external_team_members` continues from it. The `__drizzle_migrations` ledger remains one linear history ordered by folder timestamp; `prevIds` never changes execution or adoption order. See [Native migrations](native.md#snapshot-lineage-and-ledger-order).
+The twenty-one snapshots contain an `id`, `prevIds`, `version: 6`, `dialect: "mysql"`, empty `ddl`, and empty `renames`. They record Kit's migration identity graph, not a schema diff and not the ledger's linear order. `20261126110147_work_periods` points at the zero UUID, and the chain runs through `20261204091945_proposal_quotation_history`. From there the identity graph forks: `20261215143541_frappe_payroll_inputs` points back to `20261204091945_proposal_quotation_history`, while the deputation/payroll branch continues through `20261214174422_deputation_receipts`. `20261217095914_salary_profile_hardening` merges both branches with those two snapshots in `prevIds`, and `20261221061134_external_team_members` then `20261222063830_paid_and_earned_leave_policy` and `20261222070323_manual_leave_debits` continue from it. The `__drizzle_migrations` ledger remains one linear history ordered by folder timestamp; `prevIds` never changes execution or adoption order. See [Native migrations](native.md#snapshot-lineage-and-ledger-order).
 
 This is expected because the SQL is authored by hand. Kit is not asked to compare `src/server/**/db-schema.ts` with the database.
 

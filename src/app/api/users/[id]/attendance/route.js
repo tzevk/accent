@@ -7,6 +7,7 @@ import {
 	overlayAttendanceRecordPunch,
 } from '@/lib/attendance-record-punches';
 import { getLeaveBalanceSummary } from '@/server/leaves/balances';
+import { leaveYearOf } from '@/lib/leave-year';
 
 /**
  * GET /api/users/[id]/attendance
@@ -63,8 +64,7 @@ export async function GET(request, { params }) {
           DATE_FORMAT(CURDATE(), '%Y-%m-01') AS month_start,
           DATE_FORMAT(LAST_DAY(CURDATE()) + INTERVAL 1 DAY, '%Y-%m-%d') AS next_month_start,
           DAY(LAST_DAY(CURDATE())) AS days_in_month,
-          DATE_FORMAT(CURDATE(), '%M %Y') AS current_month,
-          YEAR(CURDATE()) AS current_year
+          DATE_FORMAT(CURDATE(), '%M %Y') AS current_month
         FROM users u
         LEFT JOIN employees e
           ON e.id = u.employee_id
@@ -145,7 +145,7 @@ export async function GET(request, { params }) {
 						const balance = await getLeaveBalanceSummary(
 							db,
 							requestedUserId,
-							Number(employeeContext.current_year)
+							leaveYearOf(employeeContext.month_start)
 						);
 						attendanceData.leaves = {
 							total: balance.totals.total,

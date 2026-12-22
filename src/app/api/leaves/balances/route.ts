@@ -14,9 +14,9 @@ import {
 /**
  * GET /api/leaves/balances
  *
- * Leave balance summary for the signed-in user for a given year
- * (query param `year`, defaults to the current company IST year). Returns the
- * active leave types alongside per-type and aggregate balances.
+ * Leave balance summary for the signed-in user for a Leave Year (query param
+ * `year` is the April it starts in, defaults to the current one). Returns Paid
+ * and Earned Leave alongside per-type and aggregate balances.
  */
 export async function GET(request: Request) {
 	const authResult = await ensurePermission(

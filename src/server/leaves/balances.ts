@@ -1,12 +1,13 @@
 /**
  * Canonical Leave balance summary.
  *
- * The ledger (`employee_leaves`) is the recorded source. A linked, live
- * Employee sees every active Leave type: a type with a ledger row uses that
- * row; a quota-bearing type without one uses its configured annual quota, and
- * a non-quota type is an explicit zero. Balance is the sum of each type's
- * remaining days, so an overused type can never consume another type's
- * remaining allowance.
+ * The ledger (`employee_leaves`) is the recorded source, keyed by Leave Year
+ * (April to March). A linked, live Employee sees Paid Leave and Earned Leave:
+ * a type with a ledger row uses that row, and one without uses its configured
+ * quota — 21 for Paid Leave, 0 for Earned Leave until an administrator adds
+ * days. A mid-year joiner gets a share of the Paid Leave quota. Balance is the
+ * sum of each type's remaining days, so an overused type can never consume
+ * another type's remaining allowance.
  *
  * An unlinked User has no Employee to read a ledger for. Nothing here
  * fabricates a quota for that case: callers get the typed
@@ -15,7 +16,7 @@
 import { sql, type SQL } from 'drizzle-orm';
 import { drizzle, type MySql2Database } from 'drizzle-orm/mysql2';
 import type { Pool, PoolConnection } from 'mysql2/promise';
-import { istDate } from '@/lib/work-periods';
+import { currentLeaveYear, paidLeaveForYear } from '@/lib/leave-year';
 
 export type LeaveBalanceDb = Pool | PoolConnection;
 
@@ -25,6 +26,11 @@ type LeaveBalanceDrizzleDb = Pick<
 >;
 
 type Row = Record<string, unknown>;
+
+/** Leave types an Employee can see and apply for: Paid and Earned Leave. */
+export function isSelfServiceLeaveCode(code: unknown): boolean {
+	return code === 'PL' || code === 'EL';
+}
 
 export type LeaveBalanceErrorCode = 'employee_link_required';
 
@@ -68,14 +74,8 @@ export interface LeaveBalanceSummary {
 const MIN_YEAR = 2000;
 const MAX_YEAR = 2100;
 
-/** The company (Asia/Kolkata) calendar year for an instant. */
-export function currentLeaveBalanceYear(nowMs: number = Date.now()): number {
-	const year = Number(istDate(nowMs).slice(0, 4));
-	return Number.isInteger(year) ? year : new Date(nowMs).getUTCFullYear();
-}
-
 /**
- * Resolve the requested balance year, defaulting to the company IST year.
+ * Resolve the requested Leave Year, defaulting to the current one.
  * The accepted range stays the one the balances route always published.
  */
 export function resolveLeaveBalanceYear(
@@ -85,7 +85,7 @@ export function resolveLeaveBalanceYear(
 	const year = Number(value);
 	return Number.isInteger(year) && year >= MIN_YEAR && year <= MAX_YEAR
 		? year
-		: currentLeaveBalanceYear(nowMs);
+		: currentLeaveYear(nowMs);
 }
 
 function isRow(value: unknown): value is Row {
@@ -119,14 +119,18 @@ function round1(value: number): number {
 	return Math.round(value * 10) / 10;
 }
 
-async function findLiveEmployeeId(
+async function findLiveEmployee(
 	db: LeaveBalanceDrizzleDb,
 	userId: number
-): Promise<number | null> {
+): Promise<{ id: number; joiningDate: string | null } | null> {
 	const rows = await execute(
 		db,
 		sql`
-			SELECT e.id AS employee_id
+			SELECT e.id AS employee_id,
+			       DATE_FORMAT(
+			         COALESCE(e.joining_date, e.hire_date),
+			         '%Y-%m-%d'
+			       ) AS joining_date
 			FROM users u
 			INNER JOIN employees e
 				ON e.id = u.employee_id
@@ -139,7 +143,15 @@ async function findLiveEmployeeId(
 	const employeeId = rows[0]?.employee_id;
 	if (employeeId === null || employeeId === undefined) return null;
 	const numericId = Number(employeeId);
-	return Number.isSafeInteger(numericId) && numericId > 0 ? numericId : null;
+	if (!Number.isSafeInteger(numericId) || numericId <= 0) return null;
+	const joiningDate = rows[0]?.joining_date;
+	return {
+		id: numericId,
+		joiningDate:
+			joiningDate === null || joiningDate === undefined
+				? null
+				: String(joiningDate),
+	};
 }
 
 async function loadActiveLeaveTypes(db: LeaveBalanceDrizzleDb): Promise<Row[]> {
@@ -179,7 +191,7 @@ async function loadLedger(
 }
 
 /**
- * Read one User's Leave balance summary for a year. The Employee link is
+ * Read one User's Leave balance summary for a Leave Year. The Employee link is
  * re-established from `users.employee_id` joined to a non-deleted Employee,
  * so a stale link is reported as missing rather than read.
  *
@@ -189,11 +201,11 @@ async function loadLedger(
 export async function getLeaveBalanceSummary(
 	db: LeaveBalanceDb,
 	userId: number,
-	year: number = currentLeaveBalanceYear()
+	year: number = currentLeaveYear()
 ): Promise<LeaveBalanceSummary> {
 	const ddb = drizzle({ client: db });
-	const employeeId = await findLiveEmployeeId(ddb, userId);
-	if (employeeId === null) {
+	const employee = await findLiveEmployee(ddb, userId);
+	if (employee === null) {
 		throw new LeaveBalanceError(
 			409,
 			'employee_link_required',
@@ -203,17 +215,23 @@ export async function getLeaveBalanceSummary(
 
 	const resolvedYear = resolveLeaveBalanceYear(year);
 	const types = await loadActiveLeaveTypes(ddb);
-	const ledger = await loadLedger(ddb, employeeId, resolvedYear);
+	const ledger = await loadLedger(ddb, employee.id, resolvedYear);
 
 	const balances: LeaveTypeBalance[] = [];
 	for (const type of types) {
 		const typeId = Number(type.id);
 		if (!Number.isSafeInteger(typeId) || typeId <= 0) continue;
+		if (!isSelfServiceLeaveCode(type.code)) continue;
 		const requiresBalance = numberValue(type.requires_balance) === 1;
+		const code = String(type.code ?? '');
 		const quota = round1(numberValue(type.quota));
 		const row = ledger.get(typeId);
+		const automaticTotal =
+			code === 'PL'
+				? round1(paidLeaveForYear(quota, employee.joiningDate, resolvedYear))
+				: quota;
 		const total = requiresBalance
-			? round1(row ? numberValue(row.total_leaves) : quota)
+			? round1(row ? numberValue(row.total_leaves) : automaticTotal)
 			: 0;
 		const used = requiresBalance
 			? round1(row ? numberValue(row.used_leaves) : 0)
@@ -221,7 +239,7 @@ export async function getLeaveBalanceSummary(
 		balances.push({
 			id: typeId,
 			name: String(type.name ?? ''),
-			code: String(type.code ?? ''),
+			code,
 			is_paid: numberValue(type.is_paid) === 1,
 			requires_balance: requiresBalance,
 			quota,
