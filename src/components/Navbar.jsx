@@ -253,6 +253,13 @@ const hrMenuGroups = [
 					{ resource: 'leaves', permission: 'approve' },
 				],
 			},
+			{
+				name: 'Leave Allowances',
+				href: '/employees/leaves/allowances',
+				icon: CalendarDaysIcon,
+				resource: 'leaves',
+				requiredPermissions: [{ resource: 'leaves', permission: 'update' }],
+			},
 		],
 	},
 	{

@@ -9,6 +9,8 @@ const mocks = vi.hoisted(() => ({
 	mockEnsurePermission: vi.fn(),
 	mockLockLeaveEmployee: vi.fn(),
 	mockReverseLeaveBalances: vi.fn(),
+	mockAllocateLeaveDates: vi.fn(),
+	mockLoadLeaveTypes: vi.fn(),
 	mockReconcileSandwich: vi.fn(),
 	mockRefreshSummaries: vi.fn(),
 	mockLegacyDates: vi.fn(),
@@ -26,10 +28,12 @@ vi.mock('@/utils/api-permissions', () => ({
 vi.mock('@/utils/leave-helpers', () => ({
 	lockLeaveEmployee: mocks.mockLockLeaveEmployee,
 	reverseLeaveBalances: mocks.mockReverseLeaveBalances,
+	allocateLeaveDates: mocks.mockAllocateLeaveDates,
 }));
 vi.mock('@/server/leaves/manual-sandwich', () => ({
 	reconcileAttendanceSandwich: mocks.mockReconcileSandwich,
 	approvedLegacyAttendanceDates: mocks.mockLegacyDates,
+	loadLeaveTypes: mocks.mockLoadLeaveTypes,
 }));
 vi.mock('@/server/leaves/attendance-summary', () => ({
 	refreshAttendanceSummaries: mocks.mockRefreshSummaries,
@@ -70,6 +74,8 @@ function attendanceRow(overrides: Record<string, unknown> = {}) {
 		sandwich_original_status: null,
 		sandwich_leave_type_id: null,
 		sandwich_balance_days: null,
+		manual_leave_type_id: null,
+		manual_balance_days: null,
 		...overrides,
 	};
 }
@@ -84,6 +90,24 @@ function postedRow(overrides: Record<string, unknown> = {}) {
 		is_holiday: 0,
 		...overrides,
 	};
+}
+
+function leaveType(id: number, code: string) {
+	return {
+		id,
+		code,
+		is_paid: true,
+		requires_balance: true,
+		default_annual_quota: 21,
+	};
+}
+
+function attendanceInsert() {
+	const found = mocks.mockQuery.mock.calls.find(([query]) =>
+		String(query.sql).includes('INSERT INTO employee_attendance')
+	);
+	if (!found) throw new Error('No attendance insert was written');
+	return { params: found[1] as unknown[] };
 }
 
 describe('attendance punch merge (ADR-0007)', () => {
@@ -260,6 +284,29 @@ describe('attendance bulk save', () => {
 			touchedDates: [],
 		});
 		mocks.mockLegacyDates.mockResolvedValue(new Set());
+		mocks.mockLoadLeaveTypes.mockResolvedValue(
+			new Map([
+				['PL', leaveType(7, 'PL')],
+				['EL', leaveType(8, 'EL')],
+			])
+		);
+		mocks.mockAllocateLeaveDates.mockImplementation(
+			async (
+				_db: unknown,
+				_employeeId: number,
+				type: { leave_type_id: number; code: string },
+				dates: Array<{ date: string; days: number }>
+			) => ({
+				days: dates.map((entry) => ({
+					date: entry.date,
+					days: entry.days,
+					status: type.code,
+					paid: true,
+					balanceDays: entry.days,
+				})),
+				balances: [],
+			})
+		);
 	});
 
 	it('rejects duplicate Employee/date rows before opening a transaction', async () => {
@@ -489,5 +536,247 @@ describe('attendance bulk save', () => {
 		expect(response.status).toBe(200);
 		expect(mocks.mockReverseLeaveBalances).not.toHaveBeenCalled();
 		expect(mocks.mockQuery).toHaveBeenCalledTimes(1);
+	});
+
+	it('charges a new PL day once and stores the debit', async () => {
+		mocks.mockQuery.mockResolvedValueOnce([[], []]);
+
+		const response = await POST(postRequest([postedRow({ status: 'PL' })]));
+		const body = await response.json();
+
+		expect(response.status).toBe(200);
+		expect(mocks.mockLoadLeaveTypes).toHaveBeenCalledTimes(1);
+		expect(mocks.mockAllocateLeaveDates).toHaveBeenCalledTimes(1);
+		expect(mocks.mockAllocateLeaveDates).toHaveBeenCalledWith(
+			db,
+			1,
+			{
+				leave_type_id: 7,
+				code: 'PL',
+				is_paid: true,
+				requires_balance: true,
+				default_annual_quota: 21,
+			},
+			[{ date: '2026-08-10', days: 1 }]
+		);
+		const insert = attendanceInsert();
+		expect(insert.params[11]).toBe(7);
+		expect(insert.params[12]).toBe(1);
+		expect(body.leaveOverBalance).toEqual([]);
+	});
+
+	it('reverses the exact PL debit in its Leave Year when the status changes', async () => {
+		mocks.mockQuery.mockResolvedValueOnce([
+			[
+				attendanceRow({
+					status: 'PL',
+					attendance_date: '2027-01-15',
+					manual_leave_type_id: 7,
+					manual_balance_days: '1.0',
+				}),
+			],
+			[],
+		]);
+
+		const response = await POST(
+			postRequest([postedRow({ attendance_date: '2027-01-15', status: 'P' })])
+		);
+
+		expect(response.status).toBe(200);
+		expect(mocks.mockReverseLeaveBalances).toHaveBeenCalledWith(db, 1, [
+			{ leave_type_id: 7, year: 2026, days: 1 },
+		]);
+		expect(mocks.mockAllocateLeaveDates).not.toHaveBeenCalled();
+		const insert = attendanceInsert();
+		expect(insert.params[11]).toBeNull();
+		expect(insert.params[12]).toBeNull();
+	});
+
+	it('never charges or reverses an unchanged PL row', async () => {
+		mocks.mockQuery.mockResolvedValueOnce([
+			[
+				attendanceRow({
+					status: 'PL',
+					manual_leave_type_id: 7,
+					manual_balance_days: '1.0',
+				}),
+			],
+			[],
+		]);
+
+		const response = await POST(postRequest([postedRow({ status: 'PL' })]));
+
+		expect(response.status).toBe(200);
+		expect(mocks.mockReverseLeaveBalances).not.toHaveBeenCalled();
+		expect(mocks.mockAllocateLeaveDates).not.toHaveBeenCalled();
+	});
+
+	it('keeps the recorded debit on a remark-only PL edit', async () => {
+		mocks.mockQuery.mockResolvedValueOnce([
+			[
+				attendanceRow({
+					status: 'PL',
+					manual_leave_type_id: 7,
+					manual_balance_days: '1.0',
+				}),
+			],
+			[],
+		]);
+
+		const response = await POST(
+			postRequest([postedRow({ status: 'PL', remarks: 'edited' })])
+		);
+
+		expect(response.status).toBe(200);
+		expect(mocks.mockReverseLeaveBalances).not.toHaveBeenCalled();
+		expect(mocks.mockAllocateLeaveDates).not.toHaveBeenCalled();
+		const insert = attendanceInsert();
+		expect(insert.params[2]).toBe('PL');
+		expect(insert.params[11]).toBe(7);
+		expect(Number(insert.params[12])).toBe(1);
+	});
+
+	it('reverses nothing for an older PL row that was never charged', async () => {
+		mocks.mockQuery.mockResolvedValueOnce([
+			[attendanceRow({ status: 'PL' })],
+			[],
+		]);
+
+		const response = await POST(postRequest([postedRow({ status: 'P' })]));
+
+		expect(response.status).toBe(200);
+		expect(mocks.mockReverseLeaveBalances).not.toHaveBeenCalled();
+		expect(mocks.mockAllocateLeaveDates).not.toHaveBeenCalled();
+	});
+
+	it('saves UL and reports the overflow when the balance is used up', async () => {
+		mocks.mockQuery.mockResolvedValueOnce([[], []]);
+		mocks.mockAllocateLeaveDates.mockImplementation(
+			async (
+				_db: unknown,
+				_employeeId: number,
+				_type: unknown,
+				dates: Array<{ date: string; days: number }>
+			) => ({
+				days: dates.map((entry) => ({
+					date: entry.date,
+					days: entry.days,
+					status: 'UL',
+					paid: false,
+					balanceDays: 0,
+				})),
+				balances: [],
+			})
+		);
+
+		const response = await POST(postRequest([postedRow({ status: 'PL' })]));
+		const body = await response.json();
+
+		expect(body.leaveOverBalance).toEqual([
+			{
+				employee_id: 1,
+				attendance_date: '2026-08-10',
+				requested: 'PL',
+				saved: 'UL',
+			},
+		]);
+		const insert = attendanceInsert();
+		expect(insert.params[2]).toBe('UL');
+		expect(insert.params[10]).toBe(1);
+		expect(insert.params[11]).toBeNull();
+		expect(insert.params[12]).toBeNull();
+	});
+
+	it('reverses PL before charging EL', async () => {
+		mocks.mockQuery.mockResolvedValueOnce([
+			[
+				attendanceRow({
+					status: 'PL',
+					manual_leave_type_id: 7,
+					manual_balance_days: '1.0',
+				}),
+			],
+			[],
+		]);
+
+		const response = await POST(postRequest([postedRow({ status: 'EL' })]));
+
+		expect(response.status).toBe(200);
+		expect(mocks.mockReverseLeaveBalances).toHaveBeenCalledWith(db, 1, [
+			{ leave_type_id: 7, year: 2026, days: 1 },
+		]);
+		expect(mocks.mockAllocateLeaveDates).toHaveBeenCalledWith(
+			db,
+			1,
+			expect.objectContaining({ leave_type_id: 8, code: 'EL' }),
+			[{ date: '2026-08-10', days: 1 }]
+		);
+		expect(
+			mocks.mockReverseLeaveBalances.mock.invocationCallOrder[0]
+		).toBeLessThan(mocks.mockAllocateLeaveDates.mock.invocationCallOrder[0]);
+	});
+
+	it('reverses a moved leave day before allocating it to the new date', async () => {
+		mocks.mockQuery.mockResolvedValueOnce([
+			[
+				attendanceRow({
+					status: 'PL',
+					manual_leave_type_id: 7,
+					manual_balance_days: '1.0',
+				}),
+			],
+			[],
+		]);
+
+		const response = await POST(
+			postRequest([
+				postedRow({ attendance_date: '2026-08-10', status: 'P' }),
+				postedRow({ attendance_date: '2026-08-11', status: 'PL' }),
+			])
+		);
+
+		expect(response.status).toBe(200);
+		expect(mocks.mockAllocateLeaveDates).toHaveBeenCalledWith(
+			db,
+			1,
+			expect.objectContaining({ leave_type_id: 7, code: 'PL' }),
+			[{ date: '2026-08-11', days: 1 }]
+		);
+		expect(
+			mocks.mockReverseLeaveBalances.mock.invocationCallOrder[0]
+		).toBeLessThan(mocks.mockAllocateLeaveDates.mock.invocationCallOrder[0]);
+	});
+
+	it.each([
+		['a new day', 'CL', []],
+		['a new day', 'SL', []],
+		['a changed day', 'SL', [attendanceRow({ status: 'P' })]],
+		['a switch between them', 'SL', [attendanceRow({ status: 'CL' })]],
+	])('refuses %s marked %s and writes nothing', async (_, status, rows) => {
+		mocks.mockQuery.mockResolvedValueOnce([rows, []]);
+
+		const response = await POST(postRequest([postedRow({ status })]));
+
+		expect(response.status).toBe(400);
+		expect((await response.json()).error).toContain('Use Paid Leave (PL)');
+		expect(mocks.mockQuery).toHaveBeenCalledTimes(1);
+		expect(mocks.mockReverseLeaveBalances).not.toHaveBeenCalled();
+		expect(mocks.mockAllocateLeaveDates).not.toHaveBeenCalled();
+	});
+
+	it('still saves a remark on a recorded Casual Leave day without charging it', async () => {
+		mocks.mockQuery.mockResolvedValueOnce([
+			[attendanceRow({ status: 'CL', leave_days: '1.0' })],
+			[],
+		]);
+		mocks.mockQuery.mockResolvedValue([{}, []]);
+
+		const response = await POST(
+			postRequest([postedRow({ status: 'CL', remarks: 'doctor note' })])
+		);
+
+		expect(response.status).toBe(200);
+		expect(attendanceInsert().params[2]).toBe('CL');
+		expect(mocks.mockAllocateLeaveDates).not.toHaveBeenCalled();
 	});
 });

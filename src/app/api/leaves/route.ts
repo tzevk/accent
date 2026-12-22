@@ -20,6 +20,7 @@ import {
 	parseDateInput,
 	parseLeaveAcknowledgment,
 } from '@/utils/leave-helpers';
+import { isSelfServiceLeaveCode } from '@/server/leaves/balances';
 
 const VALID_STATUSES = ['pending', 'approved', 'rejected'];
 
@@ -526,7 +527,7 @@ export async function POST(request: Request) {
 
 			const typeRows = rowsOf(
 				await ddb.execute(sql`
-					SELECT id, name
+					SELECT id, name, code
 					FROM leave_types
 					WHERE id = ${leaveTypeId} AND isDelete = 0
 				`)
@@ -536,6 +537,13 @@ export async function POST(request: Request) {
 					404,
 					'leave_type_not_found',
 					'Leave type not found'
+				);
+			}
+			if (!isSelfServiceLeaveCode(typeRows[0].code)) {
+				throw new LeaveRouteError(
+					400,
+					'leave_type_not_available',
+					'Only Paid Leave and Earned Leave can be requested'
 				);
 			}
 

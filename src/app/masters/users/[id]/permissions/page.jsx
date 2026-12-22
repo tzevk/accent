@@ -1243,10 +1243,10 @@ const SPECIAL_PERMS = {
 	activities: ['assign'],
 };
 
-// Leave only enforces read, create, delete and approve today. Do not offer
-// update/import/export for it just because other modules support them.
+// Leave enforces read, create, update (leave allowances), delete and
+// approve. Do not offer import/export just because other modules support them.
 const MODULE_PERM_OVERRIDES = {
-	leaves: ['read', 'create', 'delete', 'approve'],
+	leaves: ['read', 'create', 'update', 'delete', 'approve'],
 };
 
 const getModulePerms = (module) =>

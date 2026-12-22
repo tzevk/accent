@@ -1332,7 +1332,7 @@ describe('salary timeline read (#437)', () => {
 			],
 			attendance: [
 				{
-					month: '2026-03',
+					month: '2026-06',
 					total_privilege_leave: 2,
 				},
 				{

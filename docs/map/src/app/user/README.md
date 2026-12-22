@@ -19,7 +19,7 @@ Give a non-admin employee a personal workspace without employee pickers or admin
 
 - None of these pages uses `AccessGuard`. The leaves, payslips, and timesheet pages redirect to `/signin` when the session is absent; the dashboard wrapper relies on the proxy and `AuthGate`. The proxy remains the primary gate.
 - `/user/dashboard` imports `@/app/dashboard/user-dashboard` dynamically without server rendering, then passes the session user as `verifiedUser`. It never renders the dashboard for a super-admin.
-- `/user/leaves` delegates the entire leave experience to [LeaveApplications.tsx](../../../../../src/components/LeaveApplications.tsx); the route adds only the back link and session state.
+- `/user/leaves` delegates the entire leave experience to [LeaveApplications.tsx](../../../../../src/components/LeaveApplications.tsx); the route adds only the back link and session state. It offers Paid and Earned Leave only.
 - `/user/payslips` reads `GET /api/me/payslips`. The endpoint scopes rows to the caller's linked Employee and withholds months whose Payroll Run is not finalized; the page does not filter months again.
 - Slip download uses `myPayrollSlipPdfRequest` and `downloadFile`; the button reports a preparing state and a download error.
 - `/user/timesheet` reads `GET /api/me/timesheet`, reuses `TimesheetGrid` from the admin report, and offers only the months the endpoint returns. A `?month=` that is not offered falls back to the current month. There is no export control and no employee picker.

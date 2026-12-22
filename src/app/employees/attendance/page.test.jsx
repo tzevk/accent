@@ -537,4 +537,111 @@ describe('attendance page Sandwich save delegates classification (#234)', () => 
 		expect(saved.get('2026-08-08')).toBe('WO');
 		expect(screen.getByTitle(/ 8: Weekly Off$/)).toBeInTheDocument();
 	});
+
+	it('offers Casual Leave only on a day that already has it, and never Sick Leave', async () => {
+		fetchMock.mockImplementation((url) => {
+			const body = url.startsWith('/api/employees/list')
+				? {
+						success: true,
+						employees: [
+							{
+								id: 1,
+								employee_id: 'ATS001',
+								first_name: 'Alice',
+								last_name: 'Worker',
+								department: 'Projects',
+							},
+						],
+					}
+				: url.startsWith('/api/attendance?month=')
+					? {
+							success: true,
+							summary: [
+								{ employee_id: 1, days: { '2026-08-07': { status: 'CL' } } },
+							],
+							punchDays: {},
+						}
+					: { success: true, holidays: [], data: {} };
+			return Promise.resolve({ json: async () => body });
+		});
+		render(<AttendancePage />);
+
+		fireEvent.click(await screen.findByTitle(/ 7: Casual Leave$/));
+		expect(
+			screen.getByRole('button', { name: 'CL — Casual Leave' })
+		).toBeInTheDocument();
+		expect(
+			screen.queryByRole('button', { name: 'SL — Sick Leave' })
+		).not.toBeInTheDocument();
+
+		fireEvent.click(screen.getByTitle(/ 6: Click to mark$/));
+		expect(
+			screen.queryByRole('button', { name: 'CL — Casual Leave' })
+		).not.toBeInTheDocument();
+		expect(
+			screen.getByRole('button', { name: 'EL — Earned Leave' })
+		).toBeInTheDocument();
+	});
+
+	it('shows when leave days were saved as unpaid', async () => {
+		fetchMock.mockImplementation((url, options) => {
+			if (url.startsWith('/api/employees/list')) {
+				return Promise.resolve({
+					json: async () => ({
+						success: true,
+						employees: [
+							{
+								id: 1,
+								employee_id: 'ATS001',
+								first_name: 'Alice',
+								last_name: 'Worker',
+								department: 'Projects',
+							},
+						],
+					}),
+				});
+			}
+			if (url.startsWith('/api/attendance?month=2026-08')) {
+				return Promise.resolve({
+					json: async () => ({ success: true, summary: [], punchDays: {} }),
+				});
+			}
+			if (url.startsWith('/api/masters/holidays')) {
+				return Promise.resolve({ json: async () => ({ holidays: [] }) });
+			}
+			if (url.startsWith('/api/payroll/salary-profile/batch')) {
+				return Promise.resolve({
+					json: async () => ({ success: true, data: {} }),
+				});
+			}
+			if (url === '/api/attendance' && options?.method === 'POST') {
+				return Promise.resolve({
+					json: async () => ({
+						success: true,
+						successCount: 1,
+						sandwichConverted: [],
+						sandwichReversed: [],
+						leaveOverBalance: [
+							{
+								employee_id: 1,
+								attendance_date: '2026-08-08',
+								requested: 'PL',
+								saved: 'UL',
+							},
+						],
+					}),
+				});
+			}
+			return Promise.reject(new Error(`Unexpected request: ${url}`));
+		});
+		render(<AttendancePage />);
+		expect(await screen.findByTitle(/ 1: Click to mark$/)).toBeInTheDocument();
+		fireEvent.click(screen.getByRole('button', { name: /2nd.*4th/i }));
+		fireEvent.click(screen.getByRole('button', { name: /Save Attendance/i }));
+		expect(
+			await screen.findByText(
+				/1 leave day\(s\) saved as unpaid because the balance is used up/
+			)
+		).toBeInTheDocument();
+	});
 });

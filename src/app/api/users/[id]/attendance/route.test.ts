@@ -29,7 +29,6 @@ interface EmployeeClockRow {
 	next_month_start: string;
 	days_in_month: number;
 	current_month: string;
-	current_year: number;
 }
 
 interface AttendanceRecordRow {
@@ -96,7 +95,6 @@ function linkedClock(
 		next_month_start: '2026-11-01',
 		days_in_month: 31,
 		current_month: 'October 2026',
-		current_year: 2026,
 		...overrides,
 	};
 }
@@ -502,7 +500,7 @@ describe('GET /api/users/[id]/attendance — shared dashboard contract', () => {
 		expect(body.data?.leaves).toEqual({ total: 0, used: 0, balance: 0 });
 	});
 
-	it('sums active-type entitlements and per-type remaining for the dashboard', async () => {
+	it('counts Paid and admin-added Earned Leave only for the dashboard', async () => {
 		leaveTypeRows = [
 			{
 				id: 1,
@@ -521,6 +519,14 @@ describe('GET /api/users/[id]/attendance — shared dashboard contract', () => {
 				requires_balance: 1,
 			},
 			{
+				id: 4,
+				name: 'Earned Leave',
+				code: 'EL',
+				is_paid: 1,
+				quota: 0,
+				requires_balance: 1,
+			},
+			{
 				id: 5,
 				name: 'Loss of Pay',
 				code: 'LWP',
@@ -529,15 +535,31 @@ describe('GET /api/users/[id]/attendance — shared dashboard contract', () => {
 				requires_balance: 0,
 			},
 		];
-		leaveRows = [{ leave_type_id: 1, total_leaves: 5, used_leaves: 8 }];
+		leaveRows = [
+			{ leave_type_id: 1, total_leaves: 5, used_leaves: 8 },
+			{ leave_type_id: 4, total_leaves: 3, used_leaves: 1 },
+		];
 
 		const { body } = await attendance();
 
-		// PL's recorded 5 replaces its 21 quota; CL falls back to its
-		// configured 12; the non-quota type is an explicit zero. The overused
-		// PL contributes 0 remaining, so balance is 0 + 12 — never the
-		// aggregate total-minus-used figure of 9.
-		expect(body.data?.leaves).toEqual({ total: 17, used: 8, balance: 12 });
+		// PL's recorded 5 replaces its 21 quota and CL is not counted. The
+		// overused PL contributes 0 remaining, so balance is 0 + 2 — never the
+		// aggregate total-minus-used figure of -1.
+		expect(body.data?.leaves).toEqual({ total: 8, used: 9, balance: 2 });
+	});
+
+	it('reads January balances from the Leave Year that started last April', async () => {
+		clockRows = [
+			linkedClock({
+				month_start: '2027-01-01',
+				next_month_start: '2027-02-01',
+				current_month: 'January 2027',
+			}),
+		];
+
+		await attendance();
+
+		expect(callsFor('FROM employee_leaves')[0].params).toEqual([12, 2026]);
 	});
 
 	it('keeps CRM Log In available without a live linked Employee', async () => {
@@ -584,7 +606,6 @@ describe('GET /api/users/[id]/attendance — shared dashboard contract', () => {
 				month_start: '2026-12-01',
 				next_month_start: '2027-01-01',
 				current_month: 'December 2026',
-				current_year: 2026,
 			}),
 		];
 

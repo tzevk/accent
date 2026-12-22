@@ -42,7 +42,7 @@ Every command carries `expected_timeline_version`; mismatch returns `stale_versi
 
 - `readSalaryTimeline` returns the Employee identity, timeline version, permissions, use summary, basis, leave usage, all agreements, and the current canonical/legacy selection.
 - Basis hours are working days × the selected agreement's `std_hours_per_day`. Working days come from `getWorkingDaysForMonth`. Missing or invalid hours disclose `unavailable`.
-- Leave usage comes from `employee_attendance_summary` for the as-of year and the selected month.
+- Leave usage comes from `employee_attendance_summary` for the as-of Leave Year (April to March) and the selected month.
 - Actions are derived from classification, use, ambiguity, permission, and whether the agreement is the latest. A historical `asOf` does not make an ended agreement writable again; current classification is evaluated at the server date too.
 - The read requires Payroll authorization at the route. It does not require or imply `employees:*`.
 

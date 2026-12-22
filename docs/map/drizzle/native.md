@@ -1,6 +1,6 @@
 # drizzle/<timestamp>_<name>/
 
-**Scope:** the nineteen current forward migrations that use Drizzle v1 Kit v3 folder layout.
+**Scope:** the twenty-one current forward migrations that use Drizzle v1 Kit v3 folder layout.
 
 Each folder is one migration. It contains `migration.sql` and `snapshot.json`. The folder name, including its UTC timestamp, is permanent identity.
 
@@ -30,12 +30,14 @@ Each folder is one migration. It contains `migration.sql` and `snapshot.json`. T
 
 ## Snapshot lineage and ledger order
 
-The nineteen `snapshot.json` files record Kit's identity graph, not a schema diff and not a single predecessor chain. `20261126110147_work_periods` points at the zero UUID and the chain runs through `20261204091945_proposal_quotation_history` (`c5a9b858-d740-4347-ba74-924592e4084c`). From there it forks:
+The twenty-one `snapshot.json` files record Kit's identity graph, not a schema diff and not a single predecessor chain. `20261126110147_work_periods` points at the zero UUID and the chain runs through `20261204091945_proposal_quotation_history` (`c5a9b858-d740-4347-ba74-924592e4084c`). From there it forks:
 
 - `20261215143541_frappe_payroll_inputs` has that `proposal_quotation_history` snapshot as its only `prevIds` entry.
 - The deputation/payroll branch continues through `20261214174422_deputation_receipts` (`2db7f239-2f4c-4f66-a25a-b3950341bda3`).
 - `20261217095914_salary_profile_hardening` merges the two branches with both snapshots in `prevIds` (`[deputation_receipts, frappe_payroll_inputs]`).
 - `20261221061134_external_team_members` continues from `20261217095914_salary_profile_hardening` with that snapshot as its only `prevIds` entry.
+- `20261222063830_paid_and_earned_leave_policy` continues from `20261221061134_external_team_members`.
+- `20261222070323_manual_leave_debits` continues from `20261222063830_paid_and_earned_leave_policy`.
 
 The ledger still records one linear sequence: the runner orders native folders by their UTC timestamp and hashes each full folder name with its SQL, independent of `prevIds`. Do not edit a snapshot to restore a linear chain; author a forward migration instead.
 
@@ -52,6 +54,7 @@ Full table-by-table rules and module references are in the [DDL and soft-delete 
 
 - **Work Periods:** [src/server/work-periods/commands.ts](../../../src/server/work-periods/commands.ts) owns period writes and projection refresh. [deleted-entries.ts](../../../src/server/work-periods/deleted-entries.ts) owns the retention table. [ADR-0038](../../../docs/adr/0038-timesheets-use-recorded-work-periods.md) is the decision record. `20261221061134_external_team_members` adds the explicit External Team Member owner (`external_user_id`, no `employee_id`) and the exclusive-ownership check required by [ADR-0042](../../../docs/adr/0042-external-team-members.md); existing Employee periods stay unchanged.
 - **Leave lifecycle:** [src/server/leaves/manual-sandwich.ts](../../../src/server/leaves/manual-sandwich.ts) and the leave routes consume the ownership and half-day fields. [ADR-0005](../../../docs/adr/0005-sandwich-leave-warn-then-deduct.md) owns the warning/deduction rule.
+- **Leave policy:** [20261222063830_paid_and_earned_leave_policy](../../../drizzle/20261222063830_paid_and_earned_leave_policy/migration.sql) sets Paid Leave to 21 and Earned Leave to 0 by default, and rekeys `employee_leaves.year` from calendar year to the April–March Leave Year. It moves only January–March usage dated by attendance evidence. Deploy it together with the application code that reads Leave Years. [20261222070323_manual_leave_debits](../../../drizzle/20261222070323_manual_leave_debits/migration.sql) adds the exact debit of HR-marked leave to `employee_attendance`; existing rows stay NULL because they were never charged.
 - **Proposal quotation:** [src/server/proposals/quotation.ts](../../../src/server/proposals/quotation.ts) writes drafts and revisions. [src/server/proposals/db-schema.ts](../../../src/server/proposals/db-schema.ts) is a partial mapping, not a generation source.
 - **Payroll time review:** [src/server/payroll-time/reviews.ts](../../../src/server/payroll-time/reviews.ts) owns confirmation writes; the classifier in the same module decides validity against current inputs. [ADR-0040](../../../docs/adr/0040-frappe-payroll-calculation-on-accent-data.md).
 - **Payroll drafts:** [payroll-drafts map](../src/server/payroll-drafts/README.md) owns draft pricing, statutory (#511) and income-tax (#512) evidence, and traced adjustments (#515); the recorded `calculation_snapshot` flags stale drafts without repricing recorded slips.

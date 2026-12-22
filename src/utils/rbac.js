@@ -171,7 +171,7 @@ export const PERMISSION_DESCRIPTIONS = {
 		[PERMISSIONS.READ]:
 			'View leave applications (own unless approve is granted)',
 		[PERMISSIONS.CREATE]: 'Apply for leave',
-		[PERMISSIONS.UPDATE]: 'Modify pending leave applications',
+		[PERMISSIONS.UPDATE]: 'Manage yearly leave allowances and Earned Leave',
 		[PERMISSIONS.DELETE]: 'Withdraw or delete leave applications',
 		[PERMISSIONS.APPROVE]: 'Approve or reject leave applications',
 	},

@@ -13,6 +13,8 @@ Leave writes touch three systems: the application row, attendance rows, and the 
 | `GET /api/leaves/balances`      | [leaves/balances/route.ts](../../../../../src/app/api/leaves/balances/route.ts) | Current user's per-type and aggregate balance for a year.                                   |
 | `GET /api/leaves/preview`       | [leaves/preview/route.ts](../../../../../src/app/api/leaves/preview/route.ts)   | Server-owned billable duration and exact Sandwich dates for a proposed range.               |
 
+`GET/PUT/PATCH /api/leaves/allowances` ([leaves/allowances/route.ts](../../../../../src/app/api/leaves/allowances/route.ts)) requires `leaves:update`. GET lists Employee totals for a Leave Year, PUT sets one Employee's Paid and Earned totals, and PATCH changes the yearly Paid Leave default.
+
 ## Listing and scope
 
 GET requires effective `leaves:read`. A caller with both `leaves:read` and `leaves:approve` defaults to team scope; everyone else defaults to their own rows. `scope=team` without approve returns 403. `scope=mine` is always allowed to a reader.
@@ -27,7 +29,7 @@ Inside `READ COMMITTED`, the route:
 
 1. Locks and re-reads the caller's `users` row, so a cached Employee link cannot go stale.
 2. Rejects a missing, deleted, inactive, vendor, or non-employee account with `employee_link_required`.
-3. Resolves the leave type and takes the shared Employee mutex.
+3. Resolves the leave type, accepts only Paid Leave (`PL`) and Earned Leave (`EL`), and takes the shared Employee mutex.
 4. Checks overlapping applications.
 5. Loads active holidays and derives `duration_days` and Sandwich dates.
 6. Requires the submitted acknowledgement to match the derived date set exactly.
@@ -49,9 +51,11 @@ DELETE uses the session user, not `ensurePermission`. The owner may withdraw a p
 
 ## Balances and preview
 
-`leaves/balances` requires `leaves:read`, delegates to [src/server/leaves/balances.ts](../../../../../src/server/leaves/balances.ts), and returns the active types with total, used, and remaining figures. The year defaults to the current company IST year.
+`leaves/balances` requires `leaves:read`, delegates to [src/server/leaves/balances.ts](../../../../../src/server/leaves/balances.ts), and returns Paid and Earned Leave with total, used, and remaining figures. The year is a Leave Year (April to March, named by its first year) and defaults to the current one in IST.
 
-`leaves/preview` requires `leaves:create` or `leaves:approve`. It validates dates, the 365-day cap, and half-day shape, then returns only `duration_days` and `sandwich_dates`. It intentionally allows a zero-billable preview so the form can explain why submission will fail.
+`leaves/preview` requires `leaves:create` or `leaves:approve`. It validates dates, the 365-day cap, and half-day shape, then returns `duration_days`, `sandwich_dates`, and `unpaid_days`. It intentionally allows a zero-billable preview so the form can explain why submission will fail.
+
+`leave_type_id` estimates unpaid days for the caller's own linked Employee; `application_id` does the same for a stored application and requires `leaves:approve`. The selectors are mutually exclusive and must be positive integers. A missing Employee link or a balance `LeaveConflict` returns `unpaid_days: null` so the date preview still works; an unknown or deleted application is 404.
 
 ## Decisions and traps
 

@@ -117,6 +117,9 @@ const STATUS_OPTIONS = [
 	},
 ];
 
+/** Retired leave codes: shown on recorded days, never offered for others. */
+const RETIRED_STATUSES = ['CL', 'SL'];
+
 const getStatusInfo = (code) =>
 	STATUS_OPTIONS.find((s) => s.value === code) || STATUS_OPTIONS[0];
 
@@ -631,10 +634,15 @@ function AttendancePageInner() {
 				await fetchAttendance();
 				const converted = data.sandwichConverted?.length || 0;
 				const reversed = data.sandwichReversed?.length || 0;
+				const overBalance = data.leaveOverBalance?.length || 0;
 				const details = [];
 				if (converted > 0)
 					details.push(`${converted} sandwich day(s) converted`);
 				if (reversed > 0) details.push(`${reversed} conversion(s) reversed`);
+				if (overBalance > 0)
+					details.push(
+						`${overBalance} leave day(s) saved as unpaid because the balance is used up`
+					);
 				setSaveMessage({
 					type: 'success',
 					text: `Saved ${data.successCount} records successfully!${
@@ -792,7 +800,12 @@ function AttendancePageInner() {
 										Status <span className="text-red-500">*</span>
 									</label>
 									<div className="grid grid-cols-3 gap-2">
-										{STATUS_OPTIONS.map((s) => (
+										{STATUS_OPTIONS.filter(
+											(s) =>
+												!RETIRED_STATUSES.includes(s.value) ||
+												s.value ===
+													attendanceData[modal.empId]?.[modal.dateStr]?.status
+										).map((s) => (
 											<button
 												key={s.value}
 												type="button"

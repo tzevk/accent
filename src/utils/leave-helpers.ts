@@ -7,7 +7,7 @@
  *  1. leave_applications — status + versioned `written_attendance` audit
  *  2. employee_attendance — canonical per-date status plus durable
  *     `leave_application_id` ownership and leave-day provenance
- *  3. employee_leaves — per-year balance ledger
+ *  3. employee_leaves — balance ledger per Leave Year (April to March)
  *
  * All database helpers run on the caller's connection. The caller owns the
  * READ COMMITTED transaction and the shared Employee mutex
@@ -19,6 +19,7 @@
 import { sql, type SQL } from 'drizzle-orm';
 import { drizzle, type MySql2Database } from 'drizzle-orm/mysql2';
 import type { PoolConnection } from 'mysql2/promise';
+import { leaveYearOf, paidLeaveForYear } from '@/lib/leave-year';
 import { getSandwichConversions } from '@/utils/sandwich';
 import { isWeeklyOff } from './weekly-off';
 
@@ -284,8 +285,8 @@ export function computeDurationDays(
 }
 
 /**
- * Split an inclusive date range into per-year billable day counts so
- * multi-year approvals hit the right employee_leaves rows. Weekly Off and
+ * Split an inclusive date range into billable day counts per Leave Year so
+ * approvals across 31 March hit the right employee_leaves rows. Weekly Off and
  * Holiday days are excluded; years with zero billable days are omitted.
  */
 export function splitDaysByYear(
@@ -295,12 +296,12 @@ export function splitDaysByYear(
 	holidays: Set<string> = new Set()
 ): Array<{ year: number; days: number }> {
 	if (halfDay) {
-		return [{ year: Number(startDate.slice(0, 4)), days: HALF_DAY }];
+		return [{ year: leaveYearOf(startDate), days: HALF_DAY }];
 	}
 	const plan = buildLeaveDatePlan(startDate, endDate, false, holidays);
 	const perYear = new Map<number, number>();
 	for (const date of plan.workingDates) {
-		const year = Number(date.slice(0, 4));
+		const year = leaveYearOf(date);
 		perYear.set(year, (perYear.get(year) ?? 0) + 1);
 	}
 	return [...perYear.entries()]
@@ -680,14 +681,39 @@ function normalizeAllocationDates(
 		.map(([date, days]) => ({ date, days }));
 }
 
-async function loadRemainingByYear(
+interface YearlyBalances {
+	remaining: Map<number, number>;
+	/** Allowance to record when the year has no ledger row yet. */
+	totals: Map<number, number>;
+}
+
+/** Joining date used for the mid-year Paid Leave share. */
+async function loadJoiningDate(
+	db: PoolConnection,
+	employeeId: number
+): Promise<string | null> {
+	const rows = await selectRows(
+		db,
+		sql`
+			SELECT DATE_FORMAT(COALESCE(joining_date, hire_date), '%Y-%m-%d')
+				AS joined_on
+			FROM employees
+			WHERE id = ${employeeId}
+		`
+	);
+	return stringOrNull(rows[0]?.joined_on);
+}
+
+async function loadBalancesByYear(
 	db: PoolConnection,
 	employeeId: number,
 	type: NormalizedLeaveType,
-	years: readonly number[]
-): Promise<Map<number, number>> {
+	years: readonly number[],
+	lock: boolean
+): Promise<YearlyBalances> {
 	const remaining = new Map<number, number>();
-	if (years.length === 0) return remaining;
+	const totals = new Map<number, number>();
+	if (years.length === 0) return { remaining, totals };
 	const yearList = sql.join(
 		years.map((year) => sql`${year}`),
 		sql`, `
@@ -700,7 +726,7 @@ async function loadRemainingByYear(
 			WHERE employee_id = ${employeeId}
 			  AND leave_type_id = ${type.leave_type_id}
 			  AND year IN (${yearList})
-			FOR UPDATE
+			${lock ? sql`FOR UPDATE` : sql``}
 		`
 	);
 	const byYear = new Map<number, SqlRow>();
@@ -708,6 +734,10 @@ async function loadRemainingByYear(
 		const year = integerOrNull(row.year);
 		if (year !== null) byYear.set(year, row);
 	}
+	const joiningDate =
+		type.code === 'PL' && years.some((year) => !byYear.has(year))
+			? await loadJoiningDate(db, employeeId)
+			: null;
 	for (const year of years) {
 		const row = byYear.get(year);
 		if (!row) {
@@ -718,7 +748,13 @@ async function loadRemainingByYear(
 					reason: 'negative_quota',
 				});
 			}
-			remaining.set(year, type.default_annual_quota);
+			const total = paidLeaveForYear(
+				type.default_annual_quota,
+				joiningDate,
+				year
+			);
+			remaining.set(year, total);
+			totals.set(year, total);
 			continue;
 		}
 		const total = numeric(row.total_leaves);
@@ -738,8 +774,64 @@ async function loadRemainingByYear(
 			});
 		}
 		remaining.set(year, total - used);
+		totals.set(year, total);
 	}
-	return remaining;
+	return { remaining, totals };
+}
+
+/**
+ * Take one leave day from its Leave Year's balance. A day is all or nothing:
+ * it is paid only when the balance covers it completely.
+ */
+function takeFromBalance(
+	remaining: Map<number, number>,
+	entry: { date: string; days: number }
+): boolean {
+	const year = leaveYearOf(entry.date);
+	const available = remaining.get(year) ?? 0;
+	if (available < entry.days) return false;
+	remaining.set(year, roundHalf(available - entry.days));
+	return true;
+}
+
+/**
+ * How many days of a range, Sandwich days included, would be unpaid if it were
+ * approved now. Read-only: it uses the same balances and day rule as approval,
+ * takes no lock, and reserves nothing.
+ */
+export async function estimateUnpaidLeaveDays(
+	db: PoolConnection,
+	employeeId: number,
+	typeInput: LeaveTypeAllocationInput,
+	range: { startDate: string; endDate: string; halfDay: boolean },
+	holidays: ReadonlySet<string>
+): Promise<number> {
+	const type = normalizeLeaveType(typeInput);
+	const plan = buildLeaveDatePlan(
+		range.startDate,
+		range.endDate,
+		range.halfDay,
+		holidays
+	);
+	const entries = uniqueSorted([
+		...plan.workingDates,
+		...plan.sandwichDates,
+	]).map((date) => ({ date, days: range.halfDay ? HALF_DAY : 1 }));
+	if (type.is_paid && !type.requires_balance) return 0;
+	const { remaining } = type.is_paid
+		? await loadBalancesByYear(
+				db,
+				employeeId,
+				type,
+				[...new Set(entries.map((entry) => leaveYearOf(entry.date)))],
+				false
+			)
+		: { remaining: new Map<number, number>() };
+	let unpaid = 0;
+	for (const entry of entries) {
+		if (!takeFromBalance(remaining, entry)) unpaid += entry.days;
+	}
+	return unpaid;
 }
 
 async function findUnpaidOverflowType(
@@ -800,12 +892,10 @@ async function allocateLeaveDays(
 	}
 
 	const drawsBalance = type.requires_balance && type.is_paid;
-	const years = uniqueSorted(
-		entries.map((entry) => entry.date.slice(0, 4))
-	).map(Number);
-	const remainingByYear = drawsBalance
-		? await loadRemainingByYear(db, employeeId, type, years)
-		: new Map<number, number>();
+	const years = [...new Set(entries.map((entry) => leaveYearOf(entry.date)))];
+	const balancesByYear: YearlyBalances = drawsBalance
+		? await loadBalancesByYear(db, employeeId, type, years, true)
+		: { remaining: new Map(), totals: new Map() };
 
 	const planned: Array<{
 		date: string;
@@ -817,15 +907,13 @@ async function allocateLeaveDays(
 	let needsOverflowType = false;
 
 	for (const entry of entries) {
-		const year = Number(entry.date.slice(0, 4));
+		const year = leaveYearOf(entry.date);
 		let paid: boolean;
 		let balanceDays = 0;
 		if (drawsBalance) {
-			const remaining = remainingByYear.get(year) ?? 0;
-			if (remaining >= entry.days) {
-				paid = true;
+			paid = takeFromBalance(balancesByYear.remaining, entry);
+			if (paid) {
 				balanceDays = entry.days;
-				remainingByYear.set(year, roundHalf(remaining - entry.days));
 				const key = `${type.leave_type_id}:${year}`;
 				const current = deductions.get(key);
 				if (current) {
@@ -837,8 +925,6 @@ async function allocateLeaveDays(
 						days: entry.days,
 					});
 				}
-			} else {
-				paid = false;
 			}
 		} else {
 			paid = type.is_paid;
@@ -895,7 +981,7 @@ async function allocateLeaveDays(
 					(employee_id, leave_type_id, year, total_leaves, used_leaves)
 				VALUES
 					(${employeeId}, ${balance.leave_type_id}, ${balance.year},
-					 ${type.default_annual_quota}, ${balance.days})
+					 ${balancesByYear.totals.get(balance.year) ?? 0}, ${balance.days})
 				ON DUPLICATE KEY UPDATE
 					used_leaves = used_leaves + VALUES(used_leaves)
 			`
@@ -1280,7 +1366,8 @@ export interface LeaveAttendanceAuditEntry {
 }
 
 export interface LeaveWriteAudit {
-	version: 3;
+	/** Version 4 keys `balances` by Leave Year; earlier audits by calendar year. */
+	version: 4;
 	attendance: LeaveAttendanceAuditEntry[];
 	balances: LeaveBalanceDeduction[];
 	sandwich: {
@@ -1317,7 +1404,7 @@ export interface LeaveApplicationForApproval extends LeaveApplicationEmployeeFie
  *    Sandwich provenance, legacy markers that cannot be proved harmless);
  *  - charges only paid days actually written, overflowing to UL/LWP or
  *    failing closed;
- *  - writes durable `leave_application_id` ownership and a version-3 audit
+ *  - writes durable `leave_application_id` ownership and a version-4 audit
  *    carrying the exact previous attendance fields.
  *
  * `holidays` lets the route pass the snapshot it already computed for the
@@ -1504,7 +1591,7 @@ export async function applyApprovedLeave(
 	}
 
 	return {
-		version: 3,
+		version: 4,
 		attendance: auditAttendance,
 		balances: allocation.balances,
 		sandwich: {
@@ -1553,7 +1640,7 @@ function parseAuditPayload(raw: string | null): ParsedLeaveAudit {
 	if (version === null || version < 1) {
 		throw new LeaveConflict(409, 'leave_audit_invalid');
 	}
-	if (version > 3) {
+	if (version > 4) {
 		throw new LeaveConflict(409, 'leave_audit_unsupported', undefined, {
 			version,
 		});
@@ -1617,6 +1704,54 @@ function parseAuditPayload(raw: string | null): ParsedLeaveAudit {
 	return { version, attendance, balances };
 }
 
+/**
+ * Audits before version 4 recorded balances by calendar year. The migration to
+ * Leave Years moved the January–March days that it could date, so the reversal
+ * must credit the same years: a row owned through `leave_application_id` moved,
+ * an unclaimed legacy row did not.
+ */
+function auditBalancesByLeaveYear(
+	audit: ParsedLeaveAudit,
+	current: ReadonlyMap<string, AttendanceRecordRow>,
+	applicationId: number
+): LeaveBalanceDeduction[] {
+	const unchanged =
+		audit.version >= 4 ||
+		audit.balances.length === 0 ||
+		audit.attendance.every(
+			({ date }) => leaveYearOf(date) === Number(date.slice(0, 4))
+		);
+	if (unchanged) return audit.balances;
+
+	const leaveTypeId = audit.balances[0].leave_type_id;
+	const perYear = new Map<number, number>();
+	let charged = 0;
+	for (const { date } of audit.attendance) {
+		const row = current.get(date);
+		const status = statusText(row?.status);
+		if (!row || status === 'UL' || status === 'LWP') continue;
+		const moved =
+			row.leave_application_id === applicationId && row.leave_days !== null;
+		const year = moved ? leaveYearOf(date) : Number(date.slice(0, 4));
+		const days = row.leave_days ?? (status === 'HD' ? HALF_DAY : 1);
+		perYear.set(year, (perYear.get(year) ?? 0) + days);
+		charged += days;
+	}
+	const recorded = audit.balances.reduce((sum, { days }) => sum + days, 0);
+	if (charged !== recorded) {
+		throw new LeaveConflict(409, 'leave_balance_inconsistent', undefined, {
+			leave_type_id: leaveTypeId,
+			recorded_days: recorded,
+			attendance_days: charged,
+		});
+	}
+	return [...perYear].map(([year, days]) => ({
+		leave_type_id: leaveTypeId,
+		year,
+		days,
+	}));
+}
+
 export interface LeaveApplicationForReversal extends LeaveApplicationEmployeeFields {
 	id: number;
 	written_attendance: string | null;
@@ -1625,7 +1760,7 @@ export interface LeaveApplicationForReversal extends LeaveApplicationEmployeeFie
 /**
  * Reverse a previously applied approval using its versioned audit.
  *
- * The caller holds the shared Employee mutex. Version 3 restores every field
+ * The caller holds the shared Employee mutex. Version 3+ restores every field
  * it overwrote. Legacy v1/v2 audits can only safely delete rows they provably
  * created; overwritten rows are refused because their prior remarks/approval
  * metadata/leave days were never stored. A missing audit, an ownership
@@ -1727,6 +1862,8 @@ export async function revertApprovedLeave(
 		}
 	}
 
+	const balances = auditBalancesByLeaveYear(audit, current, applicationId);
+
 	for (const entry of audit.attendance) {
 		const row = current.get(entry.date);
 		if (!row) continue;
@@ -1777,6 +1914,6 @@ export async function revertApprovedLeave(
 		}
 	}
 
-	await reverseLeaveBalances(db, employeeId, audit.balances);
+	await reverseLeaveBalances(db, employeeId, balances);
 	return uniqueSorted(dates);
 }

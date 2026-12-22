@@ -8,7 +8,7 @@
  *   `leaves:create`, linked to one namespaced Employee row;
  * - an approver identity whose custom role grants exactly `leaves:read` and
  *   `leaves:approve`;
- * - a 2031 Privilege Leave balance for the applicant (10 total, 3 used), so an
+ * - a 2031 Paid Leave balance for the applicant (10 total, 3 used), so an
  *   approval has a real capped ledger row to update; and
  * - optionally one pending application seeded directly for an independent
  *   approve, reject or withdraw outcome.

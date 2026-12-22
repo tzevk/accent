@@ -129,7 +129,7 @@ const typeRow = {
 };
 
 const auditRow = {
-	version: 3,
+	version: 4,
 	attendance: [
 		{ date: '2026-10-09', prev_status: null },
 		{ date: '2026-10-10', prev_status: 'WO' },

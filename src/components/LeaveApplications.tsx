@@ -36,6 +36,8 @@ import {
 } from '@/components/ui/table';
 import { ApiError, apiGet, apiPost, apiDelete } from '@/lib/api-client';
 import { formatDate } from '@/lib/format';
+import { formatLeaveYear } from '@/lib/leave-year';
+import { istDate } from '@/lib/work-periods';
 import { cn } from '@/lib/cn';
 import { useSession } from '@/context/SessionContext';
 import { RESOURCES, PERMISSIONS } from '@/utils/rbac';
@@ -105,6 +107,7 @@ interface LeaveListPage {
 interface LeavePreview {
 	duration_days: number;
 	sandwich_dates: string[];
+	unpaid_days?: number | null;
 }
 
 interface LeavePreviewResponse {
@@ -136,7 +139,7 @@ const STATUS_BADGE: Record<string, string> = {
 	rejected: 'bg-red-100 text-red-700',
 };
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => istDate(Date.now());
 
 function isValidRange(startDate: string, endDate: string): boolean {
 	const datePattern = /^\d{4}-\d{2}-\d{2}$/;
@@ -290,6 +293,7 @@ function previewFromApiError(error: unknown): LeavePreview | null {
 
 function previewQueryKeyFor(
 	userId: number | null,
+	leaveTypeId: number | null,
 	startDate: string,
 	endDate: string,
 	halfDay: boolean
@@ -298,6 +302,7 @@ function previewQueryKeyFor(
 		'leaves',
 		'preview',
 		userId,
+		leaveTypeId,
 		startDate,
 		endDate,
 		halfDay ? 1 : 0,
@@ -438,9 +443,11 @@ export default function LeaveApplications() {
 	const datesValid = isValidRange(form.start_date, form.end_date);
 	const previewEnabled =
 		applyOpen && canCreate && hasEmployeeLink && datesValid;
+	const selectedLeaveTypeId = Number(form.leave_type_id) || null;
 	const previewQuery = useQuery<LeavePreviewResponse>({
 		queryKey: previewQueryKeyFor(
 			userId,
+			selectedLeaveTypeId,
 			form.start_date,
 			form.end_date,
 			form.half_day
@@ -450,6 +457,7 @@ export default function LeaveApplications() {
 				start_date: form.start_date,
 				end_date: form.end_date,
 				half_day: form.half_day ? 1 : 0,
+				leave_type_id: selectedLeaveTypeId ?? undefined,
 			});
 			if (!isLeavePreview(res?.data)) {
 				throw new Error('The server returned an invalid leave preview.');
@@ -484,6 +492,7 @@ export default function LeaveApplications() {
 			queryClient.setQueryData(
 				previewQueryKeyFor(
 					userId,
+					payload.leave_type_id,
 					payload.start_date,
 					payload.end_date,
 					payload.half_day
@@ -525,6 +534,9 @@ export default function LeaveApplications() {
 	const previewDuration = preview ? finiteNumber(preview.duration_days) : null;
 	const sandwichDates = preview?.sandwich_dates ?? [];
 	const sandwichSignature = sandwichDates.join('|');
+	const previewUnpaidDays = preview
+		? (finiteNumber(preview.unpaid_days) ?? 0)
+		: 0;
 
 	useEffect(() => {
 		if (form.start_date !== form.end_date) {
@@ -661,7 +673,7 @@ export default function LeaveApplications() {
 					</h2>
 					<p className="text-sm text-gray-500 mt-0.5">
 						{balances.data
-							? `${balances.data.totals.used} day(s) used · ${balances.data.totals.balance} remaining in ${balances.data.year}`
+							? `${balances.data.totals.used} day(s) used · ${balances.data.totals.balance} remaining in FY ${formatLeaveYear(balances.data.year)} (Apr–Mar)`
 							: 'Apply for leave and track your applications'}
 					</p>
 				</div>
@@ -692,7 +704,7 @@ export default function LeaveApplications() {
 			{/* Balance chips */}
 			{balances.isLoading ? (
 				<div className="flex gap-2" aria-busy>
-					{[0, 1, 2, 3].map((i) => (
+					{[0, 1].map((i) => (
 						<div
 							key={i}
 							className="h-16 flex-1 rounded-lg bg-gray-100 animate-pulse"
@@ -708,13 +720,13 @@ export default function LeaveApplications() {
 				/>
 			) : (
 				balanceTypes.length > 0 && (
-					<div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+					<div className="grid grid-cols-2 gap-2">
 						{balanceTypes.map((type) => (
 							<div
 								key={type.id}
 								className={cn(
 									'rounded-lg border px-3 py-2.5 transition-colors',
-									type.remaining === 0
+									type.total > 0 && type.remaining === 0
 										? 'border-red-200 bg-red-50'
 										: 'border-purple-100 bg-purple-50/60'
 								)}
@@ -725,9 +737,14 @@ export default function LeaveApplications() {
 								<p className="text-xl font-extrabold leading-tight text-gray-900 tabular-nums">
 									{type.remaining}
 									<span className="text-xs font-semibold text-gray-400 ml-0.5">
-										/ {type.total || type.quota}
+										/ {type.total}
 									</span>
 								</p>
+								{type.code === 'EL' && type.total === 0 ? (
+									<p className="mt-0.5 text-[11px] text-gray-500">
+										Added by an administrator
+									</p>
+								) : null}
 							</div>
 						))}
 					</div>
@@ -933,7 +950,11 @@ export default function LeaveApplications() {
 						>
 							<option value="">Select a leave type…</option>
 							{leaveTypes.map((type) => (
-								<option key={type.id} value={type.id}>
+								<option
+									key={type.id}
+									value={type.id}
+									disabled={type.code === 'EL' && type.total === 0}
+								>
 									{type.name}
 									{type.requires_balance ? ` (${type.remaining} left)` : ''}
 								</option>
@@ -1104,6 +1125,22 @@ export default function LeaveApplications() {
 								I acknowledge {sandwichDates.length} extra day
 								{sandwichDates.length === 1 ? '' : 's'} will be deducted
 							</label>
+						</div>
+					)}
+
+					{previewUnpaidDays > 0 && (
+						<div
+							role="alert"
+							className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-800"
+						>
+							<p className="font-semibold">
+								{formatDays(previewUnpaidDays)} of these days{' '}
+								{previewUnpaidDays === 1 ? 'is' : 'are'} more than your balance
+								and will be unpaid if approved.
+							</p>
+							<p className="mt-1 text-xs">
+								The estimate counts only leave approved so far.
+							</p>
 						</div>
 					)}
 
