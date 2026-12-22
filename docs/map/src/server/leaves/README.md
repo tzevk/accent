@@ -55,6 +55,7 @@ Incomplete or changed provenance fails closed with `ManualSandwichError`. The co
 - The default year is the current Leave Year in IST. Accepted years are 2000 through 2100.
 - Changing the Paid Leave default updates current and future rows that still hold the old automatic total, which is the Employee's share for the row's Leave Year. Rows with another total are individual and stay.
 - Approval audits before version 4 key balances by calendar year. Reversal converts them with the same evidence rule as the `paid_and_earned_leave_policy` migration.
+- `paid_and_earned_leave_policy` turns existing Earned Leave records into Paid Leave: every EL balance is zeroed and its used days count as used PL in the same Leave Year, while applications, approval audits, attendance status, Sandwich debits and monthly summaries are relabelled to PL. Earned Leave remains for new days an administrator gives.
 
 ## Transaction and connection contract
 
