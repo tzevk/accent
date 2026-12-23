@@ -686,25 +686,6 @@ function PeriodTime({ endpoint, dateCompleted, showDate = true }) {
 function WorkDateField({ id, value, max, disabled, onChange, className = '' }) {
 	const preview = formatWorkDatePreview(value);
 	const [showNative, setShowNative] = useState(false);
-	const pointerInteractionRef = useRef(false);
-
-	const handleChange = (event) => {
-		onChange(event);
-		if (pointerInteractionRef.current) event.currentTarget.blur();
-	};
-	const handlePointerDown = () => {
-		pointerInteractionRef.current = true;
-	};
-	const handleKeyDown = () => {
-		pointerInteractionRef.current = false;
-	};
-	const handleFocus = () => {
-		setShowNative(true);
-	};
-	const handleBlur = () => {
-		pointerInteractionRef.current = false;
-		setShowNative(false);
-	};
 
 	const showPreview = Boolean(preview) && !showNative;
 
@@ -722,11 +703,9 @@ function WorkDateField({ id, value, max, disabled, onChange, className = '' }) {
 					max={max}
 					value={value}
 					disabled={disabled}
-					onChange={handleChange}
-					onPointerDown={handlePointerDown}
-					onFocus={handleFocus}
-					onBlur={handleBlur}
-					onKeyDown={handleKeyDown}
+					onChange={onChange}
+					onFocus={() => setShowNative(true)}
+					onBlur={() => setShowNative(false)}
 					className={`block ${className}${showPreview ? ' [&::-webkit-datetime-edit]:text-transparent [&::-webkit-date-and-time-value]:text-transparent' : ''}`}
 				/>
 				{preview && (
