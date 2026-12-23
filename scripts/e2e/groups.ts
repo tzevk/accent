@@ -292,6 +292,13 @@ export const FULL_SUITE_GROUPS: readonly E2EGroupDefinition[] = [
 			{ file: 'e2e/specs/external-team-members.spec.ts', plannedLogins: 3 },
 		],
 	},
+	// The Project-wise Manhours journey owns its viewer, denied viewer,
+	// Employee and External Team Member. Its two real browser sign-ins stay
+	// within the four-login per-group budget.
+	{
+		name: 'project-manhours',
+		specs: [{ file: 'e2e/specs/project-manhours.spec.ts', plannedLogins: 2 }],
+	},
 ];
 /** Playwright's default spec/test file suffixes, limited to the specs tree. */
 const SPEC_FILE_PATTERN = /\.(?:spec|test)\.[cm]?[jt]sx?$/;

@@ -403,6 +403,65 @@ describe('Navbar HR menu', () => {
 	});
 });
 
+describe('Navbar Project-wise Manhours entry', () => {
+	function setReportFields(fields) {
+		rbacMock.member = {
+			...rbacMock.member,
+			field_permissions: {
+				modules: {
+					reports: {
+						sections: { report_access: { enabled: true, fields } },
+					},
+				},
+			},
+		};
+	}
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		resetRbac();
+		rbacMock.superAdmin = false;
+		vi.stubGlobal('fetch', fetchMock);
+		fetchMock.mockResolvedValue({
+			ok: true,
+			json: async () => ({ success: false, data: {} }),
+		});
+	});
+
+	it.each([
+		['reports:read', () => grant('reports')],
+		[
+			'project_activities view',
+			() => setReportFields({ project_activities: { permission: 'view' } }),
+		],
+		[
+			'legacy project_reports view',
+			() => setReportFields({ project_reports: { permission: 'view' } }),
+		],
+	])(
+		'shows Project-wise Manhours beside Project Status with %s',
+		async (_label, arrange) => {
+			arrange();
+			const popup = await openReportsMenu();
+
+			expectSingleLink(popup, 'Project Status', '/reports/project-status');
+			expectSingleLink(
+				popup,
+				'Project-wise Manhours',
+				'/reports/project-manhours'
+			);
+		}
+	);
+
+	it('hides both entries without a report grant', () => {
+		renderNavbar();
+
+		expect(
+			screen.queryByRole('button', { name: 'Reports', exact: true })
+		).not.toBeInTheDocument();
+	});
+});
+
 describe('Navbar HR menu on mobile', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
@@ -603,6 +662,9 @@ describe('Navbar actions', () => {
 		expect(
 			await screen.findByRole('link', { name: 'Manhours Billing' })
 		).toHaveAttribute('href', '/reports/manhours-billing');
+		expect(
+			screen.getByRole('link', { name: 'Project-wise Manhours' })
+		).toHaveAttribute('href', '/reports/project-manhours');
 		// The HR reports moved under HR and are no longer listed here.
 		expect(
 			screen.queryByRole('link', { name: 'Employee Report' })
