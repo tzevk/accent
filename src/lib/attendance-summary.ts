@@ -1,7 +1,7 @@
 /**
- * Attendance grid summary — single source for Payable Day math.
+ * Attendance grid summary — single source for Attendance Credit math.
  *
- * Payable Day: P = 1, HD = 0.5, paid leave (PL/CL/SL/EL) = its
+ * Attendance Credit: P = 1, HD = 0.5, paid leave (PL/CL/SL/EL) = its
  * application fraction (1 full, 0.5 half); WO/H/A/LWP/UL = 0. Overtime
  * rows (OT) count as Present for working-hours totals. Unpaid codes (UL)
  * group with LWP.
@@ -9,9 +9,9 @@
  * `leave_days` is the application-authored leave fraction for the date:
  * NULL on ordinary/legacy rows, 0.5 for a true half-day, 1 for a full
  * application leave. It never fabricates worked hours. A paid code with
- * 0.5 credits half that code's payable day; an unpaid HD row with 0.5
+ * 0.5 credits half that code's day; an unpaid HD row with 0.5
  * credits HD once and adds 0.5 to LWP (the non-worked half), never
- * increasing payable beyond HD's 0.5.
+ * increasing the credit beyond HD's 0.5.
  *
  * Overtime: every recorded overtime hour is payable (no minimum daily
  * excess). The grid's OT amount uses the client salary-sheet formula

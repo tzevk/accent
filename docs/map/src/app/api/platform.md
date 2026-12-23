@@ -74,4 +74,4 @@ The non-admin guard checks only whether the requested list includes the caller's
 - [Work time](work-time.md) owns Work Periods and dashboards.
 - [Attendance](attendance.md) covers the separate employment-attendance projection.
 - [Identity](identity.md) owns login, logout, and session revocation.
-- [Authentication and security](../../../../../CODING_STANDARDS.md#authentication-and-security) owns the public-path boundary.
+- [Authentication and security](../../../../standards/security.md) owns the public-path boundary.

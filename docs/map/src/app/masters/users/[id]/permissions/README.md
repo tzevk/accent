@@ -123,5 +123,5 @@ The role dialog is [RolePermissionDialog.tsx](../../../../../../../../src/compon
 ## Related context
 
 - [User accounts](../../README.md), [master routes](../../../README.md), [app boundary](../../../../README.md), [shell](../../../../shell.md).
-- [API handlers](../../../../api/README.md), [authentication and security](../../../../../../../../CODING_STANDARDS.md#authentication-and-security).
+- [API handlers](../../../../api/README.md), [authentication and security](../../../../../../../standards/security.md).
 - The role list page outside this subtree is [masters/roles](../../../../../../../../src/app/masters/roles/page.jsx); it edits `/api/roles`, while this editor updates `/api/roles-master`.

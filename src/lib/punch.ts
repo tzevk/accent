@@ -11,7 +11,7 @@
 
 export type PunchDirection = 'in' | 'out' | 'unknown';
 
-// Standard-day constant lives with the Payable Day math it belongs to so
+// Standard-day constant lives with the Attendance Credit math it belongs to so
 // the entry-modal rule and the summary rule can't drift apart.
 import { STANDARD_HOURS_PER_DAY } from './attendance-summary';
 

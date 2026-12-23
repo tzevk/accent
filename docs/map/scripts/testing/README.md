@@ -58,7 +58,7 @@ A bare guard reference, an import, an unused nested function, or a guard in an u
 
 The allowlist matches the repository path or a suffix of it, and only literal method names. `*` is not a method. The only supported exception is a nonblank-reason, literal-method allowlist entry. The rule attempts to prove a guard call exists on the handler path; API tests still own the 401/403 and unchanged-data assertions.
 
-For inline directives, the rule reports detectable next-line disables and throws on block or same-line directives it can see. A block directive can still suppress the rule's diagnostics because the engine applies suppression. The canonical policy is [Authentication and security](../../../../CODING_STANDARDS.md#authentication-and-security): inline disables are forbidden as exceptions, but this is policy plus the independent suppression check, not a mechanical rule-only block.
+For inline directives, the rule reports detectable next-line disables and throws on block or same-line directives it can see. A block directive can still suppress the rule's diagnostics because the engine applies suppression. The canonical policy is [Authentication and security](../../../standards/security.md): inline disables are forbidden as exceptions, but this is policy plus the independent suppression check, not a mechanical rule-only block.
 
 `check-route-suppressions.ts` is that independent gate. It reads comments through the TypeScript parser, so strings, regex literals, and template text do not match. It finds real block comments inside a template substitution or an otherwise empty block. With explicit file arguments it checks only route modules among them; with no arguments it discovers every `route.js|ts` under `src/app/api`. It shares `directiveTargetsRule` and the rule id with the rule, prints each file, line, and column, and exits 1 when a forbidden directive survives. `check-route-suppressions.test.ts` proves those scopes; it does not prove a repository-wide run.
 
@@ -70,7 +70,7 @@ They prove ledger classification, not a live migration. See [migration orchestra
 
 ## Related context
 
-- [Testing and verification](../../../../CODING_STANDARDS.md#testing-and-verification) owns local selection and CI coverage rules.
+- [Testing and verification](../../../standards/verification.md) owns local selection and CI coverage rules.
 - [CI workflows](../../.github/README.md) owns workflow triggers and protected paths.
 - [Route allowlist](../operations.md#route-auth-allowlist) describes the exception file.
 - [Root tooling](../../configuration.md) owns the Oxlint and Oxfmt configuration.

@@ -59,7 +59,7 @@ There is no down migration and no schema push. A mistake is corrected by another
 
 ## Related context
 
-- [Database and data invariants](../../../CODING_STANDARDS.md#database-and-data-invariants) owns authoring, no-push, and production approval rules.
+- [Database and data invariants](../../standards/database.md) owns authoring, no-push, and production approval rules.
 - [Migration contract tests](testing/README.md) describes the tracked adoption tests.
 - [Local database operations](../../agents/local-database.md) owns the local MariaDB instance.
 - [ADR-0031](../../adr/0031-legacy-lead-review-and-canonical-proposal.md) owns the Lead cutovers that the integration runner stages.

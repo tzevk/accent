@@ -95,6 +95,6 @@ Use these tests as behavioural proof, not as evidence of a current run.
 ## Related context
 
 - [Master routes](../README.md), [permission editor]([id]/permissions/README.md), [app boundary](../../README.md), [shell](../../shell.md).
-- [API handlers](../../api/README.md), [authentication and security](../../../../../../CODING_STANDARDS.md#authentication-and-security).
+- [API handlers](../../api/README.md), [authentication and security](../../../../../standards/security.md).
 - The employee form links here through `/masters/users?account=<id>`; see [EmployeeFields](../../../../../../src/components/employees/EmployeeFields.tsx).
 - Role-list and permission APIs sit behind [roles master](../../../../../../src/app/masters/roles/page.jsx) and the permission editor.

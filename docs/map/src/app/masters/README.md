@@ -127,6 +127,6 @@ The pages already match their endpoint; keep the convention when editing one flo
 
 - [User accounts and permissions](users/README.md), including the [permission editor](users/[id]/permissions/README.md).
 - [App boundary](../README.md), [shell](../shell.md), and [API handlers](../api/README.md).
-- [Client data and forms](../../../../../CODING_STANDARDS.md#client-data-and-forms) and [formatting and presentation](../../../../../CODING_STANDARDS.md#formatting-and-presentation).
-- [Authentication and security](../../../../../CODING_STANDARDS.md#authentication-and-security) for handler authorization and `canModifyTargetUser`.
+- [Client data and forms](../../../../standards/frontend.md#client-data-and-forms) and [formatting and presentation](../../../../standards/frontend.md#formatting-and-presentation).
+- [Authentication and security](../../../../standards/security.md) for handler authorization and `canModifyTargetUser`.
 - Consumers include [cash-voucher create](../../../../../src/app/admin/cash-voucher/new/page.jsx), [petty-cash expenses](../../../../../src/app/admin/petty-cash-expenses/page.tsx), [payment issue](../../../../../src/app/admin/payment-issue/page.tsx), and [project documents issued](../../../../../src/app/projects/[id]/edit/tabs/DocumentsIssuedTab.tsx).

@@ -49,7 +49,7 @@ These callbacks are historical, but fresh databases still execute them. The depl
 
 ## Boundaries and decisions
 
-Canonical rules are [database and data invariants](../../../../CODING_STANDARDS.md#database-and-data-invariants). Soft-delete exceptions and the DDL cleanup history are in [the DDL audit](../../../../docs/explanations/DDL_AND_SOFT_DELETE_AUDIT.md). Historical adoption is documented in [local database operations](../../../../docs/agents/local-database.md#database-authoring-and-migrations).
+Canonical rules are [database and data invariants](../../../standards/database.md). Soft-delete exceptions and the DDL cleanup history are in [the DDL audit](../../../../docs/explanations/DDL_AND_SOFT_DELETE_AUDIT.md). Historical adoption is documented in [local database operations](../../../../docs/agents/local-database.md#database-authoring-and-migrations).
 
 The callbacks change tables; they do not own application behavior. Read the consuming module for current semantics after a migration. Do not add new files here: this folder is a closed historical set.
 

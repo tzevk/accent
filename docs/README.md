@@ -8,7 +8,7 @@ Audit findings and plans describe a recorded state, not proof of current behavio
 Use the [repository map](map/README.md) before inspecting or changing repository files.
 Its folders mirror the repository root, including `src/app/`, `e2e/`, scripts, and migrations.
 Guides explain responsibilities, architectural boundaries, and workarounds, then link the owning rules and decisions.
-Follow [map maintenance](../CODING_STANDARDS.md#architecture-map) when that context changes.
+Follow [map maintenance](standards/architecture-map.md) when that context changes.
 
 ## Application guides
 
@@ -127,7 +127,7 @@ Use the [issue tracker workflow](agents/issue-tracker.md) to check current task 
 
 ## Contributor workflows
 
-- [Coding standards](../CODING_STANDARDS.md) — task-triggered implementation, security, data, and testing rules.
+- [Coding standards](../CODING_STANDARDS.md) — index that routes each task to one file in [standards/](standards/).
 - [Local database operations](agents/local-database.md) — local MariaDB and disposable leads integration setup.
 - [Domain documentation](agents/domain.md)
 - [GitHub issue tracker](agents/issue-tracker.md)

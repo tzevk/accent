@@ -23,9 +23,9 @@ Start with the exact method and follow its guard and imports; neighboring method
 - [Infrastructure utilities](../../utils/README.md) locates database, session, permission, and legacy calculation helpers.
 - [Page context](../README.md) locates the corresponding browser consumer.
 
-Proxy admission is not handler authorization. [Authentication and security](../../../../../CODING_STANDARDS.md#authentication-and-security) owns that requirement.
+Proxy admission is not handler authorization. [Authentication and security](../../../../standards/security.md) owns that requirement.
 The per-method exception list belongs to [route-auth tooling](../../../scripts/README.md), not a folder-wide public label.
-[Database invariants](../../../../../CODING_STANDARDS.md#database-and-data-invariants) own connection, migration, soft-delete, and query-authoring rules.
+[Database invariants](../../../../standards/database.md) own connection, migration, soft-delete, and query-authoring rules.
 
 ## Reading proof correctly
 

@@ -51,7 +51,7 @@ The underlying helper merges role and user grants, and a truthy `is_super_admin`
 `RESOURCES` and `PERMISSIONS` are re-exported through the context so consumers do not need a second import.
 
 This check controls what the browser renders. It is not authorization.
-Route handlers still call `ensurePermission`, `getCurrentUser`, or `getServerAuth`; see [ADR-0011](../../../../docs/adr/0011-session-validation-in-proxy-and-handlers.md) and the [authentication rules](../../../../CODING_STANDARDS.md#authentication-and-security).
+Route handlers still call `ensurePermission`, `getCurrentUser`, or `getServerAuth`; see [ADR-0011](../../../../docs/adr/0011-session-validation-in-proxy-and-handlers.md) and the [authentication rules](../../../standards/security.md).
 
 ## Consumers
 
@@ -75,4 +75,4 @@ Route handlers still call `ensurePermission`, `getCurrentUser`, or `getServerAut
 - [Session terms in the glossary](../../../../GLOSSARY.md) distinguish a login Session from a Work Session.
 - [Runtime proxy guide](../runtime.md) explains the server-side validation and public paths.
 - [Hooks guide](../hooks/README.md) explains the activity and idle hooks that depend on this context.
-- [Coding standards: client data and forms](../../../../CODING_STANDARDS.md#client-data-and-forms)
+- [Coding standards: client data and forms](../../../standards/frontend.md#client-data-and-forms)

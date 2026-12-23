@@ -77,4 +77,4 @@ No route tests are colocated with the master handlers in this slice. `holiday-ca
 - [Documents](documents.md) references `documents_master`, not a master in this guide.
 - [Leave](leaves.md) consumes active holidays.
 - [Access](access.md) owns the `settings` and `accounts` permission catalog.
-- [Coding standards](../../../../../CODING_STANDARDS.md#database-and-data-invariants) own soft-delete and connection rules.
+- [Coding standards](../../../../standards/database.md) own soft-delete and connection rules.

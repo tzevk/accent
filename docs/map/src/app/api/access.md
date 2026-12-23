@@ -89,5 +89,5 @@ The permission-editor audit IP trusts only `x-vercel-forwarded-for`; absent that
 - [People](people.md) owns Employee records and linked-account deletion rules.
 - [Identity](identity.md) owns login, logout, session caching, and self-service password changes.
 - [Project rights](../../../../../src/lib/project-rights/index.ts), [ADR-0034](../../../../../docs/adr/0034-project-membership-lead-policy-and-explicit-scopes.md), and ADR-0042 own project-scope behavior and External Team Member participation.
-- [Authentication and security](../../../../../CODING_STANDARDS.md#authentication-and-security) owns the enforceable rules.
+- [Authentication and security](../../../../standards/security.md) owns the enforceable rules.
 - [Existing verification coverage](../../../../agents/verification-map.md) locates runtime proof.

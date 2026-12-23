@@ -75,11 +75,11 @@ crosses the browser, HTTP, or database boundary, exercise the real path and
 inspect the result — not startup, a passing build, or a log line.
 
 - Use the test layers and development loop in
-  [testing and verification](../../../CODING_STANDARDS.md#testing-and-verification).
+  [testing and verification](../../../docs/standards/verification.md).
   The environment and command definitions there are the source of truth.
 - Run `npm run verify` before pushing runtime changes. It runs lint,
   affected tests, then the production build, as defined by the
-  [local push gate](../../../CODING_STANDARDS.md#local-push-gate). The separate
+  [local push gate](../../../docs/standards/gates.md#local-push-gate). The separate
   lint step includes route authorization. A local pass is not browser proof.
 - Run `npm run test:unit` for dependency, config, or environment changes, or
   when cache invalidation is uncertain. Run the full `npm run lint` after
@@ -88,7 +88,7 @@ inspect the result — not startup, a passing build, or a log line.
 - Routine browser verification runs in the GitHub Actions `e2e` job. Reuse its
   failure artifacts. A local browser run requires explicit user authorization
   for debugging; follow
-  [owned browser runtime](../../../CODING_STANDARDS.md#owned-browser-runtime)
+  [owned browser runtime](../../../docs/standards/browser-tests.md)
   and read [local database operations](../../../docs/agents/local-database.md)
   first. Never start a local suite as a completion gate or to replace CI.
 - Push when CI-only evidence is required, then report the job and artifact as
@@ -126,7 +126,7 @@ Preserve first-failure evidence.
 
 Stamp the final commit with the verification that actually ran, using the exact
 form owned by
-[testing and verification](../../../CODING_STANDARDS.md#testing-and-verification):
+[testing and verification](../../../docs/standards/verification.md):
 `Verified: <command or CI job>` or `Verified: none`. Use `none` when no
 runtime check ran, including documentation-only changes, and state the gap.
 Pending CI stays a reported gap until its artifact exists.

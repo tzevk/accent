@@ -54,5 +54,5 @@ These are project-local implementations or wrappers, not one upstream design sys
 
 - Local shell consumer: [Sidebar](../../../../../src/components/Sidebar.jsx), [Navbar](../../../../../src/components/Navbar.jsx), and [watermelon-ui/navigation-2.tsx](../../../../../src/components/watermelon-ui/navigation-2.tsx).
 - Design tokens and utilities: [src/lib/cn.js](../../../../../src/lib/cn.js); global theme styles under [src/app/globals.css](../../../../../src/app/globals.css).
-- Presentation and client rules: [formatting and presentation](../../../../../CODING_STANDARDS.md#formatting-and-presentation) and [client data and forms](../../../../../CODING_STANDARDS.md#client-data-and-forms).
+- Presentation and client rules: [formatting and presentation](../../../../standards/frontend.md#formatting-and-presentation) and [client data and forms](../../../../standards/frontend.md#client-data-and-forms).
 - [Components root](../README.md).

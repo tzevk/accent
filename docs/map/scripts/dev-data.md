@@ -50,8 +50,8 @@ One run deletes and rewrites its own scoped month: device codes, punches, holida
 
 ## Related context
 
-- [Database and data invariants](../../../CODING_STANDARDS.md#database-and-data-invariants) owns migration and pool rules.
-- [Money and payroll](../../../CODING_STANDARDS.md#money-and-payroll) owns the pay formula and rate precedence.
+- [Database and data invariants](../../standards/database.md) owns migration and pool rules.
+- [Money and payroll](../../standards/payroll.md) owns the pay formula and rate precedence.
 - [Attendance report](../../../src/app/reports/attendance-report/workplace.ts) owns the workplace filter value.
 - [ADR-0007](../../adr/0007-device-punches-override-stored-times.md) owns punch-versus-authored-status precedence.
 - [Development seeds](../../../seeds/) holds the two current seed implementations.

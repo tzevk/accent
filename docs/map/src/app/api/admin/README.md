@@ -30,7 +30,7 @@ The only route with no fuller family guide is `todos`: it authenticates with `ge
 
 `ensurePermission(request, resource, permission)` is the main gate.
 It returns either a `Response` to send or `{ authorized, user }`.
-Do not treat the proxy session check as handler authorization; [authentication and security](../../../../../../CODING_STANDARDS.md#authentication-and-security) owns that rule.
+Do not treat the proxy session check as handler authorization; [authentication and security](../../../../../standards/security.md) owns that rule.
 
 | Gate style                                     | Routes                                                                                                            |
 | ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
@@ -83,7 +83,7 @@ Routes pass HTTP field names into its typed inputs and map `CostError`/`OrderErr
 
 ## Implementation notes
 
-- These routes are overwhelmingly raw `mysql2` SQL through `dbConnect()`. The extraction into `company-expenditure` changed ownership and transaction boundaries, not the query style. Leave existing SQL unchanged unless the task requires changing it; new application queries follow the Drizzle rule in [database and data invariants](../../../../../../CODING_STANDARDS.md#database-and-data-invariants).
+- These routes are overwhelmingly raw `mysql2` SQL through `dbConnect()`. The extraction into `company-expenditure` changed ownership and transaction boundaries, not the query style. Leave existing SQL unchanged unless the task requires changing it; new application queries follow the Drizzle rule in [database and data invariants](../../../../../standards/database.md).
 - Connection cleanup is inconsistent: older routes call `connection.end()`, pooled routes call `release()`. Both appear in this tree. Do not copy `end()` into a pooled route.
 - `START TRANSACTION` / `COMMIT` strings appear beside `beginTransaction()` helpers. Preserve the transaction that owns the row locks in each handler.
 - Number minting uses several serialization strategies: `FOR UPDATE` plus retries, a named `GET_LOCK` for supplier invoices, and some unguarded reads. The unique active-number indexes are the backstop.

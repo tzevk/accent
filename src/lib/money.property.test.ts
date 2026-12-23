@@ -4,7 +4,7 @@ import Decimal from 'decimal.js';
 import { R, add, sub, pctOf, roundR, toNumber } from '@/lib/money';
 
 /**
- * Properties of the money boundary (CODING_STANDARDS.md, money and payroll).
+ * Properties of the money boundary (docs/standards/payroll.md).
  * The generators use integer cents so every expectation is exact; a float
  * round-trip would hide the drift these properties exist to catch.
  */

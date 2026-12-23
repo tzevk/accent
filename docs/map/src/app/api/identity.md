@@ -27,7 +27,7 @@ The `me/*` routes deliberately skip `ensurePermission`: ordinary employees hold 
 
 Payroll Slip visibility comes from `SLIP_VISIBILITY` in [payroll/_lib/payroll-run.js](../../../../../src/app/api/payroll/_lib/payroll-run.js): a month is visible when no first run exists, or when that run is finalized or paid. [ADR-0008](../../../../../docs/adr/0008-payroll-run-lock-and-route-tree.md) owns the run lock, [ADR-0009](../../../../../docs/adr/0009-payroll-slip-figures-are-the-snapshot.md) owns snapshot figures, and [ADR-0036](../../../../../docs/adr/0036-effective-dated-salary-revisions.md) owns dated revisions.
 
-`login` must be reachable without a session and validates credentials before issuing a cookie. `logout` and `session` also tolerate a missing or expired cookie; they read it and return a cleared session or `authenticated: false`. The proxy's wider public-path rule and its other endpoints belong to [ADR-0014](../../../../../docs/adr/0014-unauthenticated-endpoint-allowlist.md). Proxy admission never replaces handler authorization; see [authentication and security](../../../../../CODING_STANDARDS.md#authentication-and-security).
+`login` must be reachable without a session and validates credentials before issuing a cookie. `logout` and `session` also tolerate a missing or expired cookie; they read it and return a cleared session or `authenticated: false`. The proxy's wider public-path rule and its other endpoints belong to [ADR-0014](../../../../../docs/adr/0014-unauthenticated-endpoint-allowlist.md). Proxy admission never replaces handler authorization; see [authentication and security](../../../../standards/security.md).
 
 ## Workarounds and traps
 

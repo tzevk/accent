@@ -11,5 +11,5 @@ The actual file groups and commands live in [package.json](../../../package.json
 
 Pre-commit prepares staged content only. Pre-push runs lint and affected tests; the production build stays in CI.
 Database integration and browser suites remain CI-owned.
-Follow the [commit gate](../../../CODING_STANDARDS.md#commit-gate), [local push gate](../../../CODING_STANDARDS.md#local-push-gate), and [verification ownership](../../../CODING_STANDARDS.md#verification-ownership).
+Follow the [commit gate](../../standards/gates.md#commit-gate), [local push gate](../../standards/gates.md#local-push-gate), and [verification ownership](../../standards/verification.md#verification-ownership).
 Change the manifest when adjusting staged commands; change the hook only when its delegation changes.

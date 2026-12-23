@@ -104,7 +104,7 @@ GitHub Actions runs the Leads authenticated HTTP integration, then the full suit
 
 Only debug locally with explicit authorization and `--local-run-reason`. Do not run `npx playwright test` directly or point the harness at a shared server.
 
-GitHub Actions runs this harness on `ubuntu-latest` with Node 26 against a MariaDB 10.11 service. Use its failure artifacts before considering local reproduction. The commands below are for authorized local debugging only. The [testing and verification rules](../../CODING_STANDARDS.md#testing-and-verification) are canonical.
+GitHub Actions runs this harness on `ubuntu-latest` with Node 26 against a MariaDB 10.11 service. Use its failure artifacts before considering local reproduction. The commands below are for authorized local debugging only. The [testing and verification rules](../standards/verification.md) are canonical.
 
 ### First-time setup
 
@@ -169,4 +169,4 @@ Cleanup runs after both success and failure and drops the database, closes conne
 - Playwright reports no tests: confirm the filter matches a file or title in [`e2e/specs/`](../../e2e/specs/). Full runs also require each spec in exactly one runtime group.
 - Browser missing: run `npm run test:e2e:install`.
 
-The historical 41-spec suite was removed on 2026-10-10 and is archived at tag `e2e-v1`. The current scope and rules are in [CODING_STANDARDS.md](../../CODING_STANDARDS.md#testing-and-verification).
+The historical 41-spec suite was removed on 2026-10-10 and is archived at tag `e2e-v1`. The current scope and rules are in [Testing and verification](../standards/verification.md).

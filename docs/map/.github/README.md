@@ -32,7 +32,7 @@ Failure artifacts follow a separate upload path. Artifacts are evidence, not sou
 
 ## Related context
 
-- [Testing and verification](../../../CODING_STANDARDS.md#testing-and-verification) owns runner, spending, review, and check requirements.
+- [Testing and verification](../../standards/verification.md) owns runner, spending, review, and check requirements.
 - [Scope and lint tooling](../scripts/README.md) locates the classifiers and route-auth checks.
 - [Browser harness](../scripts/e2e/README.md) owns execution groups and runtime safety.
 - [Browser journeys](../e2e/README.md) locates the maintained outcomes.

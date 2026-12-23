@@ -1,4 +1,4 @@
-# Fast local gate. The production build stays in CI (CODING_STANDARDS.md,
+# Fast local gate. The production build stays in CI (docs/standards/gates.md,
 # "Local push gate"). Documentation-only pushes skip it, as CI does.
 upstream=$(git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null || true)
 if [ -n "$upstream" ]; then

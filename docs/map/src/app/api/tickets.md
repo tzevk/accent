@@ -80,4 +80,4 @@ The ticket POST retry loop catches only ticket-number duplicates and InnoDB dead
 - [Identity](identity.md) owns session and account state used by routing.
 - [Access](access.md) owns roles and permission changes.
 - [Documents](documents.md) owns comment attachment storage; the ticket routes store attachment JSON only.
-- [Coding standards](../../../../../CODING_STANDARDS.md#database-and-data-invariants) own transaction and connection rules.
+- [Coding standards](../../../../standards/database.md) own transaction and connection rules.

@@ -57,6 +57,8 @@ Operator-facing walkthrough of this decision: [`docs/app/payroll/operator-guide.
 
 ## Amendment: explicit monthly earnings preview (#508, 2026-12-13)
 
+> Superseded in part. [ADR-0040](0040-frappe-payroll-calculation-on-accent-data.md#amendment-october-2026-salary-sheet-rules-2026-12-18) replaces the working-day proration and two-decimal partial-month rounding below with paid calendar days ÷ days in month and whole-rupee components.
+
 For a monthly Pay Basis agreement priced under ADR-0039/ADR-0040, this
 decision's universal formula no longer prices monthly earnings. The
 preview in `src/server/payroll-monthly` applies the Frappe HR payment-days
@@ -97,7 +99,7 @@ drafts generated under the explicit Pay Basis rules.
 
 ## Amendment: hourly earnings preview (#509, 2026-12-13)
 
-> Historical pricing. [ADR-0040](0040-frappe-payroll-calculation-on-accent-data.md#amendment-daily-overtime-eligibility-and-pricing) supersedes the overtime threshold, rate, and examples below.
+> Historical pricing. [ADR-0040](0040-frappe-payroll-calculation-on-accent-data.md#amendment-daily-overtime-eligibility-and-pricing-2026-12-17-client-salary-sheet) supersedes the overtime threshold, rate, and examples below.
 
 For an hourly Pay Basis agreement priced under ADR-0039/ADR-0040, the
 preview in `src/server/payroll-time/overtime.ts` (the same builder and

@@ -30,7 +30,7 @@ The server layer holds domain rules, SQL, and transaction boundaries. Routes aut
 - Some helpers accept a caller connection. They never release it. `getLeadReviewState`, `getLeadProposalProgress`, and the legacy-review refresh helpers follow this pattern.
 - The Lead Audit report is the exception to write-oriented work. It opens one read-only, repeatable-read snapshot for every section.
 - Store modules may require a caller-owned transaction. Work Periods and manual Sandwich code do this to avoid nested transactions.
-- Some existing reads accept `(isDelete = 0 OR isDelete IS NULL)` as a compatibility check. New work follows the soft-delete invariant in [CODING_STANDARDS.md](../../../../CODING_STANDARDS.md#database-and-data-invariants).
+- Some existing reads accept `(isDelete = 0 OR isDelete IS NULL)` as a compatibility check. New work follows the soft-delete invariant in [Database and data invariants](../../../standards/database.md).
 
 ## Schema boundaries
 

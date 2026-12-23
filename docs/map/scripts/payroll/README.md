@@ -70,7 +70,7 @@ The tests do not run the store or a database. Live apply proof remains a disposa
 
 ## Related context
 
-- [Money and payroll](../../../../CODING_STANDARDS.md#money-and-payroll) owns CTC precedence and money helpers.
+- [Money and payroll](../../../standards/payroll.md) owns CTC precedence and money helpers.
 - [ADR-0036](../../../adr/0036-effective-dated-salary-revisions.md) owns effective-dated salary revisions.
 - [Salary profile store](../../../../src/lib/salary-profile-store.ts) owns the durable use and timeline writes.
 - [Salary timeline](../../../../src/lib/salary-profile-timeline.ts) owns agreement resolution at a month anchor.

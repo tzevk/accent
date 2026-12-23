@@ -50,7 +50,7 @@ An observed workaround without a recorded reason is an observation, not a new ar
 
 ## Keep the map current
 
-Follow [architecture map maintenance](../../CODING_STANDARDS.md#architecture-map) when paths, responsibilities, decisions, or workarounds change.
+Follow [architecture map maintenance](../standards/architecture-map.md) when paths, responsibilities, decisions, or workarounds change.
 A guide is a navigation aid, not permission to skip the source or the task's required checks.
 Local credentials, dependencies, build output, databases, and ignored scratch files are outside this map.
 Tracked historical files remain accounted for, with their status distinguished from current entry points.

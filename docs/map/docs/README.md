@@ -6,19 +6,20 @@ This is the root of the documentation map. The repository mirror stops here: [do
 
 ## What lives here
 
-| Area                 | Purpose                                                                                                           | Guide                                   |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
-| Root index and audit | The published guide index and the dated security audit                                                            | this page                               |
-| `adr/`               | 39 accepted decision records, including amendments and unimplemented designs                                      | [adr/](adr/README.md)                   |
-| `agents/`            | Contributor workflow: domain reading, issue tracker, local database, reliability checks, triage, verification map | [agents/](agents/README.md)             |
-| `app/`               | Product guides and feature contracts for Leads, Payroll, Projects, Reports, and Tickets                           | [app/](app/README.md)                   |
-| `explanations/`      | System references, dated audits, change logs, and external research                                               | [explanations/](explanations/README.md) |
-| `todo/`              | Priority plans, open follow-ups, completed work, and superseded audits                                            | [todo/](todo/README.md)                 |
+| Area                 | Purpose                                                                                                           | Guide                                               |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| Root index and audit | The published guide index and the dated security audit                                                            | this page                                           |
+| `adr/`               | 39 accepted decision records, including amendments and unimplemented designs                                      | [adr/](adr/README.md)                               |
+| `agents/`            | Contributor workflow: domain reading, issue tracker, local database, reliability checks, triage, verification map | [agents/](agents/README.md)                         |
+| `app/`               | Product guides and feature contracts for Leads, Payroll, Projects, Reports, and Tickets                           | [app/](app/README.md)                               |
+| `standards/`         | Coding, security, data, payroll, testing, and map-maintenance rules, one file per discipline                      | [CODING_STANDARDS.md](../../../CODING_STANDARDS.md) |
+| `explanations/`      | System references, dated audits, change logs, and external research                                               | [explanations/](explanations/README.md)             |
+| `todo/`              | Priority plans, open follow-ups, completed work, and superseded audits                                            | [todo/](todo/README.md)                             |
 
 ## Read the right authority
 
 1. [docs/README.md](../../README.md) selects a guide by task. Its Repository map section points at the code map.
-2. [CODING_STANDARDS.md](../../../CODING_STANDARDS.md) owns implementation, security, data, and verification rules.
+2. [CODING_STANDARDS.md](../../../CODING_STANDARDS.md) indexes the implementation, security, data, and verification rules in `docs/standards/`.
 3. [GLOSSARY.md](../../../GLOSSARY.md) owns domain vocabulary.
 4. [docs/adr/](../../adr/) owns accepted decisions and their tradeoffs.
 5. The matching folder guide below owns navigation and status for its documents.
@@ -63,11 +64,11 @@ Local notes, scratch records, and reference assets are outside the published can
 1. Match the repository path to [the repository map](../README.md).
 2. Read the nearest mirrored folder guide for ownership and traps.
 3. For behavior, read the current source file named by the guide.
-4. For a rule, read the owning section of [CODING_STANDARDS.md](../../../CODING_STANDARDS.md).
+4. For a rule, read the owning file listed in [CODING_STANDARDS.md](../../../CODING_STANDARDS.md).
 5. For a term, use [GLOSSARY.md](../../../GLOSSARY.md); for an accepted choice, the ADR.
 6. For existing proof, use [the verification map](../../agents/verification-map.md); do not claim a run.
 7. For a task, follow [docs/README.md](../../README.md) and the [issue tracker](../../agents/issue-tracker.md).
 
 ## Maintenance
 
-Follow [architecture map maintenance](../../../CODING_STANDARDS.md#architecture-map). Put one operational rule in one guide and link it elsewhere. Keep audit evidence, research, and plans visibly separate from current instructions. Record a temporary route visibility or status exception beside the guide that owns it, with a date and change reference.
+Follow [architecture map maintenance](../../standards/architecture-map.md). Put one operational rule in one guide and link it elsewhere. Keep audit evidence, research, and plans visibly separate from current instructions. Record a temporary route visibility or status exception beside the guide that owns it, with a date and change reference.

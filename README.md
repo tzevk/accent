@@ -49,7 +49,7 @@ Lint and formatting use the standalone Oxlint and Oxfmt CLIs. A global Vite+ ins
 | Authenticated HTTP integration against disposable MariaDB | [`npm run test:integration` setup](docs/app/leads/integration.md) |
 | Browser journeys against disposable MariaDB               | [Playwright suite and CI workflow](e2e/README.md)                 |
 
-Husky automatically runs `npm run verify` before each push. Run the same command manually for earlier feedback. It runs Oxlint, affected Vitest tests, then the production build. The build checks TypeScript, not Oxlint. See [local push gate](CODING_STANDARDS.md#local-push-gate) for dependency, config, and environment fallbacks.
+Husky runs lint and affected tests before each push. Run `npm run verify` yourself against the final candidate before pushing runtime changes. It runs Oxlint, affected Vitest tests, then the production build. The build checks TypeScript, not Oxlint. See [local push gate](docs/standards/gates.md#local-push-gate) for dependency, config, and environment fallbacks.
 
 GitHub Actions runs full lint, all unit tests, the production build, MariaDB HTTP integration, and the full browser suite. Each test group creates, migrates, seeds, and drops its own database. The suite does not use operational data.
 

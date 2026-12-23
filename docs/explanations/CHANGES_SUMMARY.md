@@ -431,4 +431,4 @@ GitHub Actions runs repository checks automatically again on pushes and pull req
 `checks.yml` runs the route-authorization check, `npm run verify` (which now includes route-auth before lint, the production build, and Vitest), the leads integration harness against MariaDB 10.11, and the financial Playwright smoke with failure artifacts.
 The same npm commands run locally, so the workflow is identical on your machine.
 Vercel previews and deployment builds remain enabled.
-See the [testing and verification rules](../CODING_STANDARDS.md#testing-and-verification).
+See the [testing and verification rules](../standards/verification.md).

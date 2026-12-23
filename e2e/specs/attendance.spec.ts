@@ -229,7 +229,7 @@ test('attendance grid saves one authored day and reopens with the exact status a
  *
  * Proof: the downloaded file is named for October 2030 and its row for the
  * owned employee carries exactly those day statuses, Present/Absent/Half Day/
- * WO/Holiday = 1 each, Payable 1.5, Total Hours 12.5, Payable OT 3.5 and an
+ * WO/Holiday = 1 each, Attendance Credit 1.5, Total Hours 12.5, Payable OT 3.5 and an
  * empty amount. A month-independent export, a stale grid, or a changed total
  * fails.
  */
@@ -310,7 +310,7 @@ test('attendance CSV downloads the selected month with the authored values', asy
 		expect(value('Half Day')).toBe('1');
 		expect(value('WO')).toBe('1');
 		expect(value('Holiday')).toBe('1');
-		expect(value('Payable Days')).toBe('1.5');
+		expect(value('Attendance Credit')).toBe('1.5');
 		expect(value('Total Hours')).toBe('12.5');
 		expect(value('Payable OT Hours')).toBe('3.5');
 		expect(value('OT Amount')).toBe('');

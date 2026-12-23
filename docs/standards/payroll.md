@@ -1,0 +1,11 @@
+# Money and payroll
+
+**Trigger: changing billing, salary, payroll, timesheets, or employee-cost calculations.**
+
+- Use `src/lib/money.ts` (`R`, `add`, `sub`, `mul`, `div`, `pctOf`, `roundR`, `gte`, `gt`, `isZero`, `toNumber`) for billing and salary. Do not use `parseFloat` or native arithmetic for money. Decimal.js uses precision 20 and `ROUND_HALF_UP`; convert to a number only at the database or JSON boundary.
+- Historical slips keep their ADR-0010 figures: Gross = hourly rate × logged hours, hourly rate = CTC ÷ basis hours (CTC from `employee_salary_profile` `employer_cost`, then legacy `gross_salary`, then `gross`; basis hours = the month's working days from `getWorkingDaysForMonth` × profile `std_hours_per_day`; logged hours from that month's Effective Daily Entries). Readers never re-price a recorded slip from current terms, February Professional Tax included (ADR-0009). Attendance overtime and loss of pay never add or subtract money twice in that formula.
+- New slips use explicit Pay Basis terms only; CTC and legacy amounts never supply a missing term. [ADR-0040](../adr/0040-frappe-payroll-calculation-on-accent-data.md) owns the current formulas: [proration, rounding, TDS, and ESIC](../adr/0040-frappe-payroll-calculation-on-accent-data.md#amendment-october-2026-salary-sheet-rules-2026-12-18) and [Daily Overtime](../adr/0040-frappe-payroll-calculation-on-accent-data.md#amendment-daily-overtime-eligibility-and-pricing-2026-12-17-client-salary-sheet). Read them before changing a calculation; do not copy a formula here.
+- Monthly earnings prorate by Paid Calendar Days, not working days. The code field `payable_days` in `src/server/payroll-monthly/` counts working-day credit; `calendar_payable_days` is the proration numerator.
+- Missing pay terms, unreviewed time, missing Basic + DA evidence for monthly overtime, and missing statutory or income-tax evidence block only that Employee's draft by name. An explicit zero is evidence; a missing figure is not (#511/#512).
+- Correct a paid slip only through a signed Payroll Adjustment priced once into a later open slip (#515); never rewrite paid history.
+- For HR/admin flows, read the [payroll operator guide](../app/payroll/operator-guide.md).

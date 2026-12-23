@@ -63,7 +63,7 @@ Inline disable comments are not exceptions. The rule reports next-line directive
 
 ## Related context
 
-- [Authentication and security](../../../CODING_STANDARDS.md#authentication-and-security) owns guards, rate limits, and public access.
+- [Authentication and security](../../standards/security.md) owns guards, rate limits, and public access.
 - [Local database operations](../../agents/local-database.md) owns instance and shell setup.
 - [ADR-0011](../../adr/0011-session-validation-in-proxy-and-handlers.md), [ADR-0012](../../adr/0012-rich-text-trust-boundary.md), [ADR-0013](../../adr/0013-rate-limit-identity-and-store.md), [ADR-0014](../../adr/0014-unauthenticated-endpoint-allowlist.md), and [ADR-0033](../../adr/0033-presence-silence-counted-from-activity-evidence.md) own the boundaries above.
 - [Work session close](../../../src/utils/work-session-close.js) and [account-link audit](../../../src/utils/account-link-audit.ts) are the shared implementations.

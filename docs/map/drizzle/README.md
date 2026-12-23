@@ -41,7 +41,7 @@ This is expected because the SQL is authored by hand. Kit is not asked to compar
 - **No shared journal.** Do not recreate `drizzle/meta/_journal.json`. v3 stores each snapshot beside its SQL. An empty legacy `meta/` directory is tolerated; a non-empty one fails the runner.
 - **Folder names are identity.** The full name sets order and the ledger hash. Renaming an applied folder fails even when its SQL and timestamp are unchanged. Distinct names may share one UTC second and stay ordered.
 
-Canonical rules live in [database and data invariants](../../../CODING_STANDARDS.md#database-and-data-invariants) and [local database operations](../../../docs/agents/local-database.md#database-authoring-and-migrations).
+Canonical rules live in [database and data invariants](../../standards/database.md) and [local database operations](../../../docs/agents/local-database.md#database-authoring-and-migrations).
 
 ## Ledger adoption
 

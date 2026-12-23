@@ -398,8 +398,8 @@ function AttendanceSection({
 			</details>
 
 			<p className="mt-3 text-[11px] leading-relaxed text-muted-foreground">
-				Days Paid is attendance credit; salary uses Payable Day. OT Hours are
-				not Logged Hours and never change pay.
+				Days Paid includes weekly offs and holidays; Attendance Credit does not.
+				OT Hours are not Logged Hours and never change pay.
 			</p>
 		</section>
 	);

@@ -104,7 +104,7 @@ Logged Hours  = Σ Effective Daily Entries hours, that calendar month
   holidays (`getWorkingDaysForMonth`), so Basis Hours changed month to
   month and the rate with them. New agreements require a positive standard
   daily hours value; an older agreement without one keeps the calculation's
-  8-hour default. Basis Hours are not the Payable Days denominator above.
+  8-hour default. Basis Hours play no part in the Paid Calendar Days proration above.
 - **Attendance** (`employee_attendance`) is printed on the slip
   (Total/Present days, PL used, absent days) but added or subtracted no
   money on those slips: no overtime premium, no absence pro-rata. Unpaid
@@ -133,9 +133,9 @@ Logged Hours  = Σ Effective Daily Entries hours, that calendar month
 
 ### Worked examples (new slips)
 
-Monthly, joining mid-month: 15 Payable Days of 22 working days, on ₹44,000
+Monthly, joining on 16 June: 15 Paid Calendar Days of 30, on ₹44,000
 Monthly earnings whose components all depend on payment days →
-₹44,000 × 15/22 = ₹30,000 earnings, before overtime, allowances,
+₹44,000 × 15/30 = ₹22,000 earnings, before overtime, allowances,
 deductions and any signed Payroll Adjustment.
 
 At ₹200/hour, 9h 59m pays ₹1,600 regular + ₹396.67 overtime; exactly 10 hours pays ₹2,000.
@@ -328,7 +328,7 @@ shows the salary summary, and employee access never grants salary write.
 
 ```mermaid
 flowchart LR
-  M[Master data<br/>profiles, rates, holidays] --> H[HR reviews time<br/>Payable Hours / Payable Days]
+  M[Master data<br/>profiles, rates, holidays] --> H[HR reviews time<br/>Payable Hours / Paid Calendar Days]
   H --> G[Generate<br/>creates draft run]
   G --> R[Review slips<br/>dashboard + slip document]
   R --> F{Finalize<br/>completeness gate}
@@ -379,8 +379,8 @@ every payroll API additionally checks `RESOURCES.PAYROLL` (generate needs
 | Joining Date (or Hire Date), plus Exit Date for a leaver                                           | `/employees` — employment details                                                    | Missing or inconsistent dates require review. Do not use the date the record was entered as the joining date.                                                                                                                                                                                                                                                                                |
 | Salary Profile with explicit Pay Basis terms and statutory eligibility evidence                    | `/admin/payroll/salary-profiles` — the Employee's editor                             | A missing or conflicting term (Pay Basis, Monthly earnings/Hourly wage, statutory evidence) blocks that Employee's new slip by name; CTC and legacy amounts never supply it. No covering canonical agreement → nothing to price; the legacy `salary_structures` fallback does not price new explicit-basis slips. Competing covering agreements block as ambiguous rather than choosing one. |
 | Component Rates for the month                                                                      | `/admin/payroll/rates`                                                               | DA reads the month's Component Rate. PF/ESI/PT/LWF price from the built-in statutory rules against recorded eligibility (#511); a rate row never substitutes for missing evidence.                                                                                                                                                                                                           |
-| Holidays published                                                                                 | Attendance → Holiday Master                                                          | Weekly offs + active holidays form the Timesheet Report calendar behind Payable Days; an unpublished holiday counts as a working day there.                                                                                                                                                                                                                                                  |
-| Attendance entered                                                                                 | Attendance module                                                                    | Monthly basis: a working day inside employment with no Attendance Record blocks Payable Days (`null`) by name until recorded. Company-grid attendance counts are current records for display; they never reprice a slip.                                                                                                                                                                     |
+| Holidays published                                                                                 | Attendance → Holiday Master                                                          | Weekly offs + active holidays form the Timesheet Report calendar behind Paid Calendar Days; an unpublished holiday counts as a working day there.                                                                                                                                                                                                                                            |
+| Attendance entered                                                                                 | Attendance module                                                                    | Monthly basis: a working day inside employment with no Attendance Record blocks Paid Calendar Days (`null`) by name until recorded. Company-grid attendance counts are current records for display; they never reprice a slip.                                                                                                                                                               |
 | Login account linked to the employee (`users.employee_id`), or `employee_id` on the assignment row | User Master / employee record                                                        | Assignment rows resolve by `employee_id`, then the linked user's employee. An unresolvable row cannot establish payroll ownership.                                                                                                                                                                                                                                                           |
 | Payable Hours reviewed                                                                             | project → Edit → **My Activities**, then HR time review on the Timesheet Report page | Project minutes are accepted directly; attendance-fallback or missing time prices nothing until HR confirms it or records a Confirmed Zero. Unreviewed time blocks that Employee's pricing (totals unavailable); valid colleagues still generate. Missing time is never silently zero.                                                                                                       |
 | Income-tax evidence for the Tax Period                                                             | Payroll Run page → income-tax evidence panel (#512)                                  | Explicit TDS percentage (zero valid), reviewed exemption, or opening figures + prior slips in the period. Missing/unavailable figures block that draft by name (`income_tax_evidence_missing` / `income_tax_history_missing`); nothing defaults to zero tax.                                                                                                                                 |
@@ -508,7 +508,7 @@ a company column carry a **Not in columns** marker.
   blank cell or a zero. A genuine recorded zero still displays as `0.00` or
   `₹0.00`.
 - **Company Days Paid** = Days Present + Leave + Paid Holiday + WeekOff. It is
-  an attendance credit, not the salary **Payable Day**.
+  not the grid's **Attendance Credit**, which counts weekly offs and holidays as 0.
 - **OT Hours** are current attendance overtime hours under the payable-overtime
   gate. They are not **Logged Hours**, and they do not add days or change pay.
 - The row footer totals the supported monetary columns: **BASIC**, **DA**,
@@ -547,8 +547,8 @@ Review it with the payroll owner; paid runs cannot reopen, so a correction to an
 
 | Symptom                                    | Cause                                                                                                                                                                              | Fix                                                                                                                                                                                 |
 | ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ₹0 net pay                                 | Hourly: confirmed zero / no reviewed Payable Hours. Monthly: every day unpaid, or Payable Days blocked. Historical hours-based slips: no logged hours                              | Review/confirm the time (or record attendance), then Regenerate the draft; for an unpaid finalized month Reopen → delete on `/reports` → Generate. Never treat missing time as zero |
-| Rate differs from last month               | Hourly wage, Monthly earnings or scheduled working days changed, or the slip is a historical CTC÷Basis Hours slip (rate follows the month's working days)                          | Compare against the agreement's recorded terms on the snapshot inspector; a changed term flags the draft stale — Regenerate explicitly                                              |
+| ₹0 net pay                                 | Hourly: confirmed zero / no reviewed Payable Hours. Monthly: every day unpaid, or Paid Calendar Days blocked. Historical hours-based slips: no logged hours                        | Review/confirm the time (or record attendance), then Regenerate the draft; for an unpaid finalized month Reopen → delete on `/reports` → Generate. Never treat missing time as zero |
+| Rate differs from last month               | Hourly wage, Monthly earnings or the number of days in the month changed, or the slip is a historical CTC÷Basis Hours slip (rate follows the month's working days)                 | Compare against the agreement's recorded terms on the snapshot inspector; a changed term flags the draft stale — Regenerate explicitly                                              |
 | Draft blocked by name                      | Missing/conflicting Pay Basis term, unreviewed fallback or missing time, or missing statutory/income-tax evidence                                                                  | Fix the named input (terms, time review, eligibility evidence, or tax opening/exemption). Only that Employee is blocked; valid colleagues still generate                            |
 | Draft flagged stale                        | Terms, time, statutory/tax evidence or a pending Payroll Adjustment changed after generation, or the slip predates snapshot v1                                                     | Review the reason, then that Employee's explicit **Regenerate** — never finalize a stale draft as it stands                                                                         |
 | Adjustment shows unavailable               | Target month locked or its slip paid, or the Employee had left/joined outside the target month                                                                                     | Resolve the destination (a later eligible open month); the traced record stays listed — never drop it, never price it into another Employee's slip                                  |
@@ -568,7 +568,7 @@ Review it with the payroll owner; paid runs cannot reopen, so a correction to an
 | Utilization range says Mixed salary causes | The range's unpriced months have different salary causes                                                                                                                           | The range is counted incomplete and excluded from priced totals; read each month's cause. A single month never reads mixed, and no cause is a zero                                  |
 | Company column shows `Not available`       | No recorded value or confirmed company mapping exists for that field                                                                                                               | Expected. It is not a zero; do not infer a value from a similar field or current profile                                                                                            |
 | Attendance counts differ from the slip     | The grid shows current Attendance Records; the Payroll Slip keeps its frozen snapshot                                                                                              | Expected. Pay follows the recorded Payroll Slip; attendance display changes do not reprice it                                                                                       |
-| Days Paid differs from Payable Day         | Company Days Paid includes paid leave, holidays and Weekly Off; Payable Day is a payroll credit                                                                                    | Expected. Use Payable Day only where payroll documentation names it                                                                                                                 |
+| Days Paid differs from Attendance Credit   | Company Days Paid includes paid leave, holidays and Weekly Off; Attendance Credit counts weekly offs and holidays as 0                                                             | Expected. Neither figure reprices a slip                                                                                                                                            |
 
 ## Where the code lives
 
@@ -576,7 +576,7 @@ Review it with the payroll owner; paid runs cannot reopen, so a correction to an
 | ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------- |
 | Historical pay formula, earnings split (pre-#503 slips)            | `src/utils/payroll-calculation.js`                                                             |
 | Explicit-Pay-Basis draft pricing, statutory + tax, snapshot        | `src/server/payroll-drafts/` (`calculate.ts`, `statutory.ts`, `india-income-tax.ts`)           |
-| Monthly Payable Days preview                                       | `src/server/payroll-monthly/`                                                                  |
+| Monthly Paid Calendar Days preview                                 | `src/server/payroll-monthly/`                                                                  |
 | Payable Hours classification, HR time review, daily overtime split | `src/server/payroll-time/`, `src/app/api/payroll/time-review/route.ts`                         |
 | Signed Payroll Adjustments from paid slips (#515)                  | `src/app/api/payroll/adjustments/route.ts`, `src/components/payroll/PayrollAdjustmentForm.tsx` |
 | Server orchestration: generation, batch/insert, regeneration       | `src/utils/payroll-calculator.js`, `src/app/api/payroll/generate/route.js`                     |

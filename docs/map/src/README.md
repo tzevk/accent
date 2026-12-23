@@ -26,9 +26,9 @@ Start with the owning page or handler, then follow its real imports.
 A feature may span a large page, shared components, library helpers, and server commands.
 Older handlers also contain direct SQL and calculations; folder names alone do not establish a clean service boundary.
 
-- Browser data and forms: [client conventions](../../../CODING_STANDARDS.md#client-data-and-forms).
-- Authentication and permission decisions: [security rules](../../../CODING_STANDARDS.md#authentication-and-security) and [utility context](utils/README.md).
-- Database commands and schema changes: [data invariants](../../../CODING_STANDARDS.md#database-and-data-invariants).
+- Browser data and forms: [client conventions](../../standards/frontend.md#client-data-and-forms).
+- Authentication and permission decisions: [security rules](../../standards/security.md) and [utility context](utils/README.md).
+- Database commands and schema changes: [data invariants](../../standards/database.md).
 - Domain meanings: [glossary](../../../GLOSSARY.md), not similarly named fields in a different feature.
 
 ## Existing proof
@@ -36,4 +36,4 @@ Older handlers also contain direct SQL and calculations; folder names alone do n
 Tests remain beside implementation under this tree.
 Their presence identifies intended contracts, not a recorded passing run.
 [Verification context](../e2e/README.md) and the [verification map](../../agents/verification-map.md) connect cross-layer outcomes.
-Follow [testing and verification](../../../CODING_STANDARDS.md#testing-and-verification) to choose the required proof.
+Follow [testing and verification](../../standards/verification.md) to choose the required proof.

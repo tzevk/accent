@@ -37,5 +37,5 @@ Admin master-data pages use this layer to render a consistent create/edit/view d
 
 - Consumers: [TicketDepartmentSettings](../../../../../src/components/tickets/TicketDepartmentSettings.tsx) and admin pages under [src/app/admin](../../app/README.md), such as expenses, invoices, and quotations.
 - Shared field primitives: [ui/form-fields.jsx](../../../../../src/components/ui/form-fields.jsx), [ui/searchable-select.jsx](../../../../../src/components/ui/searchable-select.jsx), [ui/modal.jsx](../../../../../src/components/ui/modal.jsx).
-- Client data conventions: [Coding standards](../../../../../CODING_STANDARDS.md#client-data-and-forms).
+- Client data conventions: [Coding standards](../../../../standards/frontend.md#client-data-and-forms).
 - [Components root](../README.md).

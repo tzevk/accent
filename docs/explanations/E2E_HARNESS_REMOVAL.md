@@ -27,7 +27,7 @@ old 41-spec suite and does not restore the old sole-E2E policy.
 
 Current commands, target guards, fixture hooks, and failure diagnosis are in
 [local database operations](../agents/local-database.md#playwright-financial-smoke-harness)
-and [CODING_STANDARDS.md](../../CODING_STANDARDS.md#testing-and-verification).
+and [Testing and verification](../standards/verification.md).
 
 ## CI and local checks (2026-11-21)
 
@@ -55,7 +55,7 @@ authorization ran as its own job and the Leads integration had a separate
 `leads-integration` job; those names describe the earlier layout, not current
 execution. Vercel previews and deployment builds remain enabled and separate.
 Current commands and rules are in
-[CODING_STANDARDS.md](../../CODING_STANDARDS.md#testing-and-verification).
+[Testing and verification](../standards/verification.md).
 The dated sections above describe 2026-10-10, 2026-11-12, and the earlier
 2026-11-13 layout; this section describes current execution.
 
@@ -77,7 +77,7 @@ The dated sections above describe 2026-10-10, 2026-11-12, and the earlier
   `scripts/security-poc-reruns.mjs` (`artifacts/security-poc-reruns.json`),
   `scripts/predeploy-check.mjs` (`--artifact artifacts/predeploy-prod.json`), and
   `scripts/scrub-stored-html.mjs` (`--artifact
-artifacts/security-scrub-dry-run.json`).
+  artifacts/security-scrub-dry-run.json`).
 - `checks.yml`, which never depended on the harness. Its route-authorization
   coverage then lived in `npm run check:route-auth`; that standalone script and
   job were later retired in favour of the `accent/require-route-auth` ESLint
@@ -88,7 +88,7 @@ artifacts/security-scrub-dry-run.json`).
 At removal time, no browser harness was committed. The former policy made E2E
 the sole verification mechanism and forbade route, page, and component tests.
 The current browser-test scope and testing rules are in
-[CODING_STANDARDS.md](../../CODING_STANDARDS.md#testing-and-verification).
+[Testing and verification](../standards/verification.md).
 This record documents the removed harness and the policy change; it does not
 state that route or page behavior currently lacks automated coverage.
 

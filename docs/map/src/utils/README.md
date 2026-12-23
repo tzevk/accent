@@ -96,7 +96,7 @@ Actual mismatch: payroll working days exclude Sundays and `holiday_master` holid
 
 ## Authority and proof
 
-- [Database invariants](../../../../CODING_STANDARDS.md#database-and-data-invariants) and [security rules](../../../../CODING_STANDARDS.md#authentication-and-security).
+- [Database invariants](../../../standards/database.md) and [security rules](../../../standards/security.md).
 - [ADR-0010](../../../../docs/adr/0010-hours-logged-pay-basis.md), [ADR-0001](../../../../docs/adr/0001-payroll-salary-profile-canonical.md), [ADR-0004](../../../../docs/adr/0004-unified-weekly-off-rule.md), [ADR-0005](../../../../docs/adr/0005-sandwich-leave-warn-then-deduct.md).
 - [Payroll operator guide](../../../../docs/app/payroll/operator-guide.md) and [DDL audit](../../../../docs/explanations/DDL_AND_SOFT_DELETE_AUDIT.md).
 - Colocated tests are nearest proof for pure helpers and mocked database contracts. They do not prove routes, a live database, or a browser journey. Use the [verification map](../../../../docs/agents/verification-map.md) for those.

@@ -5,7 +5,7 @@ points at a maintained file, spec, or scenario selector and the observable
 result it proves. Rows describe coverage, not a recorded run.
 
 Canonical selection and ownership rules live in
-[testing and verification](../../CODING_STANDARDS.md#testing-and-verification).
+[testing and verification](../standards/verification.md).
 Read [reliability checks](reliability-checks.md) for diff-triggered checks and
 [local database operations](local-database.md) before touching a database or
 browser.

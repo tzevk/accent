@@ -71,7 +71,7 @@ The Playwright reporter appends Markdown only for failures, flakes, or a non-pas
 
 ## Related context
 
-- [Owned browser runtime](../../../../CODING_STANDARDS.md#owned-browser-runtime) owns routine CI, local authorization, and evidence rules.
+- [Owned browser runtime](../../../standards/browser-tests.md) owns routine CI, local authorization, and evidence rules.
 - [Tests and fixtures](../../../../e2e/) holds the specs, fixtures, support code, and artifacts contract.
 - [Local database operations](../../../agents/local-database.md) owns the local instance and shell setup.
 - [CI workflows](../../.github/README.md) owns the workflow matrix and job boundaries.

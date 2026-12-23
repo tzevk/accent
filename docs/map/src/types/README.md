@@ -49,6 +49,6 @@ The module name must stay `bcrypt` to match the runtime import.
 ## Related context
 
 - [New files and implementation](../../../../CODING_STANDARDS.md#new-files-and-implementation) owns the strict TypeScript requirement.
-- [Client data and forms](../../../../CODING_STANDARDS.md#client-data-and-forms) owns the API-client and admin-form conventions.
+- [Client data and forms](../../../standards/frontend.md#client-data-and-forms) owns the API-client and admin-form conventions.
 - [`ResourceFormModal.tsx`](../../../../src/components/admin/ResourceFormModal.tsx) is the runtime owner of the form contract.
 - [`src/utils/password.ts`](../../../../src/utils/password.ts) is the runtime owner of the bcrypt calls.

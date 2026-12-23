@@ -58,14 +58,14 @@ Limiter storage and the session probe fail differently: a rate-limit database er
 - The `heavy` match is a substring test, not a route-segment test.
 - A non-limited public route returns early and receives no proxy-set cache-control or rate-limit headers.
 - `cleanupRateLimitStore()` does not await the database sweep; failures are logged inside the store.
-- `src/instrumentation.js` has a schema-initialization comment, but `register()` is empty. The migration runner is the apply path; see [database rules](../../../CODING_STANDARDS.md#database-and-data-invariants).
+- `src/instrumentation.js` has a schema-initialization comment, but `register()` is empty. The migration runner is the apply path; see [database rules](../../standards/database.md).
 
 ## Existing proof
 
 - [`e2e/specs/session.spec.ts`](../../../e2e/specs/session.spec.ts) covers a signed-out redirect, a wrong-password 401, and an employee redirected away from the admin dashboard.
 - [`src/utils/session.test.ts`](../../../src/utils/session.test.ts) covers session token and revocation helpers, not proxy routing.
 - No focused unit test of `src/proxy.ts` was found.
-- ADR-0011's `npm run build:e2e` check is historical; that script is absent from current `package.json`. Use the [verification map](../../../docs/agents/verification-map.md) and [testing rules](../../../CODING_STANDARDS.md#testing-and-verification).
+- ADR-0011's `npm run build:e2e` check is historical; that script is absent from current `package.json`. Use the [verification map](../../../docs/agents/verification-map.md) and [testing rules](../../standards/verification.md).
 
 ## Related context
 

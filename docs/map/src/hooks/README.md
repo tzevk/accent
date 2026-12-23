@@ -70,7 +70,7 @@ The colocated tests are [`useActivityLogReminder.test.tsx`](../../../../src/hook
 ## Related context
 
 - [Session context](../context/README.md)
-- [Client data and forms](../../../../CODING_STANDARDS.md#client-data-and-forms)
+- [Client data and forms](../../../standards/frontend.md#client-data-and-forms)
 - [ADR-0033](../../../../docs/adr/0033-presence-silence-counted-from-activity-evidence.md)
 - [Glossary: Work Session](../../../../GLOSSARY.md)
 - [API guide](../app/api/README.md)

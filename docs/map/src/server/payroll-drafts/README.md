@@ -38,4 +38,4 @@ Callers: `src/utils/payroll-calculator.js` (single/batch/all generation and prev
 ## Related context
 
 - [ADR-0010 amendment](../../../../../docs/adr/0010-hours-logged-pay-basis.md), [ADR-0039](../../../../../docs/adr/0039-payroll-uses-agreed-pay-bases.md), [ADR-0040](../../../../../docs/adr/0040-frappe-payroll-calculation-on-accent-data.md); [payroll-monthly guide](../payroll-monthly/README.md); [payroll-time guide](../payroll-time/README.md); [payroll API guide](../../app/api/payroll/README.md).
-- Glossary: Pay Basis, Monthly earnings, Hourly wage, Payable Days, Payroll Slip.
+- Glossary: Pay Basis, Monthly earnings, Hourly wage, Paid Calendar Days, Payroll Slip.

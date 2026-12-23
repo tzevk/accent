@@ -662,7 +662,7 @@ function AttendancePageInner() {
 	};
 
 	// Compute summary stats for an employee — delegates to the shared
-	// Payable Day helper so approval-introduced codes (EL/UL/OT) stay
+	// Attendance Credit helper so approval-introduced codes (EL/UL/OT) stay
 	// consistent with payroll. Grid stays hours-only; amounts remain
 	// in CSV export and payroll.
 	const getEmployeeSummary = (empId) => {
@@ -717,7 +717,7 @@ function AttendancePageInner() {
 			'SL',
 			'EL',
 			'LWP (incl. UL)',
-			'Payable Days',
+			'Attendance Credit',
 			'Total Hours',
 			'Payable OT Hours',
 			'OT Amount',

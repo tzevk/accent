@@ -77,6 +77,6 @@ Full table-by-table rules and module references are in the [DDL and soft-delete 
 
 - [Drizzle catalog and runner](README.md)
 - [Historical callbacks](history/README.md)
-- [Database standards](../../../CODING_STANDARDS.md#database-and-data-invariants)
+- [Database standards](../../standards/database.md)
 - [Local database authoring](../../../docs/agents/local-database.md#database-authoring-and-migrations)
 - Work Period browser coverage is indexed in [the verification map](../../../docs/agents/verification-map.md).

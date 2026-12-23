@@ -34,7 +34,7 @@ The reasons below are recorded directly in [next.config.ts](../../next.config.ts
 - The old report API redirect preserves nested command paths. Read it before renaming report routes again.
 - Global security headers and upload attachment headers share the same configuration. Their security rationale belongs to [ADR-0012](../adr/0012-rich-text-trust-boundary.md).
 
-Follow [authentication and security](../../CODING_STANDARDS.md#authentication-and-security) when changing these boundaries.
+Follow [authentication and security](../standards/security.md) when changing these boundaries.
 
 ## Verification boundaries
 
@@ -45,14 +45,14 @@ A CPU-aware limit caps concurrent test files at four. Test isolation and file pa
 
 [tsconfig.json](../../tsconfig.json) excludes test files. A production type check is not proof that test types were checked.
 The browser configuration delegates database and app lifecycle to [scripts/e2e](scripts/e2e/README.md), not a config-owned server.
-[CI context](.github/README.md) explains orchestration; [coding standards](../../CODING_STANDARDS.md#testing-and-verification) own check selection.
+[CI context](.github/README.md) explains orchestration; [coding standards](../standards/verification.md) own check selection.
 
 ## Document ownership
 
 | Document                                         | Read it for                                                                                          |
 | ------------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
 | [AGENTS.md](../../AGENTS.md)                     | Task-triggered context pointers and communication rules.                                             |
-| [CODING_STANDARDS.md](../../CODING_STANDARDS.md) | Engineering requirements and map maintenance.                                                        |
+| [CODING_STANDARDS.md](../../CODING_STANDARDS.md) | Index of the task-triggered standards in `docs/standards/`.                                          |
 | [README.md](../../README.md)                     | Product orientation and supported development entry points.                                          |
 | [PRODUCT.md](../../PRODUCT.md)                   | Product scope, audiences, and principles; check detailed feature rules against their current owners. |
 | [GLOSSARY.md](../../GLOSSARY.md)                 | Domain meanings; database column names are not interchangeable business terms.                       |

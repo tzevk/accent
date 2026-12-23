@@ -18,7 +18,7 @@ These files are operational instructions, not product decisions. The enforceable
 ## Boundaries and decisions
 
 - [Local database](../../../../docs/agents/local-database.md) owns the loopback-only setup and the exact legacy migration exceptions. Production is MariaDB 10.11.15; MySQL is not a substitute.
-- The migration rule is narrow: `npm run migrate` is the only apply route. Schema push, ORM migrate, and batch down are forbidden by [CODING_STANDARDS](../../../../CODING_STANDARDS.md).
+- The migration rule is narrow: `npm run migrate` is the only apply route. Schema push, ORM migrate, and batch down are forbidden by [database standards](../../../standards/database.md).
 - [Reliability checks](../../../../docs/agents/reliability-checks.md) is deliberately small. A proposed row needs evidence; an unmaintained row is removed. It selects checks; it does not replace API tests for denial behavior.
 - [Verification map](../../../../docs/agents/verification-map.md) owns selector names and expected results. Browser rows stay CI-owned; local browser runs require `--local-run-reason`.
 - [Issue tracker](../../../../docs/agents/issue-tracker.md) treats a bare `#42` as ambiguous because GitHub shares numbering across issues and PRs.
@@ -38,4 +38,4 @@ These files are operational instructions, not product decisions. The enforceable
 - [Repository map](../../README.md) locates code folders.
 - [Leads integration guide](../../../../docs/app/leads/integration.md) details the HTTP harness the local-database guide invokes.
 - [e2e README](../../../../e2e/README.md) owns the maintained browser list and UI boundaries.
-- [Map maintenance](../../../../CODING_STANDARDS.md#architecture-map) applies when these paths or statuses change.
+- [Map maintenance](../../../standards/architecture-map.md) applies when these paths or statuses change.

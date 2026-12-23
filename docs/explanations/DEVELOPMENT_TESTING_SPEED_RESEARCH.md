@@ -2,9 +2,9 @@
 
 Research date: 2026-11-16. Measurements describe the retrospective, not a new benchmark.
 
-Operational update: routine E2E now belongs in GitHub Actions. Local browser debugging requires explicit user authorization and `--local-run-reason`. The one-shot Vitest command is `npm run test:unit` and the real-database command is `npm run test:integration`. Current requirements live in [testing and verification](../../CODING_STANDARDS.md#testing-and-verification). Historical observations and the configuration table below describe the inspected pre-guard, pre-migration configuration; their older command names are recorded as evidence, not current instructions.
+Operational update: routine E2E now belongs in GitHub Actions. Local browser debugging requires explicit user authorization and `--local-run-reason`. The one-shot Vitest command is `npm run test:unit` and the real-database command is `npm run test:integration`. Current requirements live in [testing and verification](../standards/verification.md). Historical observations and the configuration table below describe the inspected pre-guard, pre-migration configuration; their older command names are recorded as evidence, not current instructions.
 
-The local pre-push gate is now `npm run verify`: lint, `vitest run --since-last-run`, then the production build. CI keeps complete coverage. `npm run verify:full` uses full lint and full unit coverage locally. See the [local push gate](../../CODING_STANDARDS.md#local-push-gate).
+The local pre-push gate is now `npm run verify`: lint, `vitest run --since-last-run`, then the production build. CI keeps complete coverage. `npm run verify:full` uses full lint and full unit coverage locally. See the [local push gate](../standards/gates.md#local-push-gate).
 
 ## Recommendation
 
@@ -279,7 +279,7 @@ Both now exist. Preserve the dated history while correcting navigation.
 ### Assign responsibilities clearly
 
 `CODING_STANDARDS.md` already prefers lower-layer assertions, a thin browser suite, and focused worker checks.
-The [local push gate](../../CODING_STANDARDS.md#local-push-gate) now uses lint, `--since-last-run`, and the production build. `npm run verify:full` uses full lint and full unit coverage.
+The [local push gate](../standards/gates.md#local-push-gate) now uses lint, `--since-last-run`, and the production build. `npm run verify:full` uses full lint and full unit coverage.
 CI keeps the complete gate.
 
 Clarify the intended boundary:

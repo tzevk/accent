@@ -64,7 +64,7 @@ This folder is the authoritative server implementation for Lead behaviour. Route
 
 - [Legacy review and canonical Proposal](../../../../../docs/adr/0031-legacy-lead-review-and-canonical-proposal.md)
 - [Activity log and conversion handoff](../../../../../docs/adr/0032-lead-activity-log-and-conversion-handoff.md)
-- [Lead work queue pilot guidance](../../../../../CODING_STANDARDS.md)
+- [Lead work queue pilot guidance](../../../../standards/database.md)
 - [Lead integration guide](../../../../../docs/app/leads/integration.md) and [operator guide](../../../../../docs/app/leads/operator-guide.md)
 - [Queue unit tests](../../../../../src/server/leads/queues.test.ts) define queue semantics.
 - `e2e/specs/lead-work.spec.ts` and `e2e/specs/lead-conversion.spec.ts` exercise the workflows end to end.

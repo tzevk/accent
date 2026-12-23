@@ -12,4 +12,4 @@ Use the documentation-only branch for map changes: links, anchors, and formattin
 
 The procedure distinguishes existing coverage from an observed passing run.
 A suite's presence is not proof that a changed journey passed.
-[Testing and verification](../../../../../CODING_STANDARDS.md#testing-and-verification) owns commands and runtime authorization.
+[Testing and verification](../../../../standards/verification.md) owns commands and runtime authorization.

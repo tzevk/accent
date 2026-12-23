@@ -106,5 +106,5 @@ browser job covers critical journeys only; it is not a second integration
 suite. Measure setup and test time before adding shards. Use standard
 GitHub-hosted runners without adding paid capacity.
 
-See [testing and verification](../../../CODING_STANDARDS.md#testing-and-verification)
+See [testing and verification](../../standards/verification.md)
 for test selection, fixture isolation, and CI ownership.

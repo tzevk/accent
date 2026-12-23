@@ -69,4 +69,4 @@ Output names are `timestamp_sanitized-basename.png` and `timestamp_sanitized-bas
 - [Projects map](projects/README.md) owns project section rights and `upload_documents`.
 - [Tickets](tickets.md) stores attachment JSON but does not use this storage path.
 - [Reference data](reference-data.md) covers document-master's settings neighbors.
-- [Authentication and security](../../../../../CODING_STANDARDS.md#authentication-and-security) owns upload and IDOR requirements.
+- [Authentication and security](../../../../standards/security.md) owns upload and IDOR requirements.

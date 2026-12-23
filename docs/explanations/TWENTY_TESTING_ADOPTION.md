@@ -132,7 +132,7 @@ npm run test:integration
 `test:unit` replaces `test:run`; `test:integration` replaces `test:integration:leads`.
 The native Vitest UI/coverage commands remain available. No test-result cache or optional reporter dependency is added.
 See [package scripts](../../package.json), [CI workflow](../../.github/workflows/checks.yml),
-and [testing standards](../../CODING_STANDARDS.md#testing-and-verification).
+and [testing standards](../standards/verification.md).
 
 ```mermaid
 flowchart TD

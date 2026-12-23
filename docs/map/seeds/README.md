@@ -53,5 +53,5 @@ The seeds are not migrations. They never run automatically, are never imported b
 
 - [Drizzle catalog](../drizzle/README.md)
 - [Historical callbacks](../drizzle/history/README.md)
-- [Database standards](../../../CODING_STANDARDS.md#database-and-data-invariants)
+- [Database standards](../../standards/database.md)
 - [Local database operations](../../../docs/agents/local-database.md)

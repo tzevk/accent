@@ -44,7 +44,7 @@
 ## Related context
 
 - [Canonical browser journey rules](../../../e2e/README.md)
-- [Accent testing and verification standards](../../../CODING_STANDARDS.md#testing-and-verification)
+- [Accent testing and verification standards](../../standards/verification.md)
 - [Authorized local database debugging](../../../docs/agents/local-database.md#authorized-local-debugging)
 - [Map home](../README.md)
 - [Fixture inventory](fixtures/README.md)

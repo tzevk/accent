@@ -170,7 +170,7 @@ describe('PayrollCompanySheetGrid', () => {
 			within(details).getByRole('heading', { name: 'Deductions' })
 		).toBeInTheDocument();
 		expect(
-			within(details).getByText(/Days Paid is attendance credit/)
+			within(details).getByText(/Days Paid includes weekly offs and holidays/)
 		).toBeInTheDocument();
 		expect(within(details).getByText(/not Logged Hours/)).toBeInTheDocument();
 		expect(within(details).getByText('Outside Employment')).toBeInTheDocument();

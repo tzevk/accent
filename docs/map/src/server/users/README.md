@@ -52,6 +52,6 @@ The route in `src/app/api/users/route.js` performs authentication and passes the
 
 - [Project membership and explicit scoped grants](../../../../../docs/adr/0034-project-membership-lead-policy-and-explicit-scopes.md)
 - [Project permissions design](../../../../../docs/app/projects/permissions-design.md)
-- [Authentication and security standards](../../../../../CODING_STANDARDS.md)
+- [Authentication and security standards](../../../../standards/security.md)
 - `e2e/specs/user-administration.spec.ts` and `e2e/fixtures/user-administration.ts` exercise administration flows.
 - The surrounding User routes are in `src/app/api/users/route.js` and `src/app/api/users/[id]`.
