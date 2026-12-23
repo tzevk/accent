@@ -962,8 +962,7 @@ function SelectEmployeeModal({
 			} else {
 				payload.vendor_id = selectedEntity.id;
 				payload.email = selectedEntity.email;
-				payload.full_name =
-					selectedEntity.contact_person || selectedEntity.vendor_name;
+				payload.full_name = selectedEntity.vendor_name;
 			}
 
 			const data = await apiPost('/api/users', payload);

@@ -68,6 +68,7 @@ function insertedRecord() {
 	);
 	return {
 		roleId: insert?.[1]?.[6],
+		fullName: insert?.[1]?.[9],
 		permissions: JSON.parse(String(insert?.[1]?.[7])) as string[],
 	};
 }
@@ -271,6 +272,7 @@ describe('POST /api/users account ownership', () => {
 		expect(mockBeginTransaction).toHaveBeenCalledOnce();
 		expect(mockCommit).toHaveBeenCalledOnce();
 		expect(insertedRecord().permissions).toEqual([]);
+		expect(insertedRecord().fullName).toBe('Acme');
 		expect(mockQuery).toHaveBeenCalledTimes(2);
 	});
 

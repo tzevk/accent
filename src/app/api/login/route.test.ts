@@ -75,6 +75,7 @@ describe('POST /api/login — session cookie issuance', () => {
 		const body = await res.json();
 		expect(body.success).toBe(true);
 		expect(body.user.id).toBe(1);
+		expect(body.user.full_name).toBe('Alice');
 
 		const sessionCookie = res.cookies.get('session');
 		expect(sessionCookie).toBeDefined();
@@ -99,6 +100,27 @@ describe('POST /api/login — session cookie issuance', () => {
 			}
 		}
 	});
+
+	it.each([
+		['Aniket Kharje', 'Aniket Kharje'],
+		[null, loginRow.username],
+	])(
+		'uses vendor name %s instead of the saved contact at login',
+		async (vendor_name, expected) => {
+			const row = {
+				...loginRow,
+				account_type: 'vendor',
+				vendor_name,
+				full_name: 'Ganesh',
+			};
+			mockExecute
+				.mockResolvedValueOnce([[row], {}])
+				.mockResolvedValue([[], {}]);
+
+			const res = await POST(makeLoginRequest());
+			expect((await res.json()).user.full_name).toBe(expected);
+		}
+	);
 
 	it('stores only the SHA-256 hash of the token in the sessions table', async () => {
 		mockExecute

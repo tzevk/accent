@@ -267,7 +267,7 @@ export async function POST(request) {
 		} else if (userAccountType === 'vendor') {
 			// Ensure vendor exists and get vendor details
 			const [vnd] = await db.execute(
-				'SELECT id, vendor_name, contact_person, email as vendor_email FROM vendors WHERE id = ? AND isDelete = 0 LIMIT 1',
+				'SELECT id, vendor_name, email as vendor_email FROM vendors WHERE id = ? AND isDelete = 0 LIMIT 1',
 				[vendor_id]
 			);
 			if (!vnd || vnd.length === 0) {
@@ -277,7 +277,7 @@ export async function POST(request) {
 				);
 			}
 			const vendor = vnd[0];
-			fullName = vendor.contact_person || vendor.vendor_name;
+			fullName = vendor.vendor_name;
 			userEmail = email || vendor.vendor_email;
 			department = 'Vendor';
 		}

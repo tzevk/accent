@@ -31,6 +31,8 @@ Payroll Slip visibility comes from `SLIP_VISIBILITY` in [payroll/_lib/payroll-ru
 
 ## Workarounds and traps
 
+Login and session refresh use the linked Vendor Master name for vendor accounts. If unavailable, they use the username, never a saved primary contact.
+
 `login` clears four legacy cookie names (`auth`, `user_id`, `is_super_admin`, `session_permissions`). It must not reissue them: they are forgeable. The login test asserts the raw token never reaches the database and no cookie is set on failure.
 
 `settings/profile` auto-creates and links a minimal Employee for a non-super-admin who edits Employee fields without a link. A duplicate email falls back to linking the existing Employee. It uses `db.end()`, unlike most routes that release a pooled connection.

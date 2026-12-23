@@ -115,6 +115,8 @@ async function _fetchUserFromDb(tokenHash) {
           u.id,
           u.username,
           u.full_name,
+          u.account_type,
+          v.vendor_name,
           u.email,
           u.department,
           u.employee_id AS linked_employee_id,
@@ -149,6 +151,7 @@ async function _fetchUserFromDb(tokenHash) {
        JOIN users u ON u.id = s.user_id
        LEFT JOIN roles_master r ON u.role_id = r.id
        LEFT JOIN employees e ON u.employee_id = e.id
+       LEFT JOIN vendors v ON v.id = u.vendor_id AND v.isDelete = 0
        WHERE s.token_hash = ?
          AND s.expires_at > NOW()
          AND u.isDelete = 0
@@ -202,7 +205,10 @@ async function _fetchUserFromDb(tokenHash) {
 		const user = {
 			id: row.id,
 			username: row.username,
-			full_name: row.full_name,
+			full_name:
+				row.account_type === 'vendor'
+					? row.vendor_name || row.username
+					: row.full_name,
 			email: row.email,
 			department: row.department || employee?.department || null,
 			employee_id: row.linked_employee_id,

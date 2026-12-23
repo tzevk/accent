@@ -60,6 +60,19 @@ describe('getCurrentUser — session token validation', () => {
 		expect(mockExecute).not.toHaveBeenCalled();
 	});
 
+	it('refreshes a vendor session with the vendor name, not the saved contact', async () => {
+		const row = {
+			...baseUserRow,
+			account_type: 'vendor',
+			full_name: 'Ganesh',
+			vendor_name: 'Aniket Kharje',
+		};
+		mockExecute.mockResolvedValue([[row], {}]);
+
+		const user = await getCurrentUser(makeRequest({ session: 'e'.repeat(64) }));
+		expect(user.full_name).toBe('Aniket Kharje');
+	});
+
 	it('resolves a valid session row via the sessions JOIN', async () => {
 		const token = 'a'.repeat(64);
 		mockExecute.mockResolvedValue([[baseUserRow], {}]);
@@ -68,6 +81,7 @@ describe('getCurrentUser — session token validation', () => {
 
 		expect(user).not.toBeNull();
 		expect(user.id).toBe(3);
+		expect(user.full_name).toBe('Alice');
 		expect(user.is_super_admin).toBe(false);
 		expect(user.is_active).toBe(true);
 		expect(user.role).toMatchObject({ id: 2, code: 'editor' });

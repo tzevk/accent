@@ -68,6 +68,7 @@ export async function POST(req) {
 			const [qRows] = await db.execute(
 				`SELECT u.id, u.username, u.email, u.full_name, u.role_id,
 		              u.is_super_admin, u.is_active, u.status,
+		              u.account_type, v.vendor_name,
 		              u.password_hash,
 		              u.permissions AS user_permissions,
 		              u.field_permissions AS user_field_permissions,
@@ -75,6 +76,7 @@ export async function POST(req) {
 		              r.role_hierarchy
 		       FROM users u
 		       LEFT JOIN roles_master r ON u.role_id = r.id
+		       LEFT JOIN vendors v ON v.id = u.vendor_id AND v.isDelete = 0
 		       WHERE (u.username = ? OR u.email = ?)
 		         AND u.isDelete = 0
 		         AND (u.is_active = 1 OR u.is_active IS NULL)
@@ -200,7 +202,10 @@ export async function POST(req) {
 				id: userId,
 				username: user.username,
 				email: user.email,
-				full_name: user.full_name || user.username,
+				full_name:
+					(user.account_type === 'vendor'
+						? user.vendor_name
+						: user.full_name) || user.username,
 				role_id: user.role_id,
 				is_super_admin: isSuperAdmin,
 				permissions: permissions,
