@@ -177,6 +177,56 @@ function legacyEntriesCouldOverlapYear(year: number): SQL {
 }
 
 /**
+ * Coarse SQL prefilter for legacy Daily Activity Entries in one April–March
+ * month. Same reasoning as {@link legacyEntriesCouldOverlapYear}: a counted
+ * date starts with `YYYY-MM`, so a payload without that text cannot hold one.
+ */
+function legacyEntriesCouldOverlapMonth(year: number, month: number): SQL {
+	const payload = assignments.dailyEntries;
+	const { calendarYear, calendarMonth } = financialMonthCalendar(year, month);
+	const prefix = `${calendarYear}-${String(calendarMonth).padStart(2, '0')}`;
+	return sql`${payload} LIKE ${`%${prefix}-%`}`;
+}
+
+/**
+ * Calendar year and month of one zero-based April–March month index.
+ */
+function financialMonthCalendar(
+	year: number,
+	month: number
+): { calendarYear: number; calendarMonth: number } {
+	if (!Number.isInteger(month) || month < 0 || month > 11) {
+		throw new RangeError(`Invalid financial month: ${month}`);
+	}
+	return month < 9
+		? { calendarYear: year, calendarMonth: month + 4 }
+		: { calendarYear: year + 1, calendarMonth: month - 8 };
+}
+
+/**
+ * IST midnight boundaries of one April–March month: its first day inclusive
+ * to the next month's first day exclusive.
+ */
+function financialMonthBounds(
+	year: number,
+	month: number
+): { startMs: number; endMs: number } {
+	const { calendarYear, calendarMonth } = financialMonthCalendar(year, month);
+	const nextYear = calendarMonth === 12 ? calendarYear + 1 : calendarYear;
+	const nextMonth = calendarMonth === 12 ? 1 : calendarMonth + 1;
+	const startMs = parseIstLocal(
+		`${calendarYear}-${String(calendarMonth).padStart(2, '0')}-01T00:00`
+	);
+	const endMs = parseIstLocal(
+		`${nextYear}-${String(nextMonth).padStart(2, '0')}-01T00:00`
+	);
+	if (startMs === null || endMs === null) {
+		throw new RangeError(`Invalid financial month: ${year}-${month}`);
+	}
+	return { startMs, endMs };
+}
+
+/**
  * Read the financial year from a query value. Absent means the current year in
  * IST; a value must be a four-digit year from 2000 through that current year.
  */
@@ -264,24 +314,61 @@ export interface ManhoursRecord {
 	worker: ManhoursWorker;
 }
 
+/** One worker's share of a selected Project month, unrounded. */
+export interface ManhoursContributor extends ManhoursWorker {
+	hours: number;
+}
+
+/** The contributor breakdown behind one matrix cell. */
+export interface ManhoursContributorBreakdown {
+	/** Hours descending, then kind and id for ties. */
+	contributors: ManhoursContributor[];
+	/** Unrounded sum of `contributors`; it foots to the matrix cell. */
+	total: number;
+}
+
+/**
+ * Narrow a record read to one Project and one April–March month. Both are
+ * pushed into SQL, so a contributor request never loads the whole year.
+ */
+interface ManhoursRecordScope {
+	projectId: number;
+	/** Zero-based April–March month index. */
+	month: number;
+}
+
 /**
  * Every recorded hour of Project effort with its worker: canonical Work
  * Periods split at IST midnights, plus historical Daily Activity Entries on
  * their recorded dates. No current team membership is required.
  *
- * With `year`, both reads are prefiltered in SQL to that financial year; the
- * returned slices are still exactly what the parsers produce, so a caller may
- * see an edge slice just outside the year from a Work Period that straddles
- * its boundary.
+ * With `year`, both reads are prefiltered in SQL to that financial year; with
+ * `scope` too, to the selected Project and month. The returned slices are
+ * still exactly what the parsers produce, so a caller may see an edge slice
+ * just outside the range from a Work Period that straddles its boundary.
  */
 async function readManhoursRecords(
 	db: DrizzleDb,
-	year?: number
+	year?: number,
+	scope?: ManhoursRecordScope
 ): Promise<ManhoursRecord[]> {
 	const records: ManhoursRecord[] = [];
-	const bounds = year === undefined ? null : financialYearBounds(year);
+	const bounds =
+		year === undefined
+			? null
+			: scope === undefined
+				? financialYearBounds(year)
+				: financialMonthBounds(year, scope.month);
 	const legacyYear =
-		year === undefined ? undefined : legacyEntriesCouldOverlapYear(year);
+		year === undefined
+			? undefined
+			: scope === undefined
+				? legacyEntriesCouldOverlapYear(year)
+				: legacyEntriesCouldOverlapMonth(year, scope.month);
+	const projectScope =
+		scope === undefined
+			? undefined
+			: eq(assignments.projectId, scope.projectId);
 
 	const periodRows = await db
 		.select({
@@ -304,12 +391,15 @@ async function readManhoursRecords(
 		.leftJoin(employees, eq(employees.id, workPeriods.employeeId))
 		.leftJoin(users, eq(users.id, workPeriods.externalUserId))
 		.where(
-			bounds === null
-				? undefined
-				: and(
-						gt(workPeriods.endMs, bounds.startMs),
-						lt(workPeriods.startMs, bounds.endMs)
-					)
+			and(
+				projectScope,
+				bounds === null
+					? undefined
+					: and(
+							gt(workPeriods.endMs, bounds.startMs),
+							lt(workPeriods.startMs, bounds.endMs)
+						)
+			)
 		)
 		.orderBy(asc(workPeriods.startMs), asc(workPeriods.id));
 
@@ -364,6 +454,7 @@ async function readManhoursRecords(
 		)
 		.where(
 			and(
+				projectScope,
 				isNotNull(assignments.projectId),
 				isNotNull(assignments.dailyEntries),
 				notInArray(assignments.dailyEntries, ['', '[]', 'null']),
@@ -408,6 +499,67 @@ export async function fetchManhoursRecords(
 	return withDb(async (connection) =>
 		readManhoursRecords(toDrizzle(connection), year)
 	);
+}
+
+/** True when the Project exists and is not marked deleted. */
+async function projectIsReportable(
+	db: DrizzleDb,
+	projectId: number
+): Promise<boolean> {
+	const rows = await db
+		.select({ project_id: projects.projectId })
+		.from(projects)
+		.where(and(eq(projects.projectId, projectId), projectIsLive))
+		.limit(1);
+	return rows.length > 0;
+}
+
+/**
+ * The contributors behind one Project month cell, grouped by worker identity
+ * across Work Periods and historical Daily Activity Entries. Names may repeat;
+ * `kind` and `id` keep people distinct. Hours stay unrounded and `total` foots
+ * to the same records as the matrix cell.
+ *
+ * Returns null when the Project does not exist or is deleted.
+ */
+export async function fetchProjectManhoursContributors(
+	year: number,
+	projectId: number,
+	month: number
+): Promise<ManhoursContributorBreakdown | null> {
+	return withDb(async (connection) => {
+		const db = toDrizzle(connection);
+		if (!(await projectIsReportable(db, projectId))) return null;
+
+		const records = await readManhoursRecords(db, year, {
+			projectId,
+			month,
+		});
+		const byWorker = new Map<string, ManhoursContributor>();
+		for (const record of records) {
+			// The SQL range is an overlap prefilter; the IST split owns the
+			// exact month, so a straddling Work Period can return both edges.
+			if (financialMonthIndex(record.date, year) !== month) continue;
+			const key = `${record.worker.kind}:${record.worker.id}`;
+			const contributor = byWorker.get(key);
+			if (contributor) {
+				contributor.hours += record.hours;
+			} else {
+				byWorker.set(key, { ...record.worker, hours: record.hours });
+			}
+		}
+
+		const contributors = [...byWorker.values()].sort(
+			(a, b) => b.hours - a.hours || a.kind.localeCompare(b.kind) || a.id - b.id
+		);
+		return {
+			contributors,
+			total: contributors.reduce(
+				(sum, contributor) => sum + contributor.hours,
+				0
+			),
+		};
+	});
 }
 
 /**

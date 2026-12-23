@@ -10,6 +10,7 @@ vi.mock('@/utils/database', () => ({
 import { parseIstLocal } from '@/lib/work-periods';
 import {
 	fetchManhoursRecords,
+	fetchProjectManhoursContributors,
 	fetchProjectManhoursReport,
 	financialMonthIndex,
 	parseFinancialYear,
@@ -397,5 +398,203 @@ describe('fetchProjectManhoursReport', () => {
 		expect(project.hours[0]).toBe(2);
 		expect(project.hours[11]).toBe(3);
 		expect(project.total).toBe(5);
+	});
+});
+
+describe('fetchProjectManhoursContributors', () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+	});
+
+	/** A live Project 10 unless `projectExists` is false. */
+	function mockScopedDatabase({
+		projectExists = true,
+		periods = [],
+		legacy = [],
+	}: {
+		projectExists?: boolean;
+		periods?: Record<string, unknown>[];
+		legacy?: Record<string, unknown>[];
+	}) {
+		mockQuery.mockImplementation((sql: string) => {
+			if (sql.includes('`work_periods`')) {
+				return Promise.resolve([
+					periods.map((values) => row(PERIOD_FIELDS, values)),
+				]);
+			}
+			if (sql.includes('`user_activity_assignments`')) {
+				return Promise.resolve([
+					legacy.map((values) => row(LEGACY_FIELDS, values)),
+				]);
+			}
+			if (sql.includes('`projects`')) {
+				return Promise.resolve([projectExists ? [[10]] : []]);
+			}
+			return Promise.resolve([[]]);
+		});
+	}
+
+	it('groups one Project month by worker identity across activities', async () => {
+		mockScopedDatabase({
+			periods: [
+				// 6.25 h for Employee 1.
+				{
+					project_id: 10,
+					employee_id: 1,
+					start_ms: ist('2026-05-04T09:00'),
+					end_ms: ist('2026-05-04T15:15'),
+					worker_employee_name: 'Asha',
+				},
+				// 2.25 h for External Team Member 51, who shares the name.
+				{
+					project_id: 10,
+					external_user_id: 51,
+					start_ms: ist('2026-05-18T10:00'),
+					end_ms: ist('2026-05-18T12:15'),
+					worker_user_name: 'Asha',
+				},
+				// A different Employee with the same display name.
+				{
+					project_id: 10,
+					employee_id: 2,
+					start_ms: ist('2026-05-20T09:00'),
+					end_ms: ist('2026-05-20T10:00'),
+					worker_employee_name: 'Asha',
+				},
+			],
+			legacy: [
+				// The same Employee's historical entry joins the same identity.
+				{
+					project_id: 10,
+					user_id: 1,
+					employee_id: 1,
+					daily_entries: JSON.stringify([{ date: '2026-05-05', hours: 0.5 }]),
+					worker_employee_name: 'Asha',
+				},
+			],
+		});
+
+		const data = await fetchProjectManhoursContributors(2026, 10, 1);
+
+		expect(data).not.toBeNull();
+		expect(data?.contributors).toEqual([
+			{ kind: 'employee', id: 1, name: 'Asha', hours: 6.75 },
+			{ kind: 'external', id: 51, name: 'Asha', hours: 2.25 },
+			{ kind: 'employee', id: 2, name: 'Asha', hours: 1 },
+		]);
+		expect(data?.total).toBe(10);
+	});
+
+	it('sums fractions before display rounding', async () => {
+		mockScopedDatabase({
+			legacy: [
+				{
+					project_id: 10,
+					user_id: 7,
+					employee_id: 7,
+					daily_entries: JSON.stringify([
+						{ date: '2026-05-01', hours: 0.005 },
+						{ date: '2026-05-02', hours: 0.005 },
+					]),
+					worker_employee_name: 'Asha',
+				},
+			],
+		});
+
+		const data = await fetchProjectManhoursContributors(2026, 10, 1);
+		const contributor = data?.contributors[0];
+
+		// Rounding each entry to two decimals first would give 0.02.
+		expect(contributor?.hours).toBeCloseTo(0.01, 12);
+		expect(data?.total).toBeCloseTo(0.01, 12);
+	});
+
+	it('keeps only slices inside the selected month', async () => {
+		mockScopedDatabase({
+			periods: [
+				// 31 May 22:00 to 1 June 02:00: the SQL overlap keeps the row,
+				// the IST split puts two hours in each month.
+				{
+					project_id: 10,
+					employee_id: 1,
+					start_ms: ist('2026-05-31T22:00'),
+					end_ms: ist('2026-06-01T02:00'),
+					worker_employee_name: 'Asha',
+				},
+			],
+			legacy: [
+				{
+					project_id: 10,
+					user_id: 1,
+					employee_id: 1,
+					daily_entries: JSON.stringify([
+						{ date: '2026-05-10', hours: 1.5 },
+						{ date: '2026-06-10', hours: 4 },
+					]),
+					worker_employee_name: 'Asha',
+				},
+			],
+		});
+
+		const may = await fetchProjectManhoursContributors(2026, 10, 1);
+		const june = await fetchProjectManhoursContributors(2026, 10, 2);
+
+		expect(may?.contributors).toEqual([
+			{ kind: 'employee', id: 1, name: 'Asha', hours: 3.5 },
+		]);
+		expect(may?.total).toBe(3.5);
+		expect(june?.contributors).toEqual([
+			{ kind: 'employee', id: 1, name: 'Asha', hours: 6 },
+		]);
+		expect(june?.total).toBe(6);
+	});
+
+	it('keeps the 1 April slice in April and the 31 March slice in March', async () => {
+		mockScopedDatabase({
+			periods: [
+				{
+					project_id: 10,
+					employee_id: 1,
+					start_ms: ist('2026-03-31T22:00'),
+					end_ms: ist('2026-04-01T02:00'),
+					worker_employee_name: 'Asha',
+				},
+			],
+		});
+
+		const april = await fetchProjectManhoursContributors(2026, 10, 0);
+		const march = await fetchProjectManhoursContributors(2025, 10, 11);
+
+		expect(april?.contributors).toEqual([
+			{ kind: 'employee', id: 1, name: 'Asha', hours: 2 },
+		]);
+		expect(april?.total).toBe(2);
+		expect(march?.contributors).toEqual([
+			{ kind: 'employee', id: 1, name: 'Asha', hours: 2 },
+		]);
+		expect(march?.total).toBe(2);
+	});
+
+	it('returns an empty breakdown for a live Project month with no records', async () => {
+		mockScopedDatabase({});
+
+		const data = await fetchProjectManhoursContributors(2026, 10, 1);
+
+		expect(data).toEqual({ contributors: [], total: 0 });
+	});
+
+	it('returns null for a missing or deleted Project and reads no hours', async () => {
+		mockScopedDatabase({ projectExists: false });
+
+		const data = await fetchProjectManhoursContributors(2026, 10, 1);
+
+		expect(data).toBeNull();
+		const statements = mockQuery.mock.calls.map(([sql]) => String(sql));
+		expect(statements.some((sql) => sql.includes('`work_periods`'))).toBe(
+			false
+		);
+		expect(
+			statements.some((sql) => sql.includes('`user_activity_assignments`'))
+		).toBe(false);
 	});
 });

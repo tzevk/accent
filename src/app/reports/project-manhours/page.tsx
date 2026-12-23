@@ -157,7 +157,14 @@ function ProjectManhoursTable({
 								</span>
 							</th>
 							{report.months.map((month, index) => (
-								<HoursCell key={month} value={row.hours[index] ?? 0} />
+								<HoursCell
+									key={month}
+									row={row}
+									year={report.year}
+									month={month}
+									index={index}
+									value={row.hours[index] ?? 0}
+								/>
 							))}
 							<td className={BODY_TOTAL}>{formatHours(rowTotal(row))}</td>
 						</tr>

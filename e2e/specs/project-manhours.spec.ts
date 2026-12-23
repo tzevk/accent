@@ -109,6 +109,93 @@ test('reports viewer reads the seeded matrix and switches financial years', asyn
 	await expect(workedCells.nth(column(seeded.months[0]))).toHaveText('1.25');
 	await expect(workedCells.nth(column(seeded.months[1]))).toHaveText('8.50');
 	await expect(workedCells.nth(column(seeded.months[2]))).toHaveText(/^[–—-]$/);
+
+	// #536: the detail request returns the same cell by worker identity, and
+	// the rendered cell opens exactly that breakdown.
+	const detailResponse = await page.request.get(
+		`/api/reports/project-manhours/contributors?year=${seeded.year}&projectId=${seeded.projects.worked.id}&month=${seeded.cell.monthIndex}`
+	);
+	expect(detailResponse.status()).toBe(200);
+	const detailBody = (await detailResponse.json()) as {
+		success: boolean;
+		data: {
+			contributors: {
+				kind: string;
+				id: number;
+				name: string;
+				hours: number;
+			}[];
+			total: number;
+		};
+	};
+	expect(detailBody.success).toBe(true);
+	expect(detailBody.data.total).toBeCloseTo(seeded.cell.hours, 6);
+	expect(detailBody.data.contributors).toHaveLength(
+		seeded.cell.contributors.length
+	);
+	const employeeDetail = detailBody.data.contributors.find(
+		(person) => person.kind === 'employee'
+	);
+	const externalDetail = detailBody.data.contributors.find(
+		(person) => person.kind === 'external'
+	);
+	if (!employeeDetail || !externalDetail) {
+		throw new Error('#536: the detail payload must name both worker kinds');
+	}
+	const seededEmployee = seeded.cell.contributors.find(
+		(person) => person.kind === 'employee'
+	);
+	const seededExternal = seeded.cell.contributors.find(
+		(person) => person.kind === 'external'
+	);
+	expect(employeeDetail.id).toBe(seededEmployee?.employeeId);
+	expect(employeeDetail.hours).toBeCloseTo(6.25, 6);
+	expect(externalDetail.id).toBe(seededExternal?.userId);
+	expect(externalDetail.name).toBe(seededExternal?.name);
+	expect(externalDetail.hours).toBeCloseTo(2.25, 6);
+	expect(employeeDetail.hours + externalDetail.hours).toBeCloseTo(8.5, 6);
+
+	const invalidDetail = await page.request.get(
+		`/api/reports/project-manhours/contributors?year=${seeded.year}&projectId=${seeded.projects.worked.id}&month=12`
+	);
+	expect(invalidDetail.status()).toBe(400);
+	const missingProject = await page.request.get(
+		`/api/reports/project-manhours/contributors?year=${seeded.year}&projectId=999999999&month=${seeded.cell.monthIndex}`
+	);
+	expect(missingProject.status()).toBe(404);
+
+	// A populated cell opens that breakdown from the keyboard, names both
+	// worker kinds, and closing returns focus to the cell that opened it.
+	const mayCell = workedCells.nth(column(seeded.months[1]));
+	const mayTrigger = mayCell.getByRole('button', { name: /8\.50/ });
+	await expect(mayTrigger).toBeVisible();
+	await mayTrigger.focus();
+	await page.keyboard.press('Enter');
+	const details = page.getByRole('dialog');
+	await expect(details).toBeVisible();
+	await expect(details).toContainText(seeded.projects.worked.name);
+	await expect(details).toContainText(seeded.cell.monthLabel);
+	for (const name of [employeeDetail.name, externalDetail.name]) {
+		await expect(details.getByText(name, { exact: true })).toBeVisible();
+	}
+	await expect(details.getByText('6.25', { exact: true })).toBeVisible();
+	await expect(details.getByText('2.25', { exact: true })).toBeVisible();
+	const detailTotalRow = details
+		.getByRole('rowheader', { name: 'Total' })
+		.locator('xpath=ancestor::tr');
+	await expect(detailTotalRow).toContainText('8.50');
+	await page.keyboard.press('Escape');
+	await expect(details).toBeHidden();
+	await expect(mayTrigger).toBeFocused();
+
+	await mayTrigger.click();
+	await expect(details).toBeVisible();
+	await details.getByRole('button', { name: 'Close', exact: true }).click();
+	await expect(details).toBeHidden();
+	await expect(mayTrigger).toBeFocused();
+
+	const emptyCell = workedCells.nth(column(seeded.months[2]));
+	await expect(emptyCell.getByRole('button')).toHaveCount(0);
 	await expect(workedCells.nth(column('Total'))).toHaveText('9.75');
 
 	await expect(
@@ -298,7 +385,9 @@ test('reports viewer reads the seeded matrix and switches financial years', asyn
 
 	// Sticky proof: labels, headers, annual totals and the totals row stay
 	// inside the scroll region while the body moves under them.
-	await page.setViewportSize({ width: 1024, height: 720 });
+	// A narrow viewport keeps the matrix wider than the scroll region even
+	// with overlay scrollbars, so the sticky geometry has a real margin.
+	await page.setViewportSize({ width: 800, height: 720 });
 	const region = page.getByRole('region', {
 		name: 'Project-wise Manhours matrix',
 	});
@@ -413,6 +502,12 @@ test('a user without a report grant is denied the page and API', async ({
 		`/api/reports/project-manhours?year=${currentFinancialYear()}`
 	);
 	expect(response.status()).toBe(403);
+	// Authorization runs before validation, so fixed well-formed identifiers
+	// are enough to prove the detail route answers 403 without a grant.
+	const detail = await page.request.get(
+		'/api/reports/project-manhours/contributors?year=2026&projectId=1&month=0'
+	);
+	expect(detail.status()).toBe(403);
 });
 
 // Actor: an anonymous API caller.
@@ -429,4 +524,9 @@ test('an anonymous report API request is unauthorized', async ({ request }) => {
 	};
 	expect(body.success).toBe(false);
 	expect(body.error ?? body.message).toBeTruthy();
+
+	const detail = await request.get(
+		'/api/reports/project-manhours/contributors?year=2026&projectId=1&month=0'
+	);
+	expect(detail.status()).toBe(401);
 });
