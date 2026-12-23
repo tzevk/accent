@@ -1746,8 +1746,8 @@ function EditUserModal({ user, vendorName, onClose, onSuccess }) {
 			} else {
 				setError(data.error || 'Failed to update user');
 			}
-		} catch {
-			setError('Failed to update user');
+		} catch (error) {
+			setError(error.message || 'Failed to update user');
 		} finally {
 			setSaving(false);
 		}

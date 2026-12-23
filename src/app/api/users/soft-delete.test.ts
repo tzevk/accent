@@ -113,6 +113,106 @@ describe('Users — soft delete', () => {
 		expect(invalidateUserCache).toHaveBeenCalledWith('1');
 	});
 
+	it('saves a vendor name when another user also has a blank email', async () => {
+		const other = { id: 2, username: 'other', email: '' };
+		mockExecute
+			.mockResolvedValueOnce([
+				[{ id: 1, account_type: 'vendor', vendor_id: 8 }],
+			])
+			.mockImplementationOnce(async (_sql: string, params: unknown[]) => [
+				params.includes(other.username) || params.includes(other.email)
+					? [other]
+					: [],
+			])
+			.mockResolvedValueOnce([{ affectedRows: 1 }])
+			.mockResolvedValueOnce([[{ id: 1, full_name: 'Sam Rao' }]]);
+
+		const response = await routePUT(
+			createRequest({
+				method: 'PUT',
+				body: {
+					id: 1,
+					username: 'sam',
+					email: '',
+					full_name: 'Sam Rao',
+					department: 'Vendor',
+					status: 'active',
+					role_id: null,
+				},
+			})
+		);
+		expect(response.status).toBe(200);
+		expect((await response.json()).data.full_name).toBe('Sam Rao');
+	});
+
+	it('route.js PUT saves a blank email as NULL without matching other empty emails', async () => {
+		mockExecute.mockImplementation((sql: string) => {
+			if (sql.includes('SELECT u.id')) return Promise.resolve([[{ id: '1' }]]);
+			if (sql.includes('SELECT id FROM users WHERE'))
+				return Promise.resolve([[{ id: '2' }]]);
+			if (sql.includes('UPDATE users SET'))
+				return Promise.resolve([{ affectedRows: 1 }]);
+			return Promise.resolve([[{ id: '1', email: null }]]);
+		});
+
+		const r = await routePUT(
+			createRequest({
+				method: 'PUT',
+				body: { id: '1', email: '', full_name: 'Acme Vendor' },
+			})
+		);
+		const json = await r.json();
+		expect(json.success).toBe(true);
+
+		const duplicateCall = mockExecute.mock.calls.find((c: MockCall) =>
+			(c[0] as string).includes('SELECT id FROM users WHERE')
+		);
+		expect(duplicateCall).toBeUndefined();
+
+		const updateCall = mockExecute.mock.calls.find((c: MockCall) =>
+			(c[0] as string).includes('UPDATE users SET')
+		);
+		expect(updateCall?.[0]).toContain('email = ?');
+		expect(updateCall?.[1]).toContain(null);
+	});
+
+	it('route.js PUT still rejects a genuine email conflict', async () => {
+		mockExecute
+			.mockResolvedValueOnce([[{ id: '1' }]])
+			.mockResolvedValueOnce([[{ id: '2' }]]);
+		const r = await routePUT(
+			createRequest({
+				method: 'PUT',
+				body: { id: '1', email: 'taken@example.com' },
+			})
+		);
+		expect(r.status).toBe(409);
+		const json = await r.json();
+		expect(json.error).toBe('Username or email already in use');
+		const [sql, params] = mockExecute.mock.calls[1];
+		expect(sql).toContain('email = ?');
+		expect(sql).toContain('id != ?');
+		expect(sql).toContain('isDelete = 0');
+		expect(params).toEqual(['taken@example.com', '1']);
+	});
+
+	it('route.js PUT still rejects a genuine username conflict', async () => {
+		mockExecute
+			.mockResolvedValueOnce([[{ id: '1' }]])
+			.mockResolvedValueOnce([[{ id: '2' }]]);
+		const r = await routePUT(
+			createRequest({
+				method: 'PUT',
+				body: { id: '1', username: 'taken' },
+			})
+		);
+		expect(r.status).toBe(409);
+		const [sql, params] = mockExecute.mock.calls[1];
+		expect(sql).toContain('username = ?');
+		expect(sql).not.toContain('email = ?');
+		expect(params).toEqual(['taken', '1']);
+	});
+
 	it('[id]/route.js DELETE uses UPDATE SET isDelete = 1', async () => {
 		mockExecute.mockImplementation((sql: string) => {
 			if (sql.includes('UPDATE users SET isDelete'))

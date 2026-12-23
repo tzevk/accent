@@ -552,11 +552,26 @@ export async function PUT(request) {
 			);
 		}
 
-		// check duplicate username/email
-		if (data.username || data.email) {
+		// check duplicate username/email; absent or blank values must not match
+		// other accounts that also have no email/username on file.
+		const duplicateUsername = data.username;
+		const duplicateEmail =
+			typeof data.email === 'string' ? data.email.trim() : data.email;
+		const duplicateConditions = [];
+		const duplicateParams = [];
+		if (duplicateUsername) {
+			duplicateConditions.push('username = ?');
+			duplicateParams.push(duplicateUsername);
+		}
+		if (duplicateEmail) {
+			duplicateConditions.push('email = ?');
+			duplicateParams.push(duplicateEmail);
+		}
+		if (duplicateConditions.length > 0) {
+			duplicateParams.push(data.id);
 			const [dups] = await db.execute(
-				'SELECT id FROM users WHERE (username = ? OR email = ?) AND id != ? AND isDelete = 0',
-				[data.username || '', data.email || '', data.id]
+				`SELECT id FROM users WHERE (${duplicateConditions.join(' OR ')}) AND id != ? AND isDelete = 0`,
+				duplicateParams
 			);
 			if (dups.length > 0) {
 				return NextResponse.json(
@@ -610,6 +625,14 @@ export async function PUT(request) {
 					} else if (k === 'role_id') {
 						fields.push(`${k} = ?`);
 						vals.push(data[k] === '' || data[k] === null ? null : data[k]);
+					} else if (k === 'email') {
+						// Clearing an email persists NULL; omitting it leaves it unchanged.
+						fields.push(`${k} = ?`);
+						vals.push(
+							typeof data[k] === 'string' && data[k].trim() === ''
+								? null
+								: data[k]
+						);
 					} else {
 						fields.push(`${k} = ?`);
 						vals.push(data[k]);
