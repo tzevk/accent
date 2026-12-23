@@ -14,21 +14,21 @@ The report families are reached by their own URLs (`/reports/attendance-report`,
 
 ## Report families
 
-| Family                | Guide                                                            | Current role                                                                                            |
-| --------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| Attendance            | [attendance-report/README.md](attendance-report/README.md)       | Month matrix of Employee Logged Hours and First/Last Punch; External Team Member hours excluded         |
-| Client balance        | [client-balance/README.md](client-balance/README.md)             | Client-level invoiced/received/issued balance plus drill-down                                           |
-| Company cost          | [company-monthly-cost/README.md](company-monthly-cost/README.md) | Employee cost, company expenditure, budgets, close, exports                                             |
-| Employee report       | [employee-report/README.md](employee-report/README.md)           | One card per roster employee with daily activity rows                                                   |
-| Employee utilization  | [employee-utilization/README.md](employee-utilization/README.md) | Utilization formula, roster, breakdown, Excel; External Team Member hours excluded                      |
-| Lead audit            | [lead-audit/README.md](lead-audit/README.md)                     | Paginated lead outcomes with verified conversion evidence                                               |
-| Leave overlaps        | [leave-overlaps/README.md](leave-overlaps/README.md)             | Client-computed overlapping leave report                                                                |
-| Manhours billing      | [manhours-billing/README.md](manhours-billing/README.md)         | Monthly client statement and Apr–Mar billing/P&L matrix; External Team Member assignment hours excluded |
-| Project activities    | [project-activities/README.md](project-activities/README.md)     | Project activity tree and Excel export; includes External Team Member effort                            |
-| Project status        | [project-status/README.md](project-status/README.md)             | Person × day hours and completed quantity for one project; includes External Team Member effort         |
-| Project-wise manhours | [project-manhours/README.md](project-manhours/README.md)         | April–March Logged Hours matrix across Projects with monthly and grand totals                           |
-| Sales register        | [sales-register/README.md](sales-register/README.md)             | Invoice outstanding balances, tax split, receipts, overdue days                                         |
-| Timesheet report      | [timesheet-report/README.md](timesheet-report/README.md)         | Employee attendance-backed timesheets or External Team Member project-hours timesheets                  |
+| Family                | Guide                                                            | Current role                                                                                                      |
+| --------------------- | ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| Attendance            | [attendance-report/README.md](attendance-report/README.md)       | Month matrix of Employee Logged Hours and First/Last Punch; External Team Member hours excluded                   |
+| Client balance        | [client-balance/README.md](client-balance/README.md)             | Client-level invoiced/received/issued balance plus drill-down                                                     |
+| Company cost          | [company-monthly-cost/README.md](company-monthly-cost/README.md) | Employee cost, company expenditure, budgets, close, exports                                                       |
+| Employee report       | [employee-report/README.md](employee-report/README.md)           | One card per roster employee with daily activity rows                                                             |
+| Employee utilization  | [employee-utilization/README.md](employee-utilization/README.md) | Utilization formula, roster, breakdown, Excel; External Team Member hours excluded                                |
+| Lead audit            | [lead-audit/README.md](lead-audit/README.md)                     | Paginated lead outcomes with verified conversion evidence                                                         |
+| Leave overlaps        | [leave-overlaps/README.md](leave-overlaps/README.md)             | Client-computed overlapping leave report                                                                          |
+| Manhours billing      | [manhours-billing/README.md](manhours-billing/README.md)         | Monthly client statement and Apr–Mar billing/P&L matrix; External Team Member assignment hours excluded           |
+| Project activities    | [project-activities/README.md](project-activities/README.md)     | Project activity tree and Excel export; includes External Team Member effort                                      |
+| Project status        | [project-status/README.md](project-status/README.md)             | Person × day hours and completed quantity for one project; includes External Team Member effort                   |
+| Project-wise manhours | [project-manhours/README.md](project-manhours/README.md)         | April–March Logged Hours matrix across Projects with search, zero-hour toggle, sorting, sticky context and totals |
+| Sales register        | [sales-register/README.md](sales-register/README.md)             | Invoice outstanding balances, tax split, receipts, overdue days                                                   |
+| Timesheet report      | [timesheet-report/README.md](timesheet-report/README.md)         | Employee attendance-backed timesheets or External Team Member project-hours timesheets                            |
 
 ## Shared boundaries
 

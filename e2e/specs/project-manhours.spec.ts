@@ -3,12 +3,13 @@ import { test, expect } from '../support/test.ts';
 import { signInThroughUi } from '../support/auth.ts';
 import {
 	currentFinancialYear,
+	formatManhours,
+	seedProjectManhoursDeniedFixture,
 	seedProjectManhoursFixture,
-	type ProjectManhoursFixture,
 	type ProjectManhoursProject,
 } from '../fixtures/project-manhours.ts';
 
-let fixture: ProjectManhoursFixture | null = null;
+let fixture: { dispose(): Promise<void> } | null = null;
 
 // The owned Next dev server compiles routes on first visit; assertions are not
 // weakened, only the surrounding wall-clock budget accommodates that compile.
@@ -66,8 +67,8 @@ test('reports viewer reads the seeded matrix and switches financial years', asyn
 	db,
 	namespace,
 }) => {
-	fixture = await seedProjectManhoursFixture(db, namespace);
-	const seeded = fixture;
+	const seeded = await seedProjectManhoursFixture(db, namespace);
+	fixture = seeded;
 	await signInThroughUi(page, seeded.login);
 	await openReportsDestination(page, 'Project-wise Manhours');
 	await expect(page).toHaveURL(/\/reports\/project-manhours\/?$/);
@@ -189,6 +190,199 @@ test('reports viewer reads the seeded matrix and switches financial years', asyn
 	await yearSelect.selectOption(String(seeded.year));
 	await expect(rowFor(table, seeded.projects.worked)).toHaveCount(1);
 	await expect(table.getByText('9.75', { exact: true }).first()).toBeVisible();
+
+	// #535: filter, sort and keep context while a deliberately busy year
+	// scrolls both ways. The busy year is separate from the exact totals above.
+	await yearSelect.selectOption(String(seeded.scroll.year));
+	const scrollTable = page
+		.getByRole('table')
+		.filter({
+			has: page.getByRole('columnheader', { name: seeded.scroll.months[0] }),
+		})
+		.first();
+	await expect(scrollTable).toBeVisible();
+
+	const search = page.getByLabel('Search Projects');
+	const zeroToggle = page.getByLabel('Show zero-hour Projects');
+	for (const project of seeded.scroll.zeroProjects) {
+		await expect(
+			scrollTable.getByText(project.name, { exact: true })
+		).toHaveCount(0);
+	}
+	await expect(
+		scrollTable.getByText(seeded.scroll.deletedProject.name, { exact: true })
+	).toHaveCount(0);
+
+	// Search by Project number, then read the filtered grand total.
+	const target = seeded.scroll.projects[6];
+	await search.fill(target.number);
+	await expect(scrollTable.locator('tbody tr')).toHaveCount(1);
+	await expect(rowFor(scrollTable, target)).toHaveCount(1);
+	await expect(
+		scrollTable.getByRole('row').last().locator('td, th').last()
+	).toHaveText(formatManhours(target.total));
+
+	// Search combines with the zero-hour toggle; deleted Projects never show.
+	await search.fill('Scroll Zero');
+	await expect(page.getByText('No Projects match your filters.')).toBeVisible();
+	await zeroToggle.check();
+	for (const project of seeded.scroll.zeroProjects) {
+		await expect(
+			scrollTable.getByRole('row').filter({ hasText: project.name })
+		).toHaveCount(1);
+	}
+	await expect(
+		scrollTable.getByText(seeded.scroll.deletedProject.name, { exact: true })
+	).toHaveCount(0);
+
+	// Clearing both filters restores that year's default selection.
+	await zeroToggle.uncheck();
+	await search.fill('');
+	await expect(scrollTable.locator('tbody tr')).toHaveCount(
+		seeded.scroll.projects.length
+	);
+
+	// Numeric sort on a month, by pointer and then keyboard.
+	const monthLabel = seeded.scroll.months[2];
+	const monthHeader = scrollTable.getByRole('columnheader', {
+		name: monthLabel,
+	});
+	const readColumn = async (label: string): Promise<number[]> => {
+		const headers = (
+			await scrollTable.getByRole('columnheader').allTextContents()
+		).map((text) => text.replace(/\s+/g, ' ').trim());
+		const index = headers.findIndex((text) => text.startsWith(label));
+		expect(index, `column ${label}`).toBeGreaterThanOrEqual(0);
+		const texts = await scrollTable.evaluate(
+			(tableElement, columnIndex) =>
+				[...tableElement.querySelectorAll('tbody tr')].map(
+					(rowElement) =>
+						rowElement.querySelectorAll('td, th')[columnIndex]?.textContent ??
+						''
+				),
+			index
+		);
+		return texts.map((text) =>
+			/^[–—-]$/.test(text.trim()) ? 0 : Number(text)
+		);
+	};
+	const assertSorted = (values: number[], direction: 'asc' | 'desc') => {
+		expect(values).toHaveLength(seeded.scroll.projects.length);
+		expect(values.some((value) => value > 0)).toBe(true);
+		for (let index = 1; index < values.length; index += 1) {
+			if (direction === 'asc') {
+				expect(values[index]).toBeGreaterThanOrEqual(values[index - 1]);
+			} else {
+				expect(values[index]).toBeLessThanOrEqual(values[index - 1]);
+			}
+		}
+	};
+
+	await monthHeader.getByRole('button', { name: monthLabel }).click();
+	await expect(monthHeader).toHaveAttribute('aria-sort', 'ascending');
+	assertSorted(await readColumn(monthLabel), 'asc');
+
+	await monthHeader.getByRole('button', { name: monthLabel }).focus();
+	await page.keyboard.press('Enter');
+	await expect(monthHeader).toHaveAttribute('aria-sort', 'descending');
+	assertSorted(await readColumn(monthLabel), 'desc');
+
+	// The annual total sorts too, and the totals row stays separate.
+	const totalHeader = scrollTable.getByRole('columnheader', { name: 'Total' });
+	await totalHeader.getByRole('button', { name: 'Total' }).click();
+	await expect(totalHeader).toHaveAttribute('aria-sort', 'ascending');
+	assertSorted(await readColumn('Total'), 'asc');
+	await expect(
+		scrollTable.getByRole('rowheader', { name: 'Total' })
+	).toHaveCount(1);
+
+	// Sticky proof: labels, headers, annual totals and the totals row stay
+	// inside the scroll region while the body moves under them.
+	await page.setViewportSize({ width: 1024, height: 720 });
+	const region = page.getByRole('region', {
+		name: 'Project-wise Manhours matrix',
+	});
+	await expect(region).toBeVisible();
+	await region.evaluate((element) => {
+		element.scrollIntoView({ block: 'center' });
+	});
+	const metrics = await region.evaluate((element) => ({
+		scrollWidth: element.scrollWidth,
+		clientWidth: element.clientWidth,
+		scrollHeight: element.scrollHeight,
+		clientHeight: element.clientHeight,
+	}));
+	expect(metrics.scrollWidth).toBeGreaterThan(metrics.clientWidth);
+	expect(metrics.scrollHeight).toBeGreaterThan(metrics.clientHeight);
+
+	const near = (actual: number | null, expected: number) => {
+		expect(actual).not.toBeNull();
+		expect(Math.abs((actual as number) - expected)).toBeLessThanOrEqual(1.5);
+	};
+
+	await region.evaluate((element) => {
+		element.scrollLeft = element.scrollWidth;
+	});
+	const horizontal = await region.evaluate((element) => {
+		const bounds = element.getBoundingClientRect();
+		const headers = [...element.querySelectorAll('thead th')];
+		const bodyRow = element.querySelector('tbody tr');
+		const rect = (target: Element | null | undefined) =>
+			target?.getBoundingClientRect() ?? null;
+		return {
+			left: bounds.left,
+			right: bounds.right,
+			projectHeaderLeft: rect(headers[0])?.left ?? null,
+			totalHeaderRight: rect(headers[headers.length - 1])?.right ?? null,
+			projectCellLeft: rect(bodyRow?.querySelector('th'))?.left ?? null,
+			totalCellRight:
+				rect(bodyRow?.querySelector('td:last-child'))?.right ?? null,
+			firstMonthRight: rect(headers[1])?.right ?? null,
+		};
+	});
+	near(horizontal.projectHeaderLeft, horizontal.left);
+	near(horizontal.projectCellLeft, horizontal.left);
+	near(horizontal.totalHeaderRight, horizontal.right);
+	near(horizontal.totalCellRight, horizontal.right);
+	expect(horizontal.firstMonthRight).not.toBeNull();
+	expect(horizontal.firstMonthRight as number).toBeLessThan(horizontal.left);
+
+	await region.evaluate((element) => {
+		element.scrollTop = element.scrollHeight;
+	});
+	const vertical = await region.evaluate((element) => {
+		const bounds = element.getBoundingClientRect();
+		const header = element.querySelector('thead th');
+		const footer = element.querySelector('tfoot td:last-child');
+		const footerLabel = element.querySelector('tfoot th');
+		const hit = (target: Element | null) => {
+			if (!target) return null;
+			const box = target.getBoundingClientRect();
+			const found = document.elementFromPoint(
+				box.left + box.width / 2,
+				box.top + box.height / 2
+			);
+			return {
+				contains: found !== null && target.contains(found),
+				text: target.textContent ?? '',
+			};
+		};
+		return {
+			top: bounds.top,
+			bottom: bounds.bottom,
+			headerTop: header?.getBoundingClientRect().top ?? null,
+			footerBottom: footer?.getBoundingClientRect().bottom ?? null,
+			headerHit: hit(header),
+			footerHit: hit(footer),
+			footerLabelHit: hit(footerLabel),
+		};
+	});
+	near(vertical.headerTop, vertical.top);
+	near(vertical.footerBottom, vertical.bottom);
+	expect(vertical.headerHit?.contains).toBe(true);
+	expect(vertical.footerHit?.contains).toBe(true);
+	expect(vertical.footerLabelHit?.contains).toBe(true);
+	expect(vertical.footerHit?.text).not.toBe('');
 });
 
 // Actor: an ordinary user with no report grant.
@@ -201,9 +395,9 @@ test('a user without a report grant is denied the page and API', async ({
 	db,
 	namespace,
 }) => {
-	fixture = await seedProjectManhoursFixture(db, namespace);
-	const seeded = fixture;
-	await signInThroughUi(page, seeded.deniedLogin);
+	const denied = await seedProjectManhoursDeniedFixture(db, namespace);
+	fixture = denied;
+	await signInThroughUi(page, denied.login);
 	await page.goto('/reports/project-manhours');
 	await expect(
 		page
@@ -216,7 +410,7 @@ test('a user without a report grant is denied the page and API', async ({
 	await expect(page.getByRole('table')).toHaveCount(0);
 
 	const response = await page.request.get(
-		`/api/reports/project-manhours?year=${seeded.year}`
+		`/api/reports/project-manhours?year=${currentFinancialYear()}`
 	);
 	expect(response.status()).toBe(403);
 });

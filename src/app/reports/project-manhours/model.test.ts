@@ -4,6 +4,8 @@ import {
 	financialYearLabel,
 	formatHours,
 	monthsForYear,
+	rowTotal,
+	selectView,
 	totals,
 	type ProjectRow,
 } from './model';
@@ -80,6 +82,98 @@ describe('formatHours', () => {
 	});
 });
 
+describe('rowTotal', () => {
+	it('adds the month values and treats missing entries as zero', () => {
+		expect(rowTotal(row(1, { 0: 1.25, 5: 2.5 }))).toBeCloseTo(3.75, 12);
+		expect(rowTotal({ ...row(2), hours: [1, Number.NaN] })).toBe(1);
+		expect(rowTotal(row(3))).toBe(0);
+	});
+});
+
+describe('selectView', () => {
+	const rows = () => [row(1, { 0: 5 }), row(2), row(3, { 0: 2, 1: 1 })];
+
+	it('hides zero-hour Projects by default and totals only visible rows', () => {
+		const view = selectView(rows());
+
+		expect(view.rows.map((entry) => entry.id)).toEqual([1, 3]);
+		expect(view.hours[0]).toBe(7);
+		expect(view.hours[1]).toBe(1);
+		expect(view.total).toBe(8);
+		expect(view.hiddenZeroHours).toBe(1);
+	});
+
+	it('reveals zero-hour Projects when the toggle is on', () => {
+		const view = selectView(rows(), { showZeroHours: true });
+
+		expect(view.rows.map((entry) => entry.id)).toEqual([1, 2, 3]);
+		expect(view.hiddenZeroHours).toBe(0);
+		expect(view.total).toBe(8);
+	});
+
+	it('searches Project name, number and client, ignoring case and space', () => {
+		expect(
+			selectView(rows(), { search: '  prj-3 ' }).rows.map((entry) => entry.id)
+		).toEqual([3]);
+		expect(
+			selectView(rows(), { search: 'CLIENT 1' }).rows.map((entry) => entry.id)
+		).toEqual([1]);
+		expect(
+			selectView(rows(), {
+				search: 'project 2',
+				showZeroHours: true,
+			}).rows.map((entry) => entry.id)
+		).toEqual([2]);
+	});
+
+	it('combines the search with the zero-hour toggle', () => {
+		const values = [
+			{ ...row(1, { 0: 4 }), name: 'Alpha worked' },
+			{ ...row(2), name: 'Alpha zero' },
+			{ ...row(3, { 0: 1 }), name: 'Beta worked' },
+		];
+
+		expect(
+			selectView(values, { search: 'alpha' }).rows.map((entry) => entry.id)
+		).toEqual([1]);
+		expect(
+			selectView(values, {
+				search: 'alpha',
+				showZeroHours: true,
+			}).rows.map((entry) => entry.id)
+		).toEqual([1, 2]);
+	});
+
+	it('sums the visible rows before rounding', () => {
+		const view = selectView([row(1, { 0: 1.004 }), row(2, { 0: 1.004 })]);
+
+		expect(view.hours[0]).toBeCloseTo(2.008, 12);
+		expect(formatHours(view.hours[0])).toBe('2.01');
+	});
+
+	it('sorts a month numerically in both directions, with empty cells as zero', () => {
+		const values = [row(1, { 0: 5 }), row(2, { 1: 1 }), row(3, { 0: 2 })];
+		const ids = (direction: 'asc' | 'desc') =>
+			selectView(values, { sort: { key: 0, direction } }).rows.map(
+				(entry) => entry.id
+			);
+
+		expect(ids('asc')).toEqual([2, 3, 1]);
+		expect(ids('desc')).toEqual([1, 3, 2]);
+	});
+
+	it('sorts the annual total without mutating the input order', () => {
+		const values = [row(1, { 0: 1 }), row(2, { 0: 3 }), row(3, { 0: 2 })];
+		const original = values.map((entry) => entry.id);
+
+		const view = selectView(values, {
+			sort: { key: 'total', direction: 'desc' },
+		});
+
+		expect(view.rows.map((entry) => entry.id)).toEqual([2, 3, 1]);
+		expect(values.map((entry) => entry.id)).toEqual(original);
+	});
+});
 describe('totals', () => {
 	it('adds every month before rounding', () => {
 		// Two rows of 1.004 each round to 1.00 per cell, but their unrounded

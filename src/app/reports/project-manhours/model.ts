@@ -68,15 +68,104 @@ export function currentYear(): number {
 	return month >= 4 ? year : year - 1;
 }
 
+/** One month's unrounded value; missing or invalid entries count as zero. */
+export function monthHours(row: ProjectRow, index: number): number {
+	const value = row.hours[index];
+	return Number.isFinite(value) ? value : 0;
+}
+
+/** The unrounded annual total, summed from the month values. */
+export function rowTotal(row: ProjectRow): number {
+	let total = 0;
+	for (let index = 0; index < FINANCIAL_YEAR_MONTHS; index += 1) {
+		total += monthHours(row, index);
+	}
+	return total;
+}
+
 /** Monthly and grand totals, summed before any rounding. */
-export function totals(rows: ProjectRow[]): { hours: number[]; total: number } {
+export function totals(rows: readonly ProjectRow[]): {
+	hours: number[];
+	total: number;
+} {
 	const hours = Array.from({ length: FINANCIAL_YEAR_MONTHS }, () => 0);
 	for (const row of rows) {
 		for (let index = 0; index < FINANCIAL_YEAR_MONTHS; index += 1) {
-			hours[index] += row.hours[index] ?? 0;
+			hours[index] += monthHours(row, index);
 		}
 	}
 	return { hours, total: hours.reduce((sum, value) => sum + value, 0) };
+}
+
+/** A month index, April first, or the annual total column. */
+export type SortKey = number | 'total';
+export type SortDirection = 'asc' | 'desc';
+
+export interface SortState {
+	key: SortKey;
+	direction: SortDirection;
+}
+
+export interface ViewOptions {
+	/** Search across Project name, number and client. */
+	search?: string;
+	/** Reveal zero-hour Projects instead of hiding them. */
+	showZeroHours?: boolean;
+	sort?: SortState | null;
+}
+
+export interface ReportView {
+	/** Visible Projects in display order. */
+	rows: ProjectRow[];
+	/** Unrounded monthly totals for those rows. */
+	hours: number[];
+	/** Unrounded grand total for those rows. */
+	total: number;
+	/** Projects matching the search before the zero-hour toggle. */
+	matched: number;
+	/** Zero-hour Projects the toggle hides from the matched set. */
+	hiddenZeroHours: number;
+}
+
+/**
+ * The visible Projects for one view of the matrix: search, zero-hour
+ * selection and numeric sort. The Excel download reuses this so the workbook
+ * keeps the screen's selection, order and totals.
+ */
+export function selectView(
+	rows: readonly ProjectRow[],
+	options: ViewOptions = {}
+): ReportView {
+	const query = (options.search ?? '').trim().toLowerCase();
+	const searched = query
+		? rows.filter((row) =>
+				[row.name, row.number, row.client].some((value) =>
+					value.toLowerCase().includes(query)
+				)
+			)
+		: [...rows];
+	const hidable = searched.filter((row) => rowTotal(row) === 0);
+	const selected = options.showZeroHours
+		? searched
+		: searched.filter((row) => rowTotal(row) !== 0);
+	const sort = options.sort;
+	const ordered = sort
+		? [...selected].sort((left, right) => {
+				const difference =
+					sort.key === 'total'
+						? rowTotal(left) - rowTotal(right)
+						: monthHours(left, sort.key) - monthHours(right, sort.key);
+				return sort.direction === 'asc' ? difference : -difference;
+			})
+		: selected;
+	const summary = totals(ordered);
+	return {
+		rows: ordered,
+		hours: summary.hours,
+		total: summary.total,
+		matched: searched.length,
+		hiddenZeroHours: options.showZeroHours ? 0 : hidable.length,
+	};
 }
 
 const EMPTY_HOURS = '—';

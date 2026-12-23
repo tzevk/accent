@@ -351,4 +351,219 @@ describe('Project-wise Manhours report', () => {
 			'Loading Project-wise Manhours'
 		);
 	});
+
+	it('keeps the matrix in a labelled, focusable scroll region', async () => {
+		renderPage();
+
+		const region = await screen.findByRole('region', {
+			name: 'Project-wise Manhours matrix',
+		});
+		expect(region).toHaveAttribute('tabindex', '0');
+	});
+
+	it('searches by Project name, number and client', async () => {
+		const user = userEvent.setup();
+		renderPage();
+		await screen.findByRole('table', { name: /Project-wise Manhours/ });
+		const search = screen.getByLabelText('Search Projects');
+
+		await user.type(search, 'beta');
+		expect(
+			screen.getByRole('rowheader', { name: /Beta Project/ })
+		).toBeInTheDocument();
+		expect(
+			screen.queryByRole('rowheader', { name: /Alpha Project/ })
+		).not.toBeInTheDocument();
+
+		await user.clear(search);
+		await user.type(search, 'PRJ-001');
+		expect(
+			screen.getByRole('rowheader', { name: /Alpha Project/ })
+		).toBeInTheDocument();
+		expect(
+			screen.queryByRole('rowheader', { name: /Beta Project/ })
+		).not.toBeInTheDocument();
+
+		await user.clear(search);
+		await user.type(search, 'Client 2');
+		expect(
+			screen.getByRole('rowheader', { name: /Beta Project/ })
+		).toBeInTheDocument();
+		expect(
+			screen.queryByRole('rowheader', { name: /Alpha Project/ })
+		).not.toBeInTheDocument();
+	});
+
+	it('combines the search with the zero-hour toggle', async () => {
+		const report = sampleReport();
+		report.rows.push({ ...row(3), name: 'Zero Active' });
+		report.rows.push({ ...row(4), name: 'Zero Completed' });
+		mocks.apiGet.mockResolvedValue({ success: true, data: report });
+		const user = userEvent.setup();
+		renderPage();
+		await screen.findByRole('table', { name: /Project-wise Manhours/ });
+		expect(screen.queryByText('Zero Active')).not.toBeInTheDocument();
+
+		await user.type(screen.getByLabelText('Search Projects'), 'zero');
+		expect(
+			await screen.findByText('No Projects match your filters.')
+		).toBeInTheDocument();
+
+		await user.click(screen.getByLabelText('Show zero-hour Projects'));
+		expect(
+			screen.getByRole('rowheader', { name: /Zero Active/ })
+		).toBeInTheDocument();
+		expect(
+			screen.getByRole('rowheader', { name: /Zero Completed/ })
+		).toBeInTheDocument();
+		expect(
+			screen.queryByRole('rowheader', { name: /Beta Project/ })
+		).not.toBeInTheDocument();
+	});
+
+	it('recalculates footer totals for the filtered rows before rounding', async () => {
+		mocks.apiGet.mockResolvedValue({
+			success: true,
+			data: {
+				year: 2026,
+				months: monthsForYear(2026),
+				rows: [
+					{ ...row(1, { 0: 1.004 }), name: 'First', number: 'AA-1' },
+					{ ...row(2, { 0: 1.004 }), name: 'Second', number: 'AA-2' },
+					{ ...row(9, { 0: 5 }), name: 'Ninth', number: 'BB-9' },
+				],
+			},
+		});
+		const user = userEvent.setup();
+		renderPage();
+		await screen.findByRole('table', { name: /Project-wise Manhours/ });
+
+		await user.type(screen.getByLabelText('Search Projects'), 'AA-');
+		const footer = screen
+			.getByRole('rowheader', { name: 'Total' })
+			.closest('tr') as HTMLElement;
+		const cells = within(footer).getAllByRole('cell');
+
+		// 1.004 + 1.004 is 2.008: each cell rounds to 1.00, the sum to 2.01.
+		expect(cells[0]).toHaveTextContent('2.01');
+		expect(cells[12]).toHaveTextContent('2.01');
+	});
+
+	it('shows each annual total from its month values', async () => {
+		mocks.apiGet.mockResolvedValue({
+			success: true,
+			data: {
+				year: 2026,
+				months: monthsForYear(2026),
+				rows: [{ ...row(1, { 0: 2 }), total: 99 }],
+			},
+		});
+		renderPage();
+		await screen.findByRole('table', { name: /Project-wise Manhours/ });
+
+		const projectRow = screen
+			.getByRole('rowheader', { name: /Project 1/ })
+			.closest('tr') as HTMLElement;
+		expect(within(projectRow).getAllByRole('cell')[12]).toHaveTextContent(
+			'2.00'
+		);
+		const footer = screen
+			.getByRole('rowheader', { name: 'Total' })
+			.closest('tr') as HTMLElement;
+		expect(within(footer).getAllByRole('cell')[12]).toHaveTextContent('2.00');
+	});
+
+	it('sorts a month numerically in both directions, with empty cells as zero', async () => {
+		mocks.apiGet.mockResolvedValue({
+			success: true,
+			data: {
+				year: 2026,
+				months: monthsForYear(2026),
+				rows: [
+					{ ...row(1, { 0: 2 }), name: 'Two' },
+					{ ...row(2, { 1: 1 }), name: 'None in April' },
+					{ ...row(3, { 0: 4 }), name: 'Four' },
+				],
+			},
+		});
+		const user = userEvent.setup();
+		renderPage();
+		const table = await screen.findByRole('table', {
+			name: /Project-wise Manhours/,
+		});
+		const april = within(table).getByRole('columnheader', { name: 'Apr 2026' });
+		const button = within(april).getByRole('button');
+
+		await user.click(button);
+		expect(april).toHaveAttribute('aria-sort', 'ascending');
+		expect(projectOrder()).toEqual(['None in April', 'Two', 'Four']);
+
+		await user.click(button);
+		expect(april).toHaveAttribute('aria-sort', 'descending');
+		expect(projectOrder()).toEqual(['Four', 'Two', 'None in April']);
+	});
+
+	it('sorts the annual total from the keyboard', async () => {
+		mocks.apiGet.mockResolvedValue({
+			success: true,
+			data: {
+				year: 2026,
+				months: monthsForYear(2026),
+				rows: [
+					{ ...row(1, { 0: 3 }), name: 'Three' },
+					{ ...row(2, { 0: 1 }), name: 'One' },
+					{ ...row(3, { 0: 2 }), name: 'Two' },
+				],
+			},
+		});
+		const user = userEvent.setup();
+		renderPage();
+		const table = await screen.findByRole('table', {
+			name: /Project-wise Manhours/,
+		});
+		const total = within(table).getByRole('columnheader', { name: 'Total' });
+		within(total).getByRole('button').focus();
+
+		await user.keyboard('{Enter}');
+		expect(total).toHaveAttribute('aria-sort', 'ascending');
+		expect(projectOrder()).toEqual(['One', 'Two', 'Three']);
+
+		await user.keyboard('{Enter}');
+		expect(total).toHaveAttribute('aria-sort', 'descending');
+		expect(projectOrder()).toEqual(['Three', 'Two', 'One']);
+	});
+
+	it('distinguishes no matches and restores the year selection when cleared', async () => {
+		const user = userEvent.setup();
+		renderPage();
+		await screen.findByRole('table', { name: /Project-wise Manhours/ });
+
+		await user.type(
+			screen.getByLabelText('Search Projects'),
+			'nothing matches'
+		);
+		expect(
+			screen.getByText('No Projects match your filters.')
+		).toBeInTheDocument();
+		expect(screen.queryByRole('table')).not.toBeInTheDocument();
+
+		await user.click(screen.getByRole('button', { name: 'Clear filters' }));
+		const table = await screen.findByRole('table', {
+			name: /Project-wise Manhours/,
+		});
+		expect(within(table).getAllByRole('rowheader')).toHaveLength(3);
+		const footer = within(table)
+			.getByRole('rowheader', { name: 'Total' })
+			.closest('tr') as HTMLElement;
+		expect(within(footer).getAllByRole('cell')[12]).toHaveTextContent('10.00');
+	});
 });
+
+function projectOrder(): string[] {
+	const table = screen.getByRole('table');
+	return within(table)
+		.getAllByRole('rowheader')
+		.map((header) => header.textContent ?? '')
+		.filter((text) => !text.startsWith('Total'))
+		.map((text) => text.replace(/\s*PRJ-\S+$/, ''));
+}

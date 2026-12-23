@@ -1,14 +1,23 @@
 /**
- * Disposable Project-wise Manhours fixtures (#534).
+ * Disposable Project-wise Manhours fixtures (#534, #535).
  *
  * One seed prepares the financial-year matrix a journey reads: an ordinary
- * viewer with `reports:read`, a second ordinary identity without any report
- * grant, one Employee worker, one External Team Member worker, and three
- * Projects. Two Work Periods on the same Project and month carry exactly
- * 6.25 Employee hours plus 2.25 External Team Member hours, so the contributor
- * detail in #536 can reconcile that cell to 8.50. A third Employee Work Period
- * in the previous month keeps the monthly and annual totals distinct.
- * Zero-hour Projects stay available to the later filter and toggle tickets.
+ * viewer with `reports:read`, one Employee worker, one External Team Member
+ * worker, and three Projects in the current year. Two Work Periods on the
+ * same Project and month carry exactly 6.25 Employee hours plus 2.25 External
+ * Team Member hours, so the contributor detail in #536 can reconcile that
+ * cell to 8.50. A third Employee Work Period in the previous month keeps the
+ * monthly and annual totals distinct. Zero-hour Projects stay available to
+ * the filter and toggle.
+ *
+ * A second, earlier year seeds many non-zero Projects plus zero-hour and
+ * soft-deleted ones. It is the reusable busy matrix for scrolling (#535) and
+ * print pagination (#538), so a journey never has to inflate the year whose
+ * exact totals it asserts.
+ *
+ * The denied journey uses `seedProjectManhoursDeniedFixture`: it creates only
+ * the unauthorized identity, because report data is database-wide and a
+ * concurrently running full seed would leak into another test's totals.
  *
  * Hours are authored here from the seed specification, never read back from
  * the report under test. The canonical `work_periods` rows are written with
@@ -54,6 +63,9 @@ const SEED_HOURS = {
 	externalMay: 2.25,
 } as const;
 
+/** Enough non-zero Projects to overflow the matrix in both directions. */
+export const SCROLL_PROJECT_COUNT = 24;
+
 export interface ProjectManhoursLogin {
 	userId: number;
 	username: string;
@@ -92,13 +104,24 @@ export interface ProjectManhoursCell {
 	contributors: readonly ProjectManhoursWorker[];
 }
 
+export interface ProjectManhoursScroll {
+	/** Financial year start year of the busy matrix. */
+	year: number;
+	months: readonly string[];
+	/** Non-zero Projects, each with one authored month value. */
+	projects: readonly ProjectManhoursProject[];
+	/** Zero-hour Projects of both statuses, revealed by the toggle. */
+	zeroProjects: readonly ProjectManhoursProject[];
+	/** Soft-deleted Project no view or API payload may include. */
+	deletedProject: ProjectManhoursProject;
+}
+
 export interface ProjectManhoursFixture {
 	namespace: string;
 	/** Financial year start year: 2026 means April 2026 to March 2027. */
 	year: number;
 	months: readonly string[];
 	login: ProjectManhoursLogin;
-	deniedLogin: ProjectManhoursLogin;
 	projects: {
 		worked: ProjectManhoursProject;
 		zeroActive: ProjectManhoursProject;
@@ -106,6 +129,14 @@ export interface ProjectManhoursFixture {
 	};
 	/** Reusable Employee 6.25 + External 2.25 = 8.50 cell for #536. */
 	cell: ProjectManhoursCell;
+	/** Busy earlier year for scrolling and print, reusable by #538. */
+	scroll: ProjectManhoursScroll;
+	dispose(): Promise<void>;
+}
+
+export interface ProjectManhoursDeniedFixture {
+	namespace: string;
+	login: ProjectManhoursLogin;
 	dispose(): Promise<void>;
 }
 
@@ -167,14 +198,7 @@ export async function seedProjectManhoursFixture(
 ): Promise<ProjectManhoursFixture> {
 	const year = options.year ?? currentFinancialYear();
 	const months = financialYearMonths(year);
-	const owned: OwnedRows = {
-		userIds: [],
-		employeeIds: [],
-		projectIds: [],
-		assignmentIds: [],
-		vendorIds: [],
-		identities: [],
-	};
+	const owned = emptyOwned();
 
 	try {
 		const viewer = await createJourneyUser(db, `${namespace}-pm-viewer`, [
@@ -182,10 +206,6 @@ export async function seedProjectManhoursFixture(
 		]);
 		owned.identities.push(viewer);
 		owned.userIds.push(viewer.userId);
-
-		const denied = await createJourneyUser(db, `${namespace}-pm-denied`, []);
-		owned.identities.push(denied);
-		owned.userIds.push(denied.userId);
 
 		const employee = await seedEmployeeWorker(db, owned, namespace);
 		const external = await seedExternalWorker(db, owned, namespace);
@@ -275,6 +295,11 @@ export async function seedProjectManhoursFixture(
 			hours: emptyHours(),
 			total: 0,
 		};
+		const scroll = await seedScrollMatrix(db, owned, {
+			namespace,
+			year: year - 2,
+			worker: employee,
+		});
 
 		let disposed = false;
 		return {
@@ -286,12 +311,8 @@ export async function seedProjectManhoursFixture(
 				username: viewer.username,
 				password: viewer.password,
 			},
-			deniedLogin: {
-				userId: denied.userId,
-				username: denied.username,
-				password: denied.password,
-			},
 			projects: { worked, zeroActive, zeroCompleted },
+			scroll,
 			cell: {
 				project: worked,
 				monthIndex: 1,
@@ -329,6 +350,50 @@ export async function seedProjectManhoursFixture(
 	}
 }
 
+/**
+ * Only the unauthorized identity. Report data is database-wide, so a second
+ * full seed running beside the matrix journey would change its totals.
+ */
+export async function seedProjectManhoursDeniedFixture(
+	db: Connection,
+	namespace: string
+): Promise<ProjectManhoursDeniedFixture> {
+	const owned = emptyOwned();
+	try {
+		const denied = await createJourneyUser(db, `${namespace}-pm-denied`, []);
+		owned.identities.push(denied);
+		owned.userIds.push(denied.userId);
+		let disposed = false;
+		return {
+			namespace,
+			login: {
+				userId: denied.userId,
+				username: denied.username,
+				password: denied.password,
+			},
+			async dispose(): Promise<void> {
+				if (disposed) return;
+				disposed = true;
+				await cleanupOwned(db, owned);
+			},
+		};
+	} catch (error) {
+		await cleanupAfterFailedSeed(db, owned, error);
+		throw error;
+	}
+}
+
+function emptyOwned(): OwnedRows {
+	return {
+		userIds: [],
+		employeeIds: [],
+		projectIds: [],
+		assignmentIds: [],
+		vendorIds: [],
+		identities: [],
+	};
+}
+
 function emptyHours(): number[] {
 	return Array.from({ length: 12 }, () => 0);
 }
@@ -342,6 +407,90 @@ export function monthDate(
 	const calendarYear = monthIndex <= 8 ? year : year + 1;
 	const calendarMonth = ((monthIndex + 3) % 12) + 1;
 	return `${calendarYear}-${String(calendarMonth).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+/** Clock time `hours` after a same-day start, for an authored Work Period. */
+function hoursAfter(start: string, hours: number): string {
+	const [hour, minute] = start.split(':').map(Number);
+	const minutes = hour * 60 + minute + Math.round(hours * 60);
+	return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+}
+
+/**
+ * The busy matrix: one authored month per non-zero Project, zero-hour
+ * Projects of both statuses, and a soft-deleted Project. Its year is separate
+ * from the exact base totals so a journey can scroll without changing them.
+ */
+async function seedScrollMatrix(
+	db: Connection,
+	owned: OwnedRows,
+	input: { namespace: string; year: number; worker: ProjectManhoursWorker }
+): Promise<ProjectManhoursScroll> {
+	const months = financialYearMonths(input.year);
+	const projects: ProjectManhoursProject[] = [];
+	for (let index = 0; index < SCROLL_PROJECT_COUNT; index += 1) {
+		const label = `Scroll ${String(index + 1).padStart(2, '0')}`;
+		const identity = await seedProjectRow(db, owned, {
+			namespace: input.namespace,
+			label,
+			status: index % 3 === 0 ? 'completed' : 'ONGOING',
+			startYear: input.year,
+		});
+		const monthIndex = 2 + (index % 10);
+		const amount = Math.round((0.5 + index * 0.25) * 100) / 100;
+		const assignment = await insertAssignment(db, owned, {
+			projectId: identity.id,
+			worker: input.worker,
+			activityName: `${input.namespace} ${label} activity`,
+			startDate: monthDate(input.year, monthIndex, 10),
+		});
+		await insertWorkPeriod(db, {
+			assignmentId: assignment,
+			employeeId: input.worker.employeeId,
+			externalUserId: null,
+			date: monthDate(input.year, monthIndex, 10),
+			start: '09:00',
+			end: hoursAfter('09:00', amount),
+			quantity: amount,
+			remarks: `${input.namespace} ${label} Work Period`,
+		});
+		await refreshProjection(db, assignment);
+		const hours = emptyHours();
+		hours[monthIndex] = amount;
+		projects.push({ ...identity, hours, total: amount });
+	}
+
+	const zeroActive = await seedProjectRow(db, owned, {
+		namespace: input.namespace,
+		label: 'Scroll Zero Active',
+		status: 'ONGOING',
+		startYear: input.year,
+	});
+	const zeroCompleted = await seedProjectRow(db, owned, {
+		namespace: input.namespace,
+		label: 'Scroll Zero Completed',
+		status: 'completed',
+		startYear: input.year,
+	});
+	const deleted = await seedProjectRow(db, owned, {
+		namespace: input.namespace,
+		label: 'Scroll Deleted',
+		status: 'ONGOING',
+		startYear: input.year,
+		deleted: true,
+	});
+
+	return {
+		year: input.year,
+		months,
+		projects,
+		zeroProjects: [zeroActive, zeroCompleted].map((project) => ({
+			...project,
+			hours: emptyHours(),
+			total: 0,
+		})),
+		deletedProject: { ...deleted, hours: emptyHours(), total: 0 },
+	};
 }
 
 async function seedEmployeeWorker(
@@ -447,6 +596,7 @@ async function seedProjectRow(
 		label: string;
 		status: string;
 		startYear: number;
+		deleted?: boolean;
 	}
 ): Promise<Omit<ProjectManhoursProject, 'hours' | 'total'>> {
 	const name = fitIdentifier(`${input.namespace} ${input.label} Project`, 255);
@@ -456,8 +606,16 @@ async function seedProjectRow(
 		`INSERT INTO projects (
         project_title, name, client_name, project_code, status, type,
         start_date, project_team, isDelete
-      ) VALUES (?, ?, ?, ?, ?, 'ONGOING', ?, '[]', 0)`,
-		[name, name, client, code, input.status, `${input.startYear}-04-01`]
+      ) VALUES (?, ?, ?, ?, ?, 'ONGOING', ?, '[]', ?)`,
+		[
+			name,
+			name,
+			client,
+			code,
+			input.status,
+			`${input.startYear}-04-01`,
+			input.deleted ? 1 : 0,
+		]
 	);
 	const projectId = Number(result.insertId);
 	if (!Number.isInteger(projectId) || projectId <= 0) {

@@ -2,7 +2,14 @@
 
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowPathIcon, XMarkIcon } from '@heroicons/react/24/outline';
+import {
+	ArrowPathIcon,
+	ChevronDownIcon,
+	ChevronUpDownIcon,
+	ChevronUpIcon,
+	MagnifyingGlassIcon,
+	XMarkIcon,
+} from '@heroicons/react/24/outline';
 import Navbar from '@/components/Navbar';
 import { useSessionRBAC } from '@/utils/client-rbac';
 import { apiGet } from '@/lib/api-client';
@@ -13,9 +20,12 @@ import {
 	currentYear,
 	financialYearLabel,
 	formatHours,
-	totals,
+	rowTotal,
+	selectView,
 	type ProjectRow,
 	type Report,
+	type SortKey,
+	type SortState,
 } from './model';
 
 /**
@@ -35,48 +45,113 @@ interface ReportResponse {
 	error?: string;
 }
 
+const HEADER_CELL =
+	'sticky top-0 border-b border-gray-200 bg-gray-50 px-3 py-2 font-semibold whitespace-nowrap print:static';
+const BODY_PROJECT =
+	'sticky left-0 z-10 border-b border-r border-gray-100 bg-white px-3 py-2 text-left font-medium text-gray-900 group-hover:bg-gray-50 print:static';
+const BODY_TOTAL =
+	'sticky right-0 z-10 border-b border-l border-gray-100 bg-white px-3 py-2 text-right font-semibold text-gray-900 tabular-nums group-hover:bg-gray-50 print:static';
+const FOOTER_CELL =
+	'sticky bottom-0 border-t border-gray-200 bg-gray-50 px-3 py-2 tabular-nums print:static';
+
+function SortControl({
+	label,
+	active,
+	direction,
+	onClick,
+}: {
+	label: string;
+	active: boolean;
+	direction: 'asc' | 'desc';
+	onClick: () => void;
+}) {
+	const Icon = !active
+		? ChevronUpDownIcon
+		: direction === 'asc'
+			? ChevronUpIcon
+			: ChevronDownIcon;
+	return (
+		<button
+			type="button"
+			onClick={onClick}
+			className="inline-flex items-center gap-1 rounded-sm hover:text-gray-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#64126D]"
+		>
+			{label}
+			<Icon className="size-3 shrink-0" aria-hidden="true" />
+		</button>
+	);
+}
+
 function ProjectManhoursTable({
 	report,
 	rows,
 	summary,
+	sort,
+	onSort,
 }: {
 	report: Report;
 	rows: ProjectRow[];
 	summary: { hours: number[]; total: number };
+	sort: SortState | null;
+	onSort: (key: SortKey) => void;
 }) {
+	const ariaSort = (key: SortKey): 'ascending' | 'descending' | 'none' =>
+		sort?.key !== key
+			? 'none'
+			: sort.direction === 'asc'
+				? 'ascending'
+				: 'descending';
+
 	return (
-		<div className="overflow-x-auto rounded-lg border border-gray-200 bg-white shadow-sm">
-			<table className="min-w-full text-sm">
+		<div
+			role="region"
+			aria-label="Project-wise Manhours matrix"
+			tabIndex={0}
+			className="max-h-[70vh] overflow-auto rounded-lg border border-gray-200 bg-white shadow-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#64126D] print:max-h-none print:overflow-visible"
+		>
+			<table className="min-w-full border-separate border-spacing-0 text-sm">
 				<caption className="sr-only">
 					Project-wise Manhours for {financialYearLabel(report.year)}
 				</caption>
-				<thead className="bg-gray-50 text-xs tracking-wide text-gray-500 uppercase">
+				<thead className="text-xs tracking-wide text-gray-500 uppercase">
 					<tr>
-						<th scope="col" className="px-3 py-2 text-left font-semibold">
+						<th scope="col" className={`${HEADER_CELL} left-0 z-30 text-left`}>
 							Project
 						</th>
-						{report.months.map((month) => (
+						{report.months.map((month, index) => (
 							<th
 								key={month}
 								scope="col"
-								className="px-3 py-2 text-right font-semibold whitespace-nowrap"
+								aria-sort={ariaSort(index)}
+								className={`${HEADER_CELL} z-20 text-right`}
 							>
-								{month}
+								<SortControl
+									label={month}
+									active={sort?.key === index}
+									direction={sort?.direction ?? 'asc'}
+									onClick={() => onSort(index)}
+								/>
 							</th>
 						))}
-						<th scope="col" className="px-3 py-2 text-right font-semibold">
-							Total
+						<th
+							scope="col"
+							aria-sort={ariaSort('total')}
+							className={`${HEADER_CELL} right-0 z-30 text-right`}
+						>
+							<SortControl
+								label="Total"
+								active={sort?.key === 'total'}
+								direction={sort?.direction ?? 'asc'}
+								onClick={() => onSort('total')}
+							/>
 						</th>
 					</tr>
 				</thead>
 				<tbody>
 					{rows.map((row) => (
-						<tr key={row.id} className="hover:bg-gray-50">
-							<th
-								scope="row"
-								className="px-3 py-2 text-left font-medium text-gray-900"
-							>
-								<span className="block">{row.name}</span>
+						<tr key={row.id} className="group">
+							<th scope="row" className={BODY_PROJECT}>
+								<span className="block max-w-[260px] truncate">{row.name}</span>
 								<span className="block text-xs font-normal text-gray-500">
 									{row.number}
 								</span>
@@ -84,26 +159,24 @@ function ProjectManhoursTable({
 							{report.months.map((month, index) => (
 								<HoursCell key={month} value={row.hours[index] ?? 0} />
 							))}
-							<td className="border-b border-gray-100 px-3 py-2 text-right font-semibold text-gray-900 tabular-nums">
-								{formatHours(row.total)}
-							</td>
+							<td className={BODY_TOTAL}>{formatHours(rowTotal(row))}</td>
 						</tr>
 					))}
 				</tbody>
-				<tfoot className="bg-gray-50 font-semibold text-gray-900">
+				<tfoot className="font-semibold text-gray-900">
 					<tr>
-						<th scope="row" className="px-3 py-2 text-left">
+						<th
+							scope="row"
+							className={`${FOOTER_CELL} left-0 z-30 border-r text-left`}
+						>
 							Total
 						</th>
 						{report.months.map((month, index) => (
-							<td
-								key={month}
-								className="border-t border-gray-200 px-3 py-2 text-right tabular-nums"
-							>
+							<td key={month} className={`${FOOTER_CELL} z-20 text-right`}>
 								{formatHours(summary.hours[index] ?? 0)}
 							</td>
 						))}
-						<td className="border-t border-gray-200 px-3 py-2 text-right tabular-nums">
+						<td className={`${FOOTER_CELL} right-0 z-30 border-l text-right`}>
 							{formatHours(summary.total)}
 						</td>
 					</tr>
@@ -143,6 +216,9 @@ export default function ProjectManhoursPage() {
 	};
 
 	const [year, setYear] = useState(() => currentYear());
+	const [search, setSearch] = useState('');
+	const [showZeroHours, setShowZeroHours] = useState(false);
+	const [sort, setSort] = useState<SortState | null>(null);
 
 	const years = useMemo(() => {
 		const latest = currentYear();
@@ -177,13 +253,24 @@ export default function ProjectManhoursPage() {
 	const isLoading =
 		reportQuery.isLoading || (reportQuery.isFetching && !reportQuery.data);
 
-	// #534 shows recorded effort only; the zero-hour toggle belongs to the
-	// filtering slice.
-	const visibleRows = useMemo(
-		() => (report?.rows ?? []).filter((row) => row.total !== 0),
-		[report]
+	const view = useMemo(
+		() => selectView(report?.rows ?? [], { search, showZeroHours, sort }),
+		[report, search, showZeroHours, sort]
 	);
-	const summary = useMemo(() => totals(visibleRows), [visibleRows]);
+	const hasFilters = search.trim() !== '' || showZeroHours;
+	const clearFilters = () => {
+		setSearch('');
+		setShowZeroHours(false);
+	};
+	const toggleSort = (key: SortKey) =>
+		setSort((current) =>
+			current?.key === key
+				? {
+						key,
+						direction: current.direction === 'asc' ? 'desc' : 'asc',
+					}
+				: { key, direction: 'asc' }
+		);
 
 	if (authLoading) {
 		return (
@@ -284,16 +371,97 @@ export default function ProjectManhoursPage() {
 						>
 							Loading Project-wise Manhours…
 						</div>
-					) : !report || visibleRows.length === 0 ? (
-						<div className="rounded-lg border border-gray-200 bg-white p-8 text-center text-sm text-gray-500">
-							No Projects with Logged Hours in this financial year.
-						</div>
 					) : (
-						<ProjectManhoursTable
-							report={report}
-							rows={visibleRows}
-							summary={summary}
-						/>
+						<>
+							{report && report.rows.length > 0 && (
+								<div className="mb-4 flex flex-wrap items-end justify-between gap-3 print:hidden">
+									<div className="flex flex-wrap items-end gap-4">
+										<div>
+											<label
+												htmlFor="project-manhours-search"
+												className="mb-1 block text-sm font-medium text-gray-700"
+											>
+												Search Projects
+											</label>
+											<div className="relative">
+												<MagnifyingGlassIcon
+													aria-hidden="true"
+													className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-gray-400"
+												/>
+												<input
+													id="project-manhours-search"
+													type="text"
+													value={search}
+													onChange={(event) => setSearch(event.target.value)}
+													placeholder="Project name, number or client"
+													className="min-h-9 w-64 rounded-md border border-gray-300 bg-white py-1.5 pr-9 pl-9 text-sm text-gray-900 focus:border-[#64126D] focus:ring-2 focus:ring-[#64126D]/30 focus:outline-none"
+												/>
+												{search && (
+													<button
+														type="button"
+														aria-label="Clear search"
+														onClick={() => setSearch('')}
+														className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-gray-400 hover:text-gray-700"
+													>
+														<XMarkIcon className="size-4" />
+													</button>
+												)}
+											</div>
+										</div>
+										<label
+											htmlFor="project-manhours-zero"
+											className="inline-flex min-h-9 items-center gap-2 text-sm font-medium text-gray-700"
+										>
+											<input
+												id="project-manhours-zero"
+												type="checkbox"
+												checked={showZeroHours}
+												onChange={(event) =>
+													setShowZeroHours(event.target.checked)
+												}
+												className="size-4 rounded border-gray-300 accent-[#64126D] focus:ring-2 focus:ring-[#64126D]/30"
+											/>
+											Show zero-hour Projects
+										</label>
+										{hasFilters && (
+											<button
+												type="button"
+												onClick={clearFilters}
+												className="min-h-9 rounded-md px-3 py-1.5 text-sm font-medium text-[#64126D] hover:bg-[#64126D]/5"
+											>
+												Clear filters
+											</button>
+										)}
+									</div>
+									<p className="text-sm text-gray-500">
+										Showing {view.rows.length} of {report.rows.length} Projects
+									</p>
+								</div>
+							)}
+							{view.rows.length === 0 ? (
+								<div className="rounded-lg border border-gray-200 bg-white p-8 text-center text-sm text-gray-500">
+									<p>
+										{search.trim()
+											? 'No Projects match your filters.'
+											: 'No Projects with Logged Hours in this financial year.'}
+									</p>
+									{view.hiddenZeroHours > 0 && (
+										<p className="mt-1 text-xs text-gray-400">
+											{view.hiddenZeroHours} zero-hour Project
+											{view.hiddenZeroHours === 1 ? ' is' : 's are'} hidden.
+										</p>
+									)}
+								</div>
+							) : (
+								<ProjectManhoursTable
+									report={report as Report}
+									rows={view.rows}
+									summary={{ hours: view.hours, total: view.total }}
+									sort={sort}
+									onSort={toggleSort}
+								/>
+							)}
+						</>
 					)}
 				</section>
 			</div>
