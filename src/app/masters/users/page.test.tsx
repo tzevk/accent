@@ -121,6 +121,38 @@ describe('user account management', () => {
 		);
 	});
 
+	it('shows the server conflict message and keeps the form open when saving fails', async () => {
+		apiPut.mockRejectedValueOnce(new Error('Username or email already in use'));
+		await renderUserMasterPage();
+		fireEvent.click(await screen.findByRole('button', { name: 'Edit User' }));
+		fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+		expect(
+			await screen.findByText('Username or email already in use')
+		).toBeInTheDocument();
+		expect(screen.getByPlaceholderText('Enter username')).toHaveValue(
+			'former.employee'
+		);
+		expect(screen.getByPlaceholderText('Enter email')).toHaveValue(
+			'login@example.com'
+		);
+		expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled();
+	});
+
+	it('falls back to a generic save error when the server message is missing', async () => {
+		apiPut.mockRejectedValueOnce(new Error());
+		await renderUserMasterPage();
+		fireEvent.click(await screen.findByRole('button', { name: 'Edit User' }));
+		fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+		expect(
+			await screen.findByText('Failed to update user')
+		).toBeInTheDocument();
+		expect(screen.getByPlaceholderText('Enter username')).toHaveValue(
+			'former.employee'
+		);
+	});
+
 	it('shows canonical linked Employee name/code when Employee list has no row and offers restore', async () => {
 		await renderUserMasterPage();
 		expect(
