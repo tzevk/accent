@@ -113,6 +113,38 @@ describe('Users — soft delete', () => {
 		expect(invalidateUserCache).toHaveBeenCalledWith('1');
 	});
 
+	it('saves a vendor name when another user also has a blank email', async () => {
+		const other = { id: 2, username: 'other', email: '' };
+		mockExecute
+			.mockResolvedValueOnce([
+				[{ id: 1, account_type: 'vendor', vendor_id: 8 }],
+			])
+			.mockImplementationOnce(async (_sql: string, params: unknown[]) => [
+				params.includes(other.username) || params.includes(other.email)
+					? [other]
+					: [],
+			])
+			.mockResolvedValueOnce([{ affectedRows: 1 }])
+			.mockResolvedValueOnce([[{ id: 1, full_name: 'Sam Rao' }]]);
+
+		const response = await routePUT(
+			createRequest({
+				method: 'PUT',
+				body: {
+					id: 1,
+					username: 'sam',
+					email: '',
+					full_name: 'Sam Rao',
+					department: 'Vendor',
+					status: 'active',
+					role_id: null,
+				},
+			})
+		);
+		expect(response.status).toBe(200);
+		expect((await response.json()).data.full_name).toBe('Sam Rao');
+	});
+
 	it('route.js PUT saves a blank email as NULL without matching other empty emails', async () => {
 		mockExecute.mockImplementation((sql: string) => {
 			if (sql.includes('SELECT u.id')) return Promise.resolve([[{ id: '1' }]]);
