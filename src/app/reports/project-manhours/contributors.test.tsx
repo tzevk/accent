@@ -124,6 +124,27 @@ describe('Project-wise Manhours contributor details', () => {
 		expect(within(empty).queryByRole('button')).not.toBeInTheDocument();
 	});
 
+	it('reloads a reopened breakdown so a corrected log is never stale', async () => {
+		const user = userEvent.setup();
+		renderMatrix([{ row: project(1) }]);
+		const trigger = screen.getByRole('button', { name: /8\.50/ });
+		await user.click(trigger);
+		await screen.findByRole('table', { name: /Contributors to/ });
+		await user.click(screen.getByRole('button', { name: 'Close' }));
+		await waitFor(() =>
+			expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+		);
+
+		mocks.apiGet.mockResolvedValue(breakdown([{ ...EMPLOYEE, hours: 1.75 }]));
+		await user.click(trigger);
+
+		const reopened = await screen.findByRole('table', {
+			name: /Contributors to/,
+		});
+		expect(within(reopened).getAllByText('1.75')).toHaveLength(2);
+		expect(within(reopened).queryByText('6.25')).not.toBeInTheDocument();
+	});
+
 	it('opens by keyboard and reconciles both worker kinds to 8.50', async () => {
 		const user = userEvent.setup();
 		renderMatrix([{ row: project(1) }]);

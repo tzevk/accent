@@ -9,7 +9,6 @@ vi.mock('@/utils/database', () => ({
 
 import { parseIstLocal } from '@/lib/work-periods';
 import {
-	fetchManhoursRecords,
 	fetchProjectManhoursContributors,
 	fetchProjectManhoursReport,
 	financialMonthIndex,
@@ -143,47 +142,9 @@ describe('resolveManhoursWorker', () => {
 	});
 });
 
-describe('fetchManhoursRecords', () => {
+describe('fetchProjectManhoursReport', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
-	});
-
-	it('splits a Work Period that crosses 1 April at IST midnight', async () => {
-		mockQuery.mockImplementation((sql: string) => {
-			if (sql.includes('`work_periods`')) {
-				return Promise.resolve([
-					[
-						row(PERIOD_FIELDS, {
-							project_id: 10,
-							employee_id: 7,
-							start_ms: ist('2026-03-31T22:00'),
-							end_ms: ist('2026-04-01T02:00'),
-							worker_employee_name: 'Asha Employee',
-						}),
-					],
-				]);
-			}
-			return Promise.resolve([[]]);
-		});
-
-		const records = await fetchManhoursRecords(2026);
-
-		// The SQL prefilter is coarse by design; the IST split still returns
-		// the 31 March slice, which the report drops as another year's.
-		expect(records).toEqual([
-			{
-				projectId: 10,
-				date: '2026-03-31',
-				hours: 2,
-				worker: { kind: 'employee', id: 7, name: 'Asha Employee' },
-			},
-			{
-				projectId: 10,
-				date: '2026-04-01',
-				hours: 2,
-				worker: { kind: 'employee', id: 7, name: 'Asha Employee' },
-			},
-		]);
 	});
 
 	it('counts canonical Work Periods and legacy entries once, split at IST midnight', async () => {
@@ -227,37 +188,16 @@ describe('fetchManhoursRecords', () => {
 					],
 				]);
 			}
-			return Promise.resolve([[]]);
+			return Promise.resolve([
+				[row(PROJECT_FIELDS, { project_id: 10, project_name: 'Alpha' })],
+			]);
 		});
 
-		const records = await fetchManhoursRecords();
+		const report = await fetchProjectManhoursReport(2026);
 
-		expect(records).toEqual([
-			{
-				projectId: 10,
-				date: '2026-04-01',
-				hours: 2,
-				worker: { kind: 'external', id: 51, name: 'Neha Vendor' },
-			},
-			{
-				projectId: 10,
-				date: '2026-04-02',
-				hours: 2,
-				worker: { kind: 'external', id: 51, name: 'Neha Vendor' },
-			},
-			{
-				projectId: 10,
-				date: '2026-04-03',
-				hours: 1.5,
-				worker: { kind: 'employee', id: 7, name: 'Asha Employee' },
-			},
-		]);
-	});
-});
-
-describe('fetchProjectManhoursReport', () => {
-	beforeEach(() => {
-		vi.clearAllMocks();
+		// Four overnight hours plus 1.5 legacy hours; the projection copy adds none.
+		expect(report.rows[0]?.hours[0]).toBe(5.5);
+		expect(report.rows[0]?.total).toBe(5.5);
 	});
 
 	it('keeps every non-deleted Project as a zero row when nothing was recorded', async () => {

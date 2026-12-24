@@ -3,6 +3,10 @@
 import { useQuery } from '@tanstack/react-query';
 import Modal from '@/components/ui/modal';
 import { apiGet } from '@/lib/api-client';
+import type {
+	ManhoursContributorBreakdown,
+	ManhoursWorkerKind,
+} from './data-source';
 import { formatHours, type ProjectRow } from './model';
 
 /**
@@ -13,29 +17,9 @@ import { formatHours, type ProjectRow } from './model';
  * behind it, so a table never holds a dialog or query per cell.
  */
 
-export type ContributorKind = 'employee' | 'external' | 'unattributed';
-
-/**
- * One person in the breakdown. Names may repeat; `kind` and `id` are the
- * identity, so two people called "Asha" stay distinct.
- */
-export interface Contributor {
-	kind: ContributorKind;
-	id: number;
-	name: string;
-	/** Unrounded Logged Hours for this person in the selected cell. */
-	hours: number;
-}
-
-export interface ContributorBreakdown {
-	contributors: Contributor[];
-	/** Unrounded sum of every contributor, equal to the selected cell. */
-	total: number;
-}
-
 export interface ContributorsResponse {
 	success?: boolean;
-	data?: ContributorBreakdown | null;
+	data?: ManhoursContributorBreakdown | null;
 	error?: string;
 }
 
@@ -51,7 +35,7 @@ export interface ContributorDetailsProps {
 	onClose: () => void;
 }
 
-const KIND_LABELS: Record<ContributorKind, string> = {
+const KIND_LABELS: Record<ManhoursWorkerKind, string> = {
 	employee: 'Employee',
 	external: 'External Team Member',
 	unattributed: 'Unattributed',
@@ -96,7 +80,9 @@ export default function ContributorDetails({
 				contributorsUrl(year, project.id, monthIndex)
 			),
 		refetchOnWindowFocus: false,
-		staleTime: 30_000,
+		// Drop the breakdown on close, so reopening a refreshed matrix never
+		// shows contributors from before a correction.
+		gcTime: 0,
 	});
 
 	const data = query.data?.data ?? null;

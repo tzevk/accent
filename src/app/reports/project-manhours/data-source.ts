@@ -342,29 +342,25 @@ interface ManhoursRecordScope {
  * Periods split at IST midnights, plus historical Daily Activity Entries on
  * their recorded dates. No current team membership is required.
  *
- * With `year`, both reads are prefiltered in SQL to that financial year; with
- * `scope` too, to the selected Project and month. The returned slices are
+ * Both reads are prefiltered in SQL to the financial year or, with `scope`, to
+ * the selected Project and month. The returned slices are
  * still exactly what the parsers produce, so a caller may see an edge slice
  * just outside the range from a Work Period that straddles its boundary.
  */
 async function readManhoursRecords(
 	db: DrizzleDb,
-	year?: number,
+	year: number,
 	scope?: ManhoursRecordScope
 ): Promise<ManhoursRecord[]> {
 	const records: ManhoursRecord[] = [];
 	const bounds =
-		year === undefined
-			? null
-			: scope === undefined
-				? financialYearBounds(year)
-				: financialMonthBounds(year, scope.month);
-	const legacyYear =
-		year === undefined
-			? undefined
-			: scope === undefined
-				? legacyEntriesCouldOverlapYear(year)
-				: legacyEntriesCouldOverlapMonth(year, scope.month);
+		scope === undefined
+			? financialYearBounds(year)
+			: financialMonthBounds(year, scope.month);
+	const legacyRange =
+		scope === undefined
+			? legacyEntriesCouldOverlapYear(year)
+			: legacyEntriesCouldOverlapMonth(year, scope.month);
 	const projectScope =
 		scope === undefined
 			? undefined
@@ -393,12 +389,8 @@ async function readManhoursRecords(
 		.where(
 			and(
 				projectScope,
-				bounds === null
-					? undefined
-					: and(
-							gt(workPeriods.endMs, bounds.startMs),
-							lt(workPeriods.startMs, bounds.endMs)
-						)
+				gt(workPeriods.endMs, bounds.startMs),
+				lt(workPeriods.startMs, bounds.endMs)
 			)
 		)
 		.orderBy(asc(workPeriods.startMs), asc(workPeriods.id));
@@ -458,7 +450,7 @@ async function readManhoursRecords(
 				isNotNull(assignments.projectId),
 				isNotNull(assignments.dailyEntries),
 				notInArray(assignments.dailyEntries, ['', '[]', 'null']),
-				legacyYear
+				legacyRange
 			)
 		)
 		.orderBy(asc(assignments.id));
@@ -487,18 +479,6 @@ async function readManhoursRecords(
 	}
 
 	return records;
-}
-
-/**
- * Every recorded hour of Project effort with its worker, optionally bounded
- * to one financial year.
- */
-export async function fetchManhoursRecords(
-	year?: number
-): Promise<ManhoursRecord[]> {
-	return withDb(async (connection) =>
-		readManhoursRecords(toDrizzle(connection), year)
-	);
 }
 
 /** True when the Project exists and is not marked deleted. */

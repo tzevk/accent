@@ -213,7 +213,7 @@ function ProjectManhoursTable({
 					{rows.map((row) => (
 						<tr key={row.id} className="group">
 							<th scope="row" className={BODY_PROJECT}>
-								<span className="block max-w-[260px] truncate print:max-w-none print:wrap-anywhere print:whitespace-normal">
+								<span className="block max-w-[120px] truncate sm:max-w-[260px] print:max-w-none print:wrap-anywhere print:whitespace-normal">
 									{row.name}
 								</span>
 								<span className="block text-xs font-normal text-gray-500">
