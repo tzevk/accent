@@ -90,7 +90,7 @@ export async function GET(request) {
 				countParams.push(startDate);
 			}
 			if (endDate) {
-				countQuery += ' AND created_at <= ?';
+				countQuery += ' AND created_at < DATE_ADD(?, INTERVAL 1 DAY)';
 				countParams.push(endDate);
 			}
 

@@ -482,11 +482,6 @@ const adminMenuGroups = [
 		icon: ChartBarIcon,
 		items: [
 			{
-				name: 'Admin Logs',
-				href: '/admin/activity-logs',
-				icon: ShieldCheckIcon,
-			},
-			{
 				name: 'Audit Logs',
 				href: '/admin/audit-logs',
 				icon: ShieldCheckIcon,
