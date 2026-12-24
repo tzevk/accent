@@ -15,7 +15,6 @@ export const RESOURCES = {
 	PROPOSALS: 'proposals',
 	DASHBOARD: 'dashboard',
 	REPORTS: 'reports',
-	WORK_LOGS: 'work_logs',
 	PROFILE: 'profile',
 	TICKETS: 'tickets',
 	FOLLOWUPS: 'followups',

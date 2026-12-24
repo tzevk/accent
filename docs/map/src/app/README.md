@@ -24,7 +24,6 @@ A route's folder can hold a full workspace or only a thin entry point into share
 | `vendors/`                                 | [Vendor maintenance](vendors/README.md)                                                                |
 | `user/`, `users/`, `profile/`              | [Self-service routes](user/README.md), [user entry](users/README.md), and [profile](profile/README.md) |
 | `signin/`, `logout/`, `gate/`              | [Sign-in](signin/README.md), [logout](logout/README.md), and [access gate](gate/README.md)             |
-| `work-logs/`                               | [Work-log route](work-logs/README.md)                                                                  |
 
 ## Boundaries and decisions
 

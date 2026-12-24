@@ -1,13 +1,13 @@
 /**
- * Disposable fixtures for the support-ticket and work-log browser journeys.
+ * Disposable fixtures for the support-ticket browser journeys.
  *
  * These helpers seed only the starting state a person cannot author through
- * the page under test: the routing department and its responsible role, an
- * existing ticket owned by someone else, and a saved work log. Every row is
- * namespaced, its primary key is returned, and cleanup deletes by those keys
- * (with a unique subject/title fallback for a test that failed before it read
- * the key). No mail is delivered; a created ticket only queues outbox rows,
- * which cleanup removes with the ticket.
+ * the page under test: the routing department and its responsible role, and an
+ * existing ticket owned by someone else. Every row is namespaced, its primary
+ * key is returned, and cleanup deletes by those keys (with a unique subject
+ * fallback for a test that failed before it read the key). No mail is
+ * delivered; a created ticket only queues outbox rows, which cleanup removes
+ * with the ticket.
  */
 import type {
 	Connection,
@@ -53,20 +53,6 @@ export interface StoredTicketCommentRow extends RowDataPacket {
 	is_internal: number | null;
 }
 
-export interface StoredWorkLogRow extends RowDataPacket {
-	id: number;
-	user_id: number;
-	log_date: string;
-	log_type: string;
-	title: string;
-	description: string | null;
-	category: string | null;
-	priority: string;
-	status: string;
-	time_spent: number | null;
-	project_id: string | null;
-}
-
 interface IdRow extends RowDataPacket {
 	id: number | string;
 }
@@ -85,17 +71,6 @@ export interface SeedSupportTicketInput {
 	status?: 'open' | 'in_progress' | 'pending_info' | 'resolved' | 'closed';
 	priority?: 'low' | 'medium' | 'high' | 'critical';
 	suffix: string;
-}
-
-export interface SeedWorkLogInput {
-	userId: number;
-	logDate: string;
-	title: string;
-	description?: string;
-	category?: string;
-	priority?: 'low' | 'medium' | 'high';
-	status?: 'pending' | 'in_progress' | 'completed' | 'blocked';
-	timeSpent?: number | null;
 }
 
 /** Read the role the identity fixture assigned, so a department can map to it. */
@@ -211,53 +186,4 @@ export async function deleteTicketDepartment(
 	await connection.execute('DELETE FROM ticket_departments WHERE id = ?', [
 		departmentId,
 	]);
-}
-
-/** Insert one already-saved work log for the owned identity. */
-export async function seedWorkLog(
-	connection: Connection,
-	input: SeedWorkLogInput
-): Promise<number> {
-	const [result] = await connection.execute<ResultSetHeader>(
-		`INSERT INTO user_work_logs (
-        user_id, log_date, log_type, title, description, category, priority,
-        status, time_spent, project_id
-      ) VALUES (?, ?, 'done', ?, ?, ?, ?, ?, ?, NULL)`,
-		[
-			input.userId,
-			input.logDate,
-			input.title,
-			input.description ?? null,
-			input.category ?? null,
-			input.priority ?? 'medium',
-			input.status ?? 'completed',
-			input.timeSpent ?? null,
-		]
-	);
-	return Number(result.insertId);
-}
-
-/** Fallback lookup for a browser-created log before its id was read back. */
-export async function findWorkLogIdsByTitle(
-	connection: Connection,
-	userId: number,
-	title: string
-): Promise<number[]> {
-	const [rows] = await connection.execute<IdRow[]>(
-		'SELECT id FROM user_work_logs WHERE user_id = ? AND title = ?',
-		[userId, title]
-	);
-	return rows.map((row) => Number(row.id));
-}
-
-export async function deleteWorkLogs(
-	connection: Connection,
-	workLogIds: number[]
-): Promise<void> {
-	if (workLogIds.length === 0) return;
-	const placeholders = workLogIds.map(() => '?').join(', ');
-	await connection.execute(
-		`DELETE FROM user_work_logs WHERE id IN (${placeholders})`,
-		workLogIds
-	);
 }

@@ -50,17 +50,17 @@ Money values are authored literals, never read back from the calculator under te
 
 ### Commercial, collaboration and administration
 
-| File                                                                      | Starting state                                                                            | Cleanup anchor                                              |
-| ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
-| [company-vendor.ts](../../../../e2e/fixtures/company-vendor.ts)           | Creator identities and authored drafts; rows are created in the browser                   | Exact namespaced name, then id, then user                   |
-| [lead-conversion.ts](../../../../e2e/fixtures/lead-conversion.ts)         | Five-grant Lead owner and one Qualified Lead with no Proposal                             | Lead id; conversions, history, proposals, Lead              |
-| [lead-work.ts](../../../../e2e/fixtures/lead-work.ts)                     | Creation identity with no Lead; work identity plus a New-stage Lead                       | Namespaced company; Lead-owned rows                         |
-| [project-workspace.ts](../../../../e2e/fixtures/project-workspace.ts)     | Company/project/team variants and a convertible Proposal                                  | Project or Proposal id, company, users                      |
-| [project-lead-policy.ts](../../../../e2e/fixtures/project-lead-policy.ts) | Snapshot of the single global policy plus actor, lead and project                         | Restores policy only when the actor owns the latest write   |
-| [collaboration.ts](../../../../e2e/fixtures/collaboration.ts)             | Two messaging users; monitored employee with today's presence/stats; one permission audit | Conversation members; user ids; audit id                    |
-| [service-workflows.ts](../../../../e2e/fixtures/service-workflows.ts)     | Ticket department/role, routed tickets, comments/outbox, work logs                        | Ticket ids with title fallback; department id; work-log ids |
-| [desk-work.ts](../../../../e2e/fixtures/desk-work.ts)                     | Task owner; ledger identity with income/expense rows and a receipt attachment             | Tasks by owner; transactions by id                          |
-| [user-administration.ts](../../../../e2e/fixtures/user-administration.ts) | Non-super-admin actor, role-less target, optional employee and editable role              | Browser-created ids, employee link, target, role, actor     |
+| File                                                                      | Starting state                                                                            | Cleanup anchor                                            |
+| ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| [company-vendor.ts](../../../../e2e/fixtures/company-vendor.ts)           | Creator identities and authored drafts; rows are created in the browser                   | Exact namespaced name, then id, then user                 |
+| [lead-conversion.ts](../../../../e2e/fixtures/lead-conversion.ts)         | Five-grant Lead owner and one Qualified Lead with no Proposal                             | Lead id; conversions, history, proposals, Lead            |
+| [lead-work.ts](../../../../e2e/fixtures/lead-work.ts)                     | Creation identity with no Lead; work identity plus a New-stage Lead                       | Namespaced company; Lead-owned rows                       |
+| [project-workspace.ts](../../../../e2e/fixtures/project-workspace.ts)     | Company/project/team variants and a convertible Proposal                                  | Project or Proposal id, company, users                    |
+| [project-lead-policy.ts](../../../../e2e/fixtures/project-lead-policy.ts) | Snapshot of the single global policy plus actor, lead and project                         | Restores policy only when the actor owns the latest write |
+| [collaboration.ts](../../../../e2e/fixtures/collaboration.ts)             | Two messaging users; monitored employee with today's presence/stats; one permission audit | Conversation members; user ids; audit id                  |
+| [service-workflows.ts](../../../../e2e/fixtures/service-workflows.ts)     | Ticket department/role, routed tickets, comments/outbox                                   | Ticket ids with title fallback; department id             |
+| [desk-work.ts](../../../../e2e/fixtures/desk-work.ts)                     | Task owner; ledger identity with income/expense rows and a receipt attachment             | Tasks by owner; transactions by id                        |
+| [user-administration.ts](../../../../e2e/fixtures/user-administration.ts) | Non-super-admin actor, role-less target, optional employee and editable role              | Browser-created ids, employee link, target, role, actor   |
 
 ## Cleanup contract
 

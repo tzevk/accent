@@ -129,7 +129,7 @@ The Lead rules are one vocabulary, one activity log, and one transaction for con
 - `payroll-roster` deliberately ignores `has_salary_profile`. Payroll runs filter Salary Type instead, so the two rosters can differ.
 - `payroll-run-roster` freezes identity and provenance only. Profile money stays mutable because slips own the month's money.
 - `payroll-company-sheet` reads Designation from `position`, never a lookalike field, and marks unsupported company abbreviations unavailable instead of guessing.
-- `role-permissions` hides the retired `messages` resource but keeps unknown stored resources visible for removal.
+- `role-permissions` hides the retired `messages` and `work_logs` resources but keeps unknown stored resources visible for removal.
 - `user-permission-editor` projects a flat grant only when an effective action changes. An unchanged nested grant must not widen flat-only access.
 - `logout` treats any response without `success: true` as failure. It never navigates after a failed revocation.
 

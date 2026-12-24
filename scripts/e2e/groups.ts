@@ -138,11 +138,8 @@ export const FULL_SUITE_GROUPS: readonly E2EGroupDefinition[] = [
 		],
 	},
 	{
-		name: 'work-logs-and-ledger',
-		specs: [
-			{ file: 'e2e/specs/work-logs.spec.ts', plannedLogins: 3 },
-			{ file: 'e2e/specs/accounts-ledger.spec.ts', plannedLogins: 1 },
-		],
+		name: 'accounts-ledger',
+		specs: [{ file: 'e2e/specs/accounts-ledger.spec.ts', plannedLogins: 1 }],
 	},
 	{
 		name: 'personal-tasks-and-utilization',

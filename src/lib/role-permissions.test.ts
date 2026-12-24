@@ -59,10 +59,11 @@ describe('getRolePermissionGroups', () => {
 		).toMatchObject({ granted: false });
 	});
 
-	it('shows unknown stored grants but hides retired Messages permissions', () => {
+	it('shows unknown stored grants but hides permissions of retired features', () => {
 		const groups = getRolePermissionGroups([
 			'legacy_module:special',
 			'messages:read',
+			'work_logs:read',
 		]);
 		const legacy = groups.find((group) => group.resource === 'legacy_module');
 
@@ -75,6 +76,7 @@ describe('getRolePermissionGroups', () => {
 			},
 		]);
 		expect(groups.some((group) => group.resource === 'messages')).toBe(false);
+		expect(groups.some((group) => group.resource === 'work_logs')).toBe(false);
 	});
 });
 
