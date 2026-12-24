@@ -7,14 +7,18 @@
  *
  *   1. Resolve the SQLEXPRESS dynamic port (SQL Browser UDP 1434) unless
  *      MSSQL_PORT is pinned — the port drifts when SQL Server restarts.
- *   2. SELECT raw punches newer than (last position - LOOKBACK_MINUTES)
- *      from this month's and last month's `DeviceLogs_M_YYYY` shards.
+ *   2. SELECT raw punches that ARRIVED (DownloadDate) after (last position -
+ *      LOOKBACK_MINUTES) from this month's and last month's
+ *      `DeviceLogs_M_YYYY` shards. The position is an arrival time, never a
+ *      punch time: devices upload evening punches the next morning, newest
+ *      batch first, so a punch-time position moves past the older batches.
  *   3. Map DeviceId → Devices.SerialNumber, skipping SmartOffice's
  *      virtual devices (Leave/Special Off/Absent/… — blank or shared
  *      '12345678' serials, never real punches).
  *   4. POST batches to the CRM webhook, which upserts into
  *      `attendance_logs` keyed by (employee_code, log_date, serial_number)
- *      — so re-pushed punches are free and passes are idempotent.
+ *      — so re-pushed punches are free and passes are idempotent. Every
+ *      office is sent; the CRM decides what to display.
  *
  * Direction: only `AttDirection` is forwarded (trimmed). It is blank on
  * every real device today, so the webhook stores NULL and the Attendance
@@ -26,8 +30,8 @@
  *   node sync.mjs            loop (default, POLL_SECONDS cadence)
  *   node sync.mjs --once     single pass (for Task Scheduler)
  *   node sync.mjs --once --dry-run   fetch + transform, print, no POST
- *   node sync.mjs --backfill-days=N  force the window to the last N days,
- *                            ignoring state.json (webhook upserts, so safe)
+ *   node sync.mjs --backfill-days=N  re-send punches that arrived in the last
+ *                            N days, ignoring state.json (webhook upserts)
  *   node sync.mjs --help     usage
  *
  * State (state.json) only advances when every batch was accepted, so a
@@ -231,7 +235,7 @@ async function connectConfig() {
 function readState() {
 	try {
 		const s = JSON.parse(fs.readFileSync(cfg.stateFile, 'utf8'));
-		if (s?.lastLogDate) return s;
+		if (s?.lastDownloadDate) return s;
 	} catch {}
 	return null;
 }
@@ -249,13 +253,15 @@ function sinceDate(state) {
 		d.setDate(d.getDate() - forcedBackfillDays);
 		return { since: d, reason: `--backfill-days=${forcedBackfillDays}` };
 	}
-	if (state?.lastLogDate) {
-		// Overlap window: re-send anything newer than position - lookback.
-		const d = new Date(`${state.lastLogDate.replace(' ', 'T')}`);
-		d.setMinutes(d.getMinutes() - cfg.lookbackMinutes);
+	if (state?.lastDownloadDate) {
+		// Overlap window: re-send anything that arrived after position -
+		// lookback. Parsed as UTC because tedious binds UTC fields as the wall
+		// clock — the inverse of fmtLocal.
+		const d = new Date(`${state.lastDownloadDate.replace(' ', 'T')}Z`);
+		d.setUTCMinutes(d.getUTCMinutes() - cfg.lookbackMinutes);
 		return {
 			since: d,
-			reason: `state ${state.lastLogDate} - ${cfg.lookbackMinutes}m lookback`,
+			reason: `state ${state.lastDownloadDate} - ${cfg.lookbackMinutes}m lookback`,
 		};
 	}
 	const d = new Date();
@@ -273,6 +279,7 @@ const VIRTUAL_SERIALS = new Set(['', '12345678']);
 
 async function fetchShards(db, shards, since) {
 	const punches = new Map(); // key: serial|logDate|userId — mirrors webhook dedupe
+	let position = null; // newest DownloadDate seen, on any device
 	for (const shard of shards) {
 		const exists = (
 			await db.request().input('name', sql.VarChar, shard)
@@ -285,16 +292,17 @@ async function fetchShards(db, shards, since) {
 				.request()
 				.input('since', sql.DateTime, since)
 				.query(
-					`SELECT l.UserId, l.LogDate, l.AttDirection, d.SerialNumber
+					`SELECT l.UserId, l.LogDate, l.DownloadDate, l.AttDirection, d.SerialNumber
 					 FROM dbo.${shard} l
 					 JOIN dbo.Devices d ON d.DeviceId = l.DeviceId
-					 WHERE l.LogDate > @since
-					 ORDER BY l.LogDate ASC`
+					 WHERE l.DownloadDate > @since`
 				)
 		).recordset;
 
 		let added = 0;
 		for (const r of rows) {
+			const arrived = fmtLocal(r.DownloadDate);
+			if (position === null || arrived > position) position = arrived;
 			const serialNumber = String(r.SerialNumber ?? '').trim();
 			if (VIRTUAL_SERIALS.has(serialNumber)) continue;
 			if (cfg.deviceSerials.size > 0 && !cfg.deviceSerials.has(serialNumber))
@@ -313,10 +321,18 @@ async function fetchShards(db, shards, since) {
 				added++;
 			}
 		}
-		log('info', `${shard}: ${added} punch(es) since ${fmtLocal(since)}`);
+		log(
+			'info',
+			`${shard}: ${added} punch(es) arrived since ${fmtLocal(since)}`
+		);
 	}
-	// Global time order keeps batch boundaries deterministic.
-	return [...punches.values()].sort((a, b) => (a.logDate < b.logDate ? -1 : 1));
+	return {
+		// Global time order keeps batch boundaries deterministic.
+		punches: [...punches.values()].sort((a, b) =>
+			a.logDate < b.logDate ? -1 : 1
+		),
+		position,
+	};
 }
 
 // ─── Push ────────────────────────────────────────────────────────────
@@ -380,7 +396,11 @@ async function runPass() {
 
 	const db = await sql.connect(await connectConfig());
 	try {
-		const punches = await fetchShards(db, shardNames(new Date()), since);
+		const { punches, position } = await fetchShards(
+			db,
+			shardNames(new Date()),
+			since
+		);
 		if (punches.length === 0) {
 			log('info', 'No new punches.');
 			return;
@@ -393,14 +413,13 @@ async function runPass() {
 
 		const { inserted, skipped } = await push(punches);
 
-		const maxLogDate = punches[punches.length - 1].logDate;
 		writeState({
-			lastLogDate: maxLogDate,
+			lastDownloadDate: position,
 			updatedAt: new Date().toISOString(),
 		});
 		log(
 			'info',
-			`Pass done: fetched=${punches.length} inserted=${inserted} skipped=${skipped} position=${maxLogDate}`
+			`Pass done: fetched=${punches.length} inserted=${inserted} skipped=${skipped} position=${position}`
 		);
 	} finally {
 		await sql.close().catch(() => {});

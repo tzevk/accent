@@ -21,10 +21,10 @@ The poller reads punches from an on-premises SQL Server, then POSTs them to the 
 Each pass:
 
 1. Resolves the SQLEXPRESS dynamic port through SQL Browser UDP 1434, unless `MSSQL_PORT` is pinned.
-2. Reads punches newer than the last position minus `LOOKBACK_MINUTES`.
+2. Reads punches whose `DownloadDate` (arrival at SmartOffice) is after the last position minus `LOOKBACK_MINUTES`.
 3. Queries this month's and last month's `DeviceLogs_M_YYYY` shards. Missing shards are skipped.
 4. Joins `Devices` and skips virtual devices with a blank or shared `12345678` serial.
-5. Applies the optional `DEVICE_SERIALS` allowlist.
+5. Applies the optional `DEVICE_SERIALS` allowlist. It is normally empty: every office is stored, and the Attendance Report filters what it shows.
 6. Sends batches to `WEBHOOK_URL` with `Authorization: Bearer WEBHOOK_SECRET`.
 
 The CRM dedupes on `(employee_code, log_date, serial_number)`, so lookback overlap is safe. The poller also dedupes its own records by serial, date, and employee code before sending.
@@ -39,7 +39,9 @@ Only `AttDirection` is forwarded. It is blank on current devices, so the webhook
 
 ## State and batching
 
-`state.json` stores `lastLogDate` and an update time. It advances only after every batch was accepted. A failed POST leaves the old position, so the next pass retries the same window. The write uses a temporary file and rename.
+`state.json` stores `lastDownloadDate`, the newest arrival time seen, and an update time. Never track punch time (`LogDate`) instead: devices upload evening punches the next morning in several batches, newest first, and a punch-time position skips the later batches. A state file without `lastDownloadDate` is treated as a first run.
+
+The position advances only after every batch was accepted. A failed POST leaves the old position, so the next pass retries the same window. The write uses a temporary file and rename.
 
 Each POST has a 30-second timeout and up to three retries with 1, 5, and 15-second waits. Batch size defaults to 400. The log records the resolved instance, database, webhook, state, log, lookback, backfill, batch, and device filter.
 
