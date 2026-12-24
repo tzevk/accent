@@ -4,15 +4,16 @@
 
 ## Files
 
-| File                                                                           | Role                                                                                                                                                            |
-| ------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [test.ts](../../../../e2e/support/test.ts)                                     | The only supported Playwright entry point. Adds worker `runtime` and `db`, per-test `namespace`, and an opt-in `salaryProfiles` fixture                         |
-| [runtime.ts](../../../../e2e/support/runtime.ts)                               | Parses the orchestrator-published `E2E_*` environment and opens an independent `mysql2` connection with `dateStrings: true`                                     |
-| [auth.ts](../../../../e2e/support/auth.ts)                                     | Fills the real `/signin` form and waits for `/admin/dashboard` or `/user/dashboard`; there is no bypass                                                         |
-| [payroll-review-journey.ts](../../../../e2e/support/payroll-review-journey.ts) | Typed company-sheet projection assertions, column lookup, frozen identity-column layout, slip document text and a payroll-write request guard                   |
-| [salary-profile-journey.ts](../../../../e2e/support/salary-profile-journey.ts) | Salary directory/editor journey mechanics, command settle barrier, stale-editor conflict, generation, dirty-navigation proof and independent state expectations |
-| [payroll-generation-journey.ts](../../../../e2e/support/payroll-generation-journey.ts) | Signed-in generation/regeneration posts, concurrent retries and readiness reads for the #510 draft journey |
-| [payroll-operations-journey.ts](../../../../e2e/support/payroll-operations-journey.ts) | Stored-slip assertions for the run/payslip journeys: authored money columns plus the complete version-1 calculation snapshot and its seeded time evidence |
+| File                                                                                   | Role                                                                                                                                                            |
+| -------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [test.ts](../../../../e2e/support/test.ts)                                             | The only supported Playwright entry point. Adds worker `runtime` and `db`, per-test `namespace`, and an opt-in `salaryProfiles` fixture                         |
+| [runtime.ts](../../../../e2e/support/runtime.ts)                                       | Parses the orchestrator-published `E2E_*` environment and opens an independent `mysql2` connection with `dateStrings: true`                                     |
+| [auth.ts](../../../../e2e/support/auth.ts)                                             | Fills the real `/signin` form and waits for `/admin/dashboard` or `/user/dashboard`; there is no bypass                                                         |
+| [pdf.ts](../../../../e2e/support/pdf.ts)                                               | Per-page text, size and horizontal text extent of a printed PDF, read with `pdfjs-dist`                                                                         |
+| [payroll-review-journey.ts](../../../../e2e/support/payroll-review-journey.ts)         | Typed company-sheet projection assertions, column lookup, frozen identity-column layout, slip document text and a payroll-write request guard                   |
+| [salary-profile-journey.ts](../../../../e2e/support/salary-profile-journey.ts)         | Salary directory/editor journey mechanics, command settle barrier, stale-editor conflict, generation, dirty-navigation proof and independent state expectations |
+| [payroll-generation-journey.ts](../../../../e2e/support/payroll-generation-journey.ts) | Signed-in generation/regeneration posts, concurrent retries and readiness reads for the #510 draft journey                                                      |
+| [payroll-operations-journey.ts](../../../../e2e/support/payroll-operations-journey.ts) | Stored-slip assertions for the run/payslip journeys: authored money columns plus the complete version-1 calculation snapshot and its seeded time evidence       |
 
 ## Base test and runtime
 

@@ -22,6 +22,7 @@ import {
 	BuildingOfficeIcon,
 	BuildingLibraryIcon,
 	TagIcon,
+	ClockIcon,
 } from '@heroicons/react/24/outline';
 import { useSessionRBAC } from '@/utils/client-rbac';
 import { Navigation2 } from '@/components/watermelon-ui/navigation-2';
@@ -168,6 +169,14 @@ const reportsMenuConfig = [
 		icon: ClipboardDocumentListIcon,
 		resource: 'reports',
 		reportField: 'project_activities', // reuse so existing grants cover the new report
+	},
+	{
+		name: 'Project-wise Manhours',
+		href: '/reports/project-manhours',
+		icon: ClockIcon,
+		// Mirrors Project Status: the same report grant opens both.
+		resource: 'reports',
+		reportField: 'project_activities',
 	},
 	{
 		name: 'Lead outcomes',
