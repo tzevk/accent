@@ -1,8 +1,9 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import {
+	ArrowDownTrayIcon,
 	ArrowPathIcon,
 	ChevronDownIcon,
 	ChevronUpDownIcon,
@@ -22,6 +23,7 @@ import {
 	formatHours,
 	rowTotal,
 	selectView,
+	viewSearchParams,
 	type ProjectRow,
 	type Report,
 	type SortKey,
@@ -193,6 +195,32 @@ function ProjectManhoursTable({
 	);
 }
 
+/** Save the server-built workbook; a failed response throws its message. */
+async function downloadWorkbook(params: URLSearchParams): Promise<void> {
+	const response = await fetch(
+		`/api/reports/project-manhours/download?${params}`,
+		{ credentials: 'include' }
+	);
+	if (!response.ok) {
+		const body = (await response.json().catch(() => null)) as {
+			error?: string;
+		} | null;
+		throw new Error(body?.error ?? `Request failed (${response.status})`);
+	}
+	const filename =
+		/filename="([^"]+)"/.exec(
+			response.headers.get('Content-Disposition') ?? ''
+		)?.[1] ?? 'Project_Manhours.xlsx';
+	const objectUrl = URL.createObjectURL(await response.blob());
+	const link = document.createElement('a');
+	link.href = objectUrl;
+	link.download = filename;
+	document.body.appendChild(link);
+	link.click();
+	link.remove();
+	setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+}
+
 function AccessDenied() {
 	return (
 		<div className="flex min-h-[300px] items-center justify-center text-center">
@@ -279,6 +307,11 @@ export default function ProjectManhoursPage() {
 				: { key, direction: 'asc' }
 		);
 
+	const download = useMutation({
+		mutationFn: () =>
+			downloadWorkbook(viewSearchParams(year, { search, showZeroHours, sort })),
+	});
+
 	if (authLoading) {
 		return (
 			<div className="min-h-[calc(100dvh-4rem)] bg-gray-50">
@@ -313,7 +346,6 @@ export default function ProjectManhoursPage() {
 						</h1>
 						<p className="mt-1 text-sm text-gray-600">
 							Logged Hours by Project for one April–March financial year.
-							Zero-hour Projects stay hidden.
 						</p>
 					</div>
 					<div className="flex flex-wrap items-center gap-3 print:hidden">
@@ -346,8 +378,28 @@ export default function ProjectManhoursPage() {
 							/>
 							Refresh
 						</button>
+						<button
+							type="button"
+							onClick={() => download.mutate()}
+							disabled={
+								download.isPending || Boolean(error) || view.rows.length === 0
+							}
+							className="inline-flex min-h-9 items-center gap-2 rounded-md border border-gray-200 bg-white px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+						>
+							<ArrowDownTrayIcon className="size-4" aria-hidden="true" />
+							{download.isPending ? 'Preparing Excel…' : 'Download Excel'}
+						</button>
 					</div>
 				</header>
+
+				{download.error && (
+					<p
+						role="alert"
+						className="mt-4 rounded-md border border-red-300 bg-red-50 px-4 py-2 text-sm wrap-anywhere text-red-700 print:hidden"
+					>
+						Couldn&apos;t download the Excel file: {download.error.message}
+					</p>
+				)}
 
 				<section className="mt-6">
 					{error ? (

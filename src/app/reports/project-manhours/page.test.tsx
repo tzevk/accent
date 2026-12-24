@@ -2,7 +2,7 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { monthsForYear, type ProjectRow, type Report } from './model';
 import type * as ModelModule from './model';
 
@@ -556,6 +556,80 @@ describe('Project-wise Manhours report', () => {
 			.getByRole('rowheader', { name: 'Total' })
 			.closest('tr') as HTMLElement;
 		expect(within(footer).getAllByRole('cell')[12]).toHaveTextContent('10.00');
+	});
+});
+
+describe('Project-wise Manhours Excel download', () => {
+	const fetchMock = vi.fn();
+
+	beforeEach(() => {
+		mocks.can.mockReturnValue(true);
+		fetchMock.mockReset();
+		vi.stubGlobal('fetch', fetchMock);
+		URL.createObjectURL = vi.fn(() => 'blob:report');
+		URL.revokeObjectURL = vi.fn();
+	});
+
+	afterEach(() => {
+		vi.unstubAllGlobals();
+		vi.restoreAllMocks();
+	});
+
+	it('downloads the current year, filters and sort under the server filename', async () => {
+		const user = userEvent.setup();
+		const saved: string[] = [];
+		vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+			this: HTMLAnchorElement
+		) {
+			saved.push(this.download);
+		});
+		fetchMock.mockResolvedValue(
+			new Response('workbook', {
+				headers: {
+					'Content-Disposition':
+						'attachment; filename="Project_Manhours_2026-27.xlsx"',
+				},
+			})
+		);
+		renderPage();
+		await screen.findByRole('table');
+
+		await user.type(screen.getByLabelText('Search Projects'), 'Beta');
+		await user.click(screen.getByLabelText('Show zero-hour Projects'));
+		await user.click(screen.getByRole('button', { name: 'May 2026' }));
+		await user.click(screen.getByRole('button', { name: 'Download Excel' }));
+
+		await waitFor(() =>
+			expect(saved).toEqual(['Project_Manhours_2026-27.xlsx'])
+		);
+		const url = new URL(String(fetchMock.mock.calls[0][0]), 'http://localhost');
+		expect(url.pathname).toBe('/api/reports/project-manhours/download');
+		expect(Object.fromEntries(url.searchParams)).toEqual({
+			year: '2026',
+			search: 'Beta',
+			zeroHours: '1',
+			sort: '1',
+			direction: 'asc',
+		});
+		expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+	});
+
+	it('shows a failed download and saves nothing', async () => {
+		const user = userEvent.setup();
+		const click = vi
+			.spyOn(HTMLAnchorElement.prototype, 'click')
+			.mockImplementation(() => {});
+		fetchMock.mockResolvedValue(
+			Response.json({ success: false, error: 'Export broke' }, { status: 500 })
+		);
+		renderPage();
+		await screen.findByRole('table');
+
+		await user.click(screen.getByRole('button', { name: 'Download Excel' }));
+
+		expect(await screen.findByRole('alert')).toHaveTextContent('Export broke');
+		expect(click).not.toHaveBeenCalled();
+		expect(screen.getByRole('table')).toBeInTheDocument();
 	});
 });
 

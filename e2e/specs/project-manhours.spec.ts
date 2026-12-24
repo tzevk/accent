@@ -1,3 +1,4 @@
+import ExcelJS from 'exceljs';
 import type { Locator, Page } from '@playwright/test';
 import { test, expect } from '../support/test.ts';
 import { signInThroughUi } from '../support/auth.ts';
@@ -383,6 +384,46 @@ test('reports viewer reads the seeded matrix and switches financial years', asyn
 		scrollTable.getByRole('rowheader', { name: 'Total' })
 	).toHaveCount(1);
 
+	// #537: the workbook repeats this selection, including off-screen rows.
+	const byTotal = [...seeded.scroll.projects].sort(
+		(left, right) => left.total - right.total
+	);
+	const downloadPromise = page.waitForEvent('download', { timeout: 60_000 });
+	await page.getByRole('button', { name: 'Download Excel' }).click();
+	const download = await downloadPromise;
+	expect(download.suggestedFilename()).toBe(
+		`Project_Manhours_${seeded.scroll.year}-${String((seeded.scroll.year + 1) % 100).padStart(2, '0')}.xlsx`
+	);
+	const workbook = new ExcelJS.Workbook();
+	await workbook.xlsx.readFile(await download.path());
+	const sheet = workbook.getWorksheet('Project-wise Manhours');
+	if (!sheet) throw new Error('#537: the workbook has no report sheet');
+	const sheetRow = (number: number) =>
+		Array.from(
+			{ length: 15 },
+			(_, index) => sheet.getRow(number).getCell(index + 1).value
+		);
+	expect(sheetRow(4)).toEqual([
+		'Project',
+		'Project number',
+		...seeded.scroll.months,
+		'Total',
+	]);
+	for (const [index, project] of byTotal.entries()) {
+		expect(sheetRow(5 + index)).toEqual([
+			project.name,
+			project.number,
+			...project.hours,
+			project.total,
+		]);
+	}
+	const sheetTotals = sheetRow(5 + byTotal.length);
+	expect(sheetTotals[0]).toBe('Total');
+	expect(sheetTotals[14]).toBeCloseTo(
+		byTotal.reduce((sum, project) => sum + project.total, 0),
+		6
+	);
+
 	// Sticky proof: labels, headers, annual totals and the totals row stay
 	// inside the scroll region while the body moves under them.
 	// A narrow viewport keeps the matrix wider than the scroll region even
@@ -508,6 +549,10 @@ test('a user without a report grant is denied the page and API', async ({
 		'/api/reports/project-manhours/contributors?year=2026&projectId=1&month=0'
 	);
 	expect(detail.status()).toBe(403);
+	const workbook = await page.request.get(
+		'/api/reports/project-manhours/download?year=2026'
+	);
+	expect(workbook.status()).toBe(403);
 });
 
 // Actor: an anonymous API caller.
@@ -529,4 +574,9 @@ test('an anonymous report API request is unauthorized', async ({ request }) => {
 		'/api/reports/project-manhours/contributors?year=2026&projectId=1&month=0'
 	);
 	expect(detail.status()).toBe(401);
+
+	const workbook = await request.get(
+		'/api/reports/project-manhours/download?year=2026'
+	);
+	expect(workbook.status()).toBe(401);
 });

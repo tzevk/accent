@@ -168,6 +168,46 @@ export function selectView(
 	};
 }
 
+/**
+ * One view as query parameters. The page sends it to the Excel download and
+ * `parseViewOptions` reads it back, so both sides share one encoding.
+ */
+export function viewSearchParams(
+	year: number,
+	options: ViewOptions
+): URLSearchParams {
+	const params = new URLSearchParams({ year: String(year) });
+	const search = (options.search ?? '').trim();
+	if (search) params.set('search', search);
+	if (options.showZeroHours) params.set('zeroHours', '1');
+	if (options.sort) {
+		params.set('sort', String(options.sort.key));
+		params.set('direction', options.sort.direction);
+	}
+	return params;
+}
+
+/** The view in a request, or null when any selection is malformed. */
+export function parseViewOptions(params: URLSearchParams): ViewOptions | null {
+	const zeroHours = params.get('zeroHours');
+	if (zeroHours !== null && zeroHours !== '0' && zeroHours !== '1') return null;
+
+	const key = params.get('sort');
+	const direction = params.get('direction');
+	let sort: SortState | null = null;
+	if (key !== null || direction !== null) {
+		if (key === null || !/^(?:total|\d|1[01])$/.test(key)) return null;
+		if (direction !== 'asc' && direction !== 'desc') return null;
+		sort = { key: key === 'total' ? 'total' : Number(key), direction };
+	}
+
+	return {
+		search: params.get('search') ?? '',
+		showZeroHours: zeroHours === '1',
+		sort,
+	};
+}
+
 const EMPTY_HOURS = '—';
 
 /** Two decimals, or a dash when there are no hours. Never rounds the source. */
