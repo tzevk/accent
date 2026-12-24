@@ -64,7 +64,11 @@ const SEED_HOURS = {
 } as const;
 
 /** Enough non-zero Projects to overflow the matrix in both directions. */
-export const SCROLL_PROJECT_COUNT = 24;
+export const SCROLL_PROJECT_COUNT = 40;
+
+/** Long-named busy Projects: search this term for a multi-page print. */
+export const LONG_NAME_TERM = 'Offshore';
+const LONG_NAME_COUNT = 32;
 
 export interface ProjectManhoursLogin {
 	userId: number;
@@ -429,7 +433,11 @@ async function seedScrollMatrix(
 	const months = financialYearMonths(input.year);
 	const projects: ProjectManhoursProject[] = [];
 	for (let index = 0; index < SCROLL_PROJECT_COUNT; index += 1) {
-		const label = `Scroll ${String(index + 1).padStart(2, '0')}`;
+		const sequence = `Scroll ${String(index + 1).padStart(2, '0')}`;
+		const label =
+			index < LONG_NAME_COUNT
+				? `${sequence} ${LONG_NAME_TERM} Process Platform Detailed Engineering and Structural Design Review`
+				: sequence;
 		const identity = await seedProjectRow(db, owned, {
 			namespace: input.namespace,
 			label,

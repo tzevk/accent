@@ -2,9 +2,11 @@ import ExcelJS from 'exceljs';
 import type { Locator, Page } from '@playwright/test';
 import { test, expect } from '../support/test.ts';
 import { signInThroughUi } from '../support/auth.ts';
+import { readPdfPages } from '../support/pdf.ts';
 import {
 	currentFinancialYear,
 	formatManhours,
+	LONG_NAME_TERM,
 	seedProjectManhoursDeniedFixture,
 	seedProjectManhoursFixture,
 	type ProjectManhoursProject,
@@ -513,6 +515,78 @@ test('reports viewer reads the seeded matrix and switches financial years', asyn
 	expect(vertical.footerHit?.contains).toBe(true);
 	expect(vertical.footerLabelHit?.contains).toBe(true);
 	expect(vertical.footerHit?.text).not.toBe('');
+
+	// #538: the printed sheet carries the filtered, sorted matrix across
+	// landscape pages, including rows and months the scroll region hides.
+	await search.fill(LONG_NAME_TERM);
+	await totalHeader.getByRole('button', { name: 'Total' }).click();
+	await expect(totalHeader).toHaveAttribute('aria-sort', 'descending');
+	await page.evaluate(() => {
+		window.print = () => {
+			document.documentElement.dataset.printRequested = 'true';
+		};
+	});
+	await page.getByRole('button', { name: 'Print', exact: true }).click();
+	await expect(page.locator('html')).toHaveAttribute(
+		'data-print-requested',
+		'true'
+	);
+	const printed = seeded.scroll.projects
+		.filter((project) => project.name.includes(LONG_NAME_TERM))
+		.sort((left, right) => right.total - left.total);
+	const pages = await readPdfPages(
+		await page.pdf({ preferCSSPageSize: true, printBackground: true })
+	);
+	expect(pages.length).toBeGreaterThan(1);
+	for (const [index, sheetPage] of pages.entries()) {
+		expect(sheetPage.width, `page ${index + 1}`).toBeGreaterThan(
+			sheetPage.height
+		);
+		expect(sheetPage.left).toBeGreaterThanOrEqual(0);
+		expect(sheetPage.right).toBeLessThanOrEqual(sheetPage.width);
+		for (const month of seeded.scroll.months) {
+			expect(sheetPage.text.replace(/\s+/g, '').toUpperCase()).toContain(
+				month.replace(' ', '').toUpperCase()
+			);
+		}
+	}
+	const printedText = pages.map((sheetPage) => sheetPage.text).join(' ');
+	expect(printedText).toContain(
+		`Financial year ${seeded.scroll.year}–${String((seeded.scroll.year + 1) % 100).padStart(2, '0')}`
+	);
+	// Every long name prints in full, once, in the sorted order.
+	const compact = (value: string) => value.replace(/\s+/g, '');
+	const compactText = compact(printedText);
+	const positions = printed.map((project) => {
+		const parts = compactText.split(compact(project.name));
+		expect(parts, project.name).toHaveLength(2);
+		expect(compactText).toContain(compact(project.number));
+		return parts[0].length;
+	});
+	expect(positions).toEqual([...positions].sort((a, b) => a - b));
+	for (const project of seeded.scroll.projects) {
+		if (printed.includes(project)) continue;
+		expect(compactText).not.toContain(compact(project.name));
+	}
+	const printedMonthTotals = seeded.scroll.months.map((_, month) =>
+		printed.reduce((sum, project) => sum + project.hours[month], 0)
+	);
+	const footerText = [
+		'Total',
+		...printedMonthTotals.map((value) =>
+			value === 0 ? '—' : formatManhours(value)
+		),
+		formatManhours(printed.reduce((sum, project) => sum + project.total, 0)),
+	].join('');
+	expect(compactText.endsWith(footerText)).toBe(true);
+	for (const control of ['Search Projects', 'Refresh', 'Download Excel']) {
+		expect(printedText).not.toContain(control);
+	}
+
+	// Printing leaves the interactive view as it was.
+	await expect(search).toHaveValue(LONG_NAME_TERM);
+	await expect(totalHeader).toHaveAttribute('aria-sort', 'descending');
+	await expect(scrollTable.locator('tbody tr')).toHaveCount(printed.length);
 });
 
 // Actor: an ordinary user with no report grant.

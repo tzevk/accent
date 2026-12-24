@@ -33,6 +33,7 @@ Compare actual Project effort across one Indian financial year. The page shows o
 ## Workarounds and traps
 
 - The API intentionally includes zero-hour Projects so the toggle can reveal them. Do not "fix" the payload by filtering on the server, and do not describe the table as showing every Project while zero rows are hidden.
+- `PRINT_STYLES` in `page.tsx` prints the selected view on A4 landscape. The fixed table layout keeps every column on the sheet, `thead` repeats on each page, and `tfoot` prints once as the last row so a grand total never reads as a page total.
 - The scroll region is the sticky ancestor: header cells stick to the top, the Project and annual-total columns to the sides, and the totals row to the bottom. Sticky cells need opaque backgrounds and print resets, or scrolled values show through.
 - `totals` reads `hours`, not `row.total`, so a stale annual total cannot change the footer. Keep both values unrounded in the payload.
 - `currentYear` uses the shared IST helper from `src/lib/work-periods.ts`. A UTC-based year or month would be wrong for the last 5.5 hours of 31 March.

@@ -633,6 +633,41 @@ describe('Project-wise Manhours Excel download', () => {
 	});
 });
 
+describe('Project-wise Manhours print', () => {
+	it('prints the selected year and search without changing the view', async () => {
+		mocks.can.mockReturnValue(true);
+		const print = vi.fn();
+		vi.stubGlobal('print', print);
+		const user = userEvent.setup();
+		renderPage();
+		await screen.findByRole('table');
+		await user.type(screen.getByLabelText('Search Projects'), 'Beta');
+
+		await user.click(screen.getByRole('button', { name: 'Print' }));
+
+		expect(print).toHaveBeenCalledOnce();
+		expect(
+			screen.getByText('Financial year 2026–27 · Search: Beta')
+		).toBeInTheDocument();
+		expect(screen.getByLabelText('Search Projects')).toHaveValue('Beta');
+		expect(projectOrder()).toEqual(['Beta Project']);
+		vi.unstubAllGlobals();
+	});
+
+	it('offers no print or download for an empty selection', async () => {
+		mocks.can.mockReturnValue(true);
+		const user = userEvent.setup();
+		renderPage();
+		await screen.findByRole('table');
+		await user.type(screen.getByLabelText('Search Projects'), 'no match');
+
+		expect(screen.getByRole('button', { name: 'Print' })).toBeDisabled();
+		expect(
+			screen.getByRole('button', { name: 'Download Excel' })
+		).toBeDisabled();
+	});
+});
+
 function projectOrder(): string[] {
 	const table = screen.getByRole('table');
 	return within(table)

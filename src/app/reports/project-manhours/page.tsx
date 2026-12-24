@@ -9,6 +9,7 @@ import {
 	ChevronUpDownIcon,
 	ChevronUpIcon,
 	MagnifyingGlassIcon,
+	PrinterIcon,
 	XMarkIcon,
 } from '@heroicons/react/24/outline';
 import Navbar from '@/components/Navbar';
@@ -55,6 +56,65 @@ const BODY_TOTAL =
 	'sticky right-0 z-10 border-b border-l border-gray-100 bg-white px-3 py-2 text-right font-semibold text-gray-900 tabular-nums group-hover:bg-gray-50 print:static';
 const FOOTER_CELL =
 	'sticky bottom-0 border-t border-gray-200 bg-gray-50 px-3 py-2 tabular-nums print:static';
+
+/**
+ * A4 landscape print of the whole filtered matrix. A fixed layout keeps all
+ * fourteen columns on the sheet and wraps long Project names. The browser
+ * repeats `thead` on each page; the totals row is a plain last row, because a
+ * repeated grand total would read as a page total.
+ */
+const PRINT_STYLES = `
+@media print {
+	@page {
+		size: A4 landscape;
+		margin: 8mm;
+	}
+	.project-manhours-page nav,
+	[data-slot='sidebar'] {
+		display: none !important;
+	}
+	.content-with-sidebar,
+	.project-manhours-content {
+		padding: 0 !important;
+	}
+	.project-manhours-content {
+		max-width: none !important;
+	}
+	.project-manhours-page h1 {
+		font-size: 14pt;
+	}
+	.project-manhours-table {
+		table-layout: fixed;
+		width: 100%;
+		font-size: 7.5pt;
+	}
+	.project-manhours-table thead {
+		display: table-header-group;
+		font-size: 7pt;
+	}
+	.project-manhours-table tfoot {
+		display: table-row-group;
+	}
+	.project-manhours-table tr {
+		break-inside: avoid;
+	}
+	.project-manhours-table th,
+	.project-manhours-table td,
+	.project-manhours-table td > button {
+		position: static !important;
+		padding: 2px 3px !important;
+	}
+	.project-manhours-table td:has(> button) {
+		padding: 0 !important;
+	}
+	.project-manhours-table th:first-child {
+		width: 22%;
+	}
+	.project-manhours-table svg {
+		display: none;
+	}
+}
+`;
 
 function SortControl({
 	label,
@@ -111,7 +171,7 @@ function ProjectManhoursTable({
 			tabIndex={0}
 			className="max-h-[70vh] overflow-auto rounded-lg border border-gray-200 bg-white shadow-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#64126D] print:max-h-none print:overflow-visible"
 		>
-			<table className="min-w-full border-separate border-spacing-0 text-sm">
+			<table className="project-manhours-table min-w-full border-separate border-spacing-0 text-sm">
 				<caption className="sr-only">
 					Project-wise Manhours for {financialYearLabel(report.year)}
 				</caption>
@@ -153,7 +213,9 @@ function ProjectManhoursTable({
 					{rows.map((row) => (
 						<tr key={row.id} className="group">
 							<th scope="row" className={BODY_PROJECT}>
-								<span className="block max-w-[260px] truncate">{row.name}</span>
+								<span className="block max-w-[260px] truncate print:max-w-none print:wrap-anywhere print:whitespace-normal">
+									{row.name}
+								</span>
 								<span className="block text-xs font-normal text-gray-500">
 									{row.number}
 								</span>
@@ -336,16 +398,21 @@ export default function ProjectManhoursPage() {
 	}
 
 	return (
-		<div className="min-h-[calc(100dvh-4rem)] bg-gray-50 print:bg-white">
+		<div className="project-manhours-page min-h-[calc(100dvh-4rem)] bg-gray-50 print:bg-white">
+			<style>{PRINT_STYLES}</style>
 			<Navbar />
-			<div className="mx-auto w-full max-w-[1600px] px-4 pt-6 pb-8 sm:px-6 lg:px-8 xl:px-12 2xl:px-16">
+			<div className="project-manhours-content mx-auto w-full max-w-[1600px] px-4 pt-6 pb-8 sm:px-6 lg:px-8 xl:px-12 2xl:px-16">
 				<header className="flex flex-wrap items-end justify-between gap-4">
 					<div>
 						<h1 className="text-3xl font-bold text-gray-900 xl:text-4xl">
 							Project-wise Manhours
 						</h1>
-						<p className="mt-1 text-sm text-gray-600">
+						<p className="mt-1 text-sm text-gray-600 print:hidden">
 							Logged Hours by Project for one April–March financial year.
+						</p>
+						<p className="hidden text-sm text-gray-600 print:block">
+							Financial year {financialYearLabel(year)}
+							{search.trim() && ` · Search: ${search.trim()}`}
 						</p>
 					</div>
 					<div className="flex flex-wrap items-center gap-3 print:hidden">
@@ -388,6 +455,15 @@ export default function ProjectManhoursPage() {
 						>
 							<ArrowDownTrayIcon className="size-4" aria-hidden="true" />
 							{download.isPending ? 'Preparing Excel…' : 'Download Excel'}
+						</button>
+						<button
+							type="button"
+							onClick={() => window.print()}
+							disabled={Boolean(error) || view.rows.length === 0}
+							className="inline-flex min-h-9 items-center gap-2 rounded-md border border-gray-200 bg-white px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+						>
+							<PrinterIcon className="size-4" aria-hidden="true" />
+							Print
 						</button>
 					</div>
 				</header>
