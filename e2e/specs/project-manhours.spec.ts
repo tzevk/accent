@@ -69,7 +69,7 @@ test('reports viewer reads the seeded matrix and switches financial years', asyn
 	page,
 	db,
 	namespace,
-}) => {
+}, testInfo) => {
 	const seeded = await seedProjectManhoursFixture(db, namespace);
 	fixture = seeded;
 	await signInThroughUi(page, seeded.login);
@@ -534,9 +534,15 @@ test('reports viewer reads the seeded matrix and switches financial years', asyn
 	const printed = seeded.scroll.projects
 		.filter((project) => project.name.includes(LONG_NAME_TERM))
 		.sort((left, right) => right.total - left.total);
-	const pages = await readPdfPages(
-		await page.pdf({ preferCSSPageSize: true, printBackground: true })
-	);
+	const pdf = await page.pdf({
+		preferCSSPageSize: true,
+		printBackground: true,
+	});
+	await testInfo.attach('project-manhours.pdf', {
+		body: pdf,
+		contentType: 'application/pdf',
+	});
+	const pages = await readPdfPages(pdf);
 	expect(pages.length).toBeGreaterThan(1);
 	for (const [index, sheetPage] of pages.entries()) {
 		expect(sheetPage.width, `page ${index + 1}`).toBeGreaterThan(

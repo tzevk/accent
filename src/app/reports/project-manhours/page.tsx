@@ -92,6 +92,10 @@ const PRINT_STYLES = `
 		display: table-header-group;
 		font-size: 7pt;
 	}
+	/* Chromium leaves button boxes out of repeated headers; print bare text. */
+	.project-manhours-table thead button {
+		display: contents;
+	}
 	.project-manhours-table tfoot {
 		display: table-row-group;
 	}
