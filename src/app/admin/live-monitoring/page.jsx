@@ -443,9 +443,7 @@ export default function LiveMonitoringPage() {
 										<button
 											onClick={(e) => {
 												e.stopPropagation();
-												router.push(
-													`/admin/activity-logs?user_id=${user.user_id}`
-												);
+												router.push(`/users/${user.user_id}/activity`);
 											}}
 											className="px-3 py-1.5 bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-medium rounded-md transition-colors"
 										>

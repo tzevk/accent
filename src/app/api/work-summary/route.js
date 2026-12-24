@@ -94,6 +94,18 @@ export async function GET(request) {
 				(sum, day) => sum + (day.activities_completed || 0),
 				0
 			),
+			totalPages: summary.reduce(
+				(sum, day) => sum + (day.pages_viewed || 0),
+				0
+			),
+			// The column is DECIMAL, which mysql2 returns as a string.
+			avgProductivity:
+				summary.length > 0
+					? summary.reduce(
+							(sum, day) => sum + Number(day.productivity_score || 0),
+							0
+						) / summary.length
+					: 0,
 			totalResourcesCreated: summary.reduce(
 				(sum, day) => sum + (day.resources_created || 0),
 				0

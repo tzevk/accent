@@ -22,3 +22,10 @@ every salary API authorizes its own read/update/delete request. An
 `employees:read`-only identity still sees no salary summary and cannot open the
 workspace, and a super admin bypass remains. No path-header or proxy redesign
 was needed.
+
+## Update: audit log readers
+
+The audit log lives at `/admin/audit-logs`, so the admin shell also renders for
+an identity holding `admin_audit_logs:read`. The boundary is unchanged:
+`GET /api/audit-logs` authorizes each request and returns only the sources that
+the reader's permissions allow. `users:read` alone does not open the shell.

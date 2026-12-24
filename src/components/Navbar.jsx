@@ -482,9 +482,12 @@ const adminMenuGroups = [
 		icon: ChartBarIcon,
 		items: [
 			{
-				name: 'Admin Logs',
-				href: '/admin/activity-logs',
+				name: 'Audit Logs',
+				href: '/admin/audit-logs',
 				icon: ShieldCheckIcon,
+				resource: 'users',
+				// The admin shell admits this grant on its own.
+				standaloneResource: 'admin_audit_logs',
 			},
 			{ name: 'All Todos', href: '/admin/todos', icon: ShieldCheckIcon },
 			{
@@ -549,25 +552,30 @@ export default function Navbar() {
 		return can(RESOURCES.ADMIN, PERMISSIONS.READ) || can('admin', 'read');
 	}, [user, userLoading, can, RESOURCES, PERMISSIONS]);
 
-	// Group items without a resource always show; an item naming one shows only
-	// for a holder, and a group left with no items is dropped from the menu.
-	// Payroll no longer lives here, so Admin is broad-controls only; a
-	// payroll-only session reaches Payroll through HR instead.
+	// Broad Admin controls gate the existing groups and their resource-free
+	// items; an item with a `standaloneResource` (Audit Logs) also shows to a
+	// holder of that resource without them. A group left with no items is
+	// dropped, so a payroll-only session reaches Payroll through HR instead.
 	const adminMenuGroupsToShow = useMemo(() => {
 		if (user?.is_super_admin) return adminMenuGroups;
-		if (!showBroadAdminControls) return [];
 		return adminMenuGroups
 			.map((group) => ({
 				...group,
-				items: group.items.filter(
-					(item) => !item.resource || can(item.resource, PERMISSIONS.READ)
-				),
+				items: group.items.filter((item) => {
+					if (
+						item.standaloneResource &&
+						can(item.standaloneResource, PERMISSIONS.READ)
+					) {
+						return true;
+					}
+					if (!showBroadAdminControls) return false;
+					return !item.resource || can(item.resource, PERMISSIONS.READ);
+				}),
 			}))
 			.filter((group) => group.items.length > 0);
 	}, [user, can, PERMISSIONS, showBroadAdminControls]);
 
-	const showAdminMenu =
-		showBroadAdminControls && adminMenuGroupsToShow.length > 0;
+	const showAdminMenu = adminMenuGroupsToShow.length > 0;
 
 	// HR groups keep the gates their entries carried before the move: People
 	// uses the resource + requiredPermissions gate from the mobile Pages

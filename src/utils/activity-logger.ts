@@ -465,7 +465,8 @@ export async function getUserActivityLogs(
 		}
 
 		if (endDate) {
-			query += ` AND ual.created_at <= ?`;
+			// `endDate` is a calendar date and includes that whole day.
+			query += ` AND ual.created_at < DATE_ADD(?, INTERVAL 1 DAY)`;
 			params.push(endDate);
 		}
 

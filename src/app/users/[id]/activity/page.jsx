@@ -38,7 +38,9 @@ export default function UserActivityDetailPage() {
 	// Check permissions
 	const canView =
 		sessionUser &&
-		(sessionUser.role === 'Admin' || sessionUser.id === parseInt(userId));
+		(sessionUser.is_super_admin ||
+			sessionUser.role?.code === 'admin' ||
+			sessionUser.id === parseInt(userId));
 
 	useEffect(() => {
 		if (!authLoading && !canView) {
@@ -68,15 +70,15 @@ export default function UserActivityDetailPage() {
 		try {
 			// Get user basic info and current status
 			const [userRes, statusRes] = await Promise.all([
-				fetch(`/api/users?id=${userId}`),
+				fetch(`/api/users/${userId}`),
 				fetch(`/api/user-status?user_id=${userId}`),
 			]);
 
 			const userData = await userRes.json();
 			const statusData = await statusRes.json();
 
-			if (userData.success && userData.data.length > 0) {
-				setUserData(userData.data[0]);
+			if (userData.success) {
+				setUserData(userData.data);
 			}
 
 			if (statusData.success) {
@@ -151,7 +153,7 @@ export default function UserActivityDetailPage() {
 			const data = await response.json();
 
 			if (data.success) {
-				setWorkSummary(data.data);
+				setWorkSummary(data);
 			}
 		} catch (error) {
 			console.error('Failed to fetch work summary:', error);
