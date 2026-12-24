@@ -430,7 +430,21 @@ test('reports viewer reads the seeded matrix and switches financial years', asyn
 	// inside the scroll region while the body moves under them.
 	// A narrow viewport keeps the matrix wider than the scroll region even
 	// with overlay scrollbars, so the sticky geometry has a real margin.
-	await page.setViewportSize({ width: 800, height: 720 });
+	// Only the matrix scrolls sideways; the page itself never does.
+	for (const width of [1280, 800]) {
+		await page.setViewportSize({ width, height: 720 });
+		await expect
+			.poll(
+				() =>
+					page.evaluate(
+						() =>
+							document.documentElement.scrollWidth -
+							document.documentElement.clientWidth
+					),
+				{ message: `page overflow at ${width}px` }
+			)
+			.toBeLessThanOrEqual(0);
+	}
 	const region = page.getByRole('region', {
 		name: 'Project-wise Manhours matrix',
 	});

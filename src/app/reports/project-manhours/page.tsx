@@ -173,7 +173,7 @@ function ProjectManhoursTable({
 			role="region"
 			aria-label="Project-wise Manhours matrix"
 			tabIndex={0}
-			className="max-h-[70vh] overflow-auto rounded-lg border border-gray-200 bg-white shadow-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#64126D] print:max-h-none print:overflow-visible"
+			className="relative max-h-[70vh] overflow-auto contain-inline-size rounded-lg border border-gray-200 bg-white shadow-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#64126D] print:contain-none print:max-h-none print:overflow-visible"
 		>
 			<table className="project-manhours-table min-w-full border-separate border-spacing-0 text-sm">
 				<caption className="sr-only">
