@@ -112,7 +112,7 @@ site-level outages would be visible as per-device `LastPing` gaps.
 
 1. **Webhook** — `src/app/api/attendance/webhook/route.ts`. Accepts a single
    object or array of `{employeeCode, logDate ('YYYY-MM-DD HH:mm:ss'), serialNumber,
-direction}`; Bearer auth (`SMARTOFFICE_WEBHOOK_SECRET`); upsert into
+   direction}`; Bearer auth (`SMARTOFFICE_WEBHOOK_SECRET`); upsert into
    `attendance_logs` keyed by `(employee_code, log_date, serial_number)`;
    unmatched codes stored with `employee_id = NULL`; idempotent on re-push.
 2. **Poller** — `scripts/smartoffice-sync/sync.mjs` (own `package.json`,
@@ -121,6 +121,11 @@ direction}`; Bearer auth (`SMARTOFFICE_WEBHOOK_SECRET`); upsert into
    the dynamic port, scans current+previous month shards, skips virtual
    devices, batches POSTs with retries, keeps a lookback overlap window, and
    advances `state.json` only after full success (at-least-once delivery).
+   The position is `DownloadDate` (arrival), not `LogDate` (punch time):
+   devices upload evening punches the next morning, newest batch first, and
+   the earlier punch-time position lost 286 of 797 ATS punches in
+   December 2026. Every office's punches are stored; the report shows mapped
+   employees from any device, and unmapped codes from the ATS device only.
    Register the scheduled task with the shipped `setup-task.bat` from an
    elevated cmd (it fills in `task.xml` and runs `schtasks /Create /TN "..." /XML ...`),
    **not** bare `schtasks /Create /SC MINUTE`: the CLI has no switches for

@@ -73,7 +73,7 @@ and pushes them to the Accent CRM attendance webhook. Bridges the office LAN
    **no switches** for power/logon behaviour, and its defaults are the ones that
    silently break unattended runs:
    - such a task reports `Power Management: Stop On Battery Mode, No Start On
-Batteries` and `Logon Mode: Interactive only`
+     Batteries` and `Logon Mode: Interactive only`
      (`schtasks /Query /TN <name> /V`);
    - on a box that is on battery, or logged off, such a task stays `Queued`
      with `Last Result: 0` and writes nothing at all — while the identical
@@ -137,13 +137,34 @@ Batteries` and `Logon Mode: Interactive only`
 | `WEBHOOK_URL`             | Full URL of the CRM's `/api/attendance/webhook` as reachable from this machine.                                                                                                                    |
 | `WEBHOOK_SECRET`          | Must equal `SMARTOFFICE_WEBHOOK_SECRET` in the CRM `.env`.                                                                                                                                         |
 | `POLL_SECONDS`            | Loop-mode cadence (default 300).                                                                                                                                                                   |
+| `LOOKBACK_MINUTES`        | Overlap re-sent every pass, measured on arrival time (default 120).                                                                                                                                |
 | `BACKFILL_DAYS`           | Where a first run (no `state.json`) starts from (default 3). The `--backfill-days=N` flag always overrides `state.json`.                                                                           |
 | `BATCH_SIZE`              | Punches per POST (default 400).                                                                                                                                                                    |
-| `DEVICE_SERIALS`          | Optional allowlist, comma-separated (e.g. `84E0F4293A531501` for ATS head office only). Empty = all real devices.                                                                                  |
+| `DEVICE_SERIALS`          | Leave empty to store punches from every office; the Attendance Report filters what it shows. Set only to restrict ingestion (comma-separated serials).                                             |
 | `LOG_FILE`                | Run log, default `sync.log` next to the script (relative paths resolve against the script directory, not the working directory). A scheduled pass has no console, so this file is the only record. |
+
+## Upgrading to arrival-time sync
+
+Older builds tracked the newest punch time and lost evening punches that
+devices uploaded the next morning. To upgrade a deployed copy:
+
+1. Deploy the CRM first. An older Attendance Report lists every other office's
+   codes as unmapped.
+2. Replace `sync.mjs` and make `DEVICE_SERIALS` empty in `.env`, so every
+   office is stored.
+3. Recover lost punches with one forced pass, for example
+   `node sync.mjs --once --backfill-days=30`. Only this month's and last
+   month's shards are read, so older months cannot be recovered this way.
+
+The old `state.json` needs no edit: its position is ignored and replaced.
 
 ## Guarantees & behaviour
 
+- **Arrival-time position** — `state.json` tracks `DownloadDate`, when a punch
+  reached SmartOffice, not when it was made. Late uploads are never skipped.
+- **Every office stored** — the Attendance Report shows mapped employees'
+  punches from any device, and unmapped codes from the ATS device only. After
+  mapping a new employee, run `--backfill-days=N` to link earlier punches.
 - **Idempotent** — webhook dedupes on `(employee_code, log_date, serial_number)`;
   the poller re-sends a lookback window every pass, so crashes/duplicates are harmless.
 - **At-least-once** — `state.json` advances only after _every_ batch is accepted
@@ -171,5 +192,5 @@ Batteries` and `Logon Mode: Interactive only`
 | `Last Result: 1`                                           | The pass ran and failed — `sync.log` names the cause (`Pass failed: …`, with the HTTP status and webhook body for rejected batches, e.g. a `WEBHOOK_SECRET` mismatch). State is untouched, so the next trigger retries the same window.                                                                                                                                                                 |
 | `--backfill-days=N` did nothing                            | On older builds it applied only when `state.json` was absent. It now forces the window regardless — confirm with the `Pass starting (since … — --backfill-days=N)` line; there is no need to delete `state.json` first.                                                                                                                                                                                 |
 | Punches stop appearing                                     | Check `sync.log`, then device pings (`SELECT DeviceFName, LastPing FROM Devices` — devices ping even when log download is broken).                                                                                                                                                                                                                                                                      |
-| `Unmatched codes` in log                                   | Punch `UserId` not in CRM `employees.smartoffice_code` — map it; the punch is stored and back-fills automatically on the next push.                                                                                                                                                                                                                                                                     |
+| `Unmatched codes` in log                                   | Punch `UserId` not in CRM `employees.smartoffice_code` — map it; the punch is stored and back-fills when it is next re-sent (use `--backfill-days=N` for older ones).                                                                                                                                                                                                                                   |
 | Wrong times                                                | Box timezone no longer matters (`fmtLocal` uses UTC getters over tedious' UTC-interpreted wall time). Rows written before the fix are +5:30 off — wipe `attendance_logs` and re-push with `--backfill-days=N` (no need to delete `state.json`; the flag forces the window).                                                                                                                             |

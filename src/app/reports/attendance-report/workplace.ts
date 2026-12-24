@@ -12,3 +12,13 @@
  * Change this one string to retarget the report to another branch.
  */
 export const REPORT_WORKPLACE = 'Mumbai';
+
+/**
+ * Serial number of the ATS head-office device, Accent's own.
+ *
+ * `attendance_logs` holds punches from every office on the Smart Office
+ * server. An unmapped code on this device may be an Accent employee who still
+ * needs linking, so the report names it. An unmapped code on any other device
+ * belongs to another office and is left out.
+ */
+export const REPORT_DEVICE_SERIAL = '84E0F4293A531501';

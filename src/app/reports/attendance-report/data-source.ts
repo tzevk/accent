@@ -45,7 +45,7 @@
  */
 
 import { query } from '@/utils/database';
-import { REPORT_WORKPLACE } from './workplace';
+import { REPORT_DEVICE_SERIAL, REPORT_WORKPLACE } from './workplace';
 import { computeDayPunchSpans, type DayPunchSpan } from '@/lib/time-present';
 import { hoursByDateForMonth } from '@/lib/logged-hours';
 import { resolveLoggedHoursAttribution } from '@/lib/logged-hours-source';
@@ -336,6 +336,13 @@ function placeholders(count: number): string {
 
 // ─── Server data fetch ──────────────────────────────────────────────
 
+/**
+ * The Punches this report may show, out of every office's that
+ * `attendance_logs` stores: any device for a mapped Employee, but unmapped
+ * codes only from Accent's own device. Binds `REPORT_DEVICE_SERIAL`.
+ */
+const ACCENT_PUNCH_FILTER = '(employee_id IS NOT NULL OR serial_number = ?)';
+
 /** Latest month with logs, for the month picker's default. */
 export async function fetchAttendanceMeta(): Promise<ArMeta> {
 	let latestMonth: string | null = null;
@@ -343,9 +350,11 @@ export async function fetchAttendanceMeta(): Promise<ArMeta> {
 		const [monthRows] = (await query(
 			`SELECT DATE_FORMAT(log_date, '%Y-%m') AS month
 			 FROM attendance_logs
+			 WHERE ${ACCENT_PUNCH_FILTER}
 			 GROUP BY month
 			 ORDER BY month DESC
-			 LIMIT 1`
+			 LIMIT 1`,
+			[REPORT_DEVICE_SERIAL]
 		)) as [DbRow[], unknown];
 		latestMonth = monthRows[0] ? s(monthRows[0], 'month') || null : null;
 	} catch (error) {
@@ -453,14 +462,15 @@ async function fetchMonthPunches(
 ): Promise<ArMonthPunch[]> {
 	// Bounded by the padded window, never by a row cap: the stats strip, the
 	// drill-down and the unmapped-code aggregation are all computed from every
-	// Punch the month holds, so a cap would silently drop punches (and
+	// Accent Punch the month holds, so a cap would silently drop punches (and
 	// employees).
 	const [rows] = (await query(
 		`SELECT al.id, al.employee_code, al.log_date, al.serial_number,
 		        al.direction, al.employee_id
 		 FROM attendance_logs al
-		 WHERE al.log_date >= ? AND al.log_date < ?`,
-		[calendar.paddedFrom, calendar.paddedTo]
+		 WHERE al.log_date >= ? AND al.log_date < ?
+		   AND ${ACCENT_PUNCH_FILTER}`,
+		[calendar.paddedFrom, calendar.paddedTo, REPORT_DEVICE_SERIAL]
 	)) as [DbRow[], unknown];
 
 	const punches = rows.map((row) => {
