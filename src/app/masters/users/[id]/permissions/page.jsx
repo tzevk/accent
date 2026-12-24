@@ -740,32 +740,6 @@ const MODULE_FIELDS = {
 			},
 		},
 	},
-	work_logs: {
-		name: 'Work Logs',
-		description: 'Daily work log management',
-		category: 'module',
-		sections: {
-			log_details: {
-				name: 'Log Details',
-				fields: {
-					log_date: { label: 'Log Date', type: 'date' },
-					project: { label: 'Project', type: 'select' },
-					activity: { label: 'Activity', type: 'select' },
-					hours_worked: { label: 'Hours Worked', type: 'number' },
-					description: { label: 'Description', type: 'textarea' },
-					status: { label: 'Status', type: 'select' },
-				},
-			},
-			approval: {
-				name: 'Approval',
-				fields: {
-					approved_by: { label: 'Approved By', type: 'select' },
-					approval_date: { label: 'Approval Date', type: 'date' },
-					approval_notes: { label: 'Approval Notes', type: 'textarea' },
-				},
-			},
-		},
-	},
 	profile: {
 		name: 'Profile',
 		description: 'User profile management',

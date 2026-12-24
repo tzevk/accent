@@ -1,6 +1,6 @@
 # src/app/api/ — work time
 
-**Scope:** logged Work Periods, legacy work logs, screen and work summaries, and the user dashboard/assignment projections under `src/app/api/work-periods`, `work-logs`, `work-summary`, `screen-time`, and `users/[id]/{dashboard,activities,activity-assignments,projects}`.
+**Scope:** logged Work Periods, screen and work summaries, and the user dashboard/assignment projections under `src/app/api/work-periods`, `work-summary`, `screen-time`, and `users/[id]/{dashboard,activities,activity-assignments,projects}`.
 
 These routes turn recorded time into the figures the dashboard, Timesheet, and project views show. Work Periods are the current source; JSON daily entries and base aggregate columns remain as legacy evidence. A worker is either an Employee or an External Team Member: an active vendor-linked User Account with no Employee link (ADR-0042). Self and manager Work Period routes accept either worker while project workspace access stays internal-only.
 
@@ -9,7 +9,6 @@ These routes turn recorded time into the figures the dashboard, Timesheet, and p
 | Route                                            | Source                                                                                               | Contract                                                                                                                                                                                   |
 | ------------------------------------------------ | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `GET/POST/PUT/DELETE /api/work-periods`          | [work-periods/route.ts](../../../../../src/app/api/work-periods/route.ts)                            | Paged dashboard history, weekly reads, Employee or External Team Member self/manager writes, and legacy-entry edit and deletion.                                                           |
-| `GET/POST/PUT/DELETE /api/work-logs`             | [work-logs/route.js](../../../../../src/app/api/work-logs/route.js)                                  | Free-text user work log. Own reads always; others need `work_logs:read`; writes are ownership-checked.                                                                                     |
 | `GET /api/work-summary`                          | [work-summary/route.js](../../../../../src/app/api/work-summary/route.js)                            | `user_daily_summary` rows and aggregate daily stats.                                                                                                                                       |
 | `GET /api/screen-time`                           | [screen-time/route.js](../../../../../src/app/api/screen-time/route.js)                              | `user_screen_time`, top pages, interaction counts, and averages.                                                                                                                           |
 | `GET /api/users/[id]/dashboard`                  | [dashboard/route.js](../../../../../src/app/api/users/[id]/dashboard/route.js)                       | Assignment counts, deadlines, overdue rows, active projects, recent updates, and workload.                                                                                                 |
@@ -59,7 +58,7 @@ A legacy entry revision is exposed only for the caller's own rows with nonempty 
 
 ## Access boundaries
 
-`work-logs`, `work-summary`, and `screen-time` use `users:read` for the admin view and force ordinary callers to their own rows. `work-logs` additionally allows `work_logs:read` for viewing others.
+`work-summary` and `screen-time` use `users:read` for the admin view and force ordinary callers to their own rows.
 
 `users/[id]/dashboard` allows self always and others with super admin or `users:read`. `users/[id]/activities` allows self always and others with `activities:read` or `users:read`; POST/PUT/DELETE require the project-level `canAssignActivity` right, and POST also requires the target on the current Project Team, so an External Team Member cannot create or alter their own assignments. `users/[id]/activity-assignments` allows self or super admin/admin role only.
 
@@ -67,7 +66,7 @@ A legacy entry revision is exposed only for the caller's own rows with nonempty 
 
 ## Workarounds and traps
 
-Work Period routes call `getCurrentUser`, not `ensurePermission`. Authorization is project-scoped, and a coarse permission gate would block ordinary team members. Do not add `work_logs:read`-style checks here.
+Work Period routes call `getCurrentUser`, not `ensurePermission`. Authorization is project-scoped, and a coarse permission gate would block ordinary team members. Do not add one here.
 
 `work-periods` validates query and body shapes with Zod schemas in [src/server/work-periods/validation.ts](../../../../../src/server/work-periods/validation.ts). A malformed query must fail before opening the database; the tests assert this order.
 
@@ -75,7 +74,7 @@ Work Period routes call `getCurrentUser`, not `ensurePermission`. Authorization 
 
 `users/[id]/projects` falls back through three activity sources: the Logged Hours projection, `project_activities`, then `team_members` JSON. A stale source can still return rows if the earlier query is empty.
 
-`work-logs` hard-deletes rows. Soft delete is not used here. `screen-time` and `work-summary` accept a `limit` but do not cap it; callers control the read size.
+`screen-time` and `work-summary` accept a `limit` but do not cap it; callers control the read size.
 
 ## Proof
 

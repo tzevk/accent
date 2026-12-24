@@ -31,7 +31,7 @@ The system has **two coexisting permission formats** evaluated by a single centr
 
 | Category    | Resources                                                                                                                       |
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| **CRM**     | `leads`, `proposals`, `projects`, `followups`, `tickets`, `work_logs`, `todos`                                                  |
+| **CRM**     | `leads`, `proposals`, `projects`, `followups`, `tickets`, `todos`                                                               |
 | **People**  | `employees`, `users`, `companies`, `vendors`                                                                                    |
 | **Finance** | `quotations`, `purchase_orders`, `invoices`, `cash_voucher`, `material_requisition`, `other_expenses`, `petty_cash_expenses`    |
 | **Masters** | `activities`, `software`, `documents`, `deliverables`, `roles`, `holidays`, `accounts`                                          |

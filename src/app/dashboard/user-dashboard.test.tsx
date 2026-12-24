@@ -228,7 +228,7 @@ describe('user dashboard', () => {
 		).toBe(false);
 	});
 
-	it('does not request todos or work logs when the dashboard opens', async () => {
+	it('does not request todos when the dashboard opens', async () => {
 		apiGet.mockResolvedValue({ success: true, data: ACCESS_DAY });
 		renderDashboard();
 
@@ -244,11 +244,6 @@ describe('user dashboard', () => {
 		expect(fetchMock.mock.calls.map(([url]) => url)).not.toContain(
 			'/api/todos'
 		);
-		expect(
-			fetchMock.mock.calls.some(([url]) =>
-				String(url).startsWith('/api/work-logs?')
-			)
-		).toBe(false);
 	});
 
 	it('mounts the Tasks panel only after the sidebar opens it', async () => {

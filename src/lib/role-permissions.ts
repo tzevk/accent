@@ -45,7 +45,6 @@ const RESOURCE_LABELS: Record<string, string> = {
 	proposals: 'Proposals',
 	dashboard: 'Dashboard',
 	reports: 'Reports',
-	work_logs: 'Work Logs',
 	profile: 'Profile',
 	tickets: 'Tickets',
 	followups: 'Follow-ups',
@@ -74,6 +73,9 @@ const RESOURCE_LABELS: Record<string, string> = {
 	attendance: 'Attendance',
 	leaves: 'Leaves',
 };
+
+/** Resources of removed features. Accounts may still store grants for them. */
+const RETIRED_RESOURCES = ['messages', 'work_logs'];
 
 const DEFAULT_ACTIONS = [
 	PERMISSIONS.READ,
@@ -136,7 +138,7 @@ export function getRolePermissionGroups(
 
 	for (const key of grantedSet) {
 		const [resource] = key.split(':');
-		if (resource === 'messages') continue;
+		if (RETIRED_RESOURCES.includes(resource)) continue;
 		if (resource && !resourceSet.has(resource)) {
 			resourceSet.add(resource);
 			extraResources.push(resource);

@@ -33,7 +33,7 @@ Separate routing from dashboard content. `/dashboard` decides where a signed-in 
 - A “no value” figure is the repository-wide em dash from `src/lib/format.js`; do not substitute `--:--`.
 - The admin live-monitoring viewer imports this component with `verifiedUser` and `backTo`. The reminder stays off for that borrowed view, and the back button returns to the admin page.
 - The page-close beacon moved to the app-wide `ActivityTracker`; do not reintroduce it here.
-- The test suite pins the blank Log Out tile, the absence of messages/todos/work-log requests on open, per-user query isolation, recovery from an attendance error, the acknowledgement race, and reminder project gating.
+- The test suite pins the blank Log Out tile, the absence of messages/todos requests on open, per-user query isolation, recovery from an attendance error, the acknowledgement race, and reminder project gating.
 
 ## Related context
 
