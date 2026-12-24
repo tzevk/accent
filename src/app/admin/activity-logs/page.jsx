@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
+import Link from 'next/link';
 import { useSessionRBAC } from '@/utils/client-rbac';
 import { useRouter } from 'next/navigation';
 import Navbar from '@/components/Navbar';
@@ -16,54 +17,26 @@ import {
 	ChartBarIcon,
 	BriefcaseIcon,
 	ShieldExclamationIcon,
-	ChevronDownIcon,
 } from '@heroicons/react/24/outline';
 import StatusBadge, { StatusBadgeWithBg } from '@/components/StatusBadge';
 
-// Audit Log Constants
-const AUDIT_ACTION_LABELS = {
-	update_permissions: 'Updated Permissions',
-	create: 'Created',
-	update: 'Updated',
-	delete: 'Deleted',
-	login: 'Logged In',
-	logout: 'Logged Out',
-	export: 'Exported Data',
-	import: 'Imported Data',
-};
-
-const AUDIT_ACTION_COLORS = {
-	update_permissions: 'bg-purple-100 text-purple-800',
-	create: 'bg-green-100 text-green-800',
-	update: 'bg-blue-100 text-blue-800',
-	delete: 'bg-red-100 text-red-800',
-	login: 'bg-cyan-100 text-cyan-800',
-	logout: 'bg-gray-100 text-gray-800',
-	export: 'bg-yellow-100 text-yellow-800',
-	import: 'bg-indigo-100 text-indigo-800',
-};
-
-const AUDIT_RESOURCE_LABELS = {
-	user_permissions: 'User Permissions',
-	users: 'Users',
-	employees: 'Employees',
-	leads: 'Leads',
-	projects: 'Projects',
-	vendors: 'Vendors',
-	proposals: 'Proposals',
-	documents: 'Documents',
-};
-
 export default function ActivityLogsPage() {
-	const { user, loading: authLoading } = useSessionRBAC();
+	const {
+		user,
+		loading: authLoading,
+		can,
+		RESOURCES,
+		PERMISSIONS,
+	} = useSessionRBAC();
 	const router = useRouter();
-	const [activeTab, setActiveTab] = useState('activity'); // 'activity', 'work-logs', or 'audit'
+	const canOpenAuditLogs =
+		can(RESOURCES.USERS, PERMISSIONS.READ) ||
+		can(RESOURCES.ADMIN_AUDIT_LOGS, PERMISSIONS.READ);
+	const [activeTab, setActiveTab] = useState('activity'); // 'activity' or 'work-logs'
 	const [logs, setLogs] = useState([]);
 	const [workLogs, setWorkLogs] = useState([]);
-	const [auditLogs, setAuditLogs] = useState([]);
 	const [loading, setLoading] = useState(true);
 	const [workLogsLoading, setWorkLogsLoading] = useState(true);
-	const [auditLogsLoading, setAuditLogsLoading] = useState(true);
 	const [users, setUsers] = useState([]);
 	const [userStatusMap, setUserStatusMap] = useState({});
 	const [workSummary, setWorkSummary] = useState(null);
@@ -79,13 +52,6 @@ export default function ActivityLogsPage() {
 		total: 0,
 		totalPages: 0,
 	});
-	const [auditLogsPagination, setAuditLogsPagination] = useState({
-		page: 1,
-		limit: 50,
-		total: 0,
-		totalPages: 0,
-	});
-	const [expandedAuditRow, setExpandedAuditRow] = useState(null);
 
 	// Filters
 	const [selectedUser, setSelectedUser] = useState('all');
@@ -99,13 +65,6 @@ export default function ActivityLogsPage() {
 	const [workLogType, setWorkLogType] = useState('all');
 	const [workLogStartDate, setWorkLogStartDate] = useState('');
 	const [workLogEndDate, setWorkLogEndDate] = useState('');
-
-	// Audit Logs Filters
-	const [auditAction, setAuditAction] = useState('all');
-	const [auditResource, setAuditResource] = useState('all');
-	const [auditStartDate, setAuditStartDate] = useState('');
-	const [auditEndDate, setAuditEndDate] = useState('');
-	const [auditSearch, setAuditSearch] = useState('');
 
 	// Action type options
 	const actionTypes = [
@@ -248,39 +207,6 @@ export default function ActivityLogsPage() {
 		}
 	};
 
-	const fetchAuditLogs = async () => {
-		setAuditLogsLoading(true);
-		try {
-			const params = new URLSearchParams({
-				page: auditLogsPagination.page.toString(),
-				limit: auditLogsPagination.limit.toString(),
-			});
-
-			if (auditAction !== 'all') params.append('action', auditAction);
-			if (auditResource !== 'all')
-				params.append('resource_type', auditResource);
-			if (auditStartDate) params.append('start_date', auditStartDate);
-			if (auditEndDate) params.append('end_date', auditEndDate);
-			if (auditSearch) params.append('search', auditSearch);
-
-			const response = await fetch(`/api/audit-logs?${params}`);
-			const data = await response.json();
-
-			if (data.success) {
-				setAuditLogs(data.data);
-				setAuditLogsPagination((prev) => ({
-					...prev,
-					total: data.pagination.total,
-					totalPages: data.pagination.totalPages,
-				}));
-			}
-		} catch (error) {
-			console.error('Failed to fetch audit logs:', error);
-		} finally {
-			setAuditLogsLoading(false);
-		}
-	};
-
 	useEffect(() => {
 		fetchUsers();
 		fetchUserStatus();
@@ -303,8 +229,6 @@ export default function ActivityLogsPage() {
 			fetchWorkSummary(selectedUser);
 		} else if (activeTab === 'work-logs') {
 			fetchWorkLogs();
-		} else if (activeTab === 'audit-logs') {
-			fetchAuditLogs();
 		}
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [
@@ -319,12 +243,6 @@ export default function ActivityLogsPage() {
 		workLogStartDate,
 		workLogEndDate,
 		activeTab,
-		auditLogsPagination.page,
-		auditAction,
-		auditResource,
-		auditStartDate,
-		auditEndDate,
-		auditSearch,
 	]);
 
 	const handleRefresh = () => {
@@ -336,8 +254,6 @@ export default function ActivityLogsPage() {
 			}
 		} else if (activeTab === 'work-logs') {
 			fetchWorkLogs();
-		} else if (activeTab === 'audit-logs') {
-			fetchAuditLogs();
 		}
 	};
 
@@ -466,19 +382,20 @@ export default function ActivityLogsPage() {
 								User Work Logs
 							</div>
 						</button>
-						<button
-							onClick={() => setActiveTab('audit-logs')}
-							className={`flex-1 px-6 py-4 text-sm font-medium transition-colors ${
-								activeTab === 'audit-logs'
-									? 'text-[#64126D] border-b-2 border-[#64126D] bg-purple-50'
-									: 'text-gray-600 hover:text-gray-900 hover:bg-gray-50'
-							}`}
-						>
-							<div className="flex items-center justify-center gap-2">
-								<ShieldExclamationIcon className="h-5 w-5" />
-								Audit Logs
-							</div>
-						</button>
+						{canOpenAuditLogs && (
+							<Link
+								href="/admin/audit-logs"
+								className="flex-1 border-l border-purple-100 px-6 py-4 text-sm font-medium text-[#64126D] transition-colors hover:bg-purple-50"
+							>
+								<div className="flex items-center justify-center gap-2">
+									<ShieldExclamationIcon className="h-5 w-5" />
+									<span className="underline underline-offset-4">
+										Audit Logs
+									</span>
+									<span aria-hidden="true">↗</span>
+								</div>
+							</Link>
+						)}
 					</div>
 				</div>
 
@@ -1257,358 +1174,6 @@ export default function ActivityLogsPage() {
 											}
 											disabled={
 												workLogsPagination.page >= workLogsPagination.totalPages
-											}
-											className="px-3 py-1 border border-gray-300 rounded-md text-sm font-medium text-gray-700 bg-white hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed"
-										>
-											Next
-										</button>
-									</div>
-								</div>
-							)}
-						</div>
-					</>
-				) : activeTab === 'audit-logs' ? (
-					<>
-						{/* Audit Logs Filters */}
-						<div className="bg-white border border-purple-200 rounded-xl p-6 mb-6">
-							<div className="flex items-center gap-2 mb-4">
-								<FunnelIcon className="h-5 w-5 text-[#64126D]" />
-								<h2 className="text-lg font-semibold text-gray-900">Filters</h2>
-							</div>
-
-							<div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4">
-								{/* Action Filter */}
-								<div>
-									<label className="block text-sm font-medium text-gray-700 mb-2">
-										Action
-									</label>
-									<select
-										value={auditAction}
-										onChange={(e) => {
-											setAuditAction(e.target.value);
-											setAuditLogsPagination((prev) => ({ ...prev, page: 1 }));
-										}}
-										className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-									>
-										<option value="all">All Actions</option>
-										{Object.entries(AUDIT_ACTION_LABELS).map(
-											([value, label]) => (
-												<option key={value} value={value}>
-													{label}
-												</option>
-											)
-										)}
-									</select>
-								</div>
-
-								{/* Resource Filter */}
-								<div>
-									<label className="block text-sm font-medium text-gray-700 mb-2">
-										Resource
-									</label>
-									<select
-										value={auditResource}
-										onChange={(e) => {
-											setAuditResource(e.target.value);
-											setAuditLogsPagination((prev) => ({ ...prev, page: 1 }));
-										}}
-										className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-									>
-										<option value="all">All Resources</option>
-										{Object.entries(AUDIT_RESOURCE_LABELS).map(
-											([value, label]) => (
-												<option key={value} value={value}>
-													{label}
-												</option>
-											)
-										)}
-									</select>
-								</div>
-
-								{/* Start Date */}
-								<div>
-									<label className="block text-sm font-medium text-gray-700 mb-2">
-										Start Date
-									</label>
-									<input
-										type="date"
-										value={auditStartDate}
-										onChange={(e) => {
-											setAuditStartDate(e.target.value);
-											setAuditLogsPagination((prev) => ({ ...prev, page: 1 }));
-										}}
-										className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-									/>
-								</div>
-
-								{/* End Date */}
-								<div>
-									<label className="block text-sm font-medium text-gray-700 mb-2">
-										End Date
-									</label>
-									<input
-										type="date"
-										value={auditEndDate}
-										onChange={(e) => {
-											setAuditEndDate(e.target.value);
-											setAuditLogsPagination((prev) => ({ ...prev, page: 1 }));
-										}}
-										className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-									/>
-								</div>
-
-								{/* Search */}
-								<div>
-									<label className="block text-sm font-medium text-gray-700 mb-2">
-										Search
-									</label>
-									<input
-										type="text"
-										value={auditSearch}
-										onChange={(e) => {
-											setAuditSearch(e.target.value);
-											setAuditLogsPagination((prev) => ({ ...prev, page: 1 }));
-										}}
-										placeholder="Search audit logs..."
-										className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-									/>
-								</div>
-							</div>
-
-							{/* Clear Filters */}
-							<div className="mt-4 flex justify-end">
-								<button
-									onClick={() => {
-										setAuditAction('all');
-										setAuditResource('all');
-										setAuditStartDate('');
-										setAuditEndDate('');
-										setAuditSearch('');
-										setAuditLogsPagination((prev) => ({ ...prev, page: 1 }));
-									}}
-									className="px-4 py-2 text-sm font-medium text-gray-700 bg-gray-100 rounded-lg hover:bg-gray-200 transition-colors"
-								>
-									Clear Filters
-								</button>
-							</div>
-						</div>
-
-						{/* Audit Logs Table */}
-						<div className="bg-white border border-purple-200 rounded-xl overflow-hidden">
-							<div className="overflow-x-auto">
-								<table className="min-w-full divide-y divide-gray-200">
-									<thead className="bg-purple-50 border-b border-purple-100">
-										<tr>
-											<th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-												Sr. No.
-											</th>
-											<th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-												Timestamp
-											</th>
-											<th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-												User
-											</th>
-											<th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-												Action
-											</th>
-											<th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-												Resource
-											</th>
-											<th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-												IP Address
-											</th>
-											<th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-												Details
-											</th>
-										</tr>
-									</thead>
-									<tbody className="bg-white divide-y divide-gray-200">
-										{auditLogsLoading ? (
-											<tr>
-												<td
-													colSpan="7"
-													className="px-6 py-8 text-center text-gray-500"
-												>
-													<div className="flex items-center justify-center gap-2">
-														<div className="animate-spin rounded-full h-5 w-5 border-b-2 border-[#64126D]"></div>
-														Loading audit logs...
-													</div>
-												</td>
-											</tr>
-										) : auditLogs.length === 0 ? (
-											<tr>
-												<td
-													colSpan="7"
-													className="px-6 py-8 text-center text-gray-500"
-												>
-													No audit logs found
-												</td>
-											</tr>
-										) : (
-											auditLogs.map((log, index) => (
-												<React.Fragment key={log.id}>
-													<tr className="hover:bg-gray-50">
-														<td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
-															{(auditLogsPagination.page - 1) *
-																auditLogsPagination.limit +
-																index +
-																1}
-														</td>
-														<td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
-															{new Date(log.created_at).toLocaleString()}
-														</td>
-														<td className="px-6 py-4 whitespace-nowrap">
-															<div className="flex items-center gap-3">
-																<div className="w-8 h-8 rounded-full bg-purple-100 flex items-center justify-center">
-																	<UserIcon className="w-4 h-4 text-purple-600" />
-																</div>
-																<div>
-																	<div className="text-sm font-medium text-gray-900">
-																		{log.user_name || 'Unknown User'}
-																	</div>
-																	<div className="text-xs text-gray-500">
-																		{log.username || '-'}
-																	</div>
-																</div>
-															</div>
-														</td>
-														<td className="px-6 py-4 whitespace-nowrap">
-															<span
-																className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${AUDIT_ACTION_COLORS[log.action] || 'bg-gray-100 text-gray-800'}`}
-															>
-																{AUDIT_ACTION_LABELS[log.action] || log.action}
-															</span>
-														</td>
-														<td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900">
-															{AUDIT_RESOURCE_LABELS[log.resource_type] ||
-																log.resource_type}
-															{log.resource_id && (
-																<span className="text-gray-500">
-																	{' '}
-																	#{log.resource_id}
-																</span>
-															)}
-														</td>
-														<td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
-															{log.ip_address || '-'}
-														</td>
-														<td className="px-6 py-4 whitespace-nowrap">
-															{log.old_values || log.new_values ? (
-																<button
-																	onClick={() =>
-																		setExpandedAuditRow(
-																			expandedAuditRow === log.id
-																				? null
-																				: log.id
-																		)
-																	}
-																	className="text-blue-600 hover:text-blue-800 text-sm font-medium flex items-center gap-1"
-																>
-																	{expandedAuditRow === log.id
-																		? 'Hide'
-																		: 'View'}
-																	<ChevronDownIcon
-																		className={`w-4 h-4 transition-transform ${expandedAuditRow === log.id ? 'rotate-180' : ''}`}
-																	/>
-																</button>
-															) : (
-																<span className="text-gray-400 text-sm">-</span>
-															)}
-														</td>
-													</tr>
-													{expandedAuditRow === log.id && (
-														<tr className="bg-gray-50">
-															<td colSpan="7" className="px-6 py-4">
-																<div className="grid grid-cols-2 gap-4">
-																	{log.old_values && (
-																		<div>
-																			<h4 className="text-sm font-medium text-gray-700 mb-2">
-																				Previous Values
-																			</h4>
-																			<pre className="bg-red-50 border border-red-200 rounded-lg p-3 text-xs text-red-800 overflow-auto max-h-40">
-																				{typeof log.old_values === 'string'
-																					? log.old_values
-																					: JSON.stringify(
-																							log.old_values,
-																							null,
-																							2
-																						)}
-																			</pre>
-																		</div>
-																	)}
-																	{log.new_values && (
-																		<div>
-																			<h4 className="text-sm font-medium text-gray-700 mb-2">
-																				New Values
-																			</h4>
-																			<pre className="bg-green-50 border border-green-200 rounded-lg p-3 text-xs text-green-800 overflow-auto max-h-40">
-																				{typeof log.new_values === 'string'
-																					? log.new_values
-																					: JSON.stringify(
-																							log.new_values,
-																							null,
-																							2
-																						)}
-																			</pre>
-																		</div>
-																	)}
-																</div>
-															</td>
-														</tr>
-													)}
-												</React.Fragment>
-											))
-										)}
-									</tbody>
-								</table>
-							</div>
-
-							{/* Pagination */}
-							{!auditLogsLoading && auditLogs.length > 0 && (
-								<div className="bg-gray-50 px-6 py-4 flex items-center justify-between border-t">
-									<div className="text-sm text-gray-700">
-										Showing{' '}
-										<span className="font-medium">
-											{(auditLogsPagination.page - 1) *
-												auditLogsPagination.limit +
-												1}
-										</span>{' '}
-										to{' '}
-										<span className="font-medium">
-											{Math.min(
-												auditLogsPagination.page * auditLogsPagination.limit,
-												auditLogsPagination.total
-											)}
-										</span>{' '}
-										of{' '}
-										<span className="font-medium">
-											{auditLogsPagination.total}
-										</span>{' '}
-										results
-									</div>
-									<div className="flex gap-2">
-										<button
-											onClick={() =>
-												setAuditLogsPagination((prev) => ({
-													...prev,
-													page: Math.max(1, prev.page - 1),
-												}))
-											}
-											disabled={auditLogsPagination.page === 1}
-											className="px-3 py-1 border border-gray-300 rounded-md text-sm font-medium text-gray-700 bg-white hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed"
-										>
-											Previous
-										</button>
-										<button
-											onClick={() =>
-												setAuditLogsPagination((prev) => ({
-													...prev,
-													page: Math.min(prev.totalPages, prev.page + 1),
-												}))
-											}
-											disabled={
-												auditLogsPagination.page >=
-												auditLogsPagination.totalPages
 											}
 											className="px-3 py-1 border border-gray-300 rounded-md text-sm font-medium text-gray-700 bg-white hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed"
 										>

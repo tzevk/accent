@@ -9,7 +9,7 @@ These endpoints expose platform state, not domain records. They are small, cross
 | Route                           | Source                                                                                  | Contract                                                                                              |
 | ------------------------------- | --------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
 | `GET /api/health`               | [health/route.js](../../../../../src/app/api/health/route.js)                           | Unauthenticated liveness probe returning `{ status: 'ok' }` only.                                     |
-| `GET/POST /api/audit-logs`      | [audit-logs/route.js](../../../../../src/app/api/audit-logs/route.js)                   | Filtered audit-log read behind `users:read`; authenticated append of an audit row.                    |
+| `GET /api/audit-logs`           | [audit-logs/route.ts](../../../../../src/app/api/audit-logs/route.ts)                   | Filtered, paginated read across the `access`, `payroll`, and `activity` sources.                      |
 | `GET /api/active-users`         | [active-users/route.js](../../../../../src/app/api/active-users/route.js)               | Admin-only list of users seen in the last ten minutes, with current page and active-session duration. |
 | `GET /api/user-status`          | [user-status/route.js](../../../../../src/app/api/user-status/route.js)                 | Presence for all users (admin) or selected users (admin or self), with optional today stats.          |
 | `POST /api/work-sessions/close` | [work-sessions/close/route.ts](../../../../../src/app/api/work-sessions/close/route.ts) | Ends the session user's active Work Session from a `pagehide` beacon.                                 |
@@ -20,11 +20,16 @@ These endpoints expose platform state, not domain records. They are small, cross
 
 ## Audit logs
 
-GET requires a session and either super admin or `users:read`. It filters by user, action, resource, date range, and username search, then returns paginated rows with `old_value` and `new_value` parsed from JSON when stored as text.
+`GET /api/audit-logs` requires a session and reads `access`, `payroll`, and `activity` through [src/server/audit-log/query.ts](../../../../../src/server/audit-log/query.ts). Each source carries its own read gate:
 
-POST requires only a session. It records the session user's id and username, action, resource, optional resource id, old/new values, IP, and user agent. The IP comes from the first `x-forwarded-for` entry, then `x-real-ip`, then `unknown`.
+- `access` (`audit_logs`) requires `users:read` or `admin_audit_logs:read`.
+- `activity` (`user_activity_logs`) requires `admin_audit_logs:read`.
+- `payroll` (`payroll_audit_logs`) requires `payroll:read`.
+- Activity rows whose `resource` starts with `payroll_` also require `payroll:read`.
 
-Both handlers close the pool connection with `db.end()` instead of releasing it. Treat that as an existing inconsistency. The POST endpoint is an append API, not a security boundary: any authenticated caller can write an audit row attributed to themselves. Do not use it as proof that a privileged action occurred.
+Client telemetry is excluded by its server-stamped `details.referer` key, because `track-activity` accepts any action type. Stored JSON that does not parse returns as raw text. The route releases its connection rather than ending it.
+
+The route is GET only. Proof lives in [audit-logs route tests](../../../../../src/app/api/audit-logs/route.test.ts) and [audit-logs page tests](../../../../../src/app/admin/audit-logs/page.test.tsx).
 
 ## Presence reads
 
@@ -52,8 +57,6 @@ The shared close path is [src/utils/work-session-close.js](../../../../../src/ut
 
 ## Workarounds and traps
 
-`audit-logs` GET parses `old_value` and `new_value` per row. A malformed JSON string would throw inside the map and fail the whole request; there is no per-field catch.
-
 Both `active-users` and `user-status` accept a super admin or `role.code === 'admin'` for administrative presence reads.
 
 `user-status` returns an object for one requested id and an array for several. A caller that always expects an array will break on the single-user path. The tests assert both shapes indirectly.
@@ -66,7 +69,7 @@ The non-admin guard checks only whether the requested list includes the caller's
 
 ## Proof
 
-[user-status tests](../../../../../src/app/api/user-status/route.test.ts) cover admin enumeration, self-only access, presence-derived status, batched stats, online-only duration, and invalid ids. [work-session close tests](../../../../../src/app/api/work-sessions/close/route.test.ts) cover auth, session identity, reported close time, unreadable bodies, and body-id rejection. Health and audit logs have no colocated route tests here; use the [existing verification coverage](../../../../agents/verification-map.md).
+[user-status tests](../../../../../src/app/api/user-status/route.test.ts) cover admin enumeration, self-only access, presence-derived status, batched stats, online-only duration, and invalid ids. [work-session close tests](../../../../../src/app/api/work-sessions/close/route.test.ts) cover auth, session identity, reported close time, unreadable bodies, and body-id rejection. Audit log proof lives in [route.test.ts](../../../../../src/app/api/audit-logs/route.test.ts) and [page.test.tsx](../../../../../src/app/admin/audit-logs/page.test.tsx). Health has no colocated route test here; use the [existing verification coverage](../../../../agents/verification-map.md).
 
 ## Related context
 

@@ -33,6 +33,16 @@ describe('admin shell admission for the Salary Profiles workspace', () => {
 		expect(redirectMock).not.toHaveBeenCalled();
 	});
 
+	it('admits an audit log reader but not a plain users reader', async () => {
+		signedIn({ id: 45, merged_permissions: ['admin_audit_logs:read'] });
+		await expect(AdminLayout({ children })).resolves.toBe(children);
+		expect(redirectMock).not.toHaveBeenCalled();
+
+		signedIn({ id: 46, merged_permissions: ['users:read'] });
+		await expect(AdminLayout({ children })).resolves.toBeUndefined();
+		expect(redirectMock).toHaveBeenCalledWith('/user/dashboard');
+	});
+
 	it('still denies employee-only access to the admin shell', async () => {
 		signedIn({ id: 42, merged_permissions: ['employees:read'] });
 

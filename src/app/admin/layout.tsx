@@ -34,7 +34,10 @@ export default async function AdminLayout({
 			// reachable by a minimal payroll role that is neither an admin nor
 			// an employee-master reader. The page itself requires payroll:read
 			// again, and every salary API authorizes independently.
-			hasPermission(auth.user, RESOURCES.PAYROLL, PERMISSIONS.READ))
+			hasPermission(auth.user, RESOURCES.PAYROLL, PERMISSIONS.READ) ||
+			// An auditor holds this grant without the admin role. The audit log
+			// API still decides which sources each reader sees.
+			hasPermission(auth.user, RESOURCES.ADMIN_AUDIT_LOGS, PERMISSIONS.READ))
 	) {
 		return children;
 	}
